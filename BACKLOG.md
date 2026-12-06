@@ -35,6 +35,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
 | R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
+| D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | in-progress (readme) | user request; align v2 subsection after proto-v2 merges |
 
 ## P1: fewer manual interventions
 
@@ -83,6 +84,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- D-1 README rewrite started (readme child); v2 behaviour isolated in one subsection to absorb proto-v2.
 - Wave 2 started: proto-v2 (P-1, P-2, P-3, P-8) incl. folding close messages into one terminal message.
 - P-4 merged (460fb6c): child deletes taken inbox only after send, re-queues on throw and on restart; parent turns leftover inbox at close into one `subagent_undelivered` steer (files kept as `.undelivered-<ts>`). Orchestrator hardened fs-error path. Limits: async send failures inside pi not caught; non-user exits send result + undelivered (to fold into one terminal message in wave 2). Wave 1 complete. 214/214.
 - P-5 merged (3dbd310): spawn into occupied cwd reuses only same/omitted name (`Reused running child …`), different name and reopen-into-occupied return `occupied` errors with no delivery. 210/210.
