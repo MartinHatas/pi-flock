@@ -1238,6 +1238,40 @@ function handleSubagentSteer(
   };
 }
 
+/**
+ * Spawn into a cwd/intent already held by a running child: reuse it only when
+ * the caller named it or gave no name; a different name is an error so the
+ * work order never lands in a child the caller did not ask for.
+ */
+function handleOccupiedSpawn(
+  params: { name?: string; task: string },
+  existing: { name: string },
+  cwd: string,
+  send?: (surface: string, command: string) => void,
+) {
+  const requested = params.name?.trim();
+  if (requested && requested !== existing.name) {
+    const err =
+      `Directory ${cwd} already has running child "${existing.name}". Send the order to it with ` +
+      `subagent_message({ name: "${existing.name}" }), or spawn with a distinct intent (new worktree) or worktree: true.`;
+    return { content: [{ type: "text" as const, text: err }], details: { error: "occupied", existing: existing.name } };
+  }
+  const result = handleSubagentSteer({ name: existing.name, message: params.task }, send);
+  if ("error" in result.details) return result;
+  return {
+    content: [{ type: "text" as const, text: `Reused running child "${existing.name}" in ${cwd}; no new pane. ${result.content[0].text}` }],
+    details: { ...result.details, status: "steered" as const, reused: true },
+  };
+}
+
+/** Reopening closed child `name` in `cwd` must not steer a different running child there. */
+function occupiedReopenError(name: string, cwd: string) {
+  const existing = [...runningSubagents.values()].find((r) => r.persistent && r.cwd && canonicalDir(r.cwd) === cwd);
+  if (!existing) return undefined;
+  const err = `Cannot reopen "${name}": ${cwd} is in use by running child "${existing.name}". Message "${existing.name}" instead, or close it first.`;
+  return { content: [{ type: "text" as const, text: err }], details: { error: "occupied", existing: existing.name } };
+}
+
 function startStatusRefresh(pi: ExtensionAPI) {
   if (!statusConfig.enabled || statusInterval) return;
 
@@ -1333,6 +1367,8 @@ export const __test__ = {
   reservedNames,
   steerSubagent,
   handleSubagentSteer,
+  handleOccupiedSpawn,
+  occupiedReopenError,
   resolveResultPresentation,
   userClosedNote,
   closeOrphanOnThrow,
@@ -2236,7 +2272,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const existing = params.intent && cwd
           ? children.find((r) => r.intent === params.intent && (r.sourceCwd === cwd || (r.cwd && canonicalDir(r.cwd) === cwd)))
           : occupied;
-        if (existing && !params.worktree) return handleSubagentSteer({ name: existing.name, message: params.task });
+        if (existing && !params.worktree) return handleOccupiedSpawn(params, existing, cwd!);
         if (existing && params.intent) {
           return { content: [{ type: "text", text: `Intent already runs as ${existing.name}. Use a distinct intent for a new worktree or message the existing child.` }], details: { error: "intent already running" } };
         }
@@ -2685,8 +2721,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
         const resumeCwd = !autoExit ? canonicalDir(loadout.cwd ?? ctx.cwd) : undefined;
         if (resumeCwd) {
-          const existing = [...runningSubagents.values()].find((r) => r.persistent && r.cwd && canonicalDir(r.cwd) === resumeCwd);
-          if (existing) return handleSubagentSteer({ name: existing.name, message });
+          const occupied = occupiedReopenError(name, resumeCwd);
+          if (occupied) return occupied;
           if (launchingDirectories.has(resumeCwd)) {
             return { content: [{ type: "text", text: `A child is already launching in ${resumeCwd}.` }], details: { error: "directory launch in progress" } };
           }

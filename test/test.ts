@@ -2191,6 +2191,56 @@ describe("subagent interruption", () => {
     };
   }
 
+  describe("occupied cwd never redirects to another child (P-5)", () => {
+    const testApi = (subagentsModule as any).__test__;
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    let dir = "";
+    let inbox = "";
+    beforeEach(() => {
+      runningMap.clear();
+      dir = testApi.canonicalDir(mkdtempSync(join(tmpdir(), "pi-occupied-")));
+      const sessionFile = join(dir, "y.jsonl");
+      inbox = `${sessionFile}.inbox`;
+      runningMap.set("y1", makeRunning({ id: "y1", name: "svc-y", persistent: true, cwd: dir, sessionFile }));
+    });
+    after(() => runningMap.clear());
+    const inboxLines = () => existsSync(inbox) ? readFileSync(inbox, "utf8").trim().split("\n") : [];
+
+    for (const name of ["svc-y", undefined]) {
+      it(`reuses the running child when name is ${name ?? "omitted"}`, () => {
+        const result = testApi.handleOccupiedSpawn({ name, task: "do x" }, runningMap.get("y1"), dir);
+        assert.ok(result.content[0].text.startsWith(`Reused running child "svc-y" in ${dir}; no new pane.`));
+        assert.equal(result.details.status, "steered");
+        assert.equal(result.details.reused, true);
+        assert.deepEqual(inboxLines(), [JSON.stringify({ text: "do x" })]);
+      });
+    }
+
+    it("refuses a spawn with a different name and delivers nothing", () => {
+      const result = testApi.handleOccupiedSpawn({ name: "svc-x", task: "do x" }, runningMap.get("y1"), dir);
+      assert.equal(
+        result.content[0].text,
+        `Directory ${dir} already has running child "svc-y". Send the order to it with subagent_message({ name: "svc-y" }), or spawn with a distinct intent (new worktree) or worktree: true.`,
+      );
+      assert.deepEqual(result.details, { error: "occupied", existing: "svc-y" });
+      assert.deepEqual(inboxLines(), []);
+    });
+
+    it("refuses to reopen a closed child into a cwd held by another and delivers nothing", () => {
+      const result = testApi.occupiedReopenError("svc-x", dir);
+      assert.equal(result.content[0].text, `Cannot reopen "svc-x": ${dir} is in use by running child "svc-y". Message "svc-y" instead, or close it first.`);
+      assert.deepEqual(result.details, { error: "occupied", existing: "svc-y" });
+      assert.equal(testApi.occupiedReopenError("svc-x", join(dir, "elsewhere")), undefined);
+      assert.deepEqual(inboxLines(), []);
+    });
+
+    it("still steers a running child by exact name", () => {
+      const result = testApi.handleSubagentSteer({ name: "svc-y", message: "go" });
+      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered" });
+      assert.deepEqual(inboxLines(), [JSON.stringify({ text: "go" })]);
+    });
+  });
+
   it("registers subagent_message and not the old interrupt/resume tools", () => {
     const { api, registeredTools } = createMockExtensionApi();
     (subagentsModule as any).default(api);
