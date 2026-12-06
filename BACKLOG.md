@@ -34,7 +34,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | done (29c6bf7) | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | done (29c6bf7) | F12 |
-| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
+| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; settings.json now points at local `~/workspace/pi-flock`; GitHub repo rename still pending |
 | D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | done (0099a59) | user request; align v2 subsection after proto-v2 merges |
 | C-1 | Single `/flock` command: state-aware menu, `/flock <action> [arg]` with Tab completion, shortcut; old `/orchestrate` `/goal` `/progress` `/subagent` removed | done (a4e8711) | user request; absorbs item 14 (close child) |
 | U-1 | Colour system: one palette (`palette.ts`) for widget, child card, lead messages; legend in `/flock` menu; footer duck animation; `PI_FLOCK_REDUCED_MOTION` | done (6cc51a5) | user request |
@@ -92,6 +92,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- INCIDENT 19:02: Pi's package updater ran `git reset --hard @{upstream}` on the installed git checkout (unpushed `main`, 104 commits ahead) and reinstalled prod-only deps. Restored from reflog (7dc9b64), `npm ci`. Root cause: developing inside a Pi-managed git package. Fix: dev moved to `~/workspace/pi-flock`; `~/.pi/agent/settings.json` now loads it as a local package (backup `settings.json.bak-pre-flock`). Old checkout kept until ux-guide (worktree there) merges.
+- Live: closing smoke children gave a quiet note for the clean one and one `closed by the user with open work` listing wo-1 for the one closed mid-question (close path OK).
 - Live smoke test: reports `on wo-1` with chip OK; cancel of queued wo-2 OK (`cancelled before it started`); user-audience question reached lead model which asked the user. UX failure: blinking `→ YOU` row gave no next step, user sent an order via `m` instead of answering. Started U-4.
 - U-3 merged (ab163ac): `flock-panel` widget replaces card + Subagents box + footer in the lead; `/flock` opens a 90%×80% dashboard (child list, details, goal/recap, key bar Enter/p/m/a/x/c/g/s/l/o/u/?), direct sends share the tool path and leave a dim `flock_user_message` note. tsc strict: no new errors. Not run live. 267/267.
 - U-1b merged (aa0d5e4): `PALETTE[phase].glyph` single glyph set; published phase wins over activity data. U-3 (panel + dashboard) started in flock-panel. 258/258.
