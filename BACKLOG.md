@@ -35,7 +35,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | in-progress (proto-nudges) | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | in-progress (proto-nudges) | F12 |
 | R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
-| D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | in-progress (readme) | user request; align v2 subsection after proto-v2 merges |
+| D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | done (0099a59) | user request; align v2 subsection after proto-v2 merges |
 
 ## P1: fewer manual interventions
 
@@ -84,6 +84,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- D-1 merged (0099a59): README rewrite (3.6k words, 12 sections, personal-workflow framing, every claim checked against code). Orchestrator fixed the 5 code/doc mismatches it found (name is a handle, worker example, /subagent [task], cancel without message, answer/info headers).
 - Wave 3 started: proto-qr (P-6, P-7, item 13 report renderer), proto-nudges (P-9, P-10). readme told to align with merged v2.
 - Wave 2 merged (57719dd): v2 envelope with ids `wo-N`/`m-N` persisted in the name registry, kinds order/answer/info/cancel, acks silent, reports `on wo-N`, one order per turn (queued orders stay in the inbox file), info via nextTurn, single close message, `PI_SUBAGENT_ORDER` env. Accepted deviations: cancel while parked closes immediately; info/cancel to a closed child refused; answer to a closed child reopens as new order; answer with no open order gets no report. B10 superseded by P-8. 224/224.
 - D-1 README rewrite started (readme child); v2 behaviour isolated in one subsection to absorb proto-v2.
