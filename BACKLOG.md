@@ -34,7 +34,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | done (29c6bf7) | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | done (29c6bf7) | F12 |
-| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; settings.json now points at local `~/workspace/pi-flock`; GitHub repo rename still pending |
+| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | done | name: **pi-flock** (npm free). In-repo rebrand first; settings.json now points at local `~/workspace/pi-flock`; GitHub repo rename still pending |
 | D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | done (0099a59) | user request; align v2 subsection after proto-v2 merges |
 | C-1 | Single `/flock` command: state-aware menu, `/flock <action> [arg]` with Tab completion, shortcut; old `/orchestrate` `/goal` `/progress` `/subagent` removed | done (a4e8711) | user request; absorbs item 14 (close child) |
 | U-1 | Colour system: one palette (`palette.ts`) for widget, child card, lead messages; legend in `/flock` menu; footer duck animation; `PI_FLOCK_REDUCED_MOTION` | done (6cc51a5) | user request |
@@ -129,6 +129,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Published: GitHub repo renamed to `MartinHatas/pi-flock` (public), history rewritten (work references scrubbed, author email → GitHub noreply), `main` force-pushed (d438303). Pre-publish bundle in `~/backups/`. Local repo reset to the rewritten history; repo-local git email set to noreply. Classic layout (L-1) is on main: panes resize only on spawn/close.
 - U-7 merged (82ec856): `frame.ts` shared by lead panel and child card (no grey background; goal, recap, next step), dashboard shows each child's goal (stored in orders.json) and recap (tail-read every 10s). 278/278.
 - U-7 started (child-frame). S-F split deferred until U-7 merges to avoid conflicts.
 - S-D merged (9b3243f): Claude CLI −334/+65, fork/lineage −259/+24, shared `buildChildCommand` (resume gets `PI_SUBAGENT_SURFACE`), one `reportWhenDone` for spawn/reopen/reconnect; no-phase fallback and `!id` question branches gone (question payloads need `id`). Wave 2 complete. 272/272.
