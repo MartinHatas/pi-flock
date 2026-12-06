@@ -43,7 +43,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-3 | Flock panel (one lead widget: goal, counts, switches, child rows; replaces card + Subagents box + footer) and `/flock` dashboard overlay (child list + details + key actions incl. direct order/info/answer/cancel with display-only note to lead) | done (ab163ac) | user-approved design |
 | U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
 | U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
-| U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | in-progress (ux-guide) | live test: user could not find how to answer, sent an order instead |
+| U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 
 ## P1: fewer manual interventions
 
@@ -92,6 +92,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-4 merged in `~/workspace/pi-flock` (8b46252): next-step lines per attention state, urgent bottom hint, dashboard auto-selects the child needing you with a QUESTION FOR YOU box and highlighted key, `m` offers Answer first, notify once per user question, child card says where to answer. 272/272.
 - INCIDENT 19:02: Pi's package updater ran `git reset --hard @{upstream}` on the installed git checkout (unpushed `main`, 104 commits ahead) and reinstalled prod-only deps. Restored from reflog (7dc9b64), `npm ci`. Root cause: developing inside a Pi-managed git package. Fix: dev moved to `~/workspace/pi-flock`; `~/.pi/agent/settings.json` now loads it as a local package (backup `settings.json.bak-pre-flock`). Old checkout kept until ux-guide (worktree there) merges.
 - Live: closing smoke children gave a quiet note for the clean one and one `closed by the user with open work` listing wo-1 for the one closed mid-question (close path OK).
 - Live smoke test: reports `on wo-1` with chip OK; cancel of queued wo-2 OK (`cancelled before it started`); user-audience question reached lead model which asked the user. UX failure: blinking `→ YOU` row gave no next step, user sent an order via `m` instead of answering. Started U-4.
