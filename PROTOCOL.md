@@ -1,6 +1,6 @@
 # Orchestrator ↔ child protocol
 
-Status: **v2 partly implemented**: envelope and kinds (P-1), order lifecycle (P-2), `info` without a turn (P-3), no silent loss (P-4), no silent redirect (P-5), one order per turn (P-8). Still proposals: P-6, P-7, P-9, P-10. Source of truth for how the parent (orchestrator) and children talk.
+Status: **v2 implemented**: envelope and kinds (P-1), order lifecycle (P-2), `info` without a turn (P-3), no silent loss (P-4), no silent redirect (P-5), question ids and audience (P-6), structured report fields (P-7), one order per turn (P-8), reminders (P-9), takeover notes (P-10). Source of truth for how the parent (orchestrator) and children talk.
 
 ## 1. Current protocol (v2 for P-1/2/3/8, as built on `main`)
 
@@ -9,8 +9,13 @@ Status: **v2 partly implemented**: envelope and kinds (P-1), order lifecycle (P-
 | P→C | Spawn: `@<artifact>.md` + env `PI_SUBAGENT_ORDER=wo-1` | order `wo-1` | |
 | P→C | Reopen: `@<msg>.md` + env `PI_SUBAGENT_ORDER=wo-N` | next order id | `info`/`cancel` to a closed child are refused |
 | P→C | `${session}.inbox` JSONL | `{"v":2,"id":"wo-7","kind":"order"\|"answer"\|"info"\|"cancel","re"?,"text"}`; v1 `{text}` = order without id | ids: `wo-N` orders, `m-N` others, counters `lastOrder`/`lastMessage` in the parent's name registry entry |
-| C→P | `${session}.reports/*.json` | ack `{"v":2,"re":"wo-7","state":"accepted"}`; terminal `{"v":2,"re":"wo-7","state":"report","status"?:"cancelled"\|"unknown-order","report","aborted"}`; v1 `{report,aborted}` | acks are silent; terminal reports become `subagent_report` steers `Sub-agent "api" reports on wo-7` with `details.re`/`details.status` |
+| C→P | `${session}.reports/*.json` | ack `{"v":2,"re":"wo-7","state":"accepted"}`; terminal `{"v":2,"re":"wo-7","state":"report","status"?:"cancelled"\|"unknown-order","report","aborted","fields"?}`; v1 `{report,aborted}` | acks are silent; terminal reports become `subagent_report` steers `Sub-agent "api" reports on wo-7 [done · contract changes · branch x@abc1234]` with `details.re`/`details.status`/`details.fields` |
+| C→P | `${session}.ask.d/*.json` | `{"v":2,"id":"q-3","re"?:"wo-7","audience":"orchestrator"\|"user","name","agent","question"}`; v1 `{name,agent,question}` | `subagent_question` steer `Sub-agent "api" asks q-3 (re wo-7)`; reply `subagent_message({kind:"answer", re:"q-3"})`; `audience:"user"` tells the orchestrator to ask the user. Counter in `${session}.questions.json` |
 | parent | `${session}.orders.json` | `{ "wo-7": "queued"\|"accepted"\|"reported"\|"cancelled" }` | restored on reconnect; widget shows `wo-7 +2 queued`, `/progress` lists open orders |
+
+Report `fields` (P-7): `{status:"done"|"blocked"|"partial"|"cancelled"|"failed"|"unknown", contractChanges?, branch?, commit?, openQuestions?}`, parsed child-side from the `repo` report labels (`Status:`, `Contract changes:`, `Branch/commit:`, `Open questions:`; bold, bullets and multi-line values tolerated; `none`/`n/a` dropped). The child's `done` phase follows `fields.status`.
+
+Questions (P-6): answers tagged `re q-N` clear only that question; the child stays `question` until all pending questions are answered, or an answer without `re` (or with an unknown `re`), any other orchestrator message, or human input arrives.
 
 Child rendering: order `[orchestrator order wo-7]\n<text>` (a turn, one report); answer `[orchestrator answer re wo-7]\n<text>` (a turn when idle, a steer when running; continues the current order); info `pi.sendMessage({customType:"orchestrator_info"}, {deliverAs:"nextTurn"})` (no turn, no report). Cancel: running order → `ctx.abort()` and a `cancelled` report; order parked on a question → `cancelled` report at once; queued order → dropped with a `cancelled` report; else `unknown-order`.
 

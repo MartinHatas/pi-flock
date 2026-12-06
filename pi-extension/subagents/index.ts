@@ -22,7 +22,7 @@ import {
 import { registerProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
-import { deliverQuestions, deliverReports, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover } from "./reports.ts";
+import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
 import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
 import { homedir } from "node:os";
 import {
@@ -1492,6 +1492,8 @@ export const __test__ = {
   closeNote,
   deliverPendingReport,
   sendDueReminders,
+  deliverPendingQuestion,
+  renderReportLines,
   childOrders,
   setOrderState,
   openOrdersLabel,
@@ -1957,17 +1959,26 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
-    const replyHint = `\n\nReply with subagent_message({ name: "${name}", message: "…" }) — the same name works whether it is still running or has since exited. It stays open until you reply.`;
+    const { id, re, audience } = payload;
+    const toUser = audience === "user";
+    const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
+    const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
+    const userHint = toUser
+      ? "\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself."
+      : "";
 
     latestPi?.sendMessage(
       {
         customType: "subagent_question",
-        content: `Sub-agent "${name}" asks (${formatElapsed(elapsed)}):\n\n${payload.question}${replyHint}`,
+        content: `Sub-agent "${name}" asks${id ? ` ${id}` : ""}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${userHint}${replyHint}`,
         display: true,
         details: {
           name,
           agent: running.agent,
           question: payload.question,
+          ...(id ? { id } : {}),
+          ...(re ? { re } : {}),
+          ...(audience ? { audience } : {}),
           ...(sessionId ? { sessionId } : {}),
         },
       },
@@ -1991,14 +2002,16 @@ function deliverPendingReport(running: RunningSubagent): void {
     }
     if (isTakeover(payload)) return deliverTakeover(running, payload);
     const { name, agent, cwd, intent } = running;
-    const { aborted, re, status } = payload;
+    const { aborted, re, status, fields } = payload;
     if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
-    const flags = [aborted ? "aborted" : "", status ?? ""].filter(Boolean).join(", ");
+    // With fields the chip already carries the status.
+    const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
+    const chip = fields ? ` [${formatReportChip(fields)}]` : "";
     latestPi!.sendMessage({
       customType: "subagent_report",
-      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}:\n\n${payload.report}`,
+      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
     }, { triggerTurn: true, deliverAs: "steer" });
     updateWidget();
   });
@@ -2813,7 +2826,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "Do not poll or fabricate results.",
       promptGuidelines: [
         "Use subagent_message kind `info` for heads-ups and context the child does not have to act on: it costs no child turn and produces no report.",
-        "Reply to a child's ask_question with kind `answer` (optionally `re` = the order it asked about), not a new order.",
+        "Reply to a child's ask_question with kind `answer` and `re` = the question id (e.g. q-3), not a new order. A question marked for the USER must go to the user (ask_user_question); relay their answer.",
         "Stop an order with kind `cancel` and `re` = its id (e.g. wo-7); a closed child cannot be cancelled.",
         "Expect exactly one report per order, tagged with its id (`reports on wo-7`). Don't resend an order that is queued or accepted; wait for its report.",
       ],
@@ -2832,7 +2845,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             "info: heads-up, no turn, no report. cancel: stop the order named in `re`.",
         })),
         re: Type.Optional(Type.String({
-          description: "Order id this message refers to: required for cancel (e.g. wo-7), optional for answer.",
+          description: "Id this message refers to: the order for cancel (required, e.g. wo-7); the question for answer (e.g. q-3).",
         })),
       }),
 
@@ -3460,7 +3473,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const bgFn = (text: string) => theme.bg("toolSuccessBg", text);
 
         const icon = theme.fg("accent", "?");
-        const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", "— asks a question")}`;
+        const ids = [details.id, details.re ? `re ${details.re}` : ""].filter(Boolean).join(" ");
+        const userTag = details.audience === "user" ? ` ${theme.fg("warning", "→ user")}` : "";
+        const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", `— asks ${ids || "a question"}`)}${userTag}`;
 
         const contentLines = [header];
 
@@ -3469,7 +3484,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           contentLines.push(details.question ?? "");
           contentLines.push("");
           contentLines.push(
-            theme.fg("dim", `Reply: subagent_message({ name: "${name}", message: "…" })`),
+            theme.fg("dim", `Reply: subagent_message({ name: "${name}", kind: "answer"${details.id ? `, re: "${details.id}"` : ""}, message: "…" })`),
           );
         } else {
           const preview = (details.question ?? "").split("\n")[0].slice(0, width - 10);
@@ -3484,4 +3499,51 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     };
   });
 
+  // ── subagent_report message renderer ──
+  pi.registerMessageRenderer("subagent_report", (message, options, theme) => {
+    const details = message.details as any;
+    if (!details) return undefined;
+    return {
+      render(width: number): string[] {
+        return renderReportLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme);
+      },
+    };
+  });
+
+}
+
+const REPORT_BADGES: Record<ReportStatus, { glyph: string; color: string }> = {
+  done: { glyph: "✓", color: "success" },
+  partial: { glyph: "◐", color: "warning" },
+  blocked: { glyph: "!", color: "error" },
+  failed: { glyph: "✗", color: "error" },
+  cancelled: { glyph: "⊘", color: "warning" },
+  unknown: { glyph: "◆", color: "accent" },
+};
+
+/** `subagent_report` box: header with order id and status chip; prose collapsed to a preview. */
+function renderReportLines(details: any, content: string, expanded: boolean, width: number, theme: any): string[] {
+  const name = details.name ?? "subagent";
+  const fields = details.fields;
+  const status: ReportStatus = fields?.status ?? (details.status === "cancelled" ? "cancelled" : "unknown");
+  const badge = REPORT_BADGES[status] ?? REPORT_BADGES.unknown;
+  const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
+  const chip = fields ? formatReportChip(fields) : details.status ?? "";
+  const meta = [details.re, chip, details.aborted ? "aborted" : ""].filter(Boolean).join(" · ");
+  const header = `${theme.fg(badge.color, badge.glyph)} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
+    theme.fg("dim", `— reports${meta ? ` ${meta}` : ""}`);
+  // The prose follows the one-line content header.
+  const body = content.replace(/^[^\n]*\n\n/, "");
+  const lines = body.split("\n");
+  const contentLines = [truncateToWidth(header, Math.max(0, width - 4))];
+  if (expanded) {
+    contentLines.push("", ...lines);
+  } else {
+    contentLines.push(...lines.slice(0, 5).map((line) => theme.fg("dim", truncateToWidth(line, Math.max(0, width - 6)))));
+    if (lines.length > 5) contentLines.push(theme.fg("muted", `… ${lines.length - 5} more lines`));
+    contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
+  }
+  const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
+  box.addChild(new Text(contentLines.join("\n"), 0, 0));
+  return ["", ...box.render(width)];
 }
