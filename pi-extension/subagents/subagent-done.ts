@@ -444,13 +444,13 @@ export default function (pi: ExtensionAPI) {
     else borderSpinner.stop();
   };
   const goalBadges = {
-    ready: { glyph: "○", label: "READY", color: "dim" },
-    working: { glyph: "◉", label: "WORKING", color: "accent" },
-    question: { glyph: "?", label: "WAITING FOR ANSWER", color: "warning", attention: true },
-    review: { glyph: "◆", label: "REPORTED · REVIEW", color: "accent", attention: true },
-    done: { glyph: "✓", label: "READY TO CLOSE", color: "success" },
-    interrupted: { glyph: "Ⅱ", label: "INTERRUPTED", color: "warning" },
-    failed: { glyph: "!", label: "FAILED", color: "error" },
+    ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
+    working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
+    question: { glyph: PALETTE.question.glyph, label: "WAITING FOR ANSWER", color: "warning", attention: true },
+    review: { glyph: PALETTE.review.glyph, label: "REPORTED · REVIEW", color: "accent", attention: true },
+    done: { glyph: PALETTE.done.glyph, label: "READY TO CLOSE", color: "success" },
+    interrupted: { glyph: PALETTE.interrupted.glyph, label: "INTERRUPTED", color: "warning" },
+    failed: { glyph: PALETTE.failed.glyph, label: "FAILED", color: "error" },
   } as const;
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
