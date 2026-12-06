@@ -573,6 +573,8 @@ function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
   return ` stalled${detail}${duration} `;
 }
 
+const PANE_CLOSED = "tmux pane closed";
+
 function resolveResultPresentation(
   result: Pick<
     SubagentResult,
@@ -583,6 +585,13 @@ function resolveResultPresentation(
   // Name is the persistent handle: the same name steers a running subagent or
   // resumes a finished one, so follow-ups always reference it.
   const sessionRef = `\n\nFollow up with subagent_message({ name: "${name}", message: "…" })`;
+
+  if (result.errorMessage === PANE_CLOSED) {
+    return (
+      `Sub-agent "${name}" failed after ${formatElapsed(result.elapsed)} (pane closed before it finished).\n\n` +
+      `${result.summary}${sessionRef}`
+    );
+  }
 
   if (result.errorMessage) {
     // Auto-retry exhausted or other agent-loop error. The subagent did not
@@ -1199,6 +1208,8 @@ export const __test__ = {
   steerSubagent,
   handleSubagentSteer,
   resolveResultPresentation,
+  userClosedNote,
+  closeOrphanOnThrow,
   resolveResumeLaunchBehavior,
   runningSubagents,
   formatElapsed,
@@ -1224,9 +1235,34 @@ function startWidgetRefresh() {
  *
  * Call watchSubagent() on the returned object to observe completion.
  */
-async function launchSubagent(
+function launchSubagent(
   params: typeof SubagentParams.static,
-  ctx: { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string },
+  ctx: LaunchContext,
+  options?: { surface?: string; sourceCwd?: string },
+): Promise<RunningSubagent> {
+  return closeOrphanOnThrow((track) => launchInPane(params, ctx, track, options));
+}
+
+/** Close a pane created by `run` (registered via `track`) if `run` then throws. */
+async function closeOrphanOnThrow<T>(
+  run: (track: (surface: string) => string) => Promise<T>,
+  close: (surface: string) => void = closeSurface,
+): Promise<T> {
+  let surface: string | undefined;
+  try {
+    return await run((created) => (surface = created));
+  } catch (err) {
+    if (surface) try { close(surface); } catch {}
+    throw err;
+  }
+}
+
+type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
+
+async function launchInPane(
+  params: typeof SubagentParams.static,
+  ctx: LaunchContext,
+  track: (surface: string) => string,
   options?: { surface?: string; sourceCwd?: string },
 ): Promise<RunningSubagent> {
   const startTime = Date.now();
@@ -1263,7 +1299,7 @@ async function launchSubagent(
   // Use pre-created surface (parallel mode) or create a new one.
   // For new surfaces, pause briefly so the shell is ready before sending the command.
   const surfacePreCreated = !!options?.surface;
-  const surface = options?.surface ?? createSurface(params.name, targetCwdForSession);
+  const surface = options?.surface ?? track(createSurface(params.name, targetCwdForSession));
   if (!surfacePreCreated) {
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   }
@@ -1595,6 +1631,34 @@ function deliverPendingReport(running: RunningSubagent): void {
   });
 }
 
+/**
+ * Only the human ends a persistent child, and its work already reached the
+ * orchestrator per turn via `.reports/`. Return a display-only note (no turn,
+ * no repeated summary) for that exit; undefined for every other result.
+ */
+function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent">, result: SubagentResult) {
+  const closed = running.persistent && !result.error &&
+    (result.errorMessage === PANE_CLOSED || (result.exitCode === 0 && !result.errorMessage));
+  if (!closed) return undefined;
+  return {
+    message: {
+      customType: "subagent_result",
+      content: `Sub-agent "${running.name}" closed by the user`,
+      display: true,
+      details: {
+        name: running.name,
+        agent: running.agent,
+        exitCode: result.exitCode,
+        elapsed: result.elapsed,
+        sessionFile: result.sessionFile,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        closed: true,
+      },
+    },
+    options: { triggerTurn: false },
+  };
+}
+
 function shouldCloseAfterWatchError(persistent: boolean | undefined, signal: AbortSignal): boolean {
   return !persistent && (!signal.aborted || signal.reason === CLOSE_ON_SHUTDOWN);
 }
@@ -1641,7 +1705,7 @@ async function watchSubagent(
         } catch {}
       }
 
-      if (!summary && result.errorMessage !== "tmux pane closed") {
+      if (!summary && result.errorMessage !== PANE_CLOSED) {
         summary = readScreen(surface, 200)
           .replace(/__SUBAGENT_DONE_\d+__/, "")
           .trimEnd();
@@ -1661,10 +1725,10 @@ async function watchSubagent(
         try { unlinkSync(running.sentinelFile + ".transcript"); } catch {}
       }
 
-      if (result.errorMessage !== "tmux pane closed") closeSurface(surface);
+      if (result.errorMessage !== PANE_CLOSED) closeSurface(surface);
       runningSubagents.delete(running.id);
 
-      return { name, task, summary, exitCode: result.exitCode, elapsed, ...(sessionId ? { claudeSessionId: sessionId } : {}) };
+      return { name, task, summary, exitCode: result.exitCode, elapsed, ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}), ...(sessionId ? { claudeSessionId: sessionId } : {}) };
     }
 
     deliverPendingReport(running);
@@ -1691,7 +1755,7 @@ async function watchSubagent(
     const stats = existsSync(sessionFile) ? summarizeSessionStats(sessionFile) : null;
     const subagentSessionId = existsSync(sessionFile) ? getSessionId(sessionFile) : null;
 
-    if (result.errorMessage !== "tmux pane closed") closeSurface(surface);
+    if (result.errorMessage !== PANE_CLOSED) closeSurface(surface);
     runningSubagents.delete(running.id);
 
     return {
@@ -1814,6 +1878,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         void watchSubagent(running, running.abortController!.signal).then((result) => {
           if (result.error === "cancelled") return;
           updateWidget();
+          const note = userClosedNote(running, result);
+          if (note) return pi.sendMessage(note.message, note.options);
           pi.sendMessage({ customType: "subagent_result", content: resolveResultPresentation(result, running.name), display: true }, { triggerTurn: true, deliverAs: "steer" });
         });
       }
@@ -2065,6 +2131,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             // child may live on (persistent panes). Report nothing.
             if (result.error === "cancelled") return;
             updateWidget();
+            const note = userClosedNote(running, result);
+            if (note) return pi.sendMessage(note.message, note.options);
 
             const presentation = resolveResultPresentation(result, running.name);
 
@@ -2420,88 +2488,96 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           if (resumeCwd) launchingDirectories.delete(resumeCwd);
         }
 
-        // Build pi resume command
-        const parts = ["pi", "--session", shellEscape(sessionPath)];
+        // A pane opened above must not outlive a failed launch.
+        let activityFile: string;
+        let launchScriptFile: string;
+        try {
+          // Build pi resume command
+          const parts = ["pi", "--session", shellEscape(sessionPath)];
 
-        // Load subagent-done extension so the agent can self-terminate if needed
-        const subagentDonePath = join(SUBAGENTS_DIR, "subagent-done.ts");
-        parts.push("-e", shellEscape(subagentDonePath));
+          // Load subagent-done extension so the agent can self-terminate if needed
+          const subagentDonePath = join(SUBAGENTS_DIR, "subagent-done.ts");
+          parts.push("-e", shellEscape(subagentDonePath));
 
-        const sessionId = ctx.sessionManager.getSessionId();
-        const artifactDir = getArtifactDir(ctx.sessionManager.getSessionDir(), sessionId);
-        const activityFile = getSubagentActivityFile(artifactDir, id);
-        mkdirSync(dirname(activityFile), { recursive: true });
+          const sessionId = ctx.sessionManager.getSessionId();
+          const artifactDir = getArtifactDir(ctx.sessionManager.getSessionDir(), sessionId);
+          activityFile = getSubagentActivityFile(artifactDir, id);
+          mkdirSync(dirname(activityFile), { recursive: true });
 
-        // Replay the model, identity, and default-deny tool/extension sandbox.
-        applySandboxToParts(parts, loadout, { artifactDir, name });
+          // Replay the model, identity, and default-deny tool/extension sandbox.
+          applySandboxToParts(parts, loadout, { artifactDir, name });
 
-        let resumeMsgFile: string | undefined;
-        if (params.message) {
-          const msgTimestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          resumeMsgFile = join(
+          let resumeMsgFile: string | undefined;
+          if (params.message) {
+            const msgTimestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+            resumeMsgFile = join(
+              artifactDir,
+              "subagent-resume",
+              `${name
+                .toLowerCase()
+                .replace(/[^a-z0-9\s-]/g, "")
+                .replace(/\s+/g, "-")
+                .replace(/-+/g, "-")
+                .replace(/^-|-$/g, "") || "resume"}-${msgTimestamp}.md`,
+            );
+            mkdirSync(dirname(resumeMsgFile), { recursive: true });
+            writeFileSync(resumeMsgFile, message, "utf8");
+            parts.push(shellEscape(`@${resumeMsgFile}`));
+          }
+
+          // Build env prefix — replay the snapshot's config dir + spawn whitelist
+          // so the resumed process resolves the same agents/extensions and keeps
+          // the same nested-spawn restriction it originally ran with.
+          const resumeEnvParts: string[] = [];
+          const resumeAgentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
+          if (resumeAgentDir) {
+            resumeEnvParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resumeAgentDir)}`);
+          }
+          if (loadout.spawnable && loadout.spawnable.length > 0) {
+            resumeEnvParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`);
+          }
+          if (loadout.agent) {
+            resumeEnvParts.push(`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`);
+          }
+          resumeEnvParts.push(...goalEnvParts(loadout.agent, message));
+          resumeEnvParts.push(`PI_SUBAGENT_NAME=${shellEscape(name)}`);
+          resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
+          resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
+          resumeEnvParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
+          if (autoExit) {
+            resumeEnvParts.push(`PI_SUBAGENT_AUTO_EXIT=1`);
+          }
+          const resumeEnvPrefix = resumeEnvParts.join(" ") + " ";
+
+          // Resume in the subagent's original cwd so its tools (safe_bash, edits)
+          // operate where they did before.
+          const resumeCdPrefix = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
+
+          const command = `${resumeCdPrefix}${resumeEnvPrefix}${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
+          launchScriptFile = join(
             artifactDir,
-            "subagent-resume",
+            "subagent-scripts",
             `${name
               .toLowerCase()
               .replace(/[^a-z0-9\s-]/g, "")
               .replace(/\s+/g, "-")
               .replace(/-+/g, "-")
-              .replace(/^-|-$/g, "") || "resume"}-${msgTimestamp}.md`,
+              .replace(/^-|-$/g, "") || "resume"}-resume-${Date.now()}.sh`,
           );
-          mkdirSync(dirname(resumeMsgFile), { recursive: true });
-          writeFileSync(resumeMsgFile, message, "utf8");
-          parts.push(shellEscape(`@${resumeMsgFile}`));
+          sendLongCommand(surface, command, {
+            scriptPath: launchScriptFile,
+            scriptPreamble: [
+              `# Subagent resume script for ${name}`,
+              `# Generated: ${new Date().toISOString()}`,
+              `# Session: ${sessionPath}`,
+              `# Surface: ${surface}`,
+              ...(resumeMsgFile ? [`# Resume message file: ${resumeMsgFile}`] : []),
+            ].join("\n"),
+          });
+        } catch (err) {
+          try { closeSurface(surface); } catch {}
+          throw err;
         }
-
-        // Build env prefix — replay the snapshot's config dir + spawn whitelist
-        // so the resumed process resolves the same agents/extensions and keeps
-        // the same nested-spawn restriction it originally ran with.
-        const resumeEnvParts: string[] = [];
-        const resumeAgentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
-        if (resumeAgentDir) {
-          resumeEnvParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resumeAgentDir)}`);
-        }
-        if (loadout.spawnable && loadout.spawnable.length > 0) {
-          resumeEnvParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`);
-        }
-        if (loadout.agent) {
-          resumeEnvParts.push(`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`);
-        }
-        resumeEnvParts.push(...goalEnvParts(loadout.agent, message));
-        resumeEnvParts.push(`PI_SUBAGENT_NAME=${shellEscape(name)}`);
-        resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
-        resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
-        resumeEnvParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
-        if (autoExit) {
-          resumeEnvParts.push(`PI_SUBAGENT_AUTO_EXIT=1`);
-        }
-        const resumeEnvPrefix = resumeEnvParts.join(" ") + " ";
-
-        // Resume in the subagent's original cwd so its tools (safe_bash, edits)
-        // operate where they did before.
-        const resumeCdPrefix = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
-
-        const command = `${resumeCdPrefix}${resumeEnvPrefix}${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
-        const launchScriptFile = join(
-          artifactDir,
-          "subagent-scripts",
-          `${name
-            .toLowerCase()
-            .replace(/[^a-z0-9\s-]/g, "")
-            .replace(/\s+/g, "-")
-            .replace(/-+/g, "-")
-            .replace(/^-|-$/g, "") || "resume"}-resume-${Date.now()}.sh`,
-        );
-        sendLongCommand(surface, command, {
-          scriptPath: launchScriptFile,
-          scriptPreamble: [
-            `# Subagent resume script for ${name}`,
-            `# Generated: ${new Date().toISOString()}`,
-            `# Session: ${sessionPath}`,
-            `# Surface: ${surface}`,
-            ...(resumeMsgFile ? [`# Resume message file: ${resumeMsgFile}`] : []),
-          ].join("\n"),
-        });
 
         // Register as a running subagent for widget tracking
         const running: RunningSubagent = {
@@ -2537,6 +2613,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           .then((result) => {
             if (result.error === "cancelled") return; // parent shutdown/reload — see spawn path
             updateWidget();
+            const note = userClosedNote(running, { ...result, sessionId: resumedSessionId });
+            if (note) return pi.sendMessage(note.message, note.options);
 
             const allEntries = getNewEntries(sessionPath, entryCountBefore);
             const summary = findLastAssistantMessage(allEntries) ??
@@ -2672,7 +2750,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const name = details.name ?? "subagent";
         const exitCode = details.exitCode ?? 0;
         const errorMessage = typeof details.errorMessage === "string" ? details.errorMessage : "";
-        const failed = exitCode !== 0 || !!errorMessage;
+        const closed = !!details.closed;
+        const failed = !closed && (exitCode !== 0 || !!errorMessage);
         const elapsed = details.elapsed != null ? formatElapsed(details.elapsed) : "?";
         const bgFn = failed
           ? (text: string) => theme.bg("toolErrorBg", text)
@@ -2689,8 +2768,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // like the in-process extension. Failure: surface the failure reason.
         let header: string;
         if (failed) {
-          const reason = errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`;
+          const reason = errorMessage === PANE_CLOSED
+            ? "failed (pane closed)"
+            : errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`;
           header = `${titleSegment}${theme.fg("error", reason)} ${theme.fg("dim", `· ${elapsed}`)}`;
+        } else if (closed) {
+          header = `${titleSegment}${theme.fg("dim", `closed by the user · ${elapsed}`)}`;
         } else {
           const toolPart = stats ? `${stats.toolCount} tools · ${elapsed}` : elapsed;
           header = `${titleSegment}${theme.fg("dim", toolPart)}`;
@@ -2714,13 +2797,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const rawContent = typeof message.content === "string" ? message.content : "";
 
         // Clean summary (remove follow-up ref and leading label for display)
-        const summary = rawContent
+        const summary = closed ? "" : rawContent
           .replace(/\n\nFollow up with subagent_message[\s\S]+$/, "")
           .replace(`Sub-agent "${name}" completed (${elapsed}).\n\n`, "")
           .replace(`Sub-agent "${name}" failed (exit code ${exitCode}).\n\n`, "")
           .replace(
             new RegExp(
-              `^Sub-agent "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" failed after ${elapsed} \\(provider/agent error — auto-retry exhausted\\)\\.\\n\\n`,
+              `^Sub-agent "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" failed after ${elapsed} \\((provider/agent error — auto-retry exhausted|pane closed before it finished)\\)\\.\\n\\n`,
             ),
             "",
           );

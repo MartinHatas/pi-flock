@@ -2426,6 +2426,75 @@ describe("subagent interruption", () => {
   });
 });
 
+describe("child exit reporting", () => {
+  const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const result = { name: "repo", task: "", summary: "Last report again", exitCode: 0, elapsed: 90, sessionFile: "/tmp/repo.jsonl", sessionId: "s1" };
+
+  it("posts a display-only closed note when the user closes a persistent child", () => {
+    const testApi = (subagentsModule as any).__test__;
+    for (const exit of [result, { ...result, exitCode: 1, errorMessage: "tmux pane closed" }]) {
+      const note = testApi.userClosedNote({ name: "repo", persistent: true }, exit);
+      assert.equal(note.options.triggerTurn, false);
+      assert.equal(note.message.customType, "subagent_result");
+      assert.equal(note.message.content, 'Sub-agent "repo" closed by the user');
+      assert.equal(note.message.details.closed, true);
+      assert.doesNotMatch(JSON.stringify(note), /Last report again/);
+    }
+  });
+
+  it("keeps waking the orchestrator for auto-exit children and persistent failures", () => {
+    const testApi = (subagentsModule as any).__test__;
+    assert.equal(testApi.userClosedNote({ name: "w", persistent: false }, result), undefined);
+    assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, { ...result, exitCode: 1, errorMessage: "529 Overloaded" }), undefined);
+    assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, { ...result, exitCode: 1, error: "boom" }), undefined);
+  });
+
+  it("renders a closed note without a summary", () => {
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_result");
+    const note = (subagentsModule as any).__test__.userClosedNote({ name: "repo", persistent: true }, result);
+    const text = renderer(note.message, { expanded: true }, theme).render(100).join("\n");
+    assert.match(text, /closed by the user/);
+    assert.doesNotMatch(text, /✗|failed/);
+  });
+
+  it("presents a closed pane as a pane close, not a provider error", () => {
+    const testApi = (subagentsModule as any).__test__;
+    const presentation = testApi.resolveResultPresentation({ ...result, exitCode: 1, errorMessage: "tmux pane closed" }, "Worker");
+    assert.match(presentation, /Sub-agent "Worker" failed after 1m 30s \(pane closed before it finished\)/);
+    assert.doesNotMatch(presentation, /provider|auto-retry/);
+
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_result");
+    const text = renderer(
+      { content: presentation, details: { name: "Worker", exitCode: 1, elapsed: 90, errorMessage: "tmux pane closed" } },
+      { expanded: true },
+      theme,
+    ).render(100).join("\n");
+    assert.match(text, /failed \(pane closed\)/);
+    assert.doesNotMatch(text, /provider/);
+  });
+
+  it("closes a pane created by a launch that then fails", async () => {
+    const testApi = (subagentsModule as any).__test__;
+    const closed: string[] = [];
+    await assert.rejects(
+      testApi.closeOrphanOnThrow(async (track: (s: string) => string) => {
+        track("%42");
+        throw new Error("send failed");
+      }, (surface: string) => closed.push(surface)),
+      /send failed/,
+    );
+    assert.deepEqual(closed, ["%42"]);
+
+    assert.equal(await testApi.closeOrphanOnThrow(async (track: (s: string) => string) => track("%43"), (s: string) => closed.push(s)), "%43");
+    await assert.rejects(testApi.closeOrphanOnThrow(async () => { throw new Error("before pane"); }, (s: string) => closed.push(s)));
+    assert.deepEqual(closed, ["%42"]);
+  });
+});
+
 describe("subagent status renderer", () => {
   function createTheme() {
     return {
