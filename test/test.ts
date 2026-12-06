@@ -1834,16 +1834,18 @@ describe("tmux.ts interpretExitSidecar", () => {
   });
 });
 describe("commands", () => {
-  it("/subagent emits a spawn tool call for a known agent", () => {
+  it("/flock spawn emits a spawn tool call for a known agent", async () => {
     const { api, registeredCommands, sentUserMessages } = createMockExtensionApi();
 
+    api.getActiveTools = () => ["subagent"];
     (subagentsModule as any).default(api);
 
-    const subagent = registeredCommands.find((command) => command.name === "subagent");
-    assert.ok(subagent, "expected /subagent to be registered");
+    const flock = registeredCommands.find((command) => command.name === "flock");
+    assert.ok(flock, "expected /flock to be registered");
 
-    subagent.handler("scout map the auth code", {
+    await flock.handler("spawn scout map the auth code", {
       ui: { notify() {} },
+      sessionManager: { getBranch: () => [] },
     });
 
     assert.equal(sentUserMessages.length, 1);
@@ -1851,11 +1853,22 @@ describe("commands", () => {
     assert.match(sentUserMessages[0], /map the auth code/);
   });
 
-  it("does not register the removed /iterate or /plan commands", () => {
+  it("registers only /flock: no /iterate, /plan, /orchestrate, /subagent, /goal or /progress", () => {
     const { api, registeredCommands } = createMockExtensionApi();
+    api.on = () => {};
     (subagentsModule as any).default(api);
-    assert.equal(registeredCommands.find((c) => c.name === "iterate"), undefined);
-    assert.equal(registeredCommands.find((c) => c.name === "plan"), undefined);
+    assert.deepEqual(registeredCommands.map((c) => c.name), ["flock"]);
+    const child = createMockExtensionApi();
+    const saved = process.env.PI_SUBAGENT_SESSION;
+    process.env.PI_SUBAGENT_SESSION = "/tmp/child.jsonl";
+    try {
+      (subagentsModule as any).default(child.api);
+      assert.deepEqual(child.registeredCommands.map((c) => c.name), []);
+      subagentDoneExtension({ ...child.api, events: { on() {}, emit() {} } } as any);
+      assert.deepEqual(child.registeredCommands.map((c) => c.name), ["flock"]);
+    } finally {
+      restoreEnvVar("PI_SUBAGENT_SESSION", saved);
+    }
   });
 });
 
@@ -3110,16 +3123,16 @@ describe("tmux.ts", () => {
 });
 
 describe("multi-repo orchestration", () => {
-  it("spawning tools are registered inactive until /orchestrate", () => {
+  it("spawning tools are registered inactive until flock mode is on", () => {
     const { api, registeredTools, registeredCommands } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     for (const name of ["subagent", "subagent_message", "subagents_list"]) {
       assert.equal(registeredTools.find((t) => t.name === name)?.defaultActive, false, name);
     }
-    assert.ok(registeredCommands.find((c) => c.name === "orchestrate"));
+    assert.ok(registeredCommands.find((c) => c.name === "flock"));
   });
 
-  it("/orchestrate toggles spawning tools and persists the state", async () => {
+  it("/flock toggles spawning tools and persists the state", async () => {
     const { api, registeredCommands } = createMockExtensionApi();
     let active = ["read", "bash"];
     const entries: any[] = [];
@@ -3127,10 +3140,10 @@ describe("multi-repo orchestration", () => {
     api.setActiveTools = (names: string[]) => { active = names; };
     api.appendEntry = (customType: string, data: any) => entries.push({ customType, data });
     (subagentsModule as any).default(api);
-    const cmd = registeredCommands.find((c) => c.name === "orchestrate");
-    const ctx = { ui: { notify() {} } };
+    const cmd = registeredCommands.find((c) => c.name === "flock");
+    const ctx = { ui: { notify() {} }, sessionManager: { getBranch: () => [] } };
 
-    await cmd.handler("", ctx);
+    await cmd.handler("on", ctx);
     assert.deepEqual([...active].sort(), ["bash", "read", "subagent", "subagent_message", "subagents_list"]);
     await cmd.handler("off", ctx);
     assert.deepEqual(active, ["read", "bash"]);
@@ -3678,20 +3691,21 @@ describe("orchestrator workflow", () => {
   });
 
   it("persists the goal without prompting the agent and requires confirmation to complete it", async () => {
-    const { api, registeredCommands, sentUserMessages } = createMockExtensionApi();
+    const { api, sentUserMessages } = createMockExtensionApi();
     const entries: unknown[] = [];
     api.appendEntry = (customType: string, data: unknown) => entries.push({ type: "custom", customType, data });
-    const { registerGoal } = await import("../pi-extension/subagents/goal.ts");
-    registerGoal(api);
-    const goal = registeredCommands.find(({ name }) => name === "goal");
+    const { runGoal } = await import("../pi-extension/subagents/goal.ts");
     let confirm = false;
-    const ctx = { hasUI: true, sessionManager: { getBranch: () => entries }, ui: { setStatus() {}, setWidget() {}, notify() {}, confirm: () => confirm } };
-    await goal.handler("set ship the contract", ctx);
-    await goal.handler("criterion provider and consumer tests pass", ctx);
-    await goal.handler("complete", ctx);
+    const notes: string[] = [];
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => entries }, ui: { setStatus() {}, setWidget() {}, notify: (text: string) => notes.push(text), confirm: () => confirm } } as any;
+    await runGoal(api, ctx, "set", "ship the contract");
+    await runGoal(api, ctx, "check", "provider and consumer tests pass");
+    await runGoal(api, ctx, "check", "x".repeat(501));
+    await runGoal(api, ctx, "complete");
     assert.equal(entries.length, 2);
+    assert.match(notes.at(-1)!, /1–500/);
     confirm = true;
-    await goal.handler("complete", ctx);
+    await runGoal(api, ctx, "complete");
     assert.deepEqual(entries.at(-1), { type: "custom", customType: "pi-orchestrator-goal", data: { objective: "ship the contract", criteria: ["provider and consumer tests pass"], status: "complete" } });
     assert.deepEqual(sentUserMessages, []);
   });
@@ -3829,15 +3843,16 @@ it("pulses attention states only while the pane is unfocused and right-aligns th
 });
 
 it("keeps the progress card compact and scrolls to the end of a saved recap", async () => {
-  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
-  const { api, registeredCommands } = createMockExtensionApi();
+  const { registerProgress, showProgress } = await import("../pi-extension/subagents/progress.ts");
+  const { api } = createMockExtensionApi();
   const handlers = new Map<string, Function>();
   api.on = (key: string, handler: Function) => handlers.set(key, handler);
   const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text };
   const tui = { terminal: { rows: 14 }, requestRender() {} };
   let card: string[] = [];
   const recap = "A long saved recap with decisions and evidence. ".repeat(12) + "FINAL MARKER";
-  registerProgress(api, () => ({ title: "IN PROGRESS", color: "accent", objective: "Ship changes" }));
+  const state = () => ({ title: "IN PROGRESS", color: "accent", objective: "Ship changes" }) as const;
+  registerProgress(api, state);
   const ctx = { hasUI: true, sessionManager: { getBranch: () => [{ type: "custom", customType: "ac-recap", timestamp: new Date().toISOString(), data: { text: recap } }] }, ui: {
     setWidget: (_key: string, factory: Function) => { card = factory(tui, theme).render(42); },
     custom: (factory: Function) => new Promise((done) => {
@@ -3852,7 +3867,7 @@ it("keeps the progress card compact and scrolls to the end of a saved recap", as
   assert.equal(card.length, 3);
   assert.ok(card.every((line) => visibleWidth(line) <= 42));
   assert.doesNotMatch(card.join(" "), /FINAL MARKER/);
-  await registeredCommands.find((item) => item.name === "progress").handler("", ctx);
+  await showProgress(ctx as any, state());
 });
 
 it("auto-approves only when opted in and refuses aborted requests", async () => {
@@ -4528,4 +4543,167 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     assert.match(v1Box, /… 4 more lines/);
     assert.match(renderer(long, { expanded: true }, theme).render(120).join("\n"), /line 8/);
   }));
+});
+
+describe("/flock command (flock-command.ts)", async () => {
+  const { flockMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
+  const children = [
+    { name: "api", label: "◆5 api · active · wo-7" },
+    { name: "web", label: "◆6 web · waiting" },
+  ];
+  const profiles = [{ name: "repo", description: "Per-repo agent" }, { name: "scout", description: "Read-only recon" }];
+  const labels = (state: any) => flockMenuItems(state).map((item: any) => item.label);
+
+  /** Fake host + ui: `answers` feeds select/input/editor/confirm in order; every call is recorded. */
+  function harness(state: any = {}, answers: unknown[] = []) {
+    const calls: string[] = [];
+    const s = { children: [], flockOn: true, autoApprove: false, ...state };
+    const next = (kind: string, title: string, options?: string[]) => {
+      calls.push(`${kind}:${title}${options ? ` [${options.join(" | ")}]` : ""}`);
+      return answers.shift();
+    };
+    const ctx = { ui: {
+      select: async (title: string, options: string[]) => next("select", title, options),
+      input: async (title: string) => next("input", title),
+      editor: async (title: string) => next("editor", title),
+      confirm: async (title: string) => next("confirm", title),
+      notify: (text: string) => { calls.push(`notify:${text}`); },
+    } } as any;
+    const host = {
+      state: () => s,
+      profiles: () => profiles,
+      progress: async () => { calls.push("progress"); },
+      focus: (_: any, name: string) => calls.push(`focus ${name}`),
+      peek: async (_: any, name: string) => { calls.push(`peek ${name}`); },
+      close: (_: any, name: string) => calls.push(`close ${name}`),
+      goal: async (_: any, command: string, text = "") => { calls.push(`goal ${command}${text ? ` ${text}` : ""}`); },
+      spawn: (_: any, profile: string, task: string) => calls.push(`spawn ${profile}: ${task}`),
+      setFlock: (_: any, on: boolean) => calls.push(`flock ${on}`),
+      setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
+      toggleTools: () => calls.push("tools"),
+    };
+    return { calls, run: (args: string) => runFlock(args, ctx, host as any) };
+  }
+
+  it("shows only the items that fit the state, each with its state in the label", () => {
+    assert.deepEqual(labels({ children: [], flockOn: true, autoApprove: false }), [
+      "Progress", "Goal: none ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: off → turn on",
+    ]);
+    assert.deepEqual(labels({ children, flockOn: true, autoApprove: true, goal: { status: "active", criteria: [] } }), [
+      "Progress", "Focus child (2) ▸", "Peek child (2) ▸", "Close child (2) ▸", "Goal: active ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: on → turn off",
+    ]);
+    assert.deepEqual(labels({ children: [], flockOn: false, autoApprove: false, goal: { status: "paused", criteria: [] } }), ["Progress", "Goal: paused ▸", "Flock mode: off → turn on"]);
+    assert.deepEqual(labels({ inChild: { repo: true, toolsShown: true }, children: [], flockOn: false, autoApprove: false }), ["Progress", "Tools list: shown → hide"]);
+    assert.deepEqual(labels({ inChild: { repo: false, toolsShown: false }, children: [], flockOn: false, autoApprove: false }), ["Tools list: hidden → show"]);
+  });
+
+  it("builds the goal submenu from the goal state", () => {
+    const goalLabels = (goal: any) => goalMenuItems(goal).map((item: any) => item.label);
+    assert.deepEqual(goalLabels(undefined), ["Set goal…"]);
+    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Show", "Pause", "Complete…", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "paused", criteria: [] }), ["Resume…", "Show", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "complete", criteria: [] }), ["Set new goal…", "Show", "Clear…"]);
+  });
+
+  it("runs each direct action without a menu", async () => {
+    const h = harness({ children });
+    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "auto on", "auto off"]) await h.run(args);
+    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "auto true", "auto false"]);
+  });
+
+  it("falls back to the matching menu step when an argument is missing or unknown", async () => {
+    let h = harness({ children }, ["◆6 web · waiting"]);
+    await h.run("focus");
+    assert.deepEqual(h.calls, ["select:Focus child [◆5 api · active · wo-7 | ◆6 web · waiting]", "focus web"]);
+
+    h = harness({ children }, ["◆5 api · active · wo-7"]);
+    await h.run("peek nobody");
+    assert.deepEqual(h.calls.at(-1), "peek api");
+
+    h = harness({}, ["Set goal…", "the objective"]);
+    await h.run("goal");
+    assert.deepEqual(h.calls, ["select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set the objective"]);
+
+    h = harness({ goal: { status: "active", criteria: [] } }, ["a check"]);
+    await h.run("goal check");
+    assert.deepEqual(h.calls, ["input:Acceptance check (max 500 chars)", "goal check a check"]);
+
+    h = harness({}, ["scout — Read-only recon", ""]);
+    await h.run("spawn nope");
+    assert.deepEqual(h.calls, ["select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "editor:Task for scout (empty: wait for instructions)", "spawn scout: "]);
+
+    h = harness({}, ["do it"]);
+    await h.run("spawn repo");
+    assert.deepEqual(h.calls, ["editor:Task for repo (empty: wait for instructions)", "spawn repo: do it"]);
+
+    h = harness({}, ["Auto-approve: off → turn on"]);
+    await h.run("auto");
+    assert.deepEqual(h.calls, ["select:Auto-approve [Auto-approve: off → turn on]", "auto true"]);
+
+    h = harness({}, []);
+    await h.run("focus");
+    assert.deepEqual(h.calls, ["notify:No open children."]);
+
+    for (const args of ["", "bogus words", "orchestrate on"]) {
+      h = harness({}, [undefined]);
+      await h.run(args);
+      assert.match(h.calls[0], /^select:🦆 Flock \[Progress \| Goal: none ▸/);
+      assert.equal(h.calls.length, 1);
+    }
+  });
+
+  it("Esc goes back one level and closes at the top", async () => {
+    // Main → Goal → Esc → Main → Spawn → profile → Esc in editor → profile list → Esc → Main → Esc.
+    const h = harness({}, ["Goal: none ▸", undefined, "Spawn agent ▸", "repo — Per-repo agent", undefined, undefined, undefined]);
+    await h.run("");
+    assert.deepEqual(h.calls.map((call) => call.replace(/ \[.*\]$/, "")), [
+      "select:🦆 Flock", "select:Goal", "select:🦆 Flock", "select:Spawn agent", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "select:🦆 Flock",
+    ]);
+  });
+
+  it("asks before closing a child and closes only on yes", async () => {
+    let h = harness({ children }, [false]);
+    await h.run("close api");
+    assert.deepEqual(h.calls, ["confirm:Close api?"]);
+    h = harness({ children }, [true]);
+    await h.run("close api");
+    assert.deepEqual(h.calls, ["confirm:Close api?", "close api"]);
+    h = harness({ children }, ["Close child (2) ▸", "◆6 web · waiting", true]);
+    await h.run("");
+    assert.deepEqual(h.calls.slice(1), ["select:Close child [◆5 api · active · wo-7 | ◆6 web · waiting]", "confirm:Close web?", "close web"]);
+  });
+
+  it("menu items run their actions; child panes offer only child items", async () => {
+    let h = harness({ flockOn: false }, ["Flock mode: off → turn on"]);
+    await h.run("");
+    assert.equal(h.calls.at(-1), "flock true");
+    h = harness({ inChild: { repo: true, toolsShown: false } }, ["Tools list: hidden → show"]);
+    await h.run("");
+    assert.equal(h.calls.at(-1), "tools");
+    h = harness({ inChild: { repo: true, toolsShown: false } });
+    await h.run("progress");
+    assert.deepEqual(h.calls, ["progress"]);
+    h = harness({ inChild: { repo: false, toolsShown: false } }, [undefined]);
+    await h.run("progress");
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
+  });
+
+  it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
+    const state = { children, flockOn: true, autoApprove: false };
+    const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "focus ", "peek ", "close ", "goal ", "spawn ", "on", "off", "auto "]);
+    assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
+    assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
+    assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
+    assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
+    assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
+    assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
+    assert.equal(complete("goal set ship"), null);
+    assert.equal(complete("zzz"), null);
+    assert.equal(complete("on "), null);
+    assert.deepEqual(complete("", { ...state, inChild: { repo: true, toolsShown: false } }), ["progress|Goal, children and recap"]);
+    assert.equal(complete("", { ...state, inChild: { repo: false, toolsShown: false } }), null);
+  });
 });
