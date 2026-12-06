@@ -75,8 +75,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | S-A | Wave 1A: dead session.ts helpers (#1), stale `system-prompt-mode.test.ts` (#2), stale integration tests (#18) | done (3989e46) | safe |
 | S-B | Wave 1B: tmux/status/subagent-done dead bits: mux wrappers tmux side (#10), `shouldMarkUserTookOver`/`PI_DENY_TOOLS`/double `.exit` read (#11b,c,g), dead `formatStatusLine` branches (#12) | done (0169387) | safe |
 | S-C | Wave 1C (index.ts): slug/stamp helpers (#6), stopTimer helper (#9), mux wrappers index side (#10), dead bits (#11a,d,e,f), comments + duplicated tool texts (#19) | done (040fd99) | after direct-ask, home-paths merge |
-| S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | todo | needs approvals |
-| S-E | Wave 2: drop v1/legacy compat (#13) | todo | needs confirmation no pre-v2 panes open |
+| S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | in-progress (simplify-d) | needs approvals |
+| S-E | Wave 2: drop v1/legacy compat (#13) | in-progress (simplify-e) | needs confirmation no pre-v2 panes open |
 | S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | todo | L |
 | S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
 | S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | todo | found by simplify-a |
@@ -128,6 +128,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- simplify-c wo-2 merged: `isMuxAvailable`/`muxSetupHint` gone (0 hits). Wave 2 started: simplify-d (Claude CLI, fork modes, shared launch, one completion), simplify-e (v1 compat).
 - S-C merged (040fd99): slug/stamp/stopTimer helpers, dead bits, tool texts ("tmux pane", one-line snippets); −159/+103. Mux re-exports removal queued as simplify-c wo-2. 273/273.
 - S-B merged (0169387): +29/−122; mux wrappers left as one-line re-exports until index.ts/harness switch. 272/272.
 - S-A merged (3989e46): −214 prod, −408 test lines; `readEntries` kept (used by stats). 275/275.
