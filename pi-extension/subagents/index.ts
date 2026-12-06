@@ -47,12 +47,9 @@ import {
   paneBadge,
   readChildPanes,
   readChildPhases,
-  updateSurfaceWeight,
-  flagSurfaceAttention,
   peekSurface,
   capturePane,
 } from "./tmux.ts";
-import { paneWeightForKind } from "./layout.ts";
 
 import {
   countSessionEntryLines,
@@ -2176,7 +2173,6 @@ function copyClaudeSession(sentinelFile: string): string | null {
  */
 function deliverPendingQuestion(running: RunningSubagent): void {
   deliverQuestions(running.sessionFile, (payload) => {
-    flagSurfaceAttention(running.surface);
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
@@ -2399,7 +2395,6 @@ async function watchSubagent(
       sentinelFile: running.sentinelFile,
       onTick() {
         observeRunningSubagent(running);
-        updateSurfaceWeight(running.surface, paneWeightForKind(classifyStatus(running.statusState, Date.now()).kind));
         deliverPendingQuestion(running);
         deliverPendingReport(running);
       },

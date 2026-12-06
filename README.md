@@ -85,7 +85,7 @@ The lead sends more work to an open child with `subagent_message` and the same n
 
 ### Answer questions
 
-A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user` (`→ YOU` in the panel) and opens a dialog in the lead at once, titled `api asks you · q-3 (re wo-7)`: pick one of the child's options (if it offered any), `Type my own answer…`, or `Answer later`. Your answer goes straight to the child as `answer re q-3`, and the lead only gets a dim note; its model is not woken. Dialogs open one at a time, and one whose question was already answered is skipped. `Answer later` or Esc leaves the question pending: answer it later with `a` in the dashboard, and the reminder reopens the dialog once. Without a UI, or with `PI_FLOCK_ASK_DIALOG=0`, the lead's model asks you and relays the answer instead. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
+A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user` (`→ YOU` in the panel) and opens a dialog in the lead at once, titled `api asks you · q-3 (re wo-7)`: pick one of the child's options (if it offered any), `Type my own answer…`, or `Answer later`. Your answer goes straight to the child as `answer re q-3`, and the lead only gets a dim note; its model is not woken. Dialogs open one at a time, and one whose question was already answered is skipped. `Answer later` or Esc leaves the question pending: answer it later with `a` in the dashboard, and the reminder reopens the dialog once. Without a UI, or with `PI_FLOCK_ASK_DIALOG=0`, the lead's model asks you and relays the answer instead. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
 
 ### Review in the child pane
 
@@ -266,13 +266,7 @@ If you already use your own border format, pi-flock leaves it alone. Formats wri
 
 ### Layout
 
-The lead stays on the left. Children fill columns on the right, two panes per column, up to four in tall windows. Every child stays visible:
-
-- Working, starting and attention-needing children share the space; their columns get twice the width.
-- Idle, done and stalled children shrink to a strip of `PI_SUBAGENT_MIN_PANE_ROWS` rows.
-- A child that asks or reports grows back.
-
-pi-flock rebalances at most once a second.
+The lead stays in the left column. Children fill columns to its right, at most two panes per column; when every column is full, a new one opens at the right edge. Columns share the width equally and panes in a column share its height, rebalanced when a child opens or closes.
 
 ### Peek and focus
 
@@ -349,7 +343,6 @@ Set these before you start the lead.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
-| `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind the lead once when a child's question waits longer than this. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
 | `PI_FLOCK_ASK_DIALOG` | on | `0` stops the lead from opening a dialog for `audience: "user"` questions; the lead's model asks you instead. |

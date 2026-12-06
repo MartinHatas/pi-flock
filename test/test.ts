@@ -3378,54 +3378,63 @@ describe("tmux column layout", () => {
     const gap = groupPanesIntoColumns([pane("%0", 0, 0), pane("%2", 60, 0), pane("%3", 120, 0), pane("%4", 120, 25)]);
     assert.deepEqual(chooseSubagentSplit(gap, 0), { direction: "down", from: "%2" });
   });
+
+  it("places children 1-6 two per column right of the lead", async () => {
+    const { groupPanesIntoColumns, chooseSubagentSplit } = await import("../pi-extension/subagents/tmux.ts");
+    // Simulate tmux: "down" stacks under the column's top pane, "new-column" opens at the right edge.
+    let panes = [{ id: "%0", left: 0, top: 0 }];
+    const choices: string[] = [];
+    for (let n = 1; n <= 6; n++) {
+      const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), 0);
+      choices.push(choice.direction === "down" ? `down:${choice.from}` : "new-column");
+      const id = `%${n}`;
+      if (choice.direction === "down") panes.push({ id, left: panes.find((p) => p.id === choice.from)!.left, top: 20 });
+      else panes.push({ id, left: Math.max(...panes.map((p) => p.left)) + 10, top: 0 });
+    }
+    assert.deepEqual(choices, ["new-column", "down:%1", "new-column", "down:%3", "new-column", "down:%5"]);
+    const columns = groupPanesIntoColumns(panes).map((column) => column.map((p) => p.id));
+    assert.deepEqual(columns, [["%0"], ["%1", "%2"], ["%3", "%4"], ["%5", "%6"]]);
+  });
+
+  it("splits width and height equally (160x40, lead + 5 children)", async () => {
+    const { equalSplit } = await import("../pi-extension/subagents/tmux.ts");
+    // Columns: lead, 2, 2, 1 → 4 columns with 3 separators; tmux hands leftovers to the last.
+    assert.equal(equalSplit(160, 4), 39);
+    assert.equal(equalSplit(40, 2), 19);
+    assert.equal(equalSplit(40, 1), 40);
+    assert.equal(equalSplit(120, 3), 39);
+  });
+
+  it("never resizes panes on phase or state changes", async () => {
+    const tmux = await import("../pi-extension/subagents/tmux.ts");
+    assert.equal((tmux as any).updateSurfaceWeight, undefined);
+    assert.equal((tmux as any).flagSurfaceAttention, undefined);
+    const dir = mkdtempSync(join(tmpdir(), "pi-layout-"));
+    const log = join(dir, "log");
+    writeFileSync(join(dir, "tmux"), `#!/bin/sh\necho "$@" >> ${log}\ncase "$1" in list-panes) echo "%0 0 0 160 40"; echo "%1 81 0 160 40";; esac\n`, { mode: 0o755 });
+    const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE, tmux: process.env.TMUX };
+    process.env.PATH = `${dir}:${prev.path}`;
+    process.env.TMUX_PANE = "%0";
+    process.env.TMUX = "/tmp/fake,1,0";
+    try {
+      // Phase changes are only read, never acted on with a resize.
+      tmux.readChildPhases();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.ok(!existsSync(log) || !readFileSync(log, "utf8").includes("resize-pane"));
+      // Close still rebalances (positive control).
+      tmux.closeSurface("%2");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.match(readFileSync(log, "utf8"), /resize-pane -t %0 -x 79/);
+    } finally {
+      process.env.PATH = prev.path;
+      restoreEnvVar("TMUX_PANE", prev.pane);
+      restoreEnvVar("TMUX", prev.tmux);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
-describe("weighted pane layout (layout.ts)", () => {
-  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-  const col = (...weights: Array<"busy" | "idle">) => ({ panes: weights.map((weight, i) => ({ id: `%${i}`, weight })) });
-
-  it("allocate respects weights, minimum and total", async () => {
-    const { allocate } = await import("../pi-extension/subagents/layout.ts");
-    assert.deepEqual(allocate(38, [1, 0, 0], 6), [26, 6, 6]);
-    assert.deepEqual(allocate(38, [0, 0], 6), [6, 32]); // all idle: min strips, last takes the rest
-    assert.deepEqual(allocate(10, [1, 0, 0], 6), [4, 3, 3]); // min doesn't fit: equal floor
-    assert.deepEqual(allocate(97, [2, 2, 2, 1], 20), [26, 26, 25, 20]); // idle column clamped up to min
-    assert.deepEqual(allocate(0, [], 6), []);
-  });
-
-  it("shrinks idle panes to min rows and widens busy columns", async () => {
-    const { planLayout } = await import("../pi-extension/subagents/layout.ts");
-    // Parent + 6 children: 2 busy, 1 attention (busy), 3 idle.
-    const plan = planLayout({ width: 160, height: 40 }, [col("busy"), col("busy", "idle"), col("busy", "busy"), col("idle", "idle")], { minRows: 6, minColumnWidth: 20 });
-    assert.equal(sum(plan.widths), 157);
-    assert.ok(plan.widths[3] < plan.widths[1], "all-idle column is narrower");
-    assert.deepEqual(plan.heights, [[40], [33, 6], [20, 19], [6, 33]]);
-  });
-
-  it("fits 8 children in 100x40 with every pane at least min size", async () => {
-    const { planLayout, panesPerColumn } = await import("../pi-extension/subagents/layout.ts");
-    assert.equal(panesPerColumn(40, 6), 3);
-    assert.equal(panesPerColumn(24, 6), 2);
-    assert.equal(panesPerColumn(80, 6), 4);
-    const plan = planLayout({ width: 100, height: 40 }, [col("busy"), col("idle", "busy", "idle"), col("idle", "idle", "idle"), col("busy", "idle")], { minRows: 6, minColumnWidth: 20 });
-    assert.equal(sum(plan.widths), 97);
-    assert.ok(plan.widths.every((w) => w >= 20));
-    plan.heights.forEach((heights, i) => {
-      assert.equal(sum(heights), 40 - (heights.length - 1));
-      assert.ok(heights.every((h) => h >= 6), `column ${i}: ${heights}`);
-    });
-    assert.deepEqual(plan.heights[1], [6, 26, 6]);
-    assert.deepEqual(plan.heights[2], [6, 6, 26]); // all idle: min strips, last takes the rest
-  });
-
-  it("maps status kinds and the env override", async () => {
-    const { paneWeightForKind, minPaneRows } = await import("../pi-extension/subagents/layout.ts");
-    assert.deepEqual(["starting", "active", "running", "waiting", "stalled"].map((k) => paneWeightForKind(k as any)), ["busy", "busy", "busy", "idle", "idle"]);
-    assert.equal(minPaneRows({}), 6);
-    assert.equal(minPaneRows({ PI_SUBAGENT_MIN_PANE_ROWS: "4" }), 4);
-    assert.equal(minPaneRows({ PI_SUBAGENT_MIN_PANE_ROWS: "x" }), 6);
-  });
-
+describe("tmux pane chrome", () => {
   it("peek popup needs tmux 3.2 and non-flock panes keep a custom fallback", async () => {
     const { supportsPopup, childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
     assert.deepEqual(["tmux 3.1c", "tmux 3.2a", "tmux 3.8", "tmux next-3.4", "tmux master", "tmux 2.9"].map(supportsPopup), [false, true, true, true, true, false]);
@@ -3506,8 +3515,8 @@ describe("weighted pane layout (layout.ts)", () => {
     }
     // No spinner yet: no stray space before the word.
     assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", mouse: "" })).trim(), "◆5 api · working");
-    // Older children without a phase: our attention flag, no phase word.
-    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-attention": "1", mouse: "" })).trim(), "● ◆5 api");
+    // Phase-less children are no longer supported: the old attention flag does nothing.
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-attention": "1", mouse: "" })).trim(), "◆5 api");
     // Toggled buttons, dimmed, same control ranges as tmux's defaults.
     const toggled = renderBorder(format, { ...child, "@pi-child-phase": "ready", window_zoomed_flag: "1", pane_floating_flag: "1" });
     assert.ok(plain(toggled).endsWith("[⤡ unzoom] [⧉ dock] [✕ close]"));
@@ -3537,6 +3546,7 @@ describe("weighted pane layout (layout.ts)", () => {
       `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold] 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
       childBorderFormat(user),
     ];
     for (const format of earlier) assert.equal(ourBorderFallback(format), user);
@@ -3544,12 +3554,6 @@ describe("weighted pane layout (layout.ts)", () => {
     assert.equal(ourBorderFallback("#{?@pi-child-label,mine,#{pane_title}}"), undefined);
   });
 
-  it("maps published child phases to pane weights", async () => {
-    const { paneWeightForPhase } = await import("../pi-extension/subagents/layout.ts");
-    const phases = ["working", "question", "review", "done", "ready", "interrupted", "failed", undefined, "bogus"];
-    assert.deepEqual(phases.map((phase) => paneWeightForPhase(phase, "idle")), ["busy", "busy", "busy", "idle", "idle", "idle", "idle", "idle", "idle"]);
-    assert.deepEqual(phases.map((phase) => paneWeightForPhase(phase, "busy")), ["busy", "busy", "busy", "idle", "idle", "idle", "busy", "busy", "busy"]);
-  });
 });
 
 describe("persistent child reporting (subagent-done.ts)", () => {
