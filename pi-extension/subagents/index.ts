@@ -1,5 +1,5 @@
 import { approvePane } from "./approval.ts";
-import { workOrderGoal } from "./subagent-done.ts";
+import { listTakenFiles, workOrderGoal } from "./subagent-done.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { keyHint } from "@mariozechner/pi-coding-agent";
 import { Type, type Static } from "@sinclair/typebox";
@@ -1371,6 +1371,7 @@ export const __test__ = {
   occupiedReopenError,
   resolveResultPresentation,
   userClosedNote,
+  undeliveredNote,
   closeOrphanOnThrow,
   resolveResumeLaunchBehavior,
   runningSubagents,
@@ -1895,6 +1896,40 @@ function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persi
   };
 }
 
+/**
+ * Orchestrator messages still queued for a child whose watcher ended. Moves
+ * them to `${sessionFile}.inbox.undelivered-<ts>` and returns one steer that
+ * lists them (it replaces the quiet closed note); undefined when none are left.
+ */
+function undeliveredNote(running: Pick<RunningSubagent, "name" | "agent" | "sessionFile">, now = Date.now()) {
+  const inbox = `${running.sessionFile}.inbox`;
+  const files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
+  const lines = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+  if (lines.length === 0) return undefined;
+  const texts = lines.map((line) => {
+    try {
+      const text = JSON.parse(line)?.text;
+      if (typeof text === "string") return text;
+    } catch {}
+    return line;
+  }).map((text) => text.length > 500 ? `${text.slice(0, 500)}…` : text);
+  const undeliveredFile = `${inbox}.undelivered-${now}`;
+  appendFileSync(undeliveredFile, lines.join("\n") + "\n");
+  for (const file of files) unlinkSync(file);
+  return {
+    message: {
+      customType: "subagent_undelivered",
+      content:
+        `Sub-agent "${running.name}" closed with ${texts.length} undelivered message(s):\n\n` +
+        texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n") +
+        `\n\nResend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
+      display: true,
+      details: { name: running.name, agent: running.agent, messages: texts, undeliveredFile },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" as const },
+  };
+}
+
 function shouldCloseAfterWatchError(persistent: boolean | undefined, signal: AbortSignal): boolean {
   return !persistent && (!signal.aborted || signal.reason === CLOSE_ON_SHUTDOWN);
 }
@@ -2133,9 +2168,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         void watchSubagent(running, running.abortController!.signal).then((result) => {
           if (result.error === "cancelled") return;
           updateWidget();
+          const undelivered = undeliveredNote(running);
           const note = userClosedNote(running, result);
-          if (note) return pi.sendMessage(note.message, note.options);
+          if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
           pi.sendMessage({ customType: "subagent_result", content: resolveResultPresentation(result, running.name), display: true }, { triggerTurn: true, deliverAs: "steer" });
+          if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
         });
       }
       if (runningSubagents.size) {
@@ -2386,8 +2423,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             // child may live on (persistent panes). Report nothing.
             if (result.error === "cancelled") return;
             updateWidget();
+            const undelivered = undeliveredNote(running);
             const note = userClosedNote(running, result);
-            if (note) return pi.sendMessage(note.message, note.options);
+            if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
 
             const presentation = resolveResultPresentation(result, running.name);
 
@@ -2411,6 +2449,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
               },
               { triggerTurn: true, deliverAs: "steer" },
             );
+            if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
           })
           .catch((err) => {
             updateWidget();
@@ -2868,8 +2907,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           .then((result) => {
             if (result.error === "cancelled") return; // parent shutdown/reload — see spawn path
             updateWidget();
+            const undelivered = undeliveredNote(running);
             const note = userClosedNote(running, { ...result, sessionId: resumedSessionId });
-            if (note) return pi.sendMessage(note.message, note.options);
+            if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
 
             const allEntries = getNewEntries(sessionPath, entryCountBefore);
             const summary = findLastAssistantMessage(allEntries) ??
@@ -2900,6 +2940,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
               },
               { triggerTurn: true, deliverAs: "steer" },
             );
+            if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
           })
           .catch((err) => {
             updateWidget();
@@ -3145,6 +3186,32 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }
 
         const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
+        box.addChild(new Text(contentLines.join("\n"), 0, 0));
+        return ["", ...box.render(width)];
+      },
+    };
+  });
+
+  // ── subagent_undelivered message renderer ──
+  pi.registerMessageRenderer("subagent_undelivered", (message, options, theme) => {
+    const details = message.details as any;
+    if (!details) return undefined;
+
+    return {
+      render(width: number): string[] {
+        const name = details.name ?? "subagent";
+        const messages: string[] = details.messages ?? [];
+        const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
+        const header = `${theme.fg("warning", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
+          theme.fg("warning", `— closed with ${messages.length} undelivered message(s)`);
+        const contentLines = [header];
+        if (options.expanded) {
+          contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
+        } else {
+          contentLines.push(theme.fg("dim", (messages[0] ?? "").split("\n")[0].slice(0, width - 10)));
+          contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
+        }
+        const box = new Box(1, 1, (text: string) => theme.bg("toolErrorBg", text));
         box.addChild(new Text(contentLines.join("\n"), 0, 0));
         return ["", ...box.render(width)];
       },

@@ -17,7 +17,8 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { queueQuestion, queueReport } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
@@ -122,39 +123,100 @@ export function formatInboxBatch(texts: string[]): string {
   return texts.map((text) => `${ORCHESTRATOR_MARKER} ${text}`).join("\n\n");
 }
 
+let lastTakenTs = 0;
+/** `${inbox}.taken.<pid>.<ts>`; ts stays unique and increasing so taken files sort in queue order. */
+function takenPath(inbox: string): string {
+  lastTakenTs = Math.max(Date.now(), lastTakenTs + 1);
+  return `${inbox}.taken.${process.pid}.${lastTakenTs}`;
+}
+
+/** Taken files left beside `inbox` (oldest first), e.g. by a child that crashed mid-send. */
+export function listTakenFiles(inbox: string): string[] {
+  const prefix = `${basename(inbox)}.taken.`;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dirname(inbox)).filter((name) => name.startsWith(prefix));
+  } catch {
+    return [];
+  }
+  const ts = (name: string) => Number(name.split(".").pop()) || 0;
+  return names.sort((a, b) => ts(a) - ts(b)).map((name) => join(dirname(inbox), name));
+}
+
+/** Message texts from raw inbox lines; a malformed line is skipped, not the whole batch. */
+export function inboxTexts(raw: string): string[] {
+  const texts: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const text = JSON.parse(line)?.text;
+      if (typeof text === "string" && text.trim()) texts.push(text);
+    } catch {}
+  }
+  return texts;
+}
+
 /**
- * Take every message queued in `${sessionFile}.inbox` (JSONL, appended by the
- * parent's subagent_message). Rename first so a concurrent append lands in a
- * fresh inbox instead of being lost.
+ * Put the lines of `files` back in front of whatever is queued in `inbox` now,
+ * then delete them. The new inbox is hard-linked into place so a concurrent
+ * append from the parent is never overwritten; it gets picked up and queued last.
  */
-export function drainInbox(sessionFile: string): string[] {
+export function requeueInFront(inbox: string, files: string[]): void {
+  const sources = [...files];
+  let content = sources.map((file) => readFileSync(file, "utf8")).filter(Boolean).map((raw) => raw.endsWith("\n") ? raw : `${raw}\n`).join("");
+  const staged = `${takenPath(inbox)}.requeue`;
+  for (;;) {
+    if (existsSync(inbox)) {
+      const taken = takenPath(inbox);
+      renameSync(inbox, taken);
+      sources.push(taken);
+      content += readFileSync(taken, "utf8");
+    }
+    writeFileSync(staged, content);
+    try {
+      linkSync(staged, inbox);
+      break;
+    } catch (error: any) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+  }
+  for (const file of [staged, ...sources]) {
+    try {
+      unlinkSync(file);
+    } catch {}
+  }
+}
+
+/**
+ * Hand every message queued in `${sessionFile}.inbox` (JSONL, appended by the
+ * parent's subagent_message) to `send`. Rename first so a concurrent append
+ * lands in a fresh inbox; delete the taken file only after `send` returned, and
+ * on a throw put its lines back in front of the inbox for the next tick.
+ */
+export function drainInbox(sessionFile: string, send: (texts: string[]) => void): string[] {
   const inbox = `${sessionFile}.inbox`;
   if (!existsSync(inbox)) return [];
-  const taken = `${inbox}.${process.pid}.${Date.now()}`;
+  const taken = takenPath(inbox);
   try {
     renameSync(inbox, taken);
   } catch {
     return [];
   }
-  let raw = "";
+  const texts = inboxTexts(readFileSync(taken, "utf8"));
   try {
-    raw = readFileSync(taken, "utf8");
-  } finally {
+    if (texts.length) send(texts);
+  } catch {
     try {
-      unlinkSync(taken);
-    } catch {}
-  }
-  const messages: string[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const text = JSON.parse(line)?.text;
-      if (typeof text === "string" && text.trim()) messages.push(text);
+      requeueInFront(inbox, [taken]);
     } catch {
-      // Skip a malformed line rather than dropping the whole batch.
+      // The taken file stays: re-queued on the next start or reported by the parent on close.
     }
+    return [];
   }
-  return messages;
+  try {
+    unlinkSync(taken);
+  } catch {}
+  return texts;
 }
 
 /** Text of the latest assistant message in an agent_end `messages` array. */
@@ -369,16 +431,24 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
+      // A child that died mid-send left its taken lines behind: they go first.
+      const stale = listTakenFiles(`${sessionFile}.inbox`);
+      if (stale.length) {
+        try {
+          requeueInFront(`${sessionFile}.inbox`, stale);
+        } catch {
+          // Files stay put; the parent reports them as undelivered on close.
+        }
+      }
       inboxTimer = setInterval(() => {
         // Pi can run queued follow-ups inside the same agent loop. Wait for
         // agent_end so each persistent work order gets its own report.
         if (!autoExit && (!initialTurnEnded || !ctx.isIdle())) return;
         if (Date.now() - inboxStartingAt < 10_000) return;
-        const texts = drainInbox(sessionFile);
-        if (texts.length === 0) return;
-        if (ctx.isIdle()) inboxStartingAt = Date.now();
+        const idle = ctx.isIdle();
         // One message per batch: several sends in one tick race each other.
-        pi.sendUserMessage(formatInboxBatch(texts), { deliverAs: "followUp" });
+        const texts = drainInbox(sessionFile, (batch) => pi.sendUserMessage(formatInboxBatch(batch), { deliverAs: "followUp" }));
+        if (texts.length && idle) inboxStartingAt = Date.now();
       }, 500);
     }
   });
