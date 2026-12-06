@@ -530,7 +530,8 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
   if (phase === "done" || merged) return "ready";
   if (phase === "question") return "asking";
   if (phase === "review") return "review";
-  return snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
+  // Older children publish no phase; fall back to the activity file's last event.
+  return phase === undefined && snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
 }
 
 /** Status-column text for a row; phase-driven states override the activity label. */
@@ -548,12 +549,12 @@ function sortWidgetRows<T extends { state: WidgetState }>(rows: T[], overflow: b
 }
 
 /** Header/summary text, e.g. "2 active · 1 waiting". */
-function formatStateCounts(states: WidgetState[]): string {
+function formatStateCounts(states: WidgetState[], short?: { now: number }): string {
   return WIDGET_STATE_ORDER
     .map((state) => [state, states.filter((s) => s === state).length] as const)
     .filter(([, n]) => n > 0)
-    .map(([state, n]) => `${n} ${WIDGET_STATE_NAMES[state] ?? state}`)
-    .join(" · ");
+    .map(([state, n]) => short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state] ?? state}`)
+    .join(short ? " " : " · ");
 }
 
 /** Fast tick only while some row animates; slow tick otherwise; none without children. */
@@ -569,23 +570,32 @@ function pulseColor(color: string, now: number): string {
 
 /** Map a widget state to a colored single-char icon; animated states derive their frame from `now`. */
 function widgetIcon(state: WidgetState, now = Date.now()): string {
+  const color = state === "active" || state === "running" || state === "ready" ? ICON_GREEN
+    : state === "asking" || state === "review" ? pulseColor(ICON_YELLOW, now)
+      : state === "stalled" ? pulseColor(ICON_RED, now)
+        : ICON_DIM;
+  return `${color}${widgetGlyph(state, now)}${RST}`;
+}
+
+/** Plain row glyph; also used for the abbreviated header counts. */
+function widgetGlyph(state: WidgetState, now: number): string {
   switch (state) {
     case "active":
     case "running":
-      return `${ICON_GREEN}${spinnerFrame(now)}${RST}`;
+      return spinnerFrame(now);
     case "asking":
-      return `${pulseColor(ICON_YELLOW, now)}?${RST}`;
+      return "?";
     case "review":
-      return `${pulseColor(ICON_YELLOW, now)}●${RST}`;
+      return "●";
     case "stalled":
-      return `${pulseColor(ICON_RED, now)}✗${RST}`;
+      return "✗";
     case "ready":
-      return `${ICON_GREEN}✓${RST}`;
+      return "✓";
     case "starting":
-      return `${ICON_DIM}◌${RST}`;
+      return "◌";
     case "waiting":
     default:
-      return `${ICON_DIM}○${RST}`;
+      return "○";
   }
 }
 
@@ -637,7 +647,7 @@ function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
   if (snapshot.kind === "waiting") {
     const duration = snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : "";
     const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
-    return ` ${widgetState(snapshot) === "asking" ? "asking" : "waiting"}${duration}${detail} `;
+    return ` waiting${duration}${detail} `;
   }
 
   const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
@@ -826,7 +836,7 @@ function borderTop(title: string, info: string, width: number): string {
   // ╭─ Title ───...─── info ─╮
   // overhead: ╭─ (2) + space around title (2) + space around info (2) + ─╮ (2) = but we simplify
   const inner = Math.max(0, width - 2); // inside ╭ and ╮
-  const titlePart = `─ ${title} `;
+  const titlePart = title ? `─ ${title} ` : "─";
   const infoPart = ` ${info} ─`;
   const fillLen = Math.max(0, inner - titlePart.length - infoPart.length);
   const fill = "─".repeat(fillLen);
@@ -845,13 +855,23 @@ function borderBottom(width: number): string {
   return `${ACCENT}╰${"─".repeat(inner)}╯${RST}`;
 }
 
+/** Top border; when counts don't fit, abbreviate them to glyphs, then drop the title, then truncate. */
+function widgetHeader(states: WidgetState[], width: number, now: number): string {
+  const full = formatStateCounts(states);
+  const short = formatStateCounts(states, { now });
+  // borderTop overhead: corners (2) + "─ title " (title + 3) + " info ─" (info + 3).
+  const fits = (title: string, info: string) => (title ? title.length + 3 : 1) + info.length + 3 + 2 <= width;
+  const [title, info] = ([["Subagents", full], ["Subagents", short], ["", short]] as const).find(([t, i]) => fits(t, i)) ?? ["", short];
+  return borderTop(title, info, width);
+}
+
 function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, phases = childPhases): string[] {
   const now = Date.now();
   const rows = agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
     return { agent, snapshot, state: widgetState(snapshot, phases.get(agent.surface), agent.merged) };
   });
-  const lines: string[] = [borderTop("Subagents", formatStateCounts(rows.map((row) => row.state)), width)];
+  const lines: string[] = [widgetHeader(rows.map((row) => row.state), width, now)];
 
   // Many children: one line each, attention rows first, the rest summarised.
   const overflow = rows.length > MAX_WIDGET_ROWS;
@@ -879,10 +899,14 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
       ? `${pulseColor(state === "stalled" ? ICON_RED : ICON_YELLOW, now)}${label}${RST}`
       : state === "ready" ? `${ICON_GREEN}${label}${RST}` : label;
 
+    // Latest assistant text, unless a tool is running (the tool label says more).
+    const snippet = detailed && !agent.activity?.toolActive && agent.activity?.lastText
+      ? `${ICON_DIM}${agent.activity.lastText}${RST}` : "";
     if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
-      lines.push(borderLine(left, "", width), borderLine(`   ↳${right}`, "", width));
+      lines.push(borderLine(left, "", width), borderLine(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
     } else {
       lines.push(borderLine(left, right, width));
+      if (snippet) lines.push(borderLine(`   ↳ ${snippet} `, "", width));
     }
   }
   if (hidden.length) {
@@ -1323,6 +1347,7 @@ export const __test__ = {
   widgetTickMs,
   formatStateCounts,
   sortWidgetRows,
+  widgetHeader,
   widgetRowLabel,
   isWorktreeMerged,
 };

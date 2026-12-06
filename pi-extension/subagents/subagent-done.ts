@@ -528,7 +528,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("message_update", (event) => {
-    recorder.messageUpdate((event as any).assistantMessageEvent?.type);
+    recorder.messageUpdate((event as any).assistantMessageEvent?.type, event.message);
   });
 
   pi.on("tool_execution_start", (event) => {

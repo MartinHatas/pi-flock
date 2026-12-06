@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 export type SubagentActivityPhase = "starting" | "active" | "waiting" | "done";
 export type SubagentActivityScope = "agent" | "turn" | "provider" | "streaming" | "tool";
@@ -44,6 +45,8 @@ export interface SubagentActivityState {
   toolName?: string;
   toolStartedAt?: number;
   toolEndedAt?: number;
+  /** Tail of the latest assistant text, one line, ≤ LAST_TEXT_MAX_LENGTH chars. */
+  lastText?: string;
 }
 
 export type ActivityReadResult =
@@ -63,7 +66,8 @@ export interface SubagentActivityRecorder {
   turnEnd(turnIndex?: number): void;
   beforeProviderRequest(): void;
   afterProviderResponse(): void;
-  messageUpdate(messageEventType?: string): void;
+  /** `message` is the streaming assistant message; its text feeds `lastText`. */
+  messageUpdate(messageEventType?: string, message?: unknown): void;
   toolExecutionStart(toolCallId?: string, toolName?: string): void;
   toolCall(toolCallId?: string, toolName?: string): void;
   toolExecutionUpdate(toolCallId?: string, toolName?: string): void;
@@ -97,6 +101,18 @@ const KNOWN_EVENTS = new Set<SubagentActivityEvent>([
   "session_shutdown",
 ]);
 const MAX_ACTIVITY_STRING_LENGTH = 200;
+const LAST_TEXT_MAX_LENGTH = 120;
+const LAST_TEXT_THROTTLE_MS = 1000;
+
+/** Last line of the message's last text block, control chars stripped, tail-truncated. */
+export function assistantSnippet(message: unknown): string | undefined {
+  const content = (message as { content?: unknown } | null | undefined)?.content;
+  if (!Array.isArray(content)) return undefined;
+  const text = content.findLast((part) => part?.type === "text" && typeof part.text === "string")?.text as string | undefined;
+  const line = text?.split(/\r?\n/).map((l) => stripVTControlCharacters(l).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).at(-1);
+  if (!line) return undefined;
+  return line.length <= LAST_TEXT_MAX_LENGTH ? line : `…${line.slice(-(LAST_TEXT_MAX_LENGTH - 1))}`;
+}
 
 export function getSubagentActivityFile(artifactDir: string, runningChildId: string): string {
   return join(artifactDir, "subagent-activity", `${runningChildId}.json`);
@@ -176,6 +192,7 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
     validateOptionalActivityString(object, "messageEventType"),
     validateOptionalActivityString(object, "toolCallId"),
     validateOptionalActivityString(object, "toolName"),
+    validateOptionalActivityString(object, "lastText"),
   ].find((error) => error != null);
   if (validationError) return invalidActivity(validationError);
 
@@ -314,6 +331,8 @@ export function createSubagentActivityRecorder(params: {
 
   let disabled = false;
   let failureCount = 0;
+  let latestMessage: unknown;
+  let lastTextAt = -Infinity;
   let lastFlushAt = 0;
   let pendingFlush: ReturnType<typeof setTimeout> | null = null;
 
@@ -375,6 +394,7 @@ export function createSubagentActivityRecorder(params: {
 
   function markDone(latestEvent: SubagentActivityEvent): void {
     record(latestEvent, (current) => {
+      current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
       current.phase = "done";
       clearActiveState(current);
       delete current.waitingSince;
@@ -407,6 +427,7 @@ export function createSubagentActivityRecorder(params: {
     },
     agentEndWaiting() {
       record("agent_end", (current, observedAt) => {
+        current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
         clearActiveState(current);
         current.phase = "waiting";
         current.waitingSince = observedAt;
@@ -444,8 +465,13 @@ export function createSubagentActivityRecorder(params: {
         refreshActiveScope(current);
       }, "immediate");
     },
-    messageUpdate(messageEventType) {
+    messageUpdate(messageEventType, message) {
+      latestMessage = message ?? latestMessage;
       record("message_update", (current, observedAt) => {
+        if (observedAt - lastTextAt >= LAST_TEXT_THROTTLE_MS) {
+          lastTextAt = observedAt;
+          current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
+        }
         current.agentActive = true;
         current.turnActive = true;
         current.messageEventType = messageEventType;

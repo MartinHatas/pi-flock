@@ -46,6 +46,7 @@ import {
   parseStatusConfig,
 } from "../pi-extension/subagents/status.ts";
 import {
+  assistantSnippet,
   createSubagentActivityRecorder,
   getSubagentActivityFile,
   readSubagentActivityFile,
@@ -1992,6 +1993,35 @@ describe("subagent activity snapshots", () => {
     };
   }
 
+  it("keeps a throttled, one-line snippet of the latest assistant text", () => {
+    withTempDir((dir) => {
+      const activityFile = getSubagentActivityFile(dir, "child-t");
+      let currentNow = 1_000;
+      const recorder = createSubagentActivityRecorder({ runningChildId: "child-t", activityFile, now: () => currentNow });
+      const msg = (text: string) => ({ role: "assistant", content: [{ type: "text", text: "old block" }, { type: "toolCall" }, { type: "text", text }] });
+      const read = () => { const r = readSubagentActivityFile(activityFile, "child-t"); assert.ok(r.ok); return r.activity; };
+      recorder.sessionStart();
+      recorder.messageUpdate("text_delta", msg("Looking at\nthe \x1b[31mwidget\x1b[0m code"));
+      recorder.agentEndWaiting(); // flush
+      assert.equal(read().lastText, "the widget code");
+      currentNow = 1_500;
+      recorder.messageUpdate("text_delta", msg("too soon"));
+      recorder.turnStart(); // immediate flush, snippet throttled
+      assert.equal(read().lastText, "the widget code");
+      currentNow = 1_600;
+      recorder.agentEndWaiting(); // turn end always captures the final text
+      assert.equal(read().lastText, "too soon");
+    });
+  });
+
+  it("tail-truncates assistant snippets to 120 chars and ignores non-text messages", () => {
+    const long = assistantSnippet({ content: [{ type: "text", text: "x".repeat(300) + "END" }] });
+    assert.equal(long?.length, 120);
+    assert.ok(long?.startsWith("…") && long.endsWith("END"));
+    assert.equal(assistantSnippet({ content: [{ type: "thinking", thinking: "hmm" }] }), undefined);
+    assert.equal(assistantSnippet(undefined), undefined);
+  });
+
   it("writes and validates activity files by running child id", () => {
     withTempDir((dir) => {
       const activityFile = getSubagentActivityFile(dir, "child-1");
@@ -2732,6 +2762,28 @@ describe("subagents widget rendering", () => {
     }
   });
 
+  it("shows the latest assistant text as the detail line unless a tool runs", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const talking = { ...child(1, now), activity: { toolActive: false, lastText: "Rebasing on main now" } };
+      const tooling = { ...child(2, now, activeTool(now)), activity: { toolActive: true, lastText: "hidden while bash runs" } };
+      const plain = (width: number) => subagentsModule.__test__.renderSubagentWidgetLines([talking, tooling], width, new Map())
+        .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+      const wide = plain(80);
+      assert.match(wide[1], /child-number-1 .* starting/);
+      assert.match(wide[2], /↳ Rebasing on main now/);
+      assert.match(wide[3], /child-number-2/);
+      assert.equal(wide.length, 5);
+      const narrow = plain(44);
+      assert.match(narrow[2], /↳ starting… Rebasing on m/);
+      assert.ok(narrow.every((l: string) => visibleWidth(l) === 44));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   it("keeps ready rows last and leads with attention rows only when overflowing", () => {
     const { sortWidgetRows } = subagentsModule.__test__;
     const rows = ["ready", "active", "stalled", "waiting"].map((state) => ({ state }));
@@ -2916,7 +2968,19 @@ describe("subagent display helpers", () => {
       const asking = observeStatus(state, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "ask_question" }, 10);
       const snapshot = classifyStatus(asking, 20);
       assert.equal(testApi.widgetState(snapshot), "asking");
-      assert.match(testApi.formatWidgetRightLabel(snapshot), /^ asking/);
+      assert.match(testApi.widgetRowLabel("asking", snapshot), /^ asking/);
+      // A published phase wins over the activity file's last event.
+      assert.equal(testApi.widgetState(snapshot, "working"), "waiting");
+      assert.equal(testApi.widgetState(classifyStatus(state, 20), "question"), "asking");
+    });
+
+    it("abbreviates header counts to glyphs, then drops the title, before truncating", () => {
+      const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+      const states = ["active", "asking", "waiting", "stalled", "ready"];
+      assert.match(strip(testApi.widgetHeader(states, 90, 0)), /─ Subagents ─+ 1 active · 1 asking · 1 waiting · 1 stalled · 1 ready to close ─╮/);
+      assert.equal(strip(testApi.widgetHeader(states, 31, 0)), "╭─ Subagents  1⠋ 1? 1○ 1✗ 1✓ ─╮");
+      assert.equal(strip(testApi.widgetHeader(states, 20, 0)), "╭─ 1⠋ 1? 1○ 1✗ 1✓ ─╮");
+      for (const width of [12, 3]) assert.equal(visibleWidth(testApi.widgetHeader(states, width, 0)), width);
     });
   });
 });
