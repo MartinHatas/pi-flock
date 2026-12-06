@@ -18,20 +18,20 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | B7 | Failed launch after pane creation closes the orphan pane | done (8a75983) | |
 | B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | done (dcb6003) | user `worker.md` breaks 1 test |
 | B9 | Remove stray `// test` in `index.ts` | done (dcb6003) | `package.json` metadata moves to item 22 |
-| B10 | Suspected: batched or crossing inbox work orders get partly handled in a later turn (ui-layout skipped one fix once; ui-widget cases were messages crossing its report). Consider numbering batched orders `[orchestrator 1/2]` and one report section per order | todo | weak evidence; re-check before building |
+| B10 | Suspected: batched or crossing inbox work orders get partly handled in a later turn (ui-layout skipped one fix once; ui-widget cases were messages crossing its report). Consider numbering batched orders `[orchestrator 1/2]` and one report section per order | dropped | weak evidence; re-check before building |
 
 ## P0b: protocol v2 (see PROTOCOL.md)
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| P-1 | Envelope `{v,id,kind,re,text}` on inbox; kinds order/answer/info/cancel; child renders `[orchestrator order wo-7]` etc. | in-progress (proto-v2) | F1, F2, F7 |
-| P-2 | Order lifecycle queued → accepted (ack) → report with `re`; parent tracks open orders per child, widget shows them | in-progress (proto-v2) | F1, F3 |
-| P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | in-progress (proto-v2) | F2 |
+| P-1 | Envelope `{v,id,kind,re,text}` on inbox; kinds order/answer/info/cancel; child renders `[orchestrator order wo-7]` etc. | done (57719dd) | F1, F2, F7 |
+| P-2 | Order lifecycle queued → accepted (ack) → report with `re`; parent tracks open orders per child, widget shows them | done (57719dd) | F1, F3 |
+| P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | done (57719dd) | F2 |
 | P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | done (460fb6c) | F4, F5 |
 | P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | done (3dbd310) | F6 |
 | P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
 | P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | todo | F9; feeds 12, 16, 30 |
-| P-8 | One order per turn; answers/info may batch | in-progress (proto-v2) | F10, replaces B10 |
+| P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
 | R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
@@ -84,6 +84,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Wave 2 merged (57719dd): v2 envelope with ids `wo-N`/`m-N` persisted in the name registry, kinds order/answer/info/cancel, acks silent, reports `on wo-N`, one order per turn (queued orders stay in the inbox file), info via nextTurn, single close message, `PI_SUBAGENT_ORDER` env. Accepted deviations: cancel while parked closes immediately; info/cancel to a closed child refused; answer to a closed child reopens as new order; answer with no open order gets no report. B10 superseded by P-8. 224/224.
 - D-1 README rewrite started (readme child); v2 behaviour isolated in one subsection to absorb proto-v2.
 - Wave 2 started: proto-v2 (P-1, P-2, P-3, P-8) incl. folding close messages into one terminal message.
 - P-4 merged (460fb6c): child deletes taken inbox only after send, re-queues on throw and on restart; parent turns leftover inbox at close into one `subagent_undelivered` steer (files kept as `.undelivered-<ts>`). Orchestrator hardened fs-error path. Limits: async send failures inside pi not caught; non-user exits send result + undelivered (to fold into one terminal message in wave 2). Wave 1 complete. 214/214.
