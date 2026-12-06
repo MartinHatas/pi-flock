@@ -18,8 +18,9 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
-import { ACCENT, paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
+import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, readRecapUpdate, recapAge, type RecapCursor, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
+import { frameEdge, frameRow } from "./frame.ts";
+import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
@@ -746,6 +747,8 @@ interface RunningSubagent {
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
   orders?: Map<string, OrderState>;
+  /** `Goal:` line of each order that had one, stored with the orders. */
+  orderGoals?: Map<string, string>;
   /** In-memory id counters, used only when the child has no registry entry. */
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
@@ -757,33 +760,52 @@ interface RunningSubagent {
   /** Current git branch of `cwd` (best-effort, refreshed every 10s). */
   branch?: string;
   branchCheckedAt?: number;
+  /** Latest `ac-recap` read from the child's session file (refreshed every 10s). */
+  recapCursor?: RecapCursor;
+  recapCheckedAt?: number;
 }
 
 type OrderState = "queued" | "accepted" | "reported" | "cancelled";
 const ORDER_STATES = new Set<string>(["queued", "accepted", "reported", "cancelled"]);
 
 /** Orders of a child, restored from `${sessionFile}.orders.json` (written by the parent) on first use. */
-function childOrders(running: Pick<RunningSubagent, "sessionFile" | "orders">): Map<string, OrderState> {
+function childOrders(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): Map<string, OrderState> {
   if (running.orders) return running.orders;
   running.orders = new Map();
+  running.orderGoals = new Map();
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
-    for (const [id, state] of Object.entries(saved ?? {})) {
-      if (ORDER_STATES.has(state as string)) running.orders.set(id, state as OrderState);
+    for (const [id, value] of Object.entries(saved ?? {})) {
+      // `"accepted"` (older files) or `{ state, goal }`.
+      const { state, goal } = typeof value === "string" ? { state: value, goal: undefined } : (value as { state?: unknown; goal?: unknown }) ?? {};
+      if (!ORDER_STATES.has(state as string)) continue;
+      running.orders.set(id, state as OrderState);
+      if (typeof goal === "string" && goal) running.orderGoals.set(id, goal);
     }
   } catch {}
   return running.orders;
 }
 
-function setOrderState(running: Pick<RunningSubagent, "sessionFile" | "orders">, id: string, state: OrderState): void {
+/** Record an order's state; `text` (the order as sent) stores its `Goal:` line for the dashboard. */
+function setOrderState(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">, id: string, state: OrderState, text?: string): void {
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
   const current = orders.get(id);
   if ((current === "reported" || current === "cancelled") && (state === "queued" || state === "accepted")) return;
   orders.set(id, state);
+  const goal = text === undefined ? "" : workOrderGoal(text);
+  if (goal) running.orderGoals!.set(id, goal);
   try {
-    writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(Object.fromEntries(orders)));
+    const saved = Object.fromEntries([...orders].map(([order, value]) => [order, running.orderGoals!.has(order) ? { state: value, goal: running.orderGoals!.get(order) } : value]));
+    writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
+}
+
+/** The child's current scoped goal: from the latest started order that had a `Goal:` line, as the child keeps it. */
+function currentOrderGoal(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): string | undefined {
+  const started = [...childOrders(running)].filter(([id, state]) => (state === "accepted" || state === "reported") && running.orderGoals!.has(id));
+  const last = started.at(-1);
+  return last && running.orderGoals!.get(last[0]);
 }
 
 /** Open orders of a child: the accepted ones (oldest first) and the queued ones. */
@@ -847,33 +869,6 @@ function formatElapsedMMSS(startTime: number): string {
 
 const RST = "\x1b[0m";
 
-/**
- * Build a bordered content line: │left          right│
- * Left content is truncated if needed, right is preserved, padded to fill width.
- */
-function borderLine(left: string, right: string, width: number): string {
-  if (width <= 0) return "";
-  if (width === 1) return `${ACCENT}│${RST}`;
-
-  // width = total visible chars for the whole line including │ and │
-  const contentWidth = Math.max(0, width - 2); // space inside the two │ chars
-  const rightVis = visibleWidth(right);
-
-  // If the status chunk alone is too wide, prefer preserving it in compact form
-  // rather than overflowing the terminal.
-  if (rightVis >= contentWidth) {
-    const truncRight = truncateToWidth(right, contentWidth);
-    const rightPad = Math.max(0, contentWidth - visibleWidth(truncRight));
-    return `${ACCENT}│${RST}${truncRight}${" ".repeat(rightPad)}${ACCENT}│${RST}`;
-  }
-
-  const maxLeft = Math.max(0, contentWidth - rightVis);
-  const truncLeft = truncateToWidth(left, maxLeft);
-  const leftVis = visibleWidth(truncLeft);
-  const pad = Math.max(0, contentWidth - leftVis - rightVis);
-  return `${ACCENT}│${RST}${truncLeft}${" ".repeat(pad)}${right}${ACCENT}│${RST}`;
-}
-
 // ── Flock panel (lead) ──
 
 /** Widget key of the lead's single flock surface. */
@@ -902,26 +897,13 @@ function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts:
   return [opts.name !== false ? `${BOLD}${panelDuck(states, now)} FLOCK${RST}` : "", badge, counts].filter(Boolean).join(" · ");
 }
 
-/** A top or bottom border with text on the left and, if it fits, on the right: ╭ left ──── right ╮ */
-function panelBorder(left: string, right: string, width: number, corners: "╭╮" | "╰╯"): string {
-  const [open, close] = corners;
-  if (width <= 0) return "";
-  if (width === 1) return `${ACCENT}${open}${RST}`;
-  const inner = width - 2;
-  const r = right && visibleWidth(right) + 2 <= inner ? ` ${right} ` : "";
-  const room = inner - visibleWidth(r);
-  const l = left && room >= 3 ? truncateToWidth(` ${left} `, room, "…") : "";
-  const fill = "─".repeat(Math.max(0, room - visibleWidth(l)));
-  return `${ACCENT}${open}${RST}${l}${ACCENT}${fill}${RST}${r}${ACCENT}${close}${RST}`;
-}
-
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then truncate. */
 function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
   const right = panelSwitches(panel);
   const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
   const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }]
     .map((opts) => panelTitle(states, now, panel, opts));
-  return panelBorder(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
+  return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
 }
 
 /** Bold badge-coloured `◆5 api`; the same identity in every surface. */
@@ -1002,7 +984,7 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
     // Goal criteria carry no accepted state yet, so the line counts them.
     const checks = `${ICON_DIM} · checks ${panel.goal.criteria.length}${RST} `;
     const objective = ` ◎ ${panel.goal.objective.replace(/\s+/g, " ")}`;
-    lines.push(borderLine(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
+    lines.push(frameRow(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
   }
 
   // Many children: one line each, attention rows first, the rest summarised.
@@ -1025,7 +1007,7 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
     // A question always gets its guide line; a report's only while rows have room for two lines.
     const guide = state === "asking" || detailed ? rowGuide(agent, state, width) : undefined;
     if (guide) {
-      lines.push(borderLine(left, right, width), borderLine(guide, "", width));
+      lines.push(frameRow(left, right, width), frameRow(guide, "", width));
       continue;
     }
 
@@ -1033,19 +1015,19 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
     const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
     const snippet = text ? `${ICON_DIM}${text}${RST}` : "";
     if (snippet && width - 2 - visibleWidth(left) - visibleWidth(right) >= MIN_INLINE_SNIPPET) {
-      lines.push(borderLine(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width));
+      lines.push(frameRow(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width));
     } else if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
-      lines.push(borderLine(left, "", width), borderLine(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
+      lines.push(frameRow(left, "", width), frameRow(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
     } else {
-      lines.push(borderLine(left, right, width));
-      if (snippet) lines.push(borderLine(`   ↳ ${snippet} `, "", width));
+      lines.push(frameRow(left, right, width));
+      if (snippet) lines.push(frameRow(`   ↳ ${snippet} `, "", width));
     }
   }
   if (hidden.length) {
-    lines.push(borderLine(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
+    lines.push(frameRow(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
   }
 
-  lines.push(panelBorder(panelHint(ordered), "", width, "╰╯"));
+  lines.push(frameEdge(panelHint(ordered), "", width, "╰╯"));
   return lines;
 }
 
@@ -1075,6 +1057,8 @@ function dashboardView(agents = [...runningSubagents.values()], panel = panelSta
         order: accepted.at(-1),
         queued,
         snippet: agent.activity?.lastText,
+        goal: currentOrderGoal(agent),
+        recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },
         report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
         questions: rowQuestions(agent),
         reminded: hasActiveReminder(agent.reminders),
@@ -1401,7 +1385,7 @@ function handleSubagentSteer(
       details: { error: steer.error, id: running.id, name: running.name },
     };
   }
-  if (kind === "order") setOrderState(running, messageId, "queued");
+  if (kind === "order") setOrderState(running, messageId, "queued", message);
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -1610,7 +1594,10 @@ export const __test__ = {
   completionMessage,
   slug,
   stamp,
-  borderLine,
+  borderLine: frameRow,
+  refreshRecaps,
+  childOrders,
+  setOrderState,
   getShellReadyDelayMs,
   renderFlockPanelLines,
   dashboardView,
@@ -1714,6 +1701,17 @@ function refreshMergedChecks(now: number) {
   }
 }
 
+/** Refresh each child's latest `ac-recap` from its session file, at most every 10s each, never during render. */
+function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): Promise<unknown> {
+  const reads: Promise<unknown>[] = [];
+  for (const agent of agents) {
+    if (now - (agent.recapCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
+    agent.recapCheckedAt = now;
+    reads.push(readRecapUpdate(agent.sessionFile, agent.recapCursor).then((cursor) => { agent.recapCursor = cursor; }, () => {}));
+  }
+  return Promise.all(reads);
+}
+
 function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
   return widgetState(classifyStatus(agent.statusState, now), childPhases.get(agent.surface), agent.merged);
 }
@@ -1726,6 +1724,7 @@ function widgetTick() {
     if (runningSubagents.size) {
       childPhases = readPanePhases();
       refreshMergedChecks(now);
+      void refreshRecaps(runningSubagents.values(), now);
     }
     updateWidget();
   } else {
@@ -2641,7 +2640,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           lastOrder: 1,
         });
         running.registryDir = parentArtifactDir;
-        setOrderState(running, FIRST_ORDER, "queued");
+        setOrderState(running, FIRST_ORDER, "queued", running.task);
 
         // Start widget refresh and status supervision when the first agent launches
         startWidgetRefresh();
@@ -3002,7 +3001,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           throw err;
         }
         running.registryDir = parentArtifactDir;
-        setOrderState(running, orderId, "queued");
+        setOrderState(running, orderId, "queued", message);
         runningSubagents.set(id, running);
         labelChild(running, ctx.sessionManager.getSessionId());
         startWidgetRefresh();

@@ -33,6 +33,7 @@ import {
 } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
+import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
 /**
@@ -464,6 +465,12 @@ export default function (pi: ExtensionAPI) {
     return focused;
   }
 
+  /** Bold `◆5 api` in the pane's badge colour, as the lead panel shows it. */
+  const cardIdentity = () => {
+    const badge = paneBadge(process.env.TMUX_PANE ?? "");
+    const name = subagentName || subagentAgent;
+    return `\x1b[1m${badge ? `${badge.ansi}${badge.label}\x1b[39m${name ? " " : ""}` : ""}${name}\x1b[22m`;
+  };
   // Repo children get the full card in roomy panes; short-lived children only ever need one line.
   const progressState = (): ProgressState => {
     const badge = goalBadges[goalState];
@@ -476,6 +483,9 @@ export default function (pi: ExtensionAPI) {
       attention: "attention" in badge,
       objective: scopedGoal,
       summary: subagentName || subagentAgent,
+      identity: cardIdentity(),
+      order: cardOrder,
+      location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
       ...(goalState === "question" ? { next: QUESTION_NEXT_STEP } : {}),
     };
@@ -528,6 +538,8 @@ export default function (pi: ExtensionAPI) {
   // order comes from the parent via PI_SUBAGENT_ORDER; later ones from the inbox.
   const initialOrder = process.env.PI_SUBAGENT_ORDER || undefined;
   let openOrderId = initialOrder;
+  // The card keeps showing the last order after its report.
+  let cardOrder = initialOrder;
   // Order the orchestrator cancelled while it was running; its report says `cancelled`.
   let cancelRequested: string | undefined;
   let agentRunning = false;
@@ -626,6 +638,7 @@ export default function (pi: ExtensionAPI) {
     // One order per turn: the next one waits for this one's report.
     const [order, ...rest] = orders;
     openOrderId = order.id;
+    if (order.id) cardOrder = order.id;
     cancelRequested = undefined;
     if (!autoExit) reportPending = true;
     if (order.id) queueReport(sessionFile, { v: 2, re: order.id, state: "accepted" });

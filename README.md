@@ -179,7 +179,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 - **Top:** the goal, its acceptance checks and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a child to close; else the first child.
-- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and `Press a to answer`. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
+- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and `Press a to answer`. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
 - **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter` or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
@@ -216,7 +216,16 @@ Every surface uses one colour per state, from `palette.ts`: blue working, amber 
 
 ### Child card
 
-Each child shows its own card above its editor: a phase badge, its scoped goal (from the work order's `Goal:` line), its name and its checkout.
+Each child shows its own card above its editor, in the same frame as the lead's panel:
+
+```
+╭ ◆5 api · ⠋ WORKING · wo-7 ──────────────────────────────────────────── ~/workspace/api ╮
+│ ◎ Ship odds-api v2 contract                                                            │
+│ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
+╰ /flock ────────────────────────────────────────────────────────────── Ctrl+Alt+O tools ╯
+```
+
+The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, else `/flock`.
 
 | Badge | Phase |
 | --- | --- |
@@ -228,7 +237,7 @@ Each child shows its own card above its editor: a phase badge, its scoped goal (
 | `Ⅱ INTERRUPTED` | Turn aborted |
 | `✗ FAILED` | Turn failed |
 
-The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
+The card shrinks to one framed line in panes under 70 columns or 20 rows: `╭ ⠋ ◆5 api · wo-7 · <goal or next step> ─╮`. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
 
 ### Pane borders
 

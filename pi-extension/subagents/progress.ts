@@ -1,7 +1,9 @@
+import { open } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
 import { PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
+import { frameBox, frameEdge } from "./frame.ts";
 
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
 export type ProgressState = {
@@ -17,14 +19,20 @@ export type ProgressState = {
   spinning?: boolean;
   /** The pane needs the human: render the state inverted so it stands out. */
   attention?: boolean;
-  /** What the human should do now, in the state colour: `full` on the card, `short` in compact mode. */
+  /** Painted badge and name (`◆5 api`); falls back to `summary`. */
+  identity?: string;
+  /** Current order id, e.g. `wo-7`. */
+  order?: string;
+  /** Checkout shown on the card header's right side. */
+  location?: string;
+  /** What the human should do now, in the state colour: `full` on the card, `short` in compact mode and the footer. */
   next?: { full: string; short: string };
 };
 
 export type ProgressOptions = {
   /** "auto": one line in small panes; "always": one line everywhere. Default: full card. */
   compact?: "auto" | "always";
-  /** Dim hint right-aligned on the full card's recap line. */
+  /** Dim hint right-aligned on the full card's footer. */
   hint?: string;
   /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
   focused?: () => boolean;
@@ -48,12 +56,46 @@ export function isCompactPane(rows: number | undefined, width: number): boolean 
 
 const clean = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
+/** `12m ago` / `<1m ago`; empty for a bad timestamp. */
+export function recapAge(timestamp: string, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(timestamp)) / 60_000));
+  return Number.isFinite(minutes) ? `${minutes < 1 ? "<1" : minutes}m ago` : "";
+}
+
 export function latestRecap(ctx: ExtensionContext) {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === "ac-recap" && typeof item.data?.text === "string");
   if (entry?.type !== "custom") return;
-  const timestamp = Date.parse(entry.timestamp);
-  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
-  return { text: clean(entry.data.text), age: Number.isFinite(minutes) ? `${minutes < 1 ? "<1" : minutes}m ago` : "" };
+  return { text: clean(entry.data.text), age: recapAge(entry.timestamp) };
+}
+
+/** Where a session file was read up to, and the latest `ac-recap` entry seen so far. */
+export type RecapCursor = { offset: number; rest: string; recap?: { text: string; timestamp: string } };
+
+/**
+ * Read a session file from `cursor.offset` on and return the cursor with the latest `ac-recap` entry.
+ * Only new bytes are read after the first call; a file that shrank is read again from the start.
+ */
+export async function readRecapUpdate(file: string, cursor: RecapCursor = { offset: 0, rest: "" }): Promise<RecapCursor> {
+  const handle = await open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    let { offset, rest, recap } = size < cursor.offset ? { offset: 0, rest: "", recap: undefined } : cursor;
+    if (size === offset) return cursor;
+    const buffer = Buffer.alloc(size - offset);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+    const lines = (rest + buffer.subarray(0, bytesRead).toString("utf8")).split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.includes('"ac-recap"')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.type === "custom" && entry.customType === "ac-recap" && typeof entry.data?.text === "string") recap = { text: clean(entry.data.text), timestamp: String(entry.timestamp) };
+      } catch {}
+    }
+    return { offset: offset + bytesRead, rest, recap };
+  } finally {
+    await handle.close();
+  }
 }
 
 export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionContext) => ProgressState, options: ProgressOptions = {}) {
@@ -102,26 +144,25 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
           const styled = theme.bold(stateColor(theme, state, text));
           return state.attention && pulseOn ? theme.inverse(styled) : styled;
         };
+        const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
+        const order = state.order ? theme.fg("muted", state.order) : "";
         if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
-          const head = paint(` ${[glyph, clean(state.summary ?? state.title)].filter(Boolean).join(" ")} `);
-          // The next step beats the objective for the one line.
-          const tail = state.next ? stateColor(theme, state, ` ${state.next.short}`) : state.objective ? theme.fg("muted", clean(state.objective)) : "";
-          return [truncateToWidth(head + tail, width, "…")];
+          // One framed line; the next step beats the goal.
+          const tail = state.next ? stateColor(theme, state, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : "";
+          const head = [glyph ? paint(glyph) : "", name || paint(state.title)].filter(Boolean).join(" ");
+          return [frameEdge([head, order, tail].filter(Boolean).join(" · "), "", width, "╭╮")];
         }
-        const lines = [
-          paint(glyph ? `${glyph} ${state.title}` : state.title) + (state.summary ? theme.fg("muted", ` · ${clean(state.summary)}`) : ""),
-          ...(state.next ? [stateColor(theme, state, `↪ ${state.next.full}`)] : []),
-          ...(state.objective ? [`◎ ${clean(state.objective)}`] : []),
-          recap ? `↳ ${recap.age ? `${recap.age} · ` : ""}${recap.text}` : "↳ No recap yet · /recap to write one",
+        const title = [name, paint(glyph ? `${glyph} ${state.title}` : state.title), order].filter(Boolean).join(" · ");
+        // The checkout goes only when the whole title still fits beside it.
+        const location = state.location ? theme.fg("muted", clean(state.location)) : "";
+        const right = location && visibleWidth(title) + visibleWidth(location) + 6 <= width ? location : "";
+        const body = [
+          ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
+          ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /recap")}`,
+          ...(state.next ? [stateColor(theme, state, ` ↪ ${state.next.full}`)] : []),
         ];
-        const hint = options.hint ? ` ${options.hint} ` : "";
-        return lines.map((line, i) => {
-          // Right-align the hint on the last (recap) line when the card is wide enough to spare it.
-          const withHint = i === lines.length - 1 && hint && width >= visibleWidth(hint) + 30;
-          const clipped = truncateToWidth(` ${line}`, withHint ? width - visibleWidth(hint) - 1 : width, "…");
-          const pad = " ".repeat(Math.max(0, width - visibleWidth(clipped) - (withHint ? visibleWidth(hint) : 0)));
-          return theme.bg("toolPendingBg", clipped + pad + (withHint ? theme.fg("dim", hint) : ""));
-        });
+        const hint = state.next ? theme.bold(stateColor(theme, state, state.next.short)) : theme.fg("dim", "/flock");
+        return frameBox({ title, right, body, hint, hintRight: options.hint ? theme.fg("dim", options.hint) : "" }, width);
       },
     }), { placement: "aboveEditor" });
   };
