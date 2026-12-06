@@ -39,7 +39,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | C-1 | Single `/flock` command: state-aware menu, `/flock <action> [arg]` with Tab completion, shortcut; old `/orchestrate` `/goal` `/progress` `/subagent` removed | done (a4e8711) | user request; absorbs item 14 (close child) |
 | U-1 | Colour system: one palette (`palette.ts`) for widget, child card, lead messages; legend in `/flock` menu; footer duck animation; `PI_FLOCK_REDUCED_MOTION` | done (6cc51a5) | user request |
 | U-2 | tmux borders: replace tmux 3.8 default `[f][z][x]` buttons with labelled ones, lead pane label, border coloured by phase, spinner while working | done (11d4698) | user: f/z/x unclear |
-| U-1b | One glyph set across child card, widget, legend; widget prefers the child's published `working`/`ready` phase over activity data so colours agree | in-progress (ux-colour) | follow-up of U-1 |
+| U-1b | One glyph set across child card, widget, legend; widget prefers the child's published `working`/`ready` phase over activity data so colours agree | done (aa0d5e4) | follow-up of U-1 |
+| U-3 | Flock panel (one lead widget: goal, counts, switches, child rows; replaces card + Subagents box + footer) and `/flock` dashboard overlay (child list + details + key actions incl. direct order/info/answer/cancel with display-only note to lead) | in-progress (flock-panel) | user-approved design |
 
 ## P1: fewer manual interventions
 
@@ -88,6 +89,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-1b merged (aa0d5e4): `PALETTE[phase].glyph` single glyph set; published phase wins over activity data. U-3 (panel + dashboard) started in flock-panel. 258/258.
 - U-1 merged (6cc51a5): palette colours in widget rows/header, child card, report chip by status, `YOU` tag for user questions; question/review pulse 700ms; footer duck waddle; `/flock legend`. Reduced motion keeps only the 1s data tick (accepted). Follow-up U-1b: one glyph set for card+widget+legend; widget prefers published `working` phase.
 - U-2 merged (11d4698): buttons `[⤢ zoom] [⧉ float] [✕ close]` (dim; lead has no close; tmux asks before kill), lead border `🦆 lead · <session>`, phase word coloured from PALETTE, per-pane border line colour (inactive style), 250ms border spinner while working. Orchestrator added lead-mark removal on quit. Known: shared border lines take one colour. 250/250.
 - Live: B1 quiet close note confirmed. Ctrl+Alt+F not received (Warp Option-as-Meta suspected, unconfirmed). `[f][z][x]` = tmux 3.8 default pane-border mouse buttons (float/zoom/close) inherited by the lead pane's border. Added `palette.ts` as shared state-colour contract; started U-1, U-2.
