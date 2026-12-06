@@ -92,6 +92,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Live smoke (U-4): user answered q-1 via dashboard `a`; dim `You sent answer m-1 re q-1` note, child got `re q-1`, report `on wo-1` arrived — guided flow works end to end. Found chip noise (`branch read-only`, `open questions` for 'none. …'); fixed parser so leading none/n/a means empty.
 - U-4 merged in `~/workspace/pi-flock` (8b46252): next-step lines per attention state, urgent bottom hint, dashboard auto-selects the child needing you with a QUESTION FOR YOU box and highlighted key, `m` offers Answer first, notify once per user question, child card says where to answer. 272/272.
 - INCIDENT 19:02: Pi's package updater ran `git reset --hard @{upstream}` on the installed git checkout (unpushed `main`, 104 commits ahead) and reinstalled prod-only deps. Restored from reflog (7dc9b64), `npm ci`. Root cause: developing inside a Pi-managed git package. Fix: dev moved to `~/workspace/pi-flock`; `~/.pi/agent/settings.json` now loads it as a local package (backup `settings.json.bak-pre-flock`). Old checkout kept until ux-guide (worktree there) merges.
 - Live: closing smoke children gave a quiet note for the clean one and one `closed by the user with open work` listing wo-1 for the one closed mid-question (close path OK).
