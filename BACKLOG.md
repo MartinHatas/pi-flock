@@ -84,7 +84,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
-- Wave 3 complete (b2bbdc1): questions `q-N` with `re` order and `audience` (user → orchestrator must ask the user); answers clear by id; reports carry `fields` (status, contract changes, branch/commit, open questions) and a header chip; `subagent_report` renderer. Protocol v2 P-1…P-10 all merged. Known gaps: question reminders keyed by order, not `q-N` (phase change re-arms, acceptable); pending-question set not persisted across child restart. 238/238.
+- Question reminders now keyed by `q-N` (7204de4); parent tracks unanswered ids per child. 240/240.
+- Wave 3 complete (b2bbdc1): questions `q-N` with `re` order and `audience` (user → orchestrator must ask the user); answers clear by id; reports carry `fields` (status, contract changes, branch/commit, open questions) and a header chip; `subagent_report` renderer. Protocol v2 P-1…P-10 all merged. Known gap: pending-question set not persisted across child restart. 238/238.
 - P-9, P-10 merged (29c6bf7): `reminders.ts` (question 10m / idle open order 15m via `PI_FLOCK_*_REMIND_MS`, once per condition, `⏰` in widget, checked every 10s); `subagent_takeover` display-only note once per order. Order reminder skips `question` phase and children without a phase. 231/231.
 - D-1 merged (0099a59): README rewrite (3.6k words, 12 sections, personal-workflow framing, every claim checked against code). Orchestrator fixed the 5 code/doc mismatches it found (name is a handle, worker example, /subagent [task], cancel without message, answer/info headers).
 - Wave 3 started: proto-qr (P-6, P-7, item 13 report renderer), proto-nudges (P-9, P-10). readme told to align with merged v2.
