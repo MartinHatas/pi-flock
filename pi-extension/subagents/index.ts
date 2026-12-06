@@ -1794,7 +1794,6 @@ function deliverPendingQuestion(running: RunningSubagent): void {
 function deliverPendingReport(running: RunningSubagent): void {
   if (!latestPi) return;
   deliverReports(running.sessionFile, (payload) => {
-    flagSurfaceAttention(running.surface);
     const { name, agent, cwd, intent } = running;
     const aborted = payload.aborted;
     latestPi!.sendMessage({

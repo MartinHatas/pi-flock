@@ -68,13 +68,13 @@ export function panesPerColumn(height: number, minRows = minPaneRows()): number 
 /**
  * Split `total` cells across items by weight, each getting at least `min`
  * (or an equal share when `min` doesn't fit). Weight-0 items get exactly the
- * minimum unless everything is weight 0, then all share equally. Sums to `total`.
+ * minimum; when everything is weight 0 the last item takes the leftover. Sums to `total`.
  */
 export function allocate(total: number, weights: number[], min: number): number[] {
   const n = weights.length;
   if (n === 0) return [];
   const floor = Math.max(0, Math.min(min, Math.floor(total / n)));
-  const effective = weights.some((w) => w > 0) ? weights : weights.map(() => 1);
+  const effective = weights.some((w) => w > 0) ? weights : weights.map((_, i) => (i === n - 1 ? 1 : 0));
   const fixed = effective.map((w) => w <= 0);
   for (;;) {
     const free = effective.map((w, i) => (fixed[i] ? 0 : w));
