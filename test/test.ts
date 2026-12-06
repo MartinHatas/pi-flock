@@ -3371,9 +3371,19 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.turn("[orchestrator] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
-      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((line) => line.split(" ").at(-1)),
+      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option")).map((line) => line.split(" ").at(-1)),
         ["ready", "working", "done", "working", "review", "working", "review", "ready"]);
       assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready$/m);
+
+      // A resumed pane keeps its published outcome until a new turn runs.
+      writeFileSync(join(bin, "tmux"), `#!/bin/sh\ncase "$1" in show-options) echo done ;; *) echo "$*" >> ${shellEscape(log)} ;; esac\n`, { mode: 0o755 });
+      writeFileSync(log, "");
+      const resumed = await bootChild("repo", { pane: "%44" });
+      resumed.fire("session_start");
+      assert.ok(resumed.progressLines()[0].startsWith("✓ READY TO CLOSE"));
+      assert.equal(readFileSync(log, "utf8"), "");
+      resumed.fire("agent_start");
+      assert.match(readFileSync(log, "utf8"), /@pi-child-phase working$/m);
 
       // A work order already waiting in the inbox means the pane is not closable yet.
       const waiting = await bootChild("repo", { pane: "%43" });
