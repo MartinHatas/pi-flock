@@ -19,8 +19,9 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { registerProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
-import { goalBadges, readGoal, registerGoal } from "./goal.ts";
+import { registerProgress, showProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS, type ProgressState } from "./progress.ts";
+import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
 import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
@@ -187,7 +188,7 @@ const SPAWNING_TOOLS = [
   "subagents_list",
 ] as const;
 
-/** Custom session entry recording /orchestrate on/off. */
+/** Custom session entry recording flock mode on/off (`/flock on|off`). */
 const ORCHESTRATE_ENTRY = "subagents-orchestrate";
 
 /** Built-in tools pi provides natively — no extension needs to be loaded. */
@@ -2291,29 +2292,30 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   latestPi = pi;
   registerGoal(pi);
   if (!process.env.PI_SUBAGENT_SESSION) {
-    refreshProgress = registerProgress(pi, (ctx) => {
-      const goal = readGoal(ctx);
-      const children = [...runningSubagents.values()];
-      const now = Date.now();
-      const snapshots = children.map((child) => classifyStatus(child.statusState, now));
-      const states = children.map((child) => childWidgetState(child, now));
-      const counts = formatStateCounts(states);
-      const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
-      return {
-        title: badge.label, color: badge.color, objective: goal?.objective,
-        spinning: snapshots.some(({ kind }) => kind === "active" || kind === "running"),
-        summary: counts || "No open children",
-        details: [
-          ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
-          ...children.map((child, i) => {
-            const phase = childPhases.get(child.surface);
-            const { accepted, queued } = openOrders(child);
-            const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
-            return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
-          }),
-        ],
-      };
-    });
+    refreshProgress = registerProgress(pi, progressState);
+  }
+  function progressState(ctx: ExtensionContext): ProgressState {
+    const goal = readGoal(ctx);
+    const children = [...runningSubagents.values()];
+    const now = Date.now();
+    const snapshots = children.map((child) => classifyStatus(child.statusState, now));
+    const states = children.map((child) => childWidgetState(child, now));
+    const counts = formatStateCounts(states);
+    const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
+    return {
+      title: badge.label, color: badge.color, objective: goal?.objective,
+      spinning: snapshots.some(({ kind }) => kind === "active" || kind === "running"),
+      summary: counts || "No open children",
+      details: [
+        ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
+        ...children.map((child, i) => {
+          const phase = childPhases.get(child.surface);
+          const { accepted, queued } = openOrders(child);
+          const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
+          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
+        }),
+      ],
+    };
   }
 
   let autoApprove = false;
@@ -2338,7 +2340,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ctx.ui.setStatus("auto-approve", undefined);
       ctx.ui.setStatus("orchestrator-goal", undefined);
     }
-    // Restore /orchestrate state persisted in this session branch.
+    // Restore flock mode persisted in this session branch.
     let orchestrate: boolean | undefined;
     for (const entry of ctx.sessionManager.getBranch() as any[]) {
       if (entry?.type === "custom" && entry.customType === ORCHESTRATE_ENTRY) {
@@ -3211,83 +3213,79 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
     });
 
-  // /orchestrate — spawning tools are inactive by default; enable them only for
-  // multi-repo sessions where this session orchestrates per-repo children.
-  pi.registerCommand("orchestrate", {
-    description: "Manage orchestrator: /orchestrate [on|off|auto on|auto off|focus [name]|peek [name]]",
-    handler: async (args, ctx) => {
-      const command = args.trim();
-      if (command === "peek" || command.startsWith("peek ")) {
-        const children = [...runningSubagents.values()];
-        const name = command.slice(4).trim() || await ctx.ui.select("Peek at child pane", children.map((child) => child.name));
-        if (!name) return;
-        const child = children.find((child) => child.name === name);
-        if (!child) { ctx.ui.notify(`No open child named ${name}`, "warning"); return; }
-        try {
-          if (!peekSurface(child.surface, `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`)) await peekOverlay(ctx, child.name, capturePane(child.surface));
-        } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
-        return;
-      }
-      if (command === "focus" || command.startsWith("focus ")) {
-        const children = [...runningSubagents.values()];
-        const name = command.slice(5).trim() || await ctx.ui.select("Focus child pane", children.map((child) => child.name));
-        if (!name) return;
-        const child = children.find((child) => child.name === name);
-        if (!child) { ctx.ui.notify(`No open child named ${name}`, "warning"); return; }
-        try { focusSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
-        return;
-      }
-      const arg = command.toLowerCase();
-      if (arg === "auto on" || arg === "auto off") {
-        if (process.env.PI_SUBAGENT_SESSION || !ctx.hasUI || !isOrchestrating()) {
-          ctx.ui.notify("Auto-approval requires orchestrator mode in the parent pane.", "warning");
-          return;
-        }
-        autoApprove = arg === "auto on";
-        updateOrchestratorFooter(ctx, true);
-        ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
-        return;
-      }
-      if (arg && arg !== "on" && arg !== "off") {
-        ctx.ui.notify("Usage: /orchestrate [on|off|auto on|auto off|focus [name]|peek [name]]", "warning");
-        return;
-      }
-      const on = arg ? arg === "on" : !isOrchestrating();
-      setOrchestrating(on, ctx);
-      pi.appendEntry(ORCHESTRATE_ENTRY, { on });
-      ctx.ui.notify(`Orchestrator mode ${on ? "on" : "off"}`, "info");
+  // /flock — the single user command (menu, direct form, completions); children register their own.
+  const findChild = (ctx: ExtensionContext, name: string) => {
+    const child = [...runningSubagents.values()].find((item) => item.name === name);
+    if (!child) ctx.ui.notify(`No open child named ${name}`, "warning");
+    return child;
+  };
+  const flockHost: FlockHost = {
+    state: (ctx) => {
+      const now = Date.now();
+      return {
+        children: [...runningSubagents.values()].map((child) => {
+          const state = childWidgetState(child, now);
+          const orders = openOrdersLabel(child);
+          return { name: child.name, label: [`${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`, WIDGET_STATE_NAMES[state] ?? state, orders].filter(Boolean).join(" · ") };
+        }),
+        goal: readGoal(ctx),
+        flockOn: isOrchestrating(),
+        autoApprove,
+      };
     },
-  });
-
-  // /subagent command — spawn a subagent by name
-  pi.registerCommand("subagent", {
-    description: "Spawn a subagent: /subagent <agent> [task]",
-    handler: async (args, ctx) => {
-      const trimmed = args.trim();
-      if (!trimmed) {
-        ctx.ui.notify("Usage: /subagent <agent> [task]", "warning");
+    profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
+    progress: (ctx) => showProgress(ctx, progressState(ctx)),
+    focus: (ctx, name) => {
+      const child = findChild(ctx, name);
+      if (!child) return;
+      try { focusSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+    },
+    peek: async (ctx, name) => {
+      const child = findChild(ctx, name);
+      if (!child) return;
+      try {
+        if (!peekSurface(child.surface, `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`)) await peekOverlay(ctx, child.name, capturePane(child.surface));
+      } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+    },
+    // The pane watcher sees the pane vanish and reports the close as usual.
+    close: (ctx, name) => {
+      const child = findChild(ctx, name);
+      if (!child) return;
+      try { closeSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+    },
+    goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
+    spawn: (ctx, agentName, task) => {
+      if (!loadAgentDefaults(agentName)) {
+        ctx.ui.notify(`Agent "${agentName}" not found in ~/.pi/agent/agents/ or .pi/agents/`, "error");
         return;
       }
-
-      const spaceIdx = trimmed.indexOf(" ");
-      const agentName = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-      const task = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
-
-      const defs = loadAgentDefaults(agentName);
-      if (!defs) {
-        ctx.ui.notify(
-          `Agent "${agentName}" not found in ~/.pi/agent/agents/ or .pi/agents/`,
-          "error",
-        );
-        return;
-      }
-
       const taskText = task || `You are the ${agentName} agent. Wait for instructions.`;
       const displayName = agentName[0].toUpperCase() + agentName.slice(1);
-      const toolCall = `Use subagent with agent: "${agentName}", name: "${displayName}", task: ${JSON.stringify(taskText)}`;
-      pi.sendUserMessage(toolCall);
+      pi.sendUserMessage(`Use subagent with agent: "${agentName}", name: "${displayName}", task: ${JSON.stringify(taskText)}`);
     },
-  });
+    setFlock: (ctx, on) => {
+      setOrchestrating(on, ctx);
+      pi.appendEntry(ORCHESTRATE_ENTRY, { on });
+      ctx.ui.notify(`Flock mode ${on ? "on" : "off"}`, "info");
+    },
+    setAuto: (ctx, on) => {
+      if (!ctx.hasUI || !isOrchestrating()) {
+        ctx.ui.notify("Auto-approval requires flock mode in the parent pane.", "warning");
+        return;
+      }
+      autoApprove = on;
+      updateOrchestratorFooter(ctx, true);
+      ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
+    },
+  };
+  if (!process.env.PI_SUBAGENT_SESSION) {
+    pi.registerCommand("flock", {
+      description: "Flock menu: progress, children, goal, spawn, modes",
+      getArgumentCompletions: (prefix) => latestCtx ? flockCompletions(prefix, flockHost.state(latestCtx), flockHost.profiles) : null,
+      handler: (args, ctx) => runFlock(args, ctx, flockHost),
+    });
+    pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the /flock menu", handler: (ctx) => runFlock("", ctx, flockHost) });
+  }
 
   // ── subagent_result message renderer ──
   pi.registerMessageRenderer("subagent_result", (message, options, theme) => {

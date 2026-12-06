@@ -1,4 +1,5 @@
-import { registerProgress } from "./progress.ts";
+import { registerProgress, showProgress, type ProgressState } from "./progress.ts";
+import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 /**
  * Extension loaded into sub-agents.
  * - Shows agent identity + available tools as a styled widget above the editor (toggle with Ctrl+Alt+O)
@@ -13,7 +14,7 @@ import { registerProgress } from "./progress.ts";
  * (auto-exit is suppressed for that turn via `awaitingAnswer`), and the parent
  * replies with subagent_message — which lands as the subagent's next turn.
  */
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
@@ -426,7 +427,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   // Repo children get the full card in roomy panes; short-lived children only ever need one line.
-  const refreshProgress = registerProgress(pi, () => {
+  const progressState = (): ProgressState => {
     const badge = goalBadges[goalState];
     return {
       title: badge.label,
@@ -438,7 +439,8 @@ export default function (pi: ExtensionAPI) {
       summary: subagentName || subagentAgent,
       details: [`Checkout: ${process.cwd()}`],
     };
-  }, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });
+  };
+  const refreshProgress = registerProgress(pi, progressState, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
@@ -822,13 +824,26 @@ export default function (pi: ExtensionAPI) {
   });
 
   // Toggle expand/collapse with Ctrl+Alt+O
-  pi.registerShortcut("ctrl+alt+o", {
-    description: "Toggle subagent tools widget",
-    handler: (ctx) => {
-      expanded = !expanded;
-      renderWidget(ctx, null);
-    },
+  const toggleTools = (ctx: ExtensionContext) => {
+    expanded = !expanded;
+    renderWidget(ctx, null);
+  };
+  pi.registerShortcut("ctrl+alt+o", { description: "Toggle subagent tools widget", handler: toggleTools });
+
+  // /flock in a child pane: an `inChild` state makes runFlock use only these three host methods.
+  const childState = () => ({ inChild: { repo: subagentAgent === "repo", toolsShown: expanded }, children: [], flockOn: false, autoApprove: false });
+  const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools"> = {
+    state: childState,
+    progress: (ctx) => showProgress(ctx, progressState()),
+    toggleTools,
+  };
+  const openFlock = (args: string, ctx: ExtensionContext) => runFlock(args, ctx, flockHost as FlockHost);
+  pi.registerCommand("flock", {
+    description: "Flock menu: progress, tools list",
+    getArgumentCompletions: (prefix) => flockCompletions(prefix, childState(), () => []),
+    handler: openFlock,
   });
+  pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the /flock menu", handler: (ctx) => openFlock("", ctx) });
 
   pi.registerTool({
     name: "ask_question",

@@ -115,42 +115,40 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
   pi.on("session_tree", () => refresh());
   pi.on("session_shutdown", () => { context = undefined; liveTui = undefined; stopTimer(); });
   pi.events?.on(PROGRESS_CHANGED, refresh);
-  pi.registerCommand("progress", {
-    description: "Read the full goal, live status, and saved recap",
-    handler: async (_args, ctx) => {
-      if (!ctx.hasUI) return;
-      const state = stateFor(ctx);
-      const recap = latestRecap(ctx);
-      const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /recap to write one."]
-        .filter((line): line is string => typeof line === "string").map(clean);
-      await ctx.ui.custom<void>((tui, theme, _keys, done) => {
-        let offset = 0;
-        let page = 1;
-        let total = 0;
-        return {
-          invalidate() {},
-          render(width: number) {
-            if (width <= 0) return [];
-            const lines = content.flatMap((line) => wrapTextWithAnsi(line, width));
-            page = Math.max(1, tui.terminal.rows - 8);
-            total = lines.length;
-            offset = Math.max(0, Math.min(offset, total - page));
-            return [theme.bold(theme.fg(state.color, `/progress · ${state.title}`)), ...lines.slice(offset, offset + page), theme.fg("dim", `${offset + 1}–${Math.min(offset + page, total)}/${total} · ↑↓ PgUp/Dn · Esc close`)].map((line) => truncateToWidth(line, width, "…"));
-          },
-          handleInput(data: string) {
-            if (matchesKey(data, "escape")) return done();
-            if (matchesKey(data, "up")) offset--;
-            else if (matchesKey(data, "down")) offset++;
-            else if (matchesKey(data, "pageUp")) offset -= page;
-            else if (matchesKey(data, "pageDown")) offset += page;
-            else if (matchesKey(data, "home")) offset = 0;
-            else if (matchesKey(data, "end")) offset = total;
-            else return;
-            tui.requestRender();
-          },
-        };
-      });
-    },
-  });
   return refresh;
+}
+
+/** Full-screen progress view: goal, live status details and the saved recap. */
+export async function showProgress(ctx: ExtensionContext, state: ProgressState): Promise<void> {
+  if (!ctx.hasUI) return;
+  const recap = latestRecap(ctx);
+  const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /recap to write one."]
+    .filter((line): line is string => typeof line === "string").map(clean);
+  await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+    let offset = 0;
+    let page = 1;
+    let total = 0;
+    return {
+      invalidate() {},
+      render(width: number) {
+        if (width <= 0) return [];
+        const lines = content.flatMap((line) => wrapTextWithAnsi(line, width));
+        page = Math.max(1, tui.terminal.rows - 8);
+        total = lines.length;
+        offset = Math.max(0, Math.min(offset, total - page));
+        return [theme.bold(theme.fg(state.color, `Progress · ${state.title}`)), ...lines.slice(offset, offset + page), theme.fg("dim", `${offset + 1}–${Math.min(offset + page, total)}/${total} · ↑↓ PgUp/Dn · Esc close`)].map((line) => truncateToWidth(line, width, "…"));
+      },
+      handleInput(data: string) {
+        if (matchesKey(data, "escape")) return done();
+        if (matchesKey(data, "up")) offset--;
+        else if (matchesKey(data, "down")) offset++;
+        else if (matchesKey(data, "pageUp")) offset -= page;
+        else if (matchesKey(data, "pageDown")) offset += page;
+        else if (matchesKey(data, "home")) offset = 0;
+        else if (matchesKey(data, "end")) offset = total;
+        else return;
+        tui.requestRender();
+      },
+    };
+  });
 }

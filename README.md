@@ -60,7 +60,7 @@ If Pi says `Subagents require tmux`, you started Pi outside tmux.
 
 ### Pin a goal
 
-Run `/goal set <objective>` in the lead, then add acceptance checks with `/goal criterion <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/goal complete`. The full subcommand list is in [Commands](#commands).
+Run `/flock goal set <objective>` in the lead (or pick **Goal ▸ Set goal…** from the `/flock` menu), then add acceptance checks with `/flock goal check <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
 
 ### Delegate in dependency order
 
@@ -89,11 +89,11 @@ A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. I
 
 ### Review in the child pane
 
-Focus the child (`/orchestrate focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
+Focus the child (`/flock focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
 
 ### Close
 
-A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or the widget shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane. The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
+A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or the widget shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
 
 ### Reload, resume and reopen
 
@@ -107,7 +107,7 @@ A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child c
 
 Before Pi opens or reopens a pane, it shows a scrollable preview with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order, Enter to approve, Esc to cancel.
 
-`/orchestrate auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
+`/flock auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
 
 ### Same directory, worktrees
 
@@ -132,7 +132,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
 
 - A persistent child runs one order at a time and starts the next only after it reports the previous one. Answers, info and cancels go through at once.
-- The child acknowledges each order it starts. Acks update the widget and `/progress` without waking the lead.
+- The child acknowledges each order it starts. Acks update the widget and the progress view without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
 - Pi children read messages from a session inbox file, so multiline text arrives intact. Claude Code profiles (`cli: claude`) get keystrokes instead, and an open selector or a half-typed prompt in that pane can swallow them.
@@ -152,7 +152,7 @@ The card above the editor shows:
 - child counts by state, or `No open children`;
 - the latest recap from the companion Recap extension, or `No recap yet · /recap to write one`.
 
-Run `/progress` for the full view: goal, acceptance criteria, each child's badge, name, intent, state, phase, open orders and checkout, and the recap. Scroll with ↑/↓, Page Up/Page Down, Home and End; Esc closes it.
+Pick **Progress** from `/flock` (or run `/flock progress`) for the full view: goal, acceptance criteria, each child's badge, name, intent, state, phase, open orders and checkout, and the recap. Scroll with ↑/↓, Page Up/Page Down, Home and End; Esc closes it.
 
 ### Subagents widget (lead)
 
@@ -191,7 +191,7 @@ The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit chi
 
 ### Pane borders
 
-If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and `/progress`. If you already use your own border format, pi-flock leaves it alone.
+If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and the progress view. If you already use your own border format, pi-flock leaves it alone.
 
 - A child asking a question or waiting for review gets a reversed ` ● ` before its label until you focus it.
 - A child ready to close shows a green `✓ READY TO CLOSE`.
@@ -208,8 +208,8 @@ pi-flock rebalances at most once a second.
 
 ### Peek and focus
 
-- `/orchestrate peek [name]` shows a child's screen in a large tmux popup without changing the layout. Any key closes it. tmux older than 3.2 gets a Pi overlay instead.
-- `/orchestrate focus [name]` moves tmux focus to the child. Without a name, both commands let you pick from a list.
+- `/flock peek [name]` shows a child's screen in a large tmux popup without changing the layout. Any key closes it. tmux older than 3.2 gets a Pi overlay instead.
+- `/flock focus [name]` moves tmux focus to the child. Without a name, both commands let you pick from a list.
 - In the lead, `Ctrl+O` expands collapsed result messages.
 
 ## Reference
@@ -230,19 +230,19 @@ The spawning tools are active only in orchestrator mode.
 
 | Command | Use |
 | --- | --- |
-| `/orchestrate [on\|off]` | Turn orchestrator mode on or off; no argument toggles. |
-| `/orchestrate auto on\|off` | Skip or restore launch approval. |
-| `/orchestrate focus [name]` | Focus a child pane. |
-| `/orchestrate peek [name]` | Show a child's screen in a popup. |
-| `/subagent <agent> [task]` | Ask the lead to spawn a profile from the editor. |
-| `/goal set <objective>` | Pin a goal (up to 2000 characters). |
-| `/goal criterion <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
-| `/goal status` | Show the goal. Bare `/goal` does the same. |
-| `/goal pause\|resume` | Leave the goal out of prompts, or put it back. |
-| `/goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
-| `/progress` | Full goal, child status and recap. |
+| `/flock` | Open the menu. It lists only what fits right now: Progress, Focus/Peek/Close child ▸, Goal ▸, Spawn agent ▸, and the Flock mode and Auto-approve toggles with their current state. Esc goes back one level. `Ctrl+Alt+F` opens it too. |
+| `/flock progress` | Full goal, child status and recap. |
+| `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
+| `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
+| `/flock goal set <objective>` | Pin a goal (up to 2000 characters). |
+| `/flock goal check <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
+| `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
+| `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
+| `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. |
+| `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
+| `/flock auto on\|off` | Skip or restore launch approval. |
 
-`/goal` commands don't start an agent turn. They exist only in the lead.
+Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing or unknown argument opens the matching menu step instead of an error. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (repo children) and **Tools list** (same as `Ctrl+Alt+O`).
 
 ### Profiles
 
@@ -315,7 +315,6 @@ Every report, question and result starts a turn in the lead; acks don't. When a 
 | Symptom | Fix |
 | --- | --- |
 | New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
-| `/goal` behaves differently from this README | Another extension registers `/goal` too. Uninstall one of them. |
 | After a reload, a child is missing from the widget | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
 | A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
 | `scout`, `researcher` or `worker` fails at once with a provider or model error | You haven't configured OpenRouter. Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
@@ -345,7 +344,9 @@ pi install git:github.com/MartinHatas/pi-flock
 
 If you installed Amos Blomqvist's package, remove it too, so Pi loads one copy.
 
-Only the name changed. Running sessions and saved state keep working because these identifiers stay the same: `PI_SUBAGENT_*` variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys, tool names and commands.
+Only the name changed. Running sessions and saved state keep working because these identifiers stay the same: `PI_SUBAGENT_*` variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys and tool names.
+
+The commands moved under one `/flock` command: `/orchestrate [on|off|auto on|off|focus|peek]` → `/flock on|off|auto|focus|peek`, `/subagent <agent> [task]` → `/flock spawn <agent> [task]`, `/goal set|criterion|status|pause|resume|complete|clear` → `/flock goal set|check|show|pause|resume|complete|clear`, `/progress` → `/flock progress`.
 
 ## Credits and license
 
