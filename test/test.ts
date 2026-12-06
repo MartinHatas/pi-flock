@@ -1517,9 +1517,9 @@ describe("subagent-done.ts", () => {
       const sessionFile = join(dir, "s.jsonl");
       try {
         const { queueQuestion, deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
-        queueQuestion(sessionFile, { name: "a", agent: "x", question: "first?" });
+        queueQuestion(sessionFile, { v: 2, name: "a", agent: "x", question: "first?" });
         writeFileSync(join(`${sessionFile}.ask.d`, "0-bad.json"), "{not json");
-        queueQuestion(sessionFile, { name: "a", agent: "x", question: "second?" });
+        queueQuestion(sessionFile, { v: 2, name: "a", agent: "x", question: "second?" });
         const delivered: string[] = [];
         deliverQuestions(sessionFile, (q) => delivered.push(q.question));
         assert.deepEqual(delivered, ["first?", "second?"]);
@@ -1529,20 +1529,6 @@ describe("subagent-done.ts", () => {
       }
     });
 
-    it("still delivers a legacy single .ask file from an older child", async () => {
-      const dir = createTestDir();
-      const sessionFile = join(dir, "s.jsonl");
-      try {
-        const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
-        writeFileSync(`${sessionFile}.ask`, JSON.stringify({ name: "a", agent: "x", question: "legacy?" }));
-        const delivered: string[] = [];
-        deliverQuestions(sessionFile, (q) => delivered.push(q.question));
-        assert.deepEqual(delivered, ["legacy?"]);
-        assert.ok(!existsSync(`${sessionFile}.ask`));
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
 
     // Regression tests for the mid-run reply race: a reply steered in while the
     // asking run is still open fires `input` but NOT `agent_start`, so the flag
@@ -2403,8 +2389,8 @@ describe("child exit reporting", () => {
     const testApi = (subagentsModule as any).__test__;
     const dir = mkdtempSync(join(tmpdir(), "pi-undelivered-"));
     const sessionFile = join(dir, "repo.jsonl");
-    writeFileSync(`${sessionFile}.inbox.taken.7.1`, '{"text":"first"}\n');
-    writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ text: "x".repeat(600) })}\n\n`);
+    writeFileSync(`${sessionFile}.inbox.taken.7.1`, '{"v":2,"text":"first"}\n');
+    writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, text: "x".repeat(600) })}\n\n`);
     const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
     const note = testApi.closeNote({ name: "repo", agent: "repo", sessionFile, persistent: true }, quiet, 42);
     assert.equal(note.message.customType, "subagent_undelivered");
@@ -3095,13 +3081,13 @@ describe("multi-repo orchestration", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-inbox-"));
     const sessionFile = join(dir, "a.jsonl");
     const inbox = `${sessionFile}.inbox`;
-    writeFileSync(inbox, '{"text":"one"}\n{"text":"two"}\n');
+    writeFileSync(inbox, '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n');
     assert.deepEqual(drainInbox(sessionFile, () => {
       // The parent appends while the send is in flight; it must stay behind the re-queued lines.
-      writeFileSync(inbox, '{"text":"three"}\n', { flag: "a" });
+      writeFileSync(inbox, '{"v":2,"text":"three"}\n', { flag: "a" });
       throw new Error("send failed");
     }), []);
-    assert.equal(readFileSync(inbox, "utf8"), '{"text":"one"}\n{"text":"two"}\n{"text":"three"}\n');
+    assert.equal(readFileSync(inbox, "utf8"), '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n{"v":2,"text":"three"}\n');
     const sent: string[][] = [];
     const texts = (messages: any[]) => messages.map((message) => message.text);
     assert.deepEqual(texts(drainInbox(sessionFile, (messages) => { sent.push(texts(messages)); })), ["one", "two", "three"]);
@@ -3414,7 +3400,6 @@ describe("tmux pane chrome", () => {
     const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
     const earlier = [
       `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
-      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold] 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
       childBorderFormat(user),
@@ -3436,9 +3421,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(answer, "[orchestrator answer re wo-7]\nv2");
     assert.equal(formatInboxMessage({ kind: "answer", text: "v2" }), "[orchestrator answer]\nv2");
     assert.equal(info, "[orchestrator info m-3]\nfyi");
-    assert.equal(formatInboxMessage({ kind: "order", text: "legacy" }), "[orchestrator order]\nlegacy");
+    assert.equal(formatInboxMessage({ kind: "order", text: "no id" }), "[orchestrator order]\nno id");
     for (const text of [order, answer, info]) assert.ok(text.startsWith(ORCHESTRATOR_MARKER));
-    assert.deepEqual([order, answer, info, "[orchestrator] v1 order"].map(isOrderText), [true, false, false, true]);
+    assert.deepEqual([order, answer, info].map(isOrderText), [true, false, false]);
   });
 
   async function bootChild(agent?: string, opts: { autoExit?: boolean; pane?: string } = {}) {
@@ -3526,7 +3511,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 
   it("still reports a work order when the human answers its pending question in the pane", async () => {
     const child = await bootChild();
-    child.fire("input", { text: "[orchestrator] do the thing", source: "extension" });
+    child.fire("input", { text: "[orchestrator order] do the thing", source: "extension" });
     child.fire("agent_start");
     await child.ask("Which API?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
@@ -3541,19 +3526,19 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("session_start");
     child.turn("Goal: First task", "Status: done");
     child.fire("session_start");
-    child.turn("[orchestrator] Goal: Second task\nScope: tests", "Status: done", "extension");
+    child.turn("[orchestrator order] Goal: Second task\nScope: tests", "Status: done", "extension");
     assert.ok(child.progressLines().includes("◎ Second task"), child.progressLines().join("\n"));
 
     // A human prompt or a work order without a Goal line keeps the goal.
     child.turn("Goal: human idea", "ok");
-    child.turn("[orchestrator] follow up", "ok", "extension");
+    child.turn("[orchestrator order] follow up", "ok", "extension");
     assert.ok(child.progressLines().includes("◎ Second task"), child.progressLines().join("\n"));
   });
 
   it("queues both reports when the parent has not read the first", async () => {
     const child = await bootChild();
     child.turn("initial", "first");
-    child.turn("[orchestrator] next", "second", "extension");
+    child.turn("[orchestrator order] next", "second", "extension");
     assert.deepEqual(child.takeReports().map(({ report }) => report), ["first", "second"]);
     assert.deepEqual(child.takeReports(), []);
   });
@@ -3567,10 +3552,10 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(child.takeReport(), null);
 
     // A human typing the marker is still a human turn.
-    child.turn("[orchestrator] fake", "hi");
+    child.turn("[orchestrator order] fake", "hi");
     assert.equal(child.takeReport(), null);
 
-    child.turn("[orchestrator] adopt new field", "Status: partial", "extension");
+    child.turn("[orchestrator order] adopt new field", "Status: partial", "extension");
     const report = child.takeReport();
     assert.equal(report?.report, "Status: partial");
   });
@@ -3584,7 +3569,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 
     const child = await bootChild("repo");
     child.fire("session_start");
-    child.turn("[orchestrator] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
+    child.turn("[orchestrator order] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
     assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 3);
     for (const [rows, width] of [[14, 120], [40, 60], [12, 20], [12, 3]]) {
       const lines = child.progressLines(width, { terminal: { rows } });
@@ -3606,7 +3591,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
   it("says where to answer while a question is pending, full and compact (U-4)", async () => {
     const child = await bootChild("repo");
     child.fire("session_start");
-    child.fire("input", { text: "[orchestrator] Goal: Smoke test\ndo it", source: "extension" });
+    child.fire("input", { text: "[orchestrator order] Goal: Smoke test\ndo it", source: "extension" });
     child.fire("agent_start");
     await child.ask("dev or nonprod?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
@@ -3651,11 +3636,11 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     try {
       const child = await bootChild("repo", { pane: "%42" });
       child.fire("session_start");
-      child.turn("[orchestrator] Goal: x", "**Status:** done", "extension");
+      child.turn("[orchestrator order] Goal: x", "**Status:** done", "extension");
       assert.ok(child.progressLines().some((line: string) => line.startsWith("✓ READY TO CLOSE")), child.progressLines().join("\n"));
-      child.turn("[orchestrator] more", "Status: partial", "extension");
+      child.turn("[orchestrator order] more", "Status: partial", "extension");
       assert.ok(child.progressLines()[0].startsWith("● REPORTED · REVIEW"));
-      child.turn("[orchestrator] again", "Status: partial", "extension");
+      child.turn("[orchestrator order] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
@@ -3680,7 +3665,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const waiting = await bootChild("repo", { pane: "%43" });
       waiting.fire("session_start");
       writeFileSync(`${waiting.sessionFile}.inbox`, "");
-      waiting.turn("[orchestrator] Goal: y", "Status: done", "extension");
+      waiting.turn("[orchestrator order] Goal: y", "Status: done", "extension");
       assert.ok(waiting.progressLines()[0].startsWith("● REPORTED"));
     } finally {
       process.env.PATH = prevPath;
@@ -4088,16 +4073,16 @@ it("auto-approves only when opted in and refuses aborted requests", async () => 
 });
 
 describe("protocol v2 envelope (P-1)", () => {
-  it("parses v2 lines and falls back to an id-less order for v1 lines", async () => {
+  it("parses v2 lines and ignores v1 lines (no `v`)", async () => {
     const { parseInboxLine, parseInbox } = await import("../pi-extension/subagents/reports.ts");
     assert.deepEqual(parseInboxLine('{"v":2,"id":"wo-7","kind":"order","text":"do x"}'), { v: 2, id: "wo-7", kind: "order", text: "do x" });
     assert.deepEqual(parseInboxLine('{"v":2,"id":"m-2","kind":"answer","re":"wo-7","text":"v2"}'), { v: 2, id: "m-2", kind: "answer", re: "wo-7", text: "v2" });
     assert.deepEqual(parseInboxLine('{"v":2,"id":"m-3","kind":"cancel","re":"wo-7","text":""}'), { v: 2, id: "m-3", kind: "cancel", re: "wo-7", text: "" });
-    assert.deepEqual(parseInboxLine('{"text":"legacy"}'), { kind: "order", text: "legacy" });
+    assert.equal(parseInboxLine('{"text":"v1 order"}'), null);
     // A cancel needs `re`; unknown kinds are orders; blanks and junk are skipped.
     assert.equal(parseInboxLine('{"v":2,"id":"m-4","kind":"cancel","text":"stop"}'), null);
     assert.equal(parseInboxLine('{"v":2,"kind":"bogus","text":"x"}')?.kind, "order");
-    assert.deepEqual(parseInbox('{"text":"a"}\n\nnot json\n{"text":"  "}\n{"v":2,"id":"m-1","kind":"info","text":"b"}\n').map((m) => m.text), ["a", "b"]);
+    assert.deepEqual(parseInbox('{"v":2,"text":"a"}\n\nnot json\n{"v":2,"text":"  "}\n{"text":"v1"}\n{"v":2,"id":"m-1","kind":"info","text":"b"}\n').map((m) => m.text), ["a", "b"]);
   });
 });
 
@@ -4476,12 +4461,12 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
 
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
       queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Cancelled.", aborted: false });
-      queueReport(child.sessionFile, { report: "legacy", aborted: false });
+      queueReport(child.sessionFile, { v: 2, state: "report", report: "no order", aborted: false });
       testApi.deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message }) => message.content), [
         `Sub-agent "api" reports on wo-1:\n\nStatus: done`,
         `Sub-agent "api" reports on wo-2 (cancelled):\n\nCancelled.`,
-        `Sub-agent "api" reports:\n\nlegacy`,
+        `Sub-agent "api" reports:\n\nno order`,
       ]);
       assert.deepEqual(sentMessages.map(({ message }) => [message.customType, message.details.re, message.details.status]), [
         ["subagent_report", "wo-1", undefined], ["subagent_report", "wo-2", "cancelled"], ["subagent_report", undefined, undefined],
@@ -4724,23 +4709,20 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       const child = makeChild(dir);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
       queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
-      queueQuestion(child.sessionFile, { name: "api", agent: "repo", question: "legacy?" });
       testApi.deliverPendingQuestion(child);
       // The user hears about their question once, with where to answer it; lead questions stay with the lead.
       assert.deepEqual(notes, ["warning: api asks you: Ship on Friday? — /flock then a, or answer in its pane"]);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
       testApi.deliverPendingQuestion(child);
       assert.equal(notes.length, 1, "a re-delivered q-3 does not notify again");
-      sentMessages.splice(3);
-      const [user, orch, legacy] = sentMessages.map(({ message }) => message);
+      sentMessages.splice(2);
+      const [user, orch] = sentMessages.map(({ message }) => message);
       assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on\nFriday\?/);
       assert.match(user.content, /The child asked for the USER's decision: ask the user \(ask_user_question\) and relay the answer; do not answer yourself\./);
       assert.match(user.content, /subagent_message\(\{ name: "api", kind: "answer", re: "q-3", message: "…" \}\)/);
       assert.deepEqual([user.details.id, user.details.re, user.details.audience], ["q-3", "wo-7", "user"]);
       assert.match(orch.content, /^Sub-agent "api" asks q-4 \(/);
       assert.doesNotMatch(orch.content, /USER's decision/);
-      assert.match(legacy.content, /^Sub-agent "api" asks \(/);
-      assert.match(legacy.content, /subagent_message\(\{ name: "api", kind: "answer", message: "…" \}\)/);
 
       const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
       const userRaw = renderer(user, { expanded: true }, theme).render(120).join("\n");
@@ -4750,13 +4732,12 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       assert.ok(userRaw.includes(`${amber}?`) && userRaw.includes(`${amber} YOU `), "question icon and YOU tag are question amber");
       assert.match(userBox, /re: "q-3"/);
       assert.doesNotMatch(plain(renderer(orch, { expanded: false }, theme).render(120)), /→ user|YOU/);
-      assert.match(plain(renderer(legacy, { expanded: false }, theme).render(120)), /asks a question/);
     } finally {
       restoreEnvVar("PI_FLOCK_ASK_DIALOG", prevDialog);
     }
   }));
 
-  it("puts report fields into details and a header chip; v1 reports stay as before", withFakeTmux(async (dir) => {
+  it("puts report fields into details and a header chip; reports without fields have no chip", withFakeTmux(async (dir) => {
     const { queueReport, formatReportChip } = await import("../pi-extension/subagents/reports.ts");
     const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
     (subagentsModule as any).default(api);
@@ -4766,22 +4747,22 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     assert.equal(formatReportChip({ status: "partial", commit: "abc1234", openQuestions: "?" }), "partial · commit abc1234 · open questions");
     queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done\nContract changes: GET /x", aborted: false, fields });
     queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Stopped", aborted: true, fields: { status: "cancelled" } });
-    queueReport(child.sessionFile, { report: "legacy prose", aborted: false });
+    queueReport(child.sessionFile, { v: 2, state: "report", report: "plain prose", aborted: false });
     testApi.deliverPendingReport(child);
-    const [withFields, cancelled, v1] = sentMessages.map(({ message }) => message);
+    const [withFields, cancelled, plainReport] = sentMessages.map(({ message }) => message);
     assert.equal(withFields.content, `Sub-agent "api" reports on wo-1 [done · contract changes · branch feat/x@abc1234]:\n\nStatus: done\nContract changes: GET /x`);
     assert.deepEqual(withFields.details.fields, fields);
     assert.match(cancelled.content, /^Sub-agent "api" reports on wo-2 \(aborted\) \[cancelled\]:/);
-    assert.equal(v1.content, `Sub-agent "api" reports:\n\nlegacy prose`);
-    assert.equal(v1.details.fields, undefined);
+    assert.equal(plainReport.content, `Sub-agent "api" reports:\n\nplain prose`);
+    assert.equal(plainReport.details.fields, undefined);
 
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
     const collapsed = plain(renderer(withFields, { expanded: false }, theme).render(120));
     assert.match(collapsed, /✓ api \(repo\) — reports wo-1 · done · contract changes · branch feat\/x@abc1234/);
     assert.match(collapsed, /Contract changes: GET \/x/);
     assert.doesNotMatch(collapsed, /Sub-agent "api" reports/, "the content header is not repeated in the body");
-    const long = { ...v1, content: `Sub-agent "api" reports:\n\n${Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\n")}` };
-    const v1Box = plain(renderer(long, { expanded: false }, theme).render(120));
+    const long = { ...plainReport, content: `Sub-agent "api" reports:\n\n${Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\n")}` };
+    const plainBox = plain(renderer(long, { expanded: false }, theme).render(120));
     // The status chip takes the palette colour of its report status.
     const { PALETTE } = paletteModule;
     const chipPhases = { done: "done", blocked: "failed", partial: "interrupted", cancelled: "ready", failed: "failed", unknown: "review" } as const;
@@ -4790,8 +4771,8 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       const header = renderer(msg, { expanded: false }, theme).render(120).find((line: string) => line.includes("reports"));
       assert.ok(header.includes(`${PALETTE[phase].ansi}${status}`), `${status} chip is ${phase}`);
     }
-    assert.match(v1Box, /◆ api \(repo\) — reports/);
-    assert.match(v1Box, /… 4 more lines/);
+    assert.match(plainBox, /◆ api \(repo\) — reports/);
+    assert.match(plainBox, /… 4 more lines/);
     assert.match(renderer(long, { expanded: true }, theme).render(120).join("\n"), /line 8/);
   }));
 });

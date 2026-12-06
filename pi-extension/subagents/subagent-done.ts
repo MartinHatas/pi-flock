@@ -123,9 +123,9 @@ export function formatInboxMessage(message: InboxMessage): string {
   return `[orchestrator order${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
 }
 
-/** True for a submitted work order: v2 `[orchestrator order …]` or a v1 `[orchestrator] …` message. */
+/** True for a submitted work order (`[orchestrator order …]`). */
 export function isOrderText(text: string): boolean {
-  return text.startsWith("[orchestrator order") || text.startsWith("[orchestrator]");
+  return text.startsWith("[orchestrator order");
 }
 
 let lastTakenTs = 0;
