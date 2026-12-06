@@ -1622,7 +1622,10 @@ describe("subagent-done.ts", () => {
         assert.ok(names.includes("ask_question"));
         assert.ok(!names.includes("caller_ping"));
         const tool = mock.registeredTools.find((t) => t.name === "ask_question");
-        assert.deepEqual(Object.keys(tool.parameters.properties), ["question", "audience"]);
+        assert.deepEqual(Object.keys(tool.parameters.properties), ["question", "audience", "options", "multiSelect"]);
+        assert.equal(tool.parameters.properties.options.maxItems, 6);
+        assert.match(tool.description, /options/);
+        assert.ok(tool.promptGuidelines.some((g: string) => /options/.test(g)), "guideline: offer options for a choice");
         assert.match(tool.description, /audience: "user"/);
         assert.match(tool.description, /orchestrator/i);
       } finally {
@@ -4448,6 +4451,15 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.equal(nextQuestionId(child.sessionFile), "q-3");
     writeFileSync(`${child.sessionFile}.questions.json`, "{broken");
     assert.equal(nextQuestionId(child.sessionFile), "q-1", "a corrupt counter file restarts at q-1");
+    // Choices travel in the payload: trimmed, blank labels dropped, max 6.
+    const options = [{ label: " dev ", description: " fast " }, { label: " " }, ...["a", "b", "c", "d", "e", "f"].map((label) => ({ label }))];
+    await child.tools.get("ask_question").execute("q", { question: "Where?", audience: "user", options, multiSelect: true }, undefined, undefined, {});
+    await child.tools.get("ask_question").execute("q", { question: "Free?", audience: "user", options: [], multiSelect: true }, undefined, undefined, {});
+    asked.length = 0;
+    deliverQuestions(child.sessionFile, (q) => asked.push(q));
+    assert.deepEqual(asked[0].options, [{ label: "dev", description: "fast" }, ...["a", "b", "c", "d", "e"].map((label) => ({ label }))]);
+    assert.equal(asked[0].multiSelect, true);
+    assert.ok(!("options" in asked[1]) && !("multiSelect" in asked[1]), "no options, no multiSelect");
   });
 
   it("stays on question until every pending question is answered by id (P-6)", async () => {
@@ -4827,43 +4839,50 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
 
   it("delivers questions with id, order and audience; user questions tell the orchestrator to ask the user", withFakeTmux(async (dir) => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
-    const handlers = new Map<string, Function>();
-    api.on = (event: string, fn: Function) => handlers.set(event, fn);
-    (subagentsModule as any).default(api);
-    const notes: string[] = [];
-    handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] },
-      ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
-    const child = makeChild(dir);
-    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
-    queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
-    queueQuestion(child.sessionFile, { name: "api", agent: "repo", question: "legacy?" });
-    testApi.deliverPendingQuestion(child);
-    // The user hears about their question once, with where to answer it; lead questions stay with the lead.
-    assert.deepEqual(notes, ["warning: api asks you: Ship on Friday? — /flock then a, or answer in its pane"]);
-    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
-    testApi.deliverPendingQuestion(child);
-    assert.equal(notes.length, 1, "a re-delivered q-3 does not notify again");
-    sentMessages.splice(3);
-    const [user, orch, legacy] = sentMessages.map(({ message }) => message);
-    assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on\nFriday\?/);
-    assert.match(user.content, /The child asked for the USER's decision: ask the user \(ask_user_question\) and relay the answer; do not answer yourself\./);
-    assert.match(user.content, /subagent_message\(\{ name: "api", kind: "answer", re: "q-3", message: "…" \}\)/);
-    assert.deepEqual([user.details.id, user.details.re, user.details.audience], ["q-3", "wo-7", "user"]);
-    assert.match(orch.content, /^Sub-agent "api" asks q-4 \(/);
-    assert.doesNotMatch(orch.content, /USER's decision/);
-    assert.match(legacy.content, /^Sub-agent "api" asks \(/);
-    assert.match(legacy.content, /subagent_message\(\{ name: "api", kind: "answer", message: "…" \}\)/);
+    // U-4 flow: the dialog is off, so the lead model asks the user.
+    const prevDialog = process.env.PI_FLOCK_ASK_DIALOG;
+    process.env.PI_FLOCK_ASK_DIALOG = "0";
+    try {
+      const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+      const handlers = new Map<string, Function>();
+      api.on = (event: string, fn: Function) => handlers.set(event, fn);
+      (subagentsModule as any).default(api);
+      const notes: string[] = [];
+      handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] },
+        ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
+      const child = makeChild(dir);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
+      queueQuestion(child.sessionFile, { name: "api", agent: "repo", question: "legacy?" });
+      testApi.deliverPendingQuestion(child);
+      // The user hears about their question once, with where to answer it; lead questions stay with the lead.
+      assert.deepEqual(notes, ["warning: api asks you: Ship on Friday? — /flock then a, or answer in its pane"]);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
+      testApi.deliverPendingQuestion(child);
+      assert.equal(notes.length, 1, "a re-delivered q-3 does not notify again");
+      sentMessages.splice(3);
+      const [user, orch, legacy] = sentMessages.map(({ message }) => message);
+      assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on\nFriday\?/);
+      assert.match(user.content, /The child asked for the USER's decision: ask the user \(ask_user_question\) and relay the answer; do not answer yourself\./);
+      assert.match(user.content, /subagent_message\(\{ name: "api", kind: "answer", re: "q-3", message: "…" \}\)/);
+      assert.deepEqual([user.details.id, user.details.re, user.details.audience], ["q-3", "wo-7", "user"]);
+      assert.match(orch.content, /^Sub-agent "api" asks q-4 \(/);
+      assert.doesNotMatch(orch.content, /USER's decision/);
+      assert.match(legacy.content, /^Sub-agent "api" asks \(/);
+      assert.match(legacy.content, /subagent_message\(\{ name: "api", kind: "answer", message: "…" \}\)/);
 
-    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
-    const userRaw = renderer(user, { expanded: true }, theme).render(120).join("\n");
-    const userBox = plain([userRaw]);
-    assert.match(userBox, /asks q-3 re wo-7 → user  YOU /);
-    const amber = paletteModule.PALETTE.question.ansi;
-    assert.ok(userRaw.includes(`${amber}?`) && userRaw.includes(`${amber} YOU `), "question icon and YOU tag are question amber");
-    assert.match(userBox, /re: "q-3"/);
-    assert.doesNotMatch(plain(renderer(orch, { expanded: false }, theme).render(120)), /→ user|YOU/);
-    assert.match(plain(renderer(legacy, { expanded: false }, theme).render(120)), /asks a question/);
+      const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
+      const userRaw = renderer(user, { expanded: true }, theme).render(120).join("\n");
+      const userBox = plain([userRaw]);
+      assert.match(userBox, /asks q-3 re wo-7 → user  YOU /);
+      const amber = paletteModule.PALETTE.question.ansi;
+      assert.ok(userRaw.includes(`${amber}?`) && userRaw.includes(`${amber} YOU `), "question icon and YOU tag are question amber");
+      assert.match(userBox, /re: "q-3"/);
+      assert.doesNotMatch(plain(renderer(orch, { expanded: false }, theme).render(120)), /→ user|YOU/);
+      assert.match(plain(renderer(legacy, { expanded: false }, theme).render(120)), /asks a question/);
+    } finally {
+      restoreEnvVar("PI_FLOCK_ASK_DIALOG", prevDialog);
+    }
   }));
 
   it("puts report fields into details and a header chip; v1 reports stay as before", withFakeTmux(async (dir) => {
@@ -5566,6 +5585,262 @@ describe("home-relative display paths (U-6)", () => {
       assert.ok(occupied.content[0].text.startsWith(`Directory ${repo} already has`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ask dialog for user questions in the lead (U-5)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+
+  /** Fake `ctx.ui`: records every call; each dialog waits for the test to answer it. */
+  function fakeUi() {
+    const calls: Array<{ kind: string; title: string; items?: string[]; opts?: any; answer: (value: string | undefined) => void }> = [];
+    const notes: string[] = [];
+    const dialog = (kind: string) => (title: string, itemsOrPlaceholder?: any, opts?: any) => new Promise<string | undefined>((resolve) => {
+      calls.push({ kind, title, ...(kind === "select" ? { items: itemsOrPlaceholder } : {}), opts, answer: resolve });
+    });
+    const ui = { select: dialog("select"), input: dialog("input"), notify: (text: string, level: string) => notes.push(`${level}: ${text}`), setStatus() {}, setWidget() {} };
+    return { ui, calls, notes };
+  }
+
+  describe("promptAnswer", async () => {
+    const { promptAnswer, dialogTitle, TYPE_OWN, ANSWER_LATER } = await import("../pi-extension/subagents/ask-dialog.ts");
+    const q = { name: "api", id: "q-3", re: "wo-7", question: "Ship on Friday?" };
+    const opts = [{ label: "Yes", description: "after the freeze" }, { label: "No" }, { label: "Ask QA" }];
+
+    it("titles the dialog `<name> asks you · q-N (re wo-N)` with the question as the body", () => {
+      assert.equal(dialogTitle(q), "api asks you · q-3 (re wo-7)\n\nShip on Friday?");
+      assert.equal(dialogTitle({ name: "api", id: "q-1", question: "x\x1b[31m?" }), "api asks you · q-1\n\nx?");
+    });
+
+    it("select → the option label; Type my own → input; Answer later and Esc → undefined", async () => {
+      const { ui, calls } = fakeUi();
+      let answer = promptAnswer(ui, { ...q, options: opts });
+      await settle();
+      assert.equal(calls[0].kind, "select");
+      assert.deepEqual(calls[0].items, ["Yes — after the freeze", "No", "Ask QA", TYPE_OWN, ANSWER_LATER]);
+      assert.equal(calls[0].opts.blockedKind, "question");
+      calls[0].answer("Yes — after the freeze");
+      assert.equal(await answer, "Yes");
+
+      answer = promptAnswer(ui, { ...q, options: opts });
+      await settle();
+      calls[1].answer(TYPE_OWN);
+      await settle();
+      assert.equal(calls[2].kind, "input");
+      assert.equal(calls[2].title, dialogTitle(q));
+      calls[2].answer("  Monday  ");
+      assert.equal(await answer, "Monday");
+
+      for (const pick of [ANSWER_LATER, undefined]) {
+        answer = promptAnswer(ui, { ...q, options: opts });
+        await settle();
+        calls.at(-1)!.answer(pick);
+        assert.equal(await answer, undefined);
+      }
+    });
+
+    it("without options asks in an input box; Esc or blank answers later", async () => {
+      const { ui, calls } = fakeUi();
+      for (const [typed, expected] of [["Friday", "Friday"], [undefined, undefined], ["  ", undefined]] as const) {
+        const answer = promptAnswer(ui, q);
+        await settle();
+        assert.equal(calls.at(-1)!.kind, "input");
+        assert.equal(calls.at(-1)!.opts.blockedKind, "question");
+        calls.at(-1)!.answer(typed);
+        assert.equal(await answer, expected);
+      }
+    });
+
+    it("multi-select toggles picks and joins them with `, `", async () => {
+      const { ui, calls } = fakeUi();
+      const answer = promptAnswer(ui, { ...q, options: opts, multiSelect: true });
+      await settle();
+      assert.deepEqual(calls[0].items, ["[ ] Yes — after the freeze", "[ ] No", "[ ] Ask QA", TYPE_OWN, ANSWER_LATER]);
+      calls[0].answer("[ ] Ask QA");
+      await settle();
+      calls[1].answer("[ ] Yes — after the freeze");
+      await settle();
+      assert.deepEqual(calls[2].items, ["[x] Yes — after the freeze", "[ ] No", "[x] Ask QA", "Done (2 selected)", TYPE_OWN, ANSWER_LATER]);
+      calls[2].answer("Done (2 selected)");
+      assert.equal(await answer, "Yes, Ask QA");
+      const typed = promptAnswer(ui, { ...q, options: opts, multiSelect: true });
+      await settle();
+      calls[3].answer("[ ] No");
+      await settle();
+      calls[4].answer(TYPE_OWN);
+      await settle();
+      calls[5].answer("and QA");
+      assert.equal(await typed, "No, and QA");
+    });
+  });
+
+  describe("in the lead", () => {
+    const makeChild = (dir: string, name = "api", surface = "%pi-test-u5") => ({
+      id: name, name, agent: "repo", task: "", surface, startTime: Date.now(), interactive: true, persistent: true,
+      sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
+      statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+    });
+
+    function withLead(run: (env: { dir: string; api: any; sentMessages: any[]; ui: ReturnType<typeof fakeUi>; handlers: Map<string, Function> }) => Promise<void>, hasUI = true) {
+      return async () => {
+        const dir = mkdtempSync(join(tmpdir(), "pi-u5-"));
+        writeFileSync(join(dir, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE, dialog: process.env.PI_FLOCK_ASK_DIALOG };
+        process.env.PATH = `${dir}:${prev.path}`;
+        delete process.env.TMUX_PANE;
+        delete process.env.PI_FLOCK_ASK_DIALOG;
+        const { api, sentMessages } = createMockExtensionApi();
+        const handlers = new Map<string, Function>();
+        api.on = (event: string, fn: Function) => handlers.set(event, fn);
+        (subagentsModule as any).default(api);
+        const ui = fakeUi();
+        handlers.get("session_start")!({}, { hasUI, sessionManager: { getBranch: () => [] }, ui: ui.ui });
+        runningMap.clear();
+        try {
+          await run({ dir, api, sentMessages, ui, handlers });
+        } finally {
+          // Close any dialog the test left open so the queue drains.
+          for (const call of ui.calls) call.answer(undefined);
+          await settle();
+          runningMap.clear();
+          process.env.PATH = prev.path;
+          restoreEnvVar("TMUX_PANE", prev.pane);
+          restoreEnvVar("PI_FLOCK_ASK_DIALOG", prev.dialog);
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+    }
+
+    async function ask(child: any, payload: any) {
+      const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+      queueQuestion(child.sessionFile, { v: 2, name: child.name, agent: "repo", ...payload });
+      testApi.deliverPendingQuestion(child);
+      await settle();
+    }
+
+    const inbox = (child: any) => existsSync(`${child.sessionFile}.inbox`)
+      ? readFileSync(`${child.sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+
+    it("opens a dialog at once, answers through the shared send path, and never steers the lead model", withLead(async ({ dir, sentMessages, ui }) => {
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      await ask(child, { id: "q-3", re: "wo-7", audience: "user", question: "Ship?", options: [{ label: "Yes" }, { label: "No" }] });
+      assert.equal(ui.calls.length, 1);
+      assert.equal(ui.calls[0].title, "api asks you · q-3 (re wo-7)\n\nShip?");
+      const [record] = sentMessages;
+      assert.equal(record.message.customType, "subagent_question");
+      assert.deepEqual(record.options, { triggerTurn: false }, "display-only record, no model turn");
+      assert.match(record.message.content, /Options: Yes · No/);
+      assert.match(record.message.content, /Shown to the user in a dialog/);
+      sentMessages.length = 0;
+      ui.calls[0].answer("No");
+      await settle();
+      assert.deepEqual(inbox(child), [{ v: 2, id: "m-1", kind: "answer", re: "q-3", text: "No" }]);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+        ["flock_user_message", 'You sent answer m-1 re q-3 to "api": No', { triggerTurn: false }],
+      ]);
+      assert.equal(child.questions.size, 0);
+    }));
+
+    it("opens an input dialog without options; Esc leaves the question pending with no note", withLead(async ({ dir, sentMessages, ui }) => {
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      await ask(child, { id: "q-1", audience: "user", question: "Which branch?" });
+      assert.equal(ui.calls[0].kind, "input");
+      assert.equal(ui.calls[0].title, "api asks you · q-1\n\nWhich branch?");
+      sentMessages.length = 0;
+      ui.calls[0].answer(undefined);
+      await settle();
+      assert.deepEqual(sentMessages, []);
+      assert.deepEqual(inbox(child), []);
+      assert.ok(child.questions.has("q-1"), "still pending: panel, toast and dashboard guide the user");
+    }));
+
+    it("serializes dialogs: two questions arriving together open one after the other", withLead(async ({ dir, ui }) => {
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", audience: "user", name: "api", agent: "repo", question: "One?" });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", audience: "user", name: "api", agent: "repo", question: "Two?" });
+      testApi.deliverPendingQuestion(child);
+      await settle();
+      assert.equal(ui.calls.length, 1, "no stacked dialogs");
+      ui.calls[0].answer("first");
+      await settle();
+      assert.equal(ui.calls.length, 2);
+      assert.match(ui.calls[1].title, /q-2/);
+      ui.calls[1].answer("second");
+      await settle();
+      assert.deepEqual(inbox(child).map(({ re, text }) => [re, text]), [["q-1", "first"], ["q-2", "second"]]);
+    }));
+
+    it("skips the dialog of a question answered elsewhere before it opens", withLead(async ({ dir, ui }) => {
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      await ask(child, { id: "q-1", audience: "user", question: "One?" });
+      await ask(child, { id: "q-2", audience: "user", question: "Two?" });
+      // The user answers q-2 in the pane (seen as a settled phase) or the dashboard while q-1's dialog is open.
+      testApi.sendUserMessage({ name: "api", kind: "answer", message: "via dashboard", re: "q-2" });
+      ui.calls[0].answer(undefined);
+      await settle();
+      assert.equal(ui.calls.length, 1, "no dialog for the answered q-2");
+    }));
+
+    it("orchestrator-audience questions still steer the lead model", withLead(async ({ dir, sentMessages, ui }) => {
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      await ask(child, { id: "q-1", audience: "orchestrator", question: "Which port?" });
+      assert.equal(ui.calls.length, 0);
+      assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
+    }));
+
+    it("a user-question reminder is a toast plus the dialog once more, not a model steer", withLead(async ({ api, dir, sentMessages, ui }) => {
+      const MIN = 60_000;
+      const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
+      const child = makeChild(dir);
+      runningMap.set(child.id, child);
+      await ask(child, { id: "q-1", audience: "user", question: "Ship?" });
+      ui.calls[0].answer(undefined); // answer later
+      await settle();
+      sentMessages.length = 0;
+      const phases = new Map([[child.surface, "question"]]);
+      testApi.sendDueReminders(api, 0, phases, config);
+      testApi.sendDueReminders(api, 10 * MIN, phases, config);
+      await settle();
+      assert.deepEqual(sentMessages, [], "no steer to the model");
+      assert.ok(ui.notes.some((note) => note.startsWith('warning: Reminder: "api" has waited 10m for an answer to q-1')));
+      assert.equal(ui.calls.length, 2, "dialog reopened");
+      testApi.sendDueReminders(api, 30 * MIN, phases, config);
+      await settle();
+      assert.equal(ui.calls.length, 2, "once only");
+      ui.calls[1].answer("yes");
+      await settle();
+      assert.deepEqual(inbox(child).map(({ re, text }) => [re, text]), [["q-1", "yes"]]);
+    }));
+
+    for (const [label, setup, hasUI] of [
+      ["PI_FLOCK_ASK_DIALOG=0", () => { process.env.PI_FLOCK_ASK_DIALOG = "0"; }, true],
+      ["headless", () => {}, false],
+    ] as const) {
+      it(`${label} falls back to steering the lead model (U-4)`, withLead(async ({ api, dir, sentMessages, ui }) => {
+        setup();
+        const child = makeChild(dir);
+        runningMap.set(child.id, child);
+        await ask(child, { id: "q-1", audience: "user", question: "Ship?", options: [{ label: "Yes" }] });
+        assert.equal(ui.calls.length, 0);
+        assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
+        assert.match(sentMessages[0].message.content, /ask the user \(ask_user_question\)/);
+        sentMessages.length = 0;
+        const MIN = 60_000;
+        const phases = new Map([[child.surface, "question"]]);
+        testApi.sendDueReminders(api, 0, phases, { questionMs: MIN, orderMs: MIN });
+        testApi.sendDueReminders(api, MIN, phases, { questionMs: MIN, orderMs: MIN });
+        assert.deepEqual(sentMessages[0]?.options, { triggerTurn: true, deliverAs: "steer" }, "reminder steers the model");
+      }, hasUI));
     }
   });
 });

@@ -910,7 +910,8 @@ export default function (pi: ExtensionAPI) {
       "Use this when requirements are ambiguous, a decision would materially affect your work, you're blocked, " +
       "or you need information or confirmation only the orchestrator has. Prefer asking over guessing. " +
       "Set `audience: \"user\"` when only the human user can decide (preferences, approvals, product or risk calls): " +
-      "the orchestrator then asks the user and relays the answer instead of answering itself. " +
+      "the lead session shows the user your question in a dialog (or the orchestrator asks them) and relays the answer instead of answering itself. " +
+      "When the answer is a choice, pass `options` (up to 6, the user can still type their own) and `multiSelect` if several may apply. " +
       "Each question gets an id (`q-N`), returned by the tool; the reply arrives as `[orchestrator answer re q-N]`. " +
       "Your session stays open while you wait — the answer arrives as your next message, then you continue. " +
       "Ask exactly one question per call; make separate calls for unrelated questions.",
@@ -923,6 +924,8 @@ export default function (pi: ExtensionAPI) {
       "Use it when multiple valid paths exist and the right one depends on the orchestrator's intent.",
       "Give enough context in the question that the orchestrator can answer without re-reading your whole task.",
       "Use audience \"user\" when the decision belongs to the human user, not the orchestrator; the default is \"orchestrator\".",
+      "Offer `options` when the answer is a choice (max 6, short labels, optional description); the user can always type their own answer.",
+      "Use multiSelect: true only when several options may apply together.",
       "After asking, stop and wait — the reply will arrive as your next message, tagged with the question id (`re q-N`).",
     ],
     parameters: Type.Object({
@@ -932,8 +935,16 @@ export default function (pi: ExtensionAPI) {
       }),
       audience: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("user")], {
         description:
-          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" makes the orchestrator ask the human user and relay the answer.",
+          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" asks the human user (a dialog in the lead session) and relays the answer.",
       })),
+      options: Type.Optional(Type.Array(Type.Object({
+        label: Type.String({ description: "Short answer the user can pick." }),
+        description: Type.Optional(Type.String({ description: "Optional detail shown next to the option." })),
+      }), {
+        maxItems: 6,
+        description: "Optional choices (max 6). Omit for a free-text answer; the user can always type their own.",
+      })),
+      multiSelect: Type.Optional(Type.Boolean({ description: "Allow picking several options; the answer lists them joined with \", \"." })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
@@ -948,6 +959,10 @@ export default function (pi: ExtensionAPI) {
       // "waiting" phase. The parent's watcher picks up the `.ask.d/` signal and
       // notifies the orchestrator, who replies via subagent_message.
       const audience: QuestionAudience = params.audience === "user" ? "user" : "orchestrator";
+      const options = (params.options ?? [])
+        .map(({ label, description }) => ({ label: label.trim(), ...(description?.trim() ? { description: description.trim() } : {}) }))
+        .filter(({ label }) => label)
+        .slice(0, 6);
       const id = nextQuestionId(sessionFile);
       const re = openOrderId;
       awaitingAnswer = true;
@@ -962,6 +977,7 @@ export default function (pi: ExtensionAPI) {
         name: process.env.PI_SUBAGENT_NAME ?? "subagent",
         agent: process.env.PI_SUBAGENT_AGENT ?? "",
         question: params.question,
+        ...(options.length ? { options, ...(params.multiSelect ? { multiSelect: true } : {}) } : {}),
       });
 
       return {

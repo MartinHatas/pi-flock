@@ -27,7 +27,8 @@ import { firstQuestion, mostUrgent, type Attention, type DashboardView } from ".
 import { createIntentWorktree } from "./worktree.ts";
 import { displayPath } from "./display.ts";
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
-import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
+import { dueReminderItems, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
+import { askDialogEnabled, createAskDialogQueue, type AskOption, type DialogUI } from "./ask-dialog.ts";
 import { homedir } from "node:os";
 import {
   isMuxAvailable,
@@ -789,7 +790,7 @@ interface RunningSubagent {
   /** P-9 reminder clocks per (condition, id). */
   reminders?: ReminderClocks;
   /** P-6 questions delivered to the orchestrator and not answered yet, by id. */
-  questions?: Map<string, { re?: string; audience?: string; question?: string }>;
+  questions?: Map<string, { re?: string; audience?: string; question?: string; options?: AskOption[]; multiSelect?: boolean }>;
   /** Latest terminal report, for the dashboard. */
   lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
   /** Current git branch of `cwd` (best-effort, refreshed every 10s). */
@@ -1492,6 +1493,26 @@ function sendUserMessage(params: { name: string; kind: MessageKind; message: str
   return result;
 }
 
+/** U-5: user-audience questions open a dialog in the lead, one at a time; answers take the dashboard path. */
+const askDialogs = createAskDialogQueue({
+  ui: () => (latestCtx?.hasUI ? (latestCtx.ui as unknown as DialogUI) : undefined),
+  isPending: (q) => [...runningSubagents.values()].some((r) => r.name === q.name && !!r.questions?.has(q.id)),
+  answer: (q, text) => {
+    const result = sendUserMessage({ name: q.name, kind: "answer", message: text, re: q.id });
+    const error = (result.details as { error?: string }).error;
+    if (error) latestCtx?.ui.notify(`Answer to ${q.id} not sent: ${error}`, "error");
+  },
+});
+
+/** Dialog instead of a lead-model steer: on unless `PI_FLOCK_ASK_DIALOG=0`, and only with a UI. */
+const askDialogOn = () => askDialogEnabled() && !!latestCtx?.hasUI;
+
+function openAskDialog(running: RunningSubagent, id: string): Promise<void> | undefined {
+  const q = running.questions?.get(id);
+  if (!q) return;
+  return askDialogs.enqueue({ name: running.name, id, re: q.re, question: q.question ?? "", options: q.options, multiSelect: q.multiSelect });
+}
+
 /**
  * Spawn into a cwd/intent already held by a running child: reuse it only when
  * the caller named it or gave no name; a different name is an error so the
@@ -1598,7 +1619,13 @@ function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, str
     // Settled phases mean the child got its answers (e.g. the human answered in the pane).
     if (phase && phase !== "question" && phase !== "working") running.questions?.clear();
     const questions = [...(running.questions ?? [])].map(([id, { re }]) => ({ id, re }));
-    lines.push(...dueReminders(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config));
+    for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
+      // A user question's reminder goes to the user (toast + dialog again), not the lead model.
+      if (question && running.questions?.get(question)?.audience === "user" && askDialogOn()) {
+        latestCtx?.ui.notify(line, "warning");
+        void openAskDialog(running, question);
+      } else lines.push(line);
+    }
   }
   if (!lines.length) return;
   pi.sendMessage(
@@ -1675,6 +1702,7 @@ export const __test__ = {
   deliverPendingReport,
   sendDueReminders,
   deliverPendingQuestion,
+  askDialogs,
   renderReportLines,
   childOrders,
   setOrderState,
@@ -2152,24 +2180,29 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
-    const { id, re, audience } = payload;
+    const { id, re, audience, options, multiSelect } = payload;
     const fresh = !id || !running.questions?.has(id);
-    if (id) (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
+    if (id) (running.questions ??= new Map()).set(id, { re, audience, question: payload.question, ...(options?.length ? { options, multiSelect } : {}) });
     const toUser = audience === "user";
+    // U-5: the user answers in a dialog; the lead model only gets a display-only record.
+    const dialog = toUser && !!id && askDialogOn();
     // Tell the user where to answer, not only the lead's model; once per question.
     if (toUser && fresh && latestCtx?.hasUI) {
       latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
     }
     const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
-    const userHint = toUser
-      ? "\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself."
-      : "";
+    const userHint = dialog
+      ? "\n\nShown to the user in a dialog; their answer goes straight to the child. Do not ask the user or answer it yourself."
+      : toUser
+        ? "\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself."
+        : "";
+    const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
 
     latestPi?.sendMessage(
       {
         customType: "subagent_question",
-        content: `Sub-agent "${name}" asks${id ? ` ${id}` : ""}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${userHint}${replyHint}`,
+        content: `Sub-agent "${name}" asks${id ? ` ${id}` : ""}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${dialog ? `\n\nIf the user tells you the answer instead, relay it with ${reply}.` : replyHint}`,
         display: true,
         details: {
           name,
@@ -2181,8 +2214,9 @@ function deliverPendingQuestion(running: RunningSubagent): void {
           ...(sessionId ? { sessionId } : {}),
         },
       },
-      { triggerTurn: true, deliverAs: "steer" },
+      dialog ? { triggerTurn: false } : { triggerTurn: true, deliverAs: "steer" },
     );
+    if (dialog && fresh) void openAskDialog(running, id!);
   });
 }
 
