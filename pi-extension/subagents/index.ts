@@ -1607,6 +1607,7 @@ function goalEnvParts(agent: string | undefined, text: string): string[] {
 
 export const __test__ = {
   goalEnvParts,
+  buildChildCommand,
   slug,
   stamp,
   borderLine,
@@ -1773,6 +1774,99 @@ async function closeOrphanOnThrow<T>(
 
 type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
 
+/**
+ * The pane command, launch script and running record of a child, shared by
+ * spawn and reopen (`resume`) so their env can't drift. Writes the
+ * task/message file (when `prompt` is given) and the system-prompt file; the
+ * caller sends the command and registers the record.
+ */
+function buildChildCommand(c: {
+  id: string;
+  name: string;
+  surface: string;
+  sessionFile: string;
+  artifactDir: string;
+  loadout: SubagentLoadout;
+  /** Order id the child reports on (`re`): wo-1 for a spawn, the next order for a reopen. */
+  order: string;
+  /** Order text: the record's task and the source of the repo Goal line. */
+  task: string;
+  /** Text handed to the child as its first `@file` prompt; none when omitted. */
+  prompt?: string;
+  skills?: string;
+  autoExit: boolean;
+  interactive: boolean;
+  cwd?: string;
+  startTime: number;
+  resume?: boolean;
+}): { command: string; script: { scriptPath: string; scriptPreamble: string }; running: RunningSubagent } {
+  const { id, name, surface, sessionFile, artifactDir, loadout } = c;
+  const activityFile = getSubagentActivityFile(artifactDir, id);
+  mkdirSync(dirname(activityFile), { recursive: true });
+
+  const parts = ["pi", "--session", shellEscape(sessionFile), "-e", shellEscape(join(SUBAGENTS_DIR, "subagent-done.ts"))];
+  // Model, identity and the default-deny tool/extension restriction from the loadout.
+  applySandboxToParts(parts, loadout, { artifactDir, name });
+  let promptFile: string | undefined;
+  if (c.prompt !== undefined) {
+    promptFile = c.resume
+      ? join(artifactDir, "subagent-resume", `${slug(name, "resume")}-${stamp()}.md`)
+      : join(artifactDir, `context/${slug(name, "subagent")}-${stamp()}.md`);
+    mkdirSync(dirname(promptFile), { recursive: true });
+    writeFileSync(promptFile, c.prompt, "utf8");
+    for (const arg of buildPiPromptArgs({ effectiveSkills: c.skills, taskArg: `@${promptFile}` })) parts.push(shellEscape(arg));
+  }
+
+  // The loadout's config dir and spawn allowlist: the child resolves the same agents/extensions.
+  const agentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR;
+  const env = [
+    ...(agentDir ? [`PI_CODING_AGENT_DIR=${shellEscape(agentDir)}`] : []),
+    ...(loadout.spawnable?.length ? [`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`] : []),
+    `PI_SUBAGENT_NAME=${shellEscape(name)}`,
+    `PI_SUBAGENT_ORDER=${c.order}`,
+    ...goalEnvParts(loadout.agent ?? undefined, c.task),
+    ...(loadout.agent ? [`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`] : []),
+    ...(c.autoExit ? ["PI_SUBAGENT_AUTO_EXIT=1"] : []),
+    `PI_SUBAGENT_SESSION=${shellEscape(sessionFile)}`,
+    `PI_SUBAGENT_ID=${shellEscape(id)}`,
+    `PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`,
+    `PI_SUBAGENT_SURFACE=${shellEscape(surface)}`,
+  ];
+  const cd = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
+  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
+  const scriptPath = join(
+    artifactDir,
+    "subagent-scripts",
+    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}.sh` : `${slug(name, "subagent")}-${id}.sh`,
+  );
+  const scriptPreamble = [
+    `# Subagent ${c.resume ? "resume" : "launch"} script for ${name}`,
+    `# Generated: ${new Date().toISOString()}`,
+    `# Session: ${sessionFile}`,
+    `# Surface: ${surface}`,
+    ...(c.resume && promptFile ? [`# Resume message file: ${promptFile}`] : []),
+  ].join("\n");
+
+  const running: RunningSubagent = {
+    id,
+    name,
+    task: c.task,
+    agent: loadout.agent ?? undefined,
+    surface,
+    startTime: c.startTime,
+    sessionFile,
+    launchScriptFile: scriptPath,
+    activityFile,
+    interactive: c.interactive,
+    persistent: !c.autoExit,
+    cwd: c.cwd,
+    sourceCwd: loadout.sourceCwd,
+    intent: loadout.intent,
+    statusState: createStatusState({ startTimeMs: c.startTime }),
+  };
+  return { command, script: { scriptPath, scriptPreamble }, running };
+}
+
 async function launchInPane(
   params: typeof SubagentParams.static,
   ctx: LaunchContext,
@@ -1818,9 +1912,6 @@ async function launchInPane(
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   }
 
-  const activityFile = getSubagentActivityFile(artifactDir, id);
-  mkdirSync(dirname(activityFile), { recursive: true });
-
   // Build the task message: wrapper instructions around the task, handed off as an artifact.
   const modeHint = agentDefs?.autoExit
     ? "Complete your task autonomously. When you are finished, simply stop — your session ends automatically."
@@ -1837,12 +1928,6 @@ async function launchInPane(
   const roleBlock = identity && !identityInSystemPrompt ? `\n\n${identity}` : "";
   const task = params.intent ? `Intent: ${params.intent}\n\n${params.task}` : params.task;
   const fullTask = `${roleBlock}\n\n${modeHint}\n\n${task}\n\n${summaryInstruction}`;
-  // Build pi command
-  const parts: string[] = ["pi"];
-  parts.push("--session", shellEscape(subagentSessionFile));
-
-  const subagentDonePath = join(SUBAGENTS_DIR, "subagent-done.ts");
-  parts.push("-e", shellEscape(subagentDonePath));
 
   // Resolve the config dir the child sees: a target-local .pi/agent/ wins,
   // else the propagated global dir. Captured once so the launch env and the
@@ -1877,80 +1962,13 @@ async function launchInPane(
   };
   writeSubagentLoadout(subagentSessionFile, loadout);
 
-  // Apply model, identity, and the default-deny tool/extension restriction via
-  // the shared helper (same code path resume uses — they can't drift).
-  applySandboxToParts(parts, loadout, { artifactDir, name: params.name });
-
-  // Build env prefix: subagent identity + config dir propagation + spawn allowlist
-  const envParts: string[] = [];
-
-  if (resolvedAgentDir) {
-    envParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resolvedAgentDir)}`);
-  }
-
-  if (grantSpawning && agentDefs?.subagentAgents) {
-    envParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(agentDefs.subagentAgents.join(","))}`);
-  }
-  envParts.push(`PI_SUBAGENT_NAME=${shellEscape(params.name)}`);
-  // The spawn task is the child's first order; its report carries `re: "wo-1"`.
-  envParts.push(`PI_SUBAGENT_ORDER=${FIRST_ORDER}`);
-  envParts.push(...goalEnvParts(params.agent, params.task));
-  if (params.agent) {
-    envParts.push(`PI_SUBAGENT_AGENT=${shellEscape(params.agent)}`);
-  }
-  if (agentDefs?.autoExit) {
-    envParts.push(`PI_SUBAGENT_AUTO_EXIT=1`);
-  }
-  envParts.push(`PI_SUBAGENT_SESSION=${shellEscape(subagentSessionFile)}`);
-  envParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
-  envParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
-  envParts.push(`PI_SUBAGENT_SURFACE=${shellEscape(surface)}`);
-  const envPrefix = envParts.join(" ") + " ";
-
   // Artifact-backed handoff: the wrapper instructions arrive as the initial user message.
-  const artifactPath = join(artifactDir, `context/${slug(params.name, "subagent")}-${stamp()}.md`);
-  mkdirSync(dirname(artifactPath), { recursive: true });
-  writeFileSync(artifactPath, fullTask, "utf8");
-
-  for (const promptArg of buildPiPromptArgs({ effectiveSkills, taskArg: `@${artifactPath}` })) {
-    parts.push(shellEscape(promptArg));
-  }
-
-  // Resolve cwd — param overrides agent default, supports absolute and relative paths.
-  // This was already computed above so session placement, PI_CODING_AGENT_DIR, and cd agree.
-  const cdPrefix = effectiveCwd ? `cd ${shellEscape(effectiveCwd)} && ` : "";
-
-  const piCommand = cdPrefix + envPrefix + parts.join(" ");
-  const command = `${piCommand}; echo '__SUBAGENT_DONE_'$?'__'`;
-  const launchScriptName = `${slug(params.name, "subagent")}-${id}.sh`;
-  const launchScriptFile = join(artifactDir, "subagent-scripts", launchScriptName);
-  sendLongCommand(surface, command, {
-    scriptPath: launchScriptFile,
-    scriptPreamble: [
-      `# Subagent launch script for ${params.name}`,
-      `# Generated: ${new Date().toISOString()}`,
-      `# Session: ${subagentSessionFile}`,
-      `# Surface: ${surface}`,
-    ].join("\n"),
+  const { command, script, running } = buildChildCommand({
+    id, name: params.name, surface, sessionFile: subagentSessionFile, artifactDir, loadout,
+    order: FIRST_ORDER, task: params.task, prompt: fullTask, skills: effectiveSkills,
+    autoExit: loadout.autoExit, interactive: effectiveInteractive, cwd: targetCwdForSession, startTime,
   });
-
-  const running: RunningSubagent = {
-    id,
-    name: params.name,
-    task: params.task,
-    agent: params.agent,
-    surface,
-    startTime,
-    sessionFile: subagentSessionFile,
-    launchScriptFile,
-    activityFile,
-    interactive: effectiveInteractive,
-    persistent: !agentDefs?.autoExit,
-    cwd: targetCwdForSession,
-    sourceCwd: options?.sourceCwd,
-    intent: params.intent,
-    statusState: createStatusState({ startTimeMs: startTime }),
-  };
+  sendLongCommand(surface, command, script);
 
   runningSubagents.set(id, running);
   return running;
@@ -2976,105 +2994,22 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }
 
         // A pane opened above must not outlive a failed launch.
-        let activityFile: string;
-        let launchScriptFile: string;
+        let running: RunningSubagent;
         try {
-          // Build pi resume command
-          const parts = ["pi", "--session", shellEscape(sessionPath)];
-
-          // Load subagent-done extension so the agent can self-terminate if needed
-          const subagentDonePath = join(SUBAGENTS_DIR, "subagent-done.ts");
-          parts.push("-e", shellEscape(subagentDonePath));
-
-          const sessionId = ctx.sessionManager.getSessionId();
-          const artifactDir = getArtifactDir(ctx.sessionManager.getSessionDir(), sessionId);
-          activityFile = getSubagentActivityFile(artifactDir, id);
-          mkdirSync(dirname(activityFile), { recursive: true });
-
-          // Replay the model, identity, and default-deny tool/extension sandbox.
-          applySandboxToParts(parts, loadout, { artifactDir, name });
-
-          let resumeMsgFile: string | undefined;
-          if (params.message) {
-            resumeMsgFile = join(
-              artifactDir,
-              "subagent-resume",
-              `${slug(name, "resume")}-${stamp()}.md`,
-            );
-            mkdirSync(dirname(resumeMsgFile), { recursive: true });
-            writeFileSync(resumeMsgFile, message, "utf8");
-            parts.push(shellEscape(`@${resumeMsgFile}`));
-          }
-
-          // Build env prefix — replay the snapshot's config dir + spawn whitelist
-          // so the resumed process resolves the same agents/extensions and keeps
-          // the same nested-spawn restriction it originally ran with.
-          const resumeEnvParts: string[] = [];
-          const resumeAgentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
-          if (resumeAgentDir) {
-            resumeEnvParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resumeAgentDir)}`);
-          }
-          if (loadout.spawnable && loadout.spawnable.length > 0) {
-            resumeEnvParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`);
-          }
-          if (loadout.agent) {
-            resumeEnvParts.push(`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`);
-          }
-          resumeEnvParts.push(...goalEnvParts(loadout.agent, message));
-          resumeEnvParts.push(`PI_SUBAGENT_NAME=${shellEscape(name)}`);
-          resumeEnvParts.push(`PI_SUBAGENT_ORDER=${orderId}`);
-          resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
-          resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
-          resumeEnvParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
-          if (autoExit) {
-            resumeEnvParts.push(`PI_SUBAGENT_AUTO_EXIT=1`);
-          }
-          const resumeEnvPrefix = resumeEnvParts.join(" ") + " ";
-
-          // Resume in the subagent's original cwd so its tools (safe_bash, edits)
-          // operate where they did before.
-          const resumeCdPrefix = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
-
-          const command = `${resumeCdPrefix}${resumeEnvPrefix}${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
-          launchScriptFile = join(
-            artifactDir,
-            "subagent-scripts",
-            `${slug(name, "resume")}-resume-${Date.now()}.sh`,
-          );
-          sendLongCommand(surface, command, {
-            scriptPath: launchScriptFile,
-            scriptPreamble: [
-              `# Subagent resume script for ${name}`,
-              `# Generated: ${new Date().toISOString()}`,
-              `# Session: ${sessionPath}`,
-              `# Surface: ${surface}`,
-              ...(resumeMsgFile ? [`# Resume message file: ${resumeMsgFile}`] : []),
-            ].join("\n"),
+          const artifactDir = getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId());
+          // Resume in the original cwd with the snapshot's sandbox, config dir and spawn whitelist.
+          const built = buildChildCommand({
+            id, name, surface, sessionFile: sessionPath, artifactDir, loadout,
+            order: orderId, task: message, prompt: params.message ? message : undefined,
+            autoExit, interactive, cwd: resumeCwd ?? loadout.cwd ?? undefined, startTime, resume: true,
           });
+          sendLongCommand(surface, built.command, built.script);
+          running = built.running;
         } catch (err) {
           try { closeSurface(surface); } catch {}
           throw err;
         }
-
-        // Register as a running subagent for widget tracking
-        const running: RunningSubagent = {
-          id,
-          name,
-          agent: loadout.agent ?? undefined,
-          task: message,
-          surface,
-          startTime,
-          sessionFile: sessionPath,
-          launchScriptFile,
-          activityFile,
-          interactive,
-          persistent: !autoExit,
-          cwd: resumeCwd ?? loadout.cwd ?? undefined,
-          sourceCwd: loadout.sourceCwd,
-          intent: loadout.intent,
-          registryDir: parentArtifactDir,
-          statusState: createStatusState({ startTimeMs: startTime }),
-        };
+        running.registryDir = parentArtifactDir;
         setOrderState(running, orderId, "queued");
         runningSubagents.set(id, running);
         labelChild(running, ctx.sessionManager.getSessionId());
@@ -3147,7 +3082,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             name,
             sessionId: resumedSessionId,
             sessionFile: sessionPath,
-            launchScriptFile,
+            launchScriptFile: running.launchScriptFile,
             status: "started",
           },
         };

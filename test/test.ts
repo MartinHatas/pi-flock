@@ -3088,6 +3088,51 @@ describe("multi-repo orchestration", () => {
     assert.deepEqual(goalEnvParts("worker", "Goal: Ship it"), []);
   });
 
+  describe("buildChildCommand", () => {
+    const { buildChildCommand } = (subagentsModule as any).__test__;
+    const loadout = {
+      agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null,
+      spawnable: ["scout"], autoExit: false, cwd: "/tmp/repo", agentDir: "/tmp/agent", intent: "fix", sourceCwd: "/tmp/src",
+    };
+    const build = (dir: string, resume: boolean) => buildChildCommand({
+      id: resume ? "r1" : "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout,
+      order: resume ? "wo-2" : "wo-1", task: "Goal: Ship it", prompt: "Goal: Ship it", autoExit: false, interactive: true,
+      cwd: "/tmp/repo", startTime: 0, resume,
+    });
+    const envKeys = (command: string) => [...command.matchAll(/(?:^| )(PI_[A-Z_]+)=/g)].map((m) => m[1]);
+
+    it("gives spawn and resume the same env, including PI_SUBAGENT_SURFACE", () => {
+      withTempDir((dir) => {
+        const spawn = build(dir, false);
+        const resume = build(dir, true);
+        assert.deepEqual(envKeys(resume.command), envKeys(spawn.command));
+        assert.ok(resume.command.includes(`PI_SUBAGENT_SURFACE=${shellEscape("%7")}`));
+        assert.ok(resume.command.includes("PI_SUBAGENT_ORDER=wo-2"));
+        assert.ok(resume.command.includes(`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`));
+        assert.ok(resume.command.startsWith(`cd ${shellEscape("/tmp/repo")} && `));
+      });
+    });
+
+    it("keeps the spawn and resume file names and builds the same running record", () => {
+      withTempDir((dir) => {
+        const spawn = build(dir, false);
+        const resume = build(dir, true);
+        assert.equal(spawn.script.scriptPath, join(dir, "subagent-scripts", "svc-s1.sh"));
+        assert.match(resume.script.scriptPath, /subagent-scripts\/svc-resume-\d+\.sh$/);
+        assert.match(spawn.command, /context\/svc-[\d-T]+\.md/);
+        assert.match(resume.command, /subagent-resume\/svc-[\d-T]+\.md/);
+        assert.match(resume.script.scriptPreamble, /# Resume message file: /);
+        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, ...record } = spawn.running;
+        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, ...resumed } = resume.running;
+        assert.deepEqual(resumed, record);
+        assert.deepEqual(record, {
+          name: "svc", task: "Goal: Ship it", agent: "repo", surface: "%7", startTime: 0, sessionFile: join(dir, "child.jsonl"),
+          interactive: true, persistent: true, cwd: "/tmp/repo", sourceCwd: "/tmp/src", intent: "fix",
+        });
+      });
+    });
+  });
+
   it("resumes persistent sessions as persistent, others as autonomous", () => {
     const testApi = (subagentsModule as any).__test__;
     assert.deepEqual(testApi.resolveResumeLaunchBehavior({ autoExit: false }), { autoExit: false, interactive: true });
