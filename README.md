@@ -32,9 +32,9 @@ The parent uses the goal to scope child work orders. Each child gets its own tas
 3. Open the child pane to inspect the diff or steer it yourself. Use `/diff-review` or MR-comment tooling if you have installed them. Manual turns in the child stay local; orchestrator work orders report back to the parent.
 4. Exit each child when you finish reviewing it. A `repo` agent stays open after reporting and does not auto-exit.
 
-Pi leaves the parent on the left and adds child columns on the right, stacking up to two panes per column. The parent progress card shows the goal, child status counts, and a short recap. The separate Subagents panel lists each open child with its badge, checkout path, elapsed time, and live status. Run `/progress` for the full saved recap, acceptance criteria, and each child's badge, checkout path, and activity. Use the arrow keys or Page Up/Page Down to scroll, End to jump to the bottom, and Esc to close. Match the `◆<pane number>` badge to the child footer and tmux border. The extension leaves existing visible border styling alone.
+Pi leaves the parent on the left and adds child columns on the right, stacking two panes per column (up to four in tall windows). Every child stays visible: working children share the space, while waiting children shrink to a short strip. A child that asks a question or reports gets full size and a reversed ` ● ` border label until you focus its pane. The parent progress card shows the goal, child status counts, and a short recap. The separate Subagents panel lists each open child with its badge, checkout path, elapsed time, and live status. Run `/progress` for the full saved recap, acceptance criteria, and each child's badge, checkout path, and activity. Use the arrow keys or Page Up/Page Down to scroll, End to jump to the bottom, and Esc to close. Match the `◆<pane number>` badge to the child footer and tmux border. The extension leaves existing visible border styling alone.
 
-Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to jump directly to it. In a child, `Ctrl+Alt+O` expands its tools widget. In the parent, `Ctrl+O` expands completion messages.
+Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to jump directly to it. `/orchestrate peek [name]` shows a child's screen in a large tmux popup without changing the layout; any key closes it (tmux before 3.2 gets a pi overlay instead). In a child, `Ctrl+Alt+O` expands its tools widget. In the parent, `Ctrl+O` expands completion messages.
 
 ## Delegate and follow up
 
@@ -91,6 +91,8 @@ Copy [`config.json.example`](config.json.example) to `config.json` at the packag
 ```sh
 export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500  # default: 500
 ```
+
+Waiting children shrink to `PI_SUBAGENT_MIN_PANE_ROWS` rows (default: 6).
 
 ## Testing
 

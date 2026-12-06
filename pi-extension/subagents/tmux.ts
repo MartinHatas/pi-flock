@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { panesPerColumn, planLayout, type PaneWeight } from "./layout.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -70,11 +71,10 @@ export function shellEscape(s: string): string {
 // ── Pane layout ──
 //
 // The parent pi pane (`$TMUX_PANE`) keeps the left column. Subagent panes fill
-// columns to its right, at most SUBAGENT_PANES_PER_COLUMN stacked per column;
-// when every column is full a new full-height column opens at the right edge.
-// Columns share the window width equally; panes in a column share its height.
-
-const SUBAGENT_PANES_PER_COLUMN = 2;
+// columns to its right, at most `panesPerColumn(height)` (2–4) stacked per
+// column; when every column is full a new full-height column opens at the
+// right edge. Sizes come from layout.ts: busy/attention panes share the space,
+// idle panes shrink to a minimum height, busy columns get extra width.
 
 interface PaneGeometry {
   id: string;
@@ -123,23 +123,32 @@ function listWindowPanes(target: string): { panes: PaneGeometry[]; width: number
 export function chooseSubagentSplit(
   columns: PaneGeometry[][],
   rootLeft: number,
+  perColumn = 2,
 ): { direction: "down"; from: string } | { direction: "new-column" } {
   const open = columns.find(
-    (column) => column[0].left > rootLeft && column.length < SUBAGENT_PANES_PER_COLUMN,
+    (column) => column[0].left > rootLeft && column.length < perColumn,
   );
   return open ? { direction: "down", from: open[open.length - 1].id } : { direction: "new-column" };
 }
 
 let rebalanceTimer: ReturnType<typeof setTimeout> | null = null;
+/** Last known weight per child pane; panes not listed (parent, user's own) count as busy. */
+const paneWeights = new Map<string, PaneWeight>();
+/** Child panes that asked or reported and the user has not focused since. */
+const attentionPanes = new Set<string>();
+
+function weightOf(pane: string): PaneWeight {
+  return attentionPanes.has(pane) ? "busy" : paneWeights.get(pane) ?? "busy";
+}
 
 /**
- * Equalize column widths and per-column pane heights in the parent pi window.
+ * Resize columns and panes in the parent pi window to the layout.ts plan.
  * tmux halves the target pane on every split and dumps freed space onto a
  * neighbor on close, so without this panes drift to uneven sizes. Debounced
- * so bursts of spawns/exits collapse into one pass, and non-fatal: a cosmetic
- * resize must never break spawning or watching.
+ * so bursts of spawns/exits/state flips collapse into one pass, and
+ * non-fatal: a cosmetic resize must never break spawning or watching.
  */
-function rebalanceSurfaces(hintPane?: string): void {
+function rebalanceSurfaces(hintPane?: string, delay = 120): void {
   // Prefer the parent pi pane (stable; survives a closing subagent pane).
   const target = process.env.TMUX_PANE ?? hintPane;
   if (!target) return;
@@ -149,20 +158,57 @@ function rebalanceSurfaces(hintPane?: string): void {
     try {
       const { panes, width, height } = listWindowPanes(target);
       const columns = groupPanesIntoColumns(panes);
-      const columnWidth = Math.floor((width - (columns.length - 1)) / columns.length);
-      for (const column of columns.slice(0, -1)) {
-        execFileSync("tmux", ["resize-pane", "-t", column[0].id, "-x", String(columnWidth)]);
-      }
-      for (const column of columns) {
-        const paneHeight = Math.floor((height - (column.length - 1)) / column.length);
-        for (const pane of column.slice(0, -1)) {
-          execFileSync("tmux", ["resize-pane", "-t", pane.id, "-y", String(paneHeight)]);
-        }
-      }
+      const plan = planLayout(
+        { width, height },
+        columns.map((column) => ({ panes: column.map((pane) => ({ id: pane.id, weight: weightOf(pane.id) })) })),
+      );
+      // tmux gives the last column/pane whatever is left over.
+      columns.slice(0, -1).forEach((column, i) => {
+        execFileSync("tmux", ["resize-pane", "-t", column[0].id, "-x", String(plan.widths[i])]);
+      });
+      columns.forEach((column, c) => {
+        column.slice(0, -1).forEach((pane, i) => {
+          execFileSync("tmux", ["resize-pane", "-t", pane.id, "-y", String(plan.heights[c][i])]);
+        });
+      });
     } catch {
       // Pane/window may be gone; balancing is best-effort.
     }
-  }, 120);
+  }, delay);
+  rebalanceTimer.unref?.();
+}
+
+/** State flips settle for this long before panes resize, so quick active↔waiting turns don't jitter. */
+const WEIGHT_REBALANCE_DELAY_MS = 1000;
+
+/**
+ * Record a child pane's weight (call on every watch tick) and clear its
+ * attention flag once the user has focused it. Resizes only on change.
+ */
+export function updateSurfaceWeight(surface: string, weight: PaneWeight): void {
+  let changed = paneWeights.get(surface) !== weight;
+  paneWeights.set(surface, weight);
+  if (attentionPanes.has(surface)) {
+    try {
+      const focused = execFileSync("tmux", ["display-message", "-p", "-t", surface, "#{pane_active}#{window_active}"], { encoding: "utf8" }).trim() === "11";
+      if (focused) {
+        attentionPanes.delete(surface);
+        execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-child-attention"]);
+        changed = true;
+      }
+    } catch {}
+  }
+  if (changed) rebalanceSurfaces(undefined, WEIGHT_REBALANCE_DELAY_MS);
+}
+
+/** A child asked or reported: give it busy size and a highlighted border label until the user focuses it. */
+export function flagSurfaceAttention(surface: string): void {
+  if (attentionPanes.has(surface)) return;
+  attentionPanes.add(surface);
+  try {
+    execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-attention", "1"]);
+  } catch {}
+  rebalanceSurfaces(undefined, WEIGHT_REBALANCE_DELAY_MS);
 }
 
 // ── Surface primitives ──
@@ -175,9 +221,9 @@ export function createSurface(name: string, cwd?: string): string {
   const root = process.env.TMUX_PANE;
   if (!root) return createSurfaceSplit(name, "right", undefined, { cwd });
   requireTmux();
-  const { panes } = listWindowPanes(root);
+  const { panes, height } = listWindowPanes(root);
   const rootLeft = panes.find((pane) => pane.id === root)?.left ?? 0;
-  const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), rootLeft);
+  const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), rootLeft, panesPerColumn(height));
   if (choice.direction === "down") return createSurfaceSplit(name, "down", choice.from, { cwd });
   return createSurfaceSplit(name, "right", root, { fullHeight: true, cwd });
 }
@@ -302,6 +348,8 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
  */
 export function closeSurface(surface: string): void {
   requireTmux();
+  paneWeights.delete(surface);
+  attentionPanes.delete(surface);
   execFileSync("tmux", ["kill-pane", "-t", surface], { encoding: "utf8" });
   rebalanceSurfaces();
 }
@@ -449,9 +497,56 @@ export function markChildPane(surface: string, metadata: string, name: string): 
   const format = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-format"], { encoding: "utf8" }).trim();
   const status = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-status"], { encoding: "utf8" }).trim();
   if (status === "off" && !format.includes("@pi-child-label")) {
-    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${format}}`]);
+    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format)]);
     execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-status", "top"]);
+  } else if (format.startsWith(LEGACY_BORDER_PREFIX)) {
+    // Our pre-attention format from an earlier run in this window: upgrade it.
+    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format.slice(LEGACY_BORDER_PREFIX.length, -1))]);
   }
+}
+
+const LEGACY_BORDER_PREFIX = "#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],";
+
+/** Child panes show their badge label; attention panes get a reversed ` ● ` prefix. Others keep `fallback`. */
+export function childBorderFormat(fallback: string): string {
+  return `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],${fallback}}`;
+}
+
+// ── Peek ──
+
+/** display-popup exists since tmux 3.2; unparseable versions (e.g. `master`) are assumed new. */
+export function supportsPopup(version: string): boolean {
+  const match = version.match(/(\d+)\.(\d+)/);
+  if (!match) return true;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  return major > 3 || (major === 3 && minor >= 2);
+}
+
+/** The pane's screen plus recent scrollback, with colors, trailing blank lines dropped. */
+export function capturePane(surface: string, lines = 500): string[] {
+  const out = execFileSync("tmux", ["capture-pane", "-e", "-p", "-t", surface, "-S", `-${lines}`], { encoding: "utf8" });
+  const rows = out.split("\n");
+  while (rows.length && !rows[rows.length - 1].replace(/\x1b\[[0-9;]*m/g, "").trim()) rows.pop();
+  return rows;
+}
+
+/**
+ * Show a child's screen in a large tmux popup over the current layout; any
+ * key closes it. Returns false when popups are unavailable (tmux < 3.2) so
+ * the caller can fall back to an in-pi overlay. Does not wait for close.
+ */
+export function peekSurface(surface: string, title: string): boolean {
+  if (!supportsPopup(execFileSync("tmux", ["-V"], { encoding: "utf8" }))) return false;
+  const clientRows = Number(execFileSync("tmux", ["display-message", "-p", "#{client_height}"], { encoding: "utf8" }).trim()) || 40;
+  // 80% popup minus border (2) and the title + hint lines (2).
+  const body = capturePane(surface).slice(-Math.max(1, Math.floor(clientRows * 0.8) - 4));
+  const file = join(tmpdir(), "pi-subagent-scripts", `peek-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.txt`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, [`\x1b[1m${title.replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m`, ...body].join("\n") + "\n");
+  const script = `cat ${shellEscape(file)}; rm -f ${shellEscape(file)}; printf '\\033[2m— any key closes —\\033[0m'; stty -icanon -echo; dd bs=1 count=1 >/dev/null 2>&1`;
+  // Async: display-popup blocks until the popup closes.
+  execFile("tmux", ["display-popup", "-E", "-w", "80%", "-h", "80%", script], () => {});
+  return true;
 }
 
 export function readChildPanes(): Array<{ surface: string; metadata: string }> {
