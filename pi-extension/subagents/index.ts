@@ -17,7 +17,7 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { registerProgress } from "./progress.ts";
+import { registerProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { deliverQuestions, deliverReports } from "./reports.ts";
@@ -62,6 +62,7 @@ import {
   createStatusState,
   forceStatusAfterInterrupt,
   formatStatusAggregate,
+  formatElapsedDuration,
   formatTransitionLine,
   observeStatus,
   loadStatusConfig,
@@ -502,16 +503,54 @@ const ICON_YELLOW = "\x1b[38;2;214;181;94m";
 const ICON_RED = "\x1b[38;2;224;108;117m";
 const ICON_DIM = "\x1b[38;2;128;128;128m";
 
-/** Map a live status kind to a colored single-char icon for the widget. */
-function widgetIcon(kind: StatusSnapshot["kind"]): string {
-  switch (kind) {
+/** Widget-level state: a status kind, or "asking" for a child parked on ask_question. */
+type WidgetState = StatusSnapshot["kind"] | "asking";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "waiting", "starting", "stalled"];
+const ATTENTION_STATES = new Set<WidgetState>(["asking", "stalled"]);
+const ANIMATED_STATES = new Set<WidgetState>(["active", "running", ...ATTENTION_STATES]);
+const SLOW_WIDGET_TICK_MS = 1000;
+/** Spinner frame derived from wall-clock time, so every render and test agrees. */
+const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
+const MAX_DETAILED_WIDGET_ROWS = 6;
+const MAX_WIDGET_ROWS = 12;
+
+function widgetState(snapshot: StatusSnapshot): WidgetState {
+  return snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
+}
+
+/** Header/summary text, e.g. "2 active · 1 waiting". */
+function formatStateCounts(states: WidgetState[]): string {
+  return WIDGET_STATE_ORDER
+    .map((state) => [state, states.filter((s) => s === state).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([state, n]) => `${n} ${state}`)
+    .join(" · ");
+}
+
+/** Fast tick only while some row animates; slow tick otherwise; none without children. */
+function widgetTickMs(states: WidgetState[]): number | null {
+  if (states.length === 0) return null;
+  return states.some((state) => ANIMATED_STATES.has(state)) ? SPINNER_INTERVAL_MS : SLOW_WIDGET_TICK_MS;
+}
+
+/** Attention rows blink between their colour and dim, twice a second. */
+function pulseColor(color: string, now: number): string {
+  return Math.floor(now / 500) % 2 === 0 ? color : ICON_DIM;
+}
+
+/** Map a widget state to a colored single-char icon; animated states derive their frame from `now`. */
+function widgetIcon(state: WidgetState, now = Date.now()): string {
+  switch (state) {
     case "active":
     case "running":
-      return `${ICON_YELLOW}⟳${RST}`;
+      return `${ICON_GREEN}${spinnerFrame(now)}${RST}`;
+    case "asking":
+      return `${pulseColor(ICON_YELLOW, now)}?${RST}`;
     case "stalled":
-      return `${ICON_RED}⟳${RST}`;
-    case "waiting":
+      return `${pulseColor(ICON_RED, now)}✗${RST}`;
     case "starting":
+      return `${ICON_DIM}◌${RST}`;
+    case "waiting":
     default:
       return `${ICON_DIM}○${RST}`;
   }
@@ -565,7 +604,7 @@ function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
   if (snapshot.kind === "waiting") {
     const duration = snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : "";
     const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
-    return ` waiting${duration}${detail} `;
+    return ` ${widgetState(snapshot) === "asking" ? "asking" : "waiting"}${duration}${detail} `;
   }
 
   const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
@@ -694,8 +733,11 @@ let latestCtx: ExtensionContext | null = null;
 /** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
 let latestPi: ExtensionAPI | null = null;
 
-/** Interval timer for widget re-renders. */
-let widgetInterval: ReturnType<typeof setInterval> | null = null;
+/** Timer for the next widget tick (fast while animating, slow otherwise). */
+let widgetInterval: ReturnType<typeof setTimeout> | null = null;
+/** TUI handle from the widget factory, for cheap animation-only re-renders. */
+let widgetTui: { requestRender(): void } | null = null;
+let lastWidgetUpdate = 0;
 
 /** Interval timer for status transition checks. */
 let statusInterval: ReturnType<typeof setInterval> | null = null;
@@ -768,28 +810,48 @@ function borderBottom(width: number): string {
 }
 
 function renderSubagentWidgetLines(agents: RunningSubagent[], width: number): string[] {
-  const count = agents.length;
-  const title = "Subagents";
-  const info = `${count} running`;
+  const now = Date.now();
+  const rows = agents.map((agent) => {
+    const snapshot = classifyStatus(agent.statusState, now);
+    return { agent, snapshot, state: widgetState(snapshot) };
+  });
+  const lines: string[] = [borderTop("Subagents", formatStateCounts(rows.map((row) => row.state)), width)];
 
-  const lines: string[] = [borderTop(title, info, width)];
+  // Many children: one line each, attention rows first, the rest summarised.
+  let shown = rows;
+  let hidden: typeof rows = [];
+  if (rows.length > MAX_WIDGET_ROWS) {
+    const ordered = [...rows].sort((a, b) => Number(ATTENTION_STATES.has(b.state)) - Number(ATTENTION_STATES.has(a.state)));
+    shown = ordered.slice(0, MAX_WIDGET_ROWS - 1);
+    hidden = ordered.slice(MAX_WIDGET_ROWS - 1);
+  }
+  const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
 
-  for (const agent of agents) {
+  for (const { agent, snapshot, state } of shown) {
     const elapsed = formatElapsedMMSS(agent.startTime);
     const location = agent.agent === "repo" ? [agent.intent, agent.cwd].filter(Boolean).join(" · ") || agent.agent : agent.agent;
     const agentTag = location ? ` (${location})` : "";
-    const snapshot = classifyStatus(agent.statusState, Date.now());
-    const icon = widgetIcon(snapshot.kind);
+    const icon = widgetIcon(state, now);
     const badge = paneBadge(agent.surface);
     const identity = badge ? `${badge.ansi}${badge.label} ${agent.name}${RST}` : agent.name;
     const left = ` ${icon} ${elapsed}  ${identity}${agentTag} `;
-    const right = statusConfig.enabled
-      ? formatWidgetRightLabel(snapshot)
+    // A running tool shows its own elapsed time rather than the whole active phase.
+    const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
+    const label = statusConfig.enabled
+      ? formatWidgetRightLabel(toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot)
       : agent.cli === "claude"
         ? " running… "
         : " starting… ";
+    const right = ATTENTION_STATES.has(state) ? `${pulseColor(state === "stalled" ? ICON_RED : ICON_YELLOW, now)}${label}${RST}` : label;
 
-    lines.push(borderLine(left, right, width));
+    if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
+      lines.push(borderLine(left, "", width), borderLine(`   ↳${right}`, "", width));
+    } else {
+      lines.push(borderLine(left, right, width));
+    }
+  }
+  if (hidden.length) {
+    lines.push(borderLine(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
   }
 
   lines.push(borderBottom(width));
@@ -802,6 +864,7 @@ function updateWidget() {
   refreshProgress();
   if (runningSubagents.size === 0) {
     latestCtx.ui.setWidget("subagent-status", undefined);
+    widgetTui = null;
     if (widgetInterval) {
       clearInterval(widgetInterval);
       widgetInterval = null;
@@ -810,12 +873,15 @@ function updateWidget() {
     return;
   }
 
-  latestCtx.ui.setWidget("subagent-status", () => ({
-    invalidate() {},
-    render(width: number) {
-      return renderSubagentWidgetLines([...runningSubagents.values()], width);
-    },
-  }), { placement: "aboveEditor" });
+  latestCtx.ui.setWidget("subagent-status", (tui) => {
+    widgetTui = tui;
+    return {
+      invalidate() {},
+      render(width: number) {
+        return renderSubagentWidgetLines([...runningSubagents.values()], width);
+      },
+    };
+  }, { placement: "aboveEditor" });
 }
 
 /**
@@ -1218,15 +1284,29 @@ export const __test__ = {
   contextWindowFor,
   formatUsageSegments,
   widgetIcon,
+  widgetState,
+  widgetTickMs,
+  formatStateCounts,
 };
+
+function widgetTick() {
+  const now = Date.now();
+  // Full refresh (widget + progress card) once a second; animation frames only re-render.
+  if (now - lastWidgetUpdate >= SLOW_WIDGET_TICK_MS) {
+    lastWidgetUpdate = now;
+    updateWidget();
+  } else {
+    widgetTui?.requestRender();
+  }
+  const ms = widgetTickMs([...runningSubagents.values()].map((agent) => widgetState(classifyStatus(agent.statusState, now))));
+  widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
+  (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
+}
 
 function startWidgetRefresh() {
   if (widgetInterval) return;
-  updateWidget(); // immediate first render
-  widgetInterval = setInterval(() => {
-    updateWidget();
-  }, 1000);
-  (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
+  lastWidgetUpdate = 0;
+  widgetTick(); // immediate first render
 }
 
 /**
@@ -1808,11 +1888,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const goal = readGoal(ctx);
       const children = [...runningSubagents.values()];
       const snapshots = children.map((child) => classifyStatus(child.statusState, Date.now()));
-      const counts = [...new Set(snapshots.map(({ kind }) => kind))].map((kind) => `${snapshots.filter((snapshot) => snapshot.kind === kind).length} ${kind}`);
+      const counts = formatStateCounts(snapshots.map(widgetState));
       const badge = goal ? goalBadges[goal.status] : { label: "◆ ORCHESTRATOR", color: "accent" } as const;
       return {
         title: badge.label, color: badge.color, objective: goal?.objective,
-        summary: counts.length ? counts.join(" · ") : "No open children",
+        spinning: snapshots.some(({ kind }) => kind === "active" || kind === "running"),
+        summary: counts || "No open children",
         details: [
           ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
           ...children.map((child, i) => `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${formatWidgetRightLabel(snapshots[i]).trim()}${child.cwd ? ` · ${child.cwd}` : ""}`),

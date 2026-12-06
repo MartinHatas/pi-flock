@@ -2652,10 +2652,58 @@ describe("subagents widget rendering", () => {
         },
       ], 16);
 
-      assert.deepEqual(
-        lines.map((line: string) => visibleWidth(line)),
-        [16, 16, 16, 16, 16],
-      );
+      // Too narrow for status on the same row: each child gets a detail line.
+      assert.equal(lines.length, 2 + 3 * 2);
+      assert.ok(lines.every((line: string) => visibleWidth(line) === 16));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  const child = (i: number, now: number, observe?: Parameters<typeof observeStatus>[1]) => {
+    const base = createStatusState({ source: "pi", startTimeMs: now - 30_000 });
+    return {
+      id: `c${i}`, name: `child-number-${i}`, task: "", agent: "worker", surface: `s${i}`,
+      startTime: now - 30_000, sessionFile: `sess${i}`, interactive: false,
+      statusState: observe ? observeStatus(base, observe, now - 1000) : base,
+    };
+  };
+  const activeTool = (now: number) => ({ snapshot: "present", updatedAt: now - 1000, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: now - 5000, latestEvent: "tool_execution_start", activityLabel: "bash" }) as const;
+
+  it("shows state counts in the header and moves status to a detail line when narrow", () => {
+    const now = 1_200_000; // spinner frame 0
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const lines = subagentsModule.__test__.renderSubagentWidgetLines([child(1, now, activeTool(now)), child(2, now)], 40);
+      const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+      assert.match(plain[0], /1 active · 1 starting/);
+      assert.match(plain[1], /⠋ 00:30  child-number-1/);
+      assert.match(plain[2], /↳ active · bash 5s/);
+      assert.ok(lines.every((line: string) => visibleWidth(line) === 40));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("collapses to one line per child beyond six and caps height with many children", () => {
+    const now = 1_000_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      for (const width of [24, 60, 200]) {
+        const seven = subagentsModule.__test__.renderSubagentWidgetLines(Array.from({ length: 7 }, (_, i) => child(i, now, activeTool(now))), width);
+        assert.equal(seven.length, 7 + 2);
+        const many = Array.from({ length: 30 }, (_, i) => child(i, now, activeTool(now)));
+        many[29] = { ...child(29, now), statusState: { ...createStatusState({ source: "pi", startTimeMs: 0 }), firstObservationAtMs: 0 } };
+        const lines = subagentsModule.__test__.renderSubagentWidgetLines(many, width);
+        assert.equal(lines.length, 12 + 2);
+        assert.ok(lines.every((line: string) => visibleWidth(line) <= width), `width ${width}`);
+        const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+        if (width < 60) continue;
+        assert.match(plain[1], /✗ 00:30  child-number-29/, "stalled child stays visible");
+        assert.match(plain[12], /\+19 more · 19 active/);
+      }
     } finally {
       Date.now = originalNow;
     }
@@ -2764,13 +2812,49 @@ describe("subagent display helpers", () => {
   });
 
   describe("widgetIcon", () => {
-    it("maps active/running to a glyph and waiting/starting to another", () => {
-      const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-      assert.equal(strip(testApi.widgetIcon("active")), "⟳");
-      assert.equal(strip(testApi.widgetIcon("running")), "⟳");
-      assert.equal(strip(testApi.widgetIcon("stalled")), "⟳");
-      assert.equal(strip(testApi.widgetIcon("waiting")), "○");
-      assert.equal(strip(testApi.widgetIcon("starting")), "○");
+    const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+    it("spins a braille frame chosen by time for active/running children", () => {
+      assert.equal(strip(testApi.widgetIcon("active", 0)), "⠋");
+      assert.equal(strip(testApi.widgetIcon("active", 120)), "⠙");
+      assert.equal(strip(testApi.widgetIcon("running", 239)), "⠙");
+      assert.equal(strip(testApi.widgetIcon("active", 1200)), "⠋"); // 10 frames wrap
+    });
+
+    it("uses distinct static glyphs for waiting, starting, stalled and asking", () => {
+      assert.equal(strip(testApi.widgetIcon("waiting", 0)), "○");
+      assert.equal(strip(testApi.widgetIcon("starting", 0)), "◌");
+      assert.equal(strip(testApi.widgetIcon("stalled", 0)), "✗");
+      assert.equal(strip(testApi.widgetIcon("asking", 0)), "?");
+    });
+
+    it("pulses the colour of attention glyphs over time", () => {
+      assert.notEqual(testApi.widgetIcon("stalled", 0), testApi.widgetIcon("stalled", 500));
+      assert.notEqual(testApi.widgetIcon("asking", 0), testApi.widgetIcon("asking", 500));
+      assert.equal(testApi.widgetIcon("waiting", 0), testApi.widgetIcon("waiting", 500));
+    });
+  });
+
+  describe("widget ticking and header", () => {
+    it("ticks fast only while some row animates and not at all without children", () => {
+      assert.equal(testApi.widgetTickMs([]), null);
+      assert.equal(testApi.widgetTickMs(["waiting", "starting"]), 1000);
+      assert.equal(testApi.widgetTickMs(["waiting", "active"]), 120);
+      assert.equal(testApi.widgetTickMs(["stalled"]), 120);
+      assert.equal(testApi.widgetTickMs(["asking"]), 120);
+    });
+
+    it("counts children per state in a fixed order", () => {
+      assert.equal(testApi.formatStateCounts(["waiting", "active", "stalled", "active", "asking"]), "2 active · 1 asking · 1 waiting · 1 stalled");
+      assert.equal(testApi.formatStateCounts([]), "");
+    });
+
+    it("treats a waiting child whose last event is ask_question as asking", () => {
+      const state = createStatusState({ source: "pi", startTimeMs: 0 });
+      const asking = observeStatus(state, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "ask_question" }, 10);
+      const snapshot = classifyStatus(asking, 20);
+      assert.equal(testApi.widgetState(snapshot), "asking");
+      assert.match(testApi.formatWidgetRightLabel(snapshot), /^ asking/);
     });
   });
 });
