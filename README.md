@@ -55,7 +55,7 @@ Pi children read multiline work orders from a session inbox instead of receiving
 ### Reload, close, and resume
 
 - To reconnect to live children, reload or resume the **same parent session in the same tmux window**. Reload detaches watchers without killing panes, including auto-exit agents still working. Only children launched with pane tagging can reconnect. The parent drains queued reports when it reconnects.
-- Exit a child from its own Pi pane when done. Killing a pane in tmux also removes it from the parent's widget; it does not complete any unfinished work.
+- Exit a child from its own Pi pane when done. Closing a persistent child posts a "closed by the user" note without waking the parent. Killing a pane in tmux also removes it from the parent's widget; it does not complete any unfinished work.
 - Message a closed Pi child by name to reopen its session using its saved tool and model settings. The parent needs the original session file and its loadout snapshot. A persistent child resumes as persistent.
 - Treat the inbox as a live work queue. If a child closes before handling an order, verify the outcome before assuming the work ran.
 
