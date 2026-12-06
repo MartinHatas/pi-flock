@@ -335,10 +335,13 @@ export default function (pi: ExtensionAPI) {
     if (!autoExit) {
       if ((event as any)?.source === "extension" && text.startsWith(ORCHESTRATOR_MARKER)) {
         reportPending = true;
+        const goal = subagentAgent === "repo" ? workOrderGoal(text.replaceAll(`${ORCHESTRATOR_MARKER} `, "")) : "";
+        if (goal) scopedGoal = goal;
       }
       // A human prompt on an idle session is their own turn. Mid-run human
-      // steers don't cancel an orchestrator turn's report.
-      else if (agentStarted && !agentRunning) reportPending = false;
+      // steers don't cancel an orchestrator turn's report, and neither does a
+      // human answering a pending ask_question: that turn finishes the work order.
+      else if (agentStarted && !agentRunning && !awaitingAnswer) reportPending = false;
     }
     // A submitted message is the orchestrator's (or a human's) reply — the
     // pending ask_question has been answered, however it was delivered. Clear

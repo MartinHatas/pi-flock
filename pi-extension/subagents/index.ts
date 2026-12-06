@@ -1167,7 +1167,14 @@ function resolveResumeLaunchBehavior(
   return { autoExit: true, interactive: false };
 }
 
+/** Repo children show the work order's Goal line; pass it on launch and resume. */
+function goalEnvParts(agent: string | undefined, text: string): string[] {
+  const goal = agent === "repo" ? workOrderGoal(text) : "";
+  return goal ? [`PI_SUBAGENT_GOAL=${shellEscape(goal)}`] : [];
+}
+
 export const __test__ = {
+  goalEnvParts,
   borderLine,
   getShellReadyDelayMs,
   renderSubagentWidgetLines,
@@ -1422,8 +1429,7 @@ async function launchSubagent(
     envParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(agentDefs.subagentAgents.join(","))}`);
   }
   envParts.push(`PI_SUBAGENT_NAME=${shellEscape(params.name)}`);
-  const scopedGoal = params.agent === "repo" ? workOrderGoal(params.task) : "";
-  if (scopedGoal) envParts.push(`PI_SUBAGENT_GOAL=${shellEscape(scopedGoal)}`);
+  envParts.push(...goalEnvParts(params.agent, params.task));
   if (params.agent) {
     envParts.push(`PI_SUBAGENT_AGENT=${shellEscape(params.agent)}`);
   }
@@ -2461,6 +2467,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         if (loadout.agent) {
           resumeEnvParts.push(`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`);
         }
+        resumeEnvParts.push(...goalEnvParts(loadout.agent, message));
         resumeEnvParts.push(`PI_SUBAGENT_NAME=${shellEscape(name)}`);
         resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
         resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
