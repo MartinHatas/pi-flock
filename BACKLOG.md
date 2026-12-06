@@ -10,12 +10,12 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| B1 | Clean exit of a persistent child posts a display-only "closed" note, no `triggerTurn`, no repeated summary | in-progress (p0-exit) | 85 redundant orchestrator turns found in sessions |
-| B2 | Pane killed in tmux reported as "pane closed by user", not provider error | in-progress (p0-exit) | `web-ui` 151m false failure |
+| B1 | Clean exit of a persistent child posts a display-only "closed" note, no `triggerTurn`, no repeated summary | done (8a75983) | 85 redundant orchestrator turns found in sessions |
+| B2 | Pane killed in tmux reported as "pane closed by user", not provider error | done (8a75983) | `web-ui` 151m false failure |
 | B3 | Human answer to a pending `ask_question` in the child pane keeps the work-order report pending | done (467f5b1) | `subagent-done.ts` input handler |
 | B4 | `ask_question` uses a queue dir, not a single `.ask` file (parallel questions overwrite) | done (31bf15b) | mirror `reports.ts` |
 | B6 | Repo child goal badge follows each `[orchestrator]` work order with a `Goal:` line; resume passes `PI_SUBAGENT_GOAL` | done (467f5b1) | |
-| B7 | Failed launch after pane creation closes the orphan pane | in-progress (p0-exit) | |
+| B7 | Failed launch after pane creation closes the orphan pane | done (8a75983) | |
 | B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | done (dcb6003) | user `worker.md` breaks 1 test |
 | B9 | Remove stray `// test` in `index.ts` | done (dcb6003) | `package.json` metadata moves to item 22 |
 
@@ -64,6 +64,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- B1, B2, B7 merged (8a75983): persistent close posts a quiet 'closed by the user' note (no turn); killed panes read 'pane closed', not provider error; panes closed when launch/resume throws. 178/178 green. P0 complete; live tmux close not yet verified.
 - Added P2b (items 23–29): animation and pane-space optimisation on user request.
 - B3, B6 merged (467f5b1): pane answers to a pending question keep the report; `[orchestrator]` work orders with `Goal:` update the badge; resume passes `PI_SUBAGENT_GOAL`. 173/173 green, also with leaked `PI_SUBAGENT_*` env.
 - B4 merged (31bf15b): questions queue in `${sessionFile}.ask.d/`, legacy `.ask` still read; one reply clears all pending questions.
