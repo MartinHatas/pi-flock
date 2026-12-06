@@ -22,7 +22,6 @@ import {
   loadoutSidecarPath,
   type SubagentLoadout,
   findLastAssistantMessage,
-  seedSubagentSessionFile,
   summarizeSessionStats,
 } from "../pi-extension/subagents/session.ts";
 
@@ -440,52 +439,6 @@ describe("session.ts", () => {
         },
       };
       assert.equal(findLastAssistantMessage([msg] as any[]), null);
-    });
-  });
-
-  describe("seedSubagentSessionFile", () => {
-    it("creates a lineage-only child session with parent linkage and no copied turns", () => {
-      const parentFile = createSessionFile(dir, [SESSION_HEADER, MODEL_CHANGE, USER_MSG, ASSISTANT_MSG]);
-      const childFile = join(dir, "lineage-child.jsonl");
-
-      seedSubagentSessionFile({
-        mode: "lineage-only",
-        parentSessionFile: parentFile,
-        childSessionFile: childFile,
-        childCwd: "/tmp/child-cwd",
-      });
-
-      const lines = readFileSync(childFile, "utf8").trim().split("\n");
-      assert.equal(lines.length, 1);
-
-      const header = JSON.parse(lines[0]);
-      assert.equal(header.type, "session");
-      assert.equal(header.parentSession, parentFile);
-      assert.equal(header.cwd, "/tmp/child-cwd");
-    });
-
-    it("creates a forked child session with copied context before the triggering user turn", () => {
-      const parentFile = createSessionFile(dir, [SESSION_HEADER, MODEL_CHANGE, USER_MSG, ASSISTANT_MSG]);
-      const childFile = join(dir, "fork-child.jsonl");
-
-      seedSubagentSessionFile({
-        mode: "fork",
-        parentSessionFile: parentFile,
-        childSessionFile: childFile,
-        childCwd: "/tmp/fork-child-cwd",
-      });
-
-      const entries = readFileSync(childFile, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      assert.equal(entries.length, 2);
-      assert.equal(entries[0].type, "session");
-      assert.equal(entries[0].parentSession, parentFile);
-      assert.equal(entries[0].cwd, "/tmp/fork-child-cwd");
-      assert.equal(entries[1].type, "model_change");
-      assert.equal(entries.some((entry) => entry.type === "session" && entry.parentSession !== parentFile), false);
-      assert.equal(entries.some((entry) => entry.type === "message"), false);
     });
   });
 
@@ -934,24 +887,6 @@ describe("status.ts", () => {
 describe("subagent discovery", () => {
   const testApi = (subagentsModule as any).__test__;
 
-  it("loads session-mode from frontmatter", async () => {
-    await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
-      writeAgentFile(
-        projectAgentsDir,
-        "lineage-mode-test-agent",
-        [
-          "name: lineage-mode-test-agent",
-          "model: anthropic/test-lineage",
-          "session-mode: lineage-only",
-        ].join("\n"),
-      );
-
-      const loaded = testApi.loadAgentDefaults("lineage-mode-test-agent");
-      assert.ok(loaded, "expected agent to load");
-      assert.equal(loaded.sessionMode, "lineage-only");
-    });
-  });
-
   it("loads explicit interactive flag from frontmatter", async () => {
     await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
       writeAgentFile(
@@ -1012,7 +947,7 @@ describe("subagent discovery", () => {
       testApi.resolveEffectiveInteractive({}),
       true,
     );
-    // Bare spawn with no agent defs (e.g. /iterate fork) is interactive by default.
+    // Bare spawn with no agent defs is interactive by default.
     assert.equal(
       testApi.resolveEffectiveInteractive(null),
       true,
@@ -1081,7 +1016,7 @@ describe("subagent discovery", () => {
     assert.ok(testApi.getToolExtensionPath("subagent")?.endsWith("index.ts"));
   });
 
-  it("ignores invalid session-mode values", async () => {
+  it("ignores the removed session-mode field", async () => {
     await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
       writeAgentFile(
         projectAgentsDir,
@@ -1089,7 +1024,7 @@ describe("subagent discovery", () => {
         [
           "name: invalid-mode-test-agent",
           "model: anthropic/test-invalid",
-          "session-mode: sideways",
+          "session-mode: fork",
         ].join("\n"),
       );
 
@@ -1106,45 +1041,6 @@ describe("subagent discovery", () => {
       assert.ok(loaded, "expected agent to load");
       assert.equal(loaded.cli, undefined);
     });
-  });
-
-  it("resolves session mode from frontmatter (standalone default)", () => {
-    assert.equal(testApi.resolveEffectiveSessionMode(null), "standalone");
-    assert.equal(
-      testApi.resolveEffectiveSessionMode({ sessionMode: "lineage-only" }),
-      "lineage-only",
-    );
-    assert.equal(
-      testApi.resolveEffectiveSessionMode({ sessionMode: "fork" }),
-      "fork",
-    );
-  });
-
-  it("resolves launch behavior for standalone, lineage-only, and fork modes", () => {
-    assert.deepEqual(testApi.resolveLaunchBehavior({ name: "A", task: "T" }, null), {
-      sessionMode: "standalone",
-      seededSessionMode: null,
-      inheritsConversationContext: false,
-      taskDelivery: "artifact",
-    });
-    assert.deepEqual(
-      testApi.resolveLaunchBehavior({ name: "A", task: "T" }, { sessionMode: "lineage-only" }),
-      {
-        sessionMode: "lineage-only",
-        seededSessionMode: "lineage-only",
-        inheritsConversationContext: false,
-        taskDelivery: "artifact",
-      },
-    );
-    assert.deepEqual(
-      testApi.resolveLaunchBehavior({ name: "A", task: "T" }, { sessionMode: "fork" }),
-      {
-        sessionMode: "fork",
-        seededSessionMode: "fork",
-        inheritsConversationContext: true,
-        taskDelivery: "direct",
-      },
-    );
   });
 
   it("buildSubagentToolAllowlist preserves requested tools and adds child control tools", () => {
@@ -1213,30 +1109,23 @@ describe("subagent discovery", () => {
           cwd: null,
           agentDir: null,
         },
-        { artifactDir: d, name: "fork" },
+        { artifactDir: d, name: "bare" },
       );
       assert.deepEqual(parts, []);
     });
   });
 
-  it("buildPiPromptArgs inserts separator for artifact-backed launches with skills", () => {
+  it("buildPiPromptArgs inserts separator before skills", () => {
     assert.deepEqual(
-      testApi.buildPiPromptArgs({ effectiveSkills: "review,lint", taskDelivery: "artifact", taskArg: "@artifact.md" }),
+      testApi.buildPiPromptArgs({ effectiveSkills: "review,lint", taskArg: "@artifact.md" }),
       ["", "/skill:review", "/skill:lint", "@artifact.md"],
     );
   });
 
-  it("buildPiPromptArgs omits separator for artifact-backed launches without skills", () => {
+  it("buildPiPromptArgs omits separator without skills", () => {
     assert.deepEqual(
-      testApi.buildPiPromptArgs({ effectiveSkills: undefined, taskDelivery: "artifact", taskArg: "@artifact.md" }),
+      testApi.buildPiPromptArgs({ effectiveSkills: undefined, taskArg: "@artifact.md" }),
       ["@artifact.md"],
-    );
-  });
-
-  it("buildPiPromptArgs omits separator for direct launches with skills", () => {
-    assert.deepEqual(
-      testApi.buildPiPromptArgs({ effectiveSkills: "review", taskDelivery: "direct", taskArg: "do the task" }),
-      ["/skill:review", "do the task"],
     );
   });
 
@@ -1724,7 +1613,7 @@ describe("tool registration", () => {
   });
 
 
-  it("rejects a top-level spawn with no agent and no fork", async () => {
+  it("rejects a top-level spawn with no agent", async () => {
     const { api, registeredTools } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     const subagentTool = registeredTools.find((tool) => tool.name === "subagent");

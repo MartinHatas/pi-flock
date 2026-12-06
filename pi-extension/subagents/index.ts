@@ -59,7 +59,6 @@ import {
   allocateMessageId,
   registerName,
   resolveNameInRegistry,
-  seedSubagentSessionFile,
   summarizeSessionStats,
   writeSubagentLoadout,
   type SessionStats,
@@ -141,8 +140,6 @@ const SubagentParams = Type.Object({
   ),
 });
 
-type SubagentSessionMode = "standalone" | "lineage-only" | "fork";
-
 interface AgentDefaults {
   model?: string;
   tools?: string;
@@ -158,7 +155,6 @@ interface AgentDefaults {
   autoExit?: boolean;
   interactive?: boolean;
   systemPromptMode?: "append" | "replace";
-  sessionMode?: SubagentSessionMode;
   cwd?: string;
   body?: string;
   disableModelInvocation?: boolean;
@@ -293,13 +289,6 @@ function parseCommaList(value: string | undefined): string[] | undefined {
   return list.length > 0 ? list : undefined;
 }
 
-function parseSessionMode(value: string | undefined): SubagentSessionMode | undefined {
-  if (value === "standalone" || value === "lineage-only" || value === "fork") {
-    return value;
-  }
-  return undefined;
-}
-
 function parseAgentDefinition(content: string, fallbackName: string): AgentDefinition | null {
   const match = content.match(/^---\n([\s\S]*?)\n---/);
   if (!match) return null;
@@ -324,7 +313,6 @@ function parseAgentDefinition(content: string, fallbackName: string): AgentDefin
     subagentAgents: parseCommaList(getFrontmatterValue(frontmatter, "subagent_agents")),
     autoExit: parseOptionalBoolean(getFrontmatterValue(frontmatter, "auto-exit")),
     interactive: parseOptionalBoolean(getFrontmatterValue(frontmatter, "interactive")),
-    sessionMode: parseSessionMode(getFrontmatterValue(frontmatter, "session-mode")),
     cwd: getFrontmatterValue(frontmatter, "cwd"),
     body: body || undefined,
     disableModelInvocation:
@@ -392,29 +380,6 @@ function getDefaultSessionDirFor(cwd: string, agentDir: string): string {
     mkdirSync(sessionDir, { recursive: true });
   }
   return sessionDir;
-}
-
-function resolveEffectiveSessionMode(agentDefs: AgentDefaults | null): SubagentSessionMode {
-  return agentDefs?.sessionMode ?? "standalone";
-}
-
-function resolveLaunchBehavior(
-  params: Static<typeof SubagentParams>,
-  agentDefs: AgentDefaults | null,
-): {
-  sessionMode: SubagentSessionMode;
-  seededSessionMode: "lineage-only" | "fork" | null;
-  inheritsConversationContext: boolean;
-  taskDelivery: "direct" | "artifact";
-} {
-  const sessionMode = resolveEffectiveSessionMode(agentDefs);
-  const inheritsConversationContext = sessionMode === "fork";
-  return {
-    sessionMode,
-    seededSessionMode: sessionMode === "standalone" ? null : sessionMode,
-    inheritsConversationContext,
-    taskDelivery: inheritsConversationContext ? "direct" : "artifact",
-  };
 }
 
 /**
@@ -1216,7 +1181,7 @@ function applySandboxToParts(
 
   // Default-deny: disable global extension discovery and re-enable only the
   // extensions backing the whitelisted tools. A null allowlist means the spawn
-  // was intentionally unrestricted (e.g. a fork clone) and is replayed as-is.
+  // was intentionally unrestricted and is replayed as-is.
   if (loadout.toolAllowlist) {
     parts.push("--no-extensions");
     parts.push("--tools", shellEscape(loadout.toolAllowlist));
@@ -1235,18 +1200,17 @@ function applySandboxToParts(
 /**
  * Build the positional prompt args for a Pi CLI subagent launch.
  *
- * In artifact-backed launches (lineage-only, standalone), Pi's buildInitialMessage()
+ * The task arrives as an @file artifact. Pi's buildInitialMessage()
  * concatenates @file content with messages[0] into one initial prompt. That breaks
  * /skill: expansion because the message no longer starts with "/skill:". Only
  * messages[1..] are sent as separate follow-up prompts where /skill: is recognized.
  *
- * When there are skill prompts AND artifact-backed delivery, we prepend an empty
+ * When there are skill prompts, we prepend an empty
  * first positional message so that /skill: args land in messages[1..] and arrive
  * as standalone prompts in the child session.
  */
 function buildPiPromptArgs(params: {
   effectiveSkills?: string;
-  taskDelivery: "direct" | "artifact";
   taskArg: string;
 }): string[] {
   const skillPrompts = (params.effectiveSkills ?? "")
@@ -1255,10 +1219,8 @@ function buildPiPromptArgs(params: {
     .filter(Boolean)
     .map((skill) => `/skill:${skill}`);
 
-  const needsSeparator = params.taskDelivery === "artifact" && skillPrompts.length > 0;
-
   return [
-    ...(needsSeparator ? [""] : []),
+    ...(skillPrompts.length > 0 ? [""] : []),
     ...skillPrompts,
     params.taskArg,
   ];
@@ -1655,8 +1617,6 @@ export const __test__ = {
   sendUserMessage,
   loadAgentDefaults,
   discoverAgentDefinitions,
-  resolveEffectiveSessionMode,
-  resolveLaunchBehavior,
   resolveEffectiveInteractive,
   buildSubagentToolAllowlist,
   applySandboxToParts,
@@ -1858,24 +1818,10 @@ async function launchInPane(
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   }
 
-  const launchBehavior = resolveLaunchBehavior(params, agentDefs);
-
-  if (launchBehavior.seededSessionMode) {
-    seedSubagentSessionFile({
-      mode: launchBehavior.seededSessionMode,
-      parentSessionFile: sessionFile,
-      childSessionFile: subagentSessionFile,
-      childCwd: targetCwdForSession,
-    });
-  }
-
   const activityFile = getSubagentActivityFile(artifactDir, id);
   mkdirSync(dirname(activityFile), { recursive: true });
-  const { inheritsConversationContext } = launchBehavior;
 
-  // Build the task message
-  // Only full-context fork mode inherits prior conversation state.
-  // Blank-session modes need the wrapper instructions and artifact-backed handoff.
+  // Build the task message: wrapper instructions around the task, handed off as an artifact.
   const modeHint = agentDefs?.autoExit
     ? "Complete your task autonomously. When you are finished, simply stop — your session ends automatically."
     : "Complete your task. The user can interact with you at any time, and the session ends when the user exits the pane.";
@@ -1890,9 +1836,7 @@ async function launchInPane(
   const identityInSystemPrompt = systemPromptMode && identity;
   const roleBlock = identity && !identityInSystemPrompt ? `\n\n${identity}` : "";
   const task = params.intent ? `Intent: ${params.intent}\n\n${params.task}` : params.task;
-  const fullTask = inheritsConversationContext
-    ? task
-    : `${roleBlock}\n\n${modeHint}\n\n${task}\n\n${summaryInstruction}`;
+  const fullTask = `${roleBlock}\n\n${modeHint}\n\n${task}\n\n${summaryInstruction}`;
   // Build pi command
   const parts: string[] = ["pi"];
   parts.push("--session", shellEscape(subagentSessionFile));
@@ -1910,7 +1854,7 @@ async function launchInPane(
 
   // Default-deny model: when an agent restricts its tools (or is granted the
   // spawning toolset), we disable global extension discovery and re-enable only
-  // the extensions backing the whitelisted tools. Bare/fork spawns with no tool
+  // the extensions backing the whitelisted tools. Spawns with no tool
   // restriction keep their full default toolset and all global extensions.
   const toolAllowlist = buildSubagentToolAllowlist(effectiveTools, { grantSpawning });
 
@@ -1963,26 +1907,12 @@ async function launchInPane(
   envParts.push(`PI_SUBAGENT_SURFACE=${shellEscape(surface)}`);
   const envPrefix = envParts.join(" ") + " ";
 
-  // Pass task and skill prompts to the sub-agent.
-  // Only full-context fork mode gets a direct task argument because it already
-  // inherits the parent conversation. Blank-session modes use artifact-backed
-  // handoff so the wrapper instructions arrive as the initial user message.
-  let taskArg: string;
-  if (launchBehavior.taskDelivery === "direct") {
-    taskArg = fullTask;
-  } else {
-    const artifactName = `context/${slug(params.name, "subagent")}-${stamp()}.md`;
-    const artifactPath = join(artifactDir, artifactName);
-    mkdirSync(dirname(artifactPath), { recursive: true });
-    writeFileSync(artifactPath, fullTask, "utf8");
-    taskArg = `@${artifactPath}`;
-  }
+  // Artifact-backed handoff: the wrapper instructions arrive as the initial user message.
+  const artifactPath = join(artifactDir, `context/${slug(params.name, "subagent")}-${stamp()}.md`);
+  mkdirSync(dirname(artifactPath), { recursive: true });
+  writeFileSync(artifactPath, fullTask, "utf8");
 
-  for (const promptArg of buildPiPromptArgs({
-    effectiveSkills,
-    taskDelivery: launchBehavior.taskDelivery,
-    taskArg,
-  })) {
+  for (const promptArg of buildPiPromptArgs({ effectiveSkills, taskArg: `@${artifactPath}` })) {
     parts.push(shellEscape(promptArg));
   }
 
@@ -2508,10 +2438,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         //   • a restricted subagent (PI_SUBAGENT_ALLOWED) → only its pinned agents;
         //   • a top-level session → every discoverable agent, i.e. exactly what
         //     `subagents_list` shows.
-        // Every spawn must name an agent in that set. The lone exception is a
-        // top-level `fork: true` clone, which has no role and inherits the
-        // caller's own already-trusted toolset. Without this guard a missing or
-        // unknown `agent` silently launches an unrestricted, full-toolset child.
+        // Every spawn must name an agent in that set. Without this guard a missing
+        // or unknown `agent` silently launches an unrestricted, full-toolset child.
         const permittedAgents = SUBAGENT_ALLOWLIST
           ? [...SUBAGENT_ALLOWLIST]
           : discoverAgentDefinitions().map((a) => a.name);

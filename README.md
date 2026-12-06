@@ -327,7 +327,6 @@ Add your own profiles in `.pi/agents/` (one project) or `~/.pi/agent/agents/` (a
 | `cwd` | Default directory; a spawn's `cwd` overrides it. |
 | `tools` | Comma-separated tool allowlist. Omit it, as `repo` does, for normal extension and tool discovery. |
 | `subagent_agents` | Profiles this child may spawn. |
-| `session-mode` | `standalone` (default) starts fresh; `lineage-only` links to the parent session without copying turns; `fork` copies the parent's conversation. |
 | `system-prompt` | `append` or `replace` uses the body as a system prompt; otherwise the body goes into the task. |
 | `auto-exit` | `true` exits when done; `false` keeps the pane open and reports each work order. |
 | `interactive` | Whether the child is user-driven. Non-interactive children wake the lead when they stall or recover. Defaults to the opposite of `auto-exit`. |
