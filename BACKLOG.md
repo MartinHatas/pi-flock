@@ -28,7 +28,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-2 | Order lifecycle queued → accepted (ack) → report with `re`; parent tracks open orders per child, widget shows them | todo | F1, F3 |
 | P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | todo | F2 |
 | P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | in-progress (proto-no-loss) | F4, F5 |
-| P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | in-progress (proto-no-redirect) | F6 |
+| P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | done (3dbd310) | F6 |
 | P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
 | P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | todo | F9; feeds 12, 16, 30 |
 | P-8 | One order per turn; answers/info may batch | todo | F10, replaces B10 |
@@ -83,6 +83,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- P-5 merged (3dbd310): spawn into occupied cwd reuses only same/omitted name (`Reused running child …`), different name and reopen-into-occupied return `occupied` errors with no delivery. 210/210.
 - R-1 in-repo rebrand merged (0e9593d): package `pi-flock`, README, footer `🦆 Flock`, card `🦆 FLOCK`; compat identifiers unchanged. LICENSE keeps original MIT notice (required). Pending with user: GitHub repo rename + settings.json source switch.
 - User approved protocol v2 P-1…P-10 and name pi-flock. Plan: wave 1 = P-4, P-5, R-1 (parallel, low overlap); wave 2 = P-1+P-2+P-3+P-8 (one child, envelope both ends); wave 3 = P-6, P-7, P-9, P-10.
 - Protocol review written to PROTOCOL.md (12 findings, v2 proposal); P-1…P-10 and R-1 (rename) added. Not started: v2 needs user approval.
