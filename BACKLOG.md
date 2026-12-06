@@ -46,6 +46,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | done (f7e47c5) | user request |
 | U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
+| U-7 | One framed card style (shared frame module) for lead panel and child card with goal + recap; dashboard shows each child's goal and recap | in-progress (child-frame) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
@@ -128,6 +129,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-7 started (child-frame). S-F split deferred until U-7 merges to avoid conflicts.
 - S-D merged (9b3243f): Claude CLI −334/+65, fork/lineage −259/+24, shared `buildChildCommand` (resume gets `PI_SUBAGENT_SURFACE`), one `reportWhenDone` for spawn/reopen/reconnect; no-phase fallback and `!id` question branches gone (question payloads need `id`). Wave 2 complete. 272/272.
 - S-E merged: v1 payloads rejected, legacy `.ask` gone, border prefix [1] dropped ([0] kept: live in work:0, streaming:0). Orchestrator fix (eb89844): a malformed report file used to throw every tick and stall later reports; now moved to `.rejected`. 273/273.
 - simplify-c wo-2 merged: `isMuxAvailable`/`muxSetupHint` gone (0 hits). Wave 2 started: simplify-d (Claude CLI, fork modes, shared launch, one completion), simplify-e (v1 compat).
