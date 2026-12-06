@@ -1903,8 +1903,23 @@ function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persi
  */
 function undeliveredNote(running: Pick<RunningSubagent, "name" | "agent" | "sessionFile">, now = Date.now()) {
   const inbox = `${running.sessionFile}.inbox`;
-  const files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
-  const lines = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+  let files: string[];
+  let lines: string[];
+  try {
+    files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
+    lines = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+  } catch (error: any) {
+    // Can't prove the inbox is empty: say so rather than claim a clean close.
+    return {
+      message: {
+        customType: "subagent_undelivered",
+        content: `Sub-agent "${running.name}" closed; its inbox (${inbox}) could not be checked: ${error?.message ?? error}. Verify before assuming queued messages ran.`,
+        display: true,
+        details: { name: running.name, agent: running.agent, messages: [], error: String(error?.message ?? error) },
+      },
+      options: { triggerTurn: true, deliverAs: "steer" as const },
+    };
+  }
   if (lines.length === 0) return undefined;
   const texts = lines.map((line) => {
     try {
@@ -1914,8 +1929,10 @@ function undeliveredNote(running: Pick<RunningSubagent, "name" | "agent" | "sess
     return line;
   }).map((text) => text.length > 500 ? `${text.slice(0, 500)}…` : text);
   const undeliveredFile = `${inbox}.undelivered-${now}`;
-  appendFileSync(undeliveredFile, lines.join("\n") + "\n");
-  for (const file of files) unlinkSync(file);
+  try {
+    appendFileSync(undeliveredFile, lines.join("\n") + "\n");
+    for (const file of files) unlinkSync(file);
+  } catch {} // The note below still carries every message; a failed move only leaves the files in place.
   return {
     message: {
       customType: "subagent_undelivered",
