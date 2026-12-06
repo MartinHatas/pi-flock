@@ -8,7 +8,7 @@ export type QuestionAudience = "orchestrator" | "user";
 /** `ask_question` payload in `.ask.d/`: `id` (`q-N`), `re` (the open order), `audience` and optional choices. */
 export type QueuedQuestion = {
   v: 2;
-  id?: string;
+  id: string;
   re?: string;
   audience?: QuestionAudience;
   name: string;
@@ -140,7 +140,7 @@ export function queueQuestion(sessionFile: string, payload: QueuedQuestion): voi
 }
 
 /**
- * Deliver queued `ask_question` payloads in order. Malformed, non-v2 or
+ * Deliver queued `ask_question` payloads in order. Malformed, non-v2, id-less or
  * question-less files are dropped so they never block the queue.
  */
 export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion) => void): void {
@@ -154,6 +154,6 @@ export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQ
     try {
       unlinkSync(file);
     } catch {}
-    if (payload?.v === 2 && typeof payload.question === "string" && payload.question) deliver(payload);
+    if (payload?.v === 2 && typeof payload.id === "string" && payload.id && typeof payload.question === "string" && payload.question) deliver(payload);
   }
 }
