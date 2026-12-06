@@ -3461,7 +3461,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     };
     const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, inverse: (t: string) => t };
     const rawProgressLines = (width = 200, tui: any = null): string[] => widgets.get("workflow-progress")?.(tui, theme).render(width) ?? [];
-    const progressLines = (width = 200, tui: any = null) => rawProgressLines(width, tui).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trim());
+    // Card text without ANSI and without the frame's corners, sides and trailing rule.
+    const progressLines = (width = 200, tui: any = null) => rawProgressLines(width, tui)
+      .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").replace(/^[╭│╰]/, "").replace(/[╮│╯]$/, "").replace(/[\s─]+$/, "").trim());
     const turn = (input: string, reply: string, source = "interactive") => {
       fire("input", { text: input, source });
       fire("agent_start");
@@ -3546,13 +3548,13 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     const child = await bootChild("repo");
     child.fire("session_start");
     child.turn("[orchestrator order] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
-    assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 3);
+    assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 4);
     for (const [rows, width] of [[14, 120], [40, 60], [12, 20], [12, 3]]) {
       const lines = child.progressLines(width, { terminal: { rows } });
       assert.equal(lines.length, 1, `${rows}x${width}`);
-      assert.ok(visibleWidth(lines[0]) <= width, `${rows}x${width}: ${lines[0]}`);
+      assert.equal(visibleWidth(child.rawProgressLines(width, { terminal: { rows } })[0]), width, `${rows}x${width}: ${lines[0]}`);
     }
-    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a Make child panes/);
+    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a · Make child panes/);
     assert.equal(child.widgets.get("subagent-tools"), undefined);
     child.shortcuts.get("ctrl+alt+o").handler(child.ctx);
     assert.ok(child.widgets.get("subagent-tools"));
@@ -3572,12 +3574,14 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     await child.ask("dev or nonprod?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
     const full = child.progressLines(120, { terminal: { rows: 40 } });
-    assert.match(full[0], /^\? WAITING FOR ANSWER/);
-    assert.equal(full[1], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
-    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[1].includes(`${paletteModule.PALETTE.question.ansi}↪ Waiting`), "amber");
+    assert.match(full[0], /^svc-a · \? WAITING FOR ANSWER/);
+    assert.equal(full[1], "◎ Smoke test");
+    assert.equal(full[3], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.question.ansi} ↪ Waiting`), "amber");
+    assert.match(full[4], /^answer here, or \/flock → a in lead ─+ Ctrl\+Alt\+O tools$/, "footer names the next step");
     const compact = child.progressLines(60, { terminal: { rows: 14 } });
     assert.equal(compact.length, 1);
-    assert.match(compact[0], /^\? svc-a +answer here, or \/flock → a in lead$/);
+    assert.match(compact[0], /^\? svc-a · answer here, or \/flock → a in lead$/);
     // Answered: the step goes away.
     child.turn("nonprod", "Status: done");
     assert.doesNotMatch(child.progressLines(120, { terminal: { rows: 40 } }).join("\n"), /Waiting for an answer/);
@@ -3613,9 +3617,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const child = await bootChild("repo", { pane: "%42" });
       child.fire("session_start");
       child.turn("[orchestrator order] Goal: x", "**Status:** done", "extension");
-      assert.ok(child.progressLines().some((line: string) => line.startsWith("✓ READY TO CLOSE")), child.progressLines().join("\n"));
+      assert.match(child.progressLines()[0], /^◆42 svc-a · ✓ READY TO CLOSE ─+ \//);
       child.turn("[orchestrator order] more", "Status: partial", "extension");
-      assert.ok(child.progressLines()[0].startsWith("● REPORTED · REVIEW"));
+      assert.match(child.progressLines()[0], /^◆42 svc-a · ● REPORTED · REVIEW/);
       child.turn("[orchestrator order] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
@@ -3630,7 +3634,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       writeFileSync(log, "");
       const resumed = await bootChild("repo", { pane: "%44" });
       resumed.fire("session_start");
-      assert.ok(resumed.progressLines()[0].startsWith("✓ READY TO CLOSE"));
+      assert.match(resumed.progressLines()[0], /^◆44 svc-a · ✓ READY TO CLOSE/);
       assert.equal(readFileSync(log, "utf8"), "");
       resumed.fire("agent_start");
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase working ; /m);
@@ -3642,7 +3646,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       waiting.fire("session_start");
       writeFileSync(`${waiting.sessionFile}.inbox`, "");
       waiting.turn("[orchestrator order] Goal: y", "Status: done", "extension");
-      assert.ok(waiting.progressLines()[0].startsWith("● REPORTED"));
+      assert.match(waiting.progressLines()[0], /^◆43 svc-a · ● REPORTED/);
     } finally {
       process.env.PATH = prevPath;
       rmSync(bin, { recursive: true, force: true });
@@ -3885,12 +3889,13 @@ it("pulses attention states only while the pane is unfocused and right-aligns th
     registerProgress(api, () => state, { compact: "auto", hint: "Ctrl+Alt+O tools", focused: () => focused });
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } };
     handlers.get("session_start")!({}, ctx);
-    const head = () => widget.render(100)[0];
-    assert.match(head(), /^ \[\? WAITING/);
+    const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+    const head = () => strip(widget.render(100)[0]);
+    assert.match(head(), /^╭ svc-a · \[\? WAITING/);
     mock.timers.tick(PULSE_INTERVAL_MS);
-    assert.match(head(), /^ \? WAITING/);
+    assert.match(head(), /^╭ svc-a · \? WAITING/);
     mock.timers.tick(PULSE_INTERVAL_MS);
-    assert.match(head(), /^ \[\? WAITING/);
+    assert.match(head(), /^╭ svc-a · \[\? WAITING/);
     assert.equal(renders, 2);
 
     // Focused: steady inverse, no further renders.
@@ -3898,12 +3903,12 @@ it("pulses attention states only while the pane is unfocused and right-aligns th
     focused = true;
     mock.timers.tick(PULSE_INTERVAL_MS * 4);
     assert.equal(renders, 4);
-    assert.match(head(), /^ \[\? WAITING/);
+    assert.match(head(), /^╭ svc-a · \[\? WAITING/);
 
-    // Full card: hint right-aligned on the recap line; none in compact mode.
-    const full = widget.render(100);
-    assert.match(full.at(-1), /\{ Ctrl\+Alt\+O tools \}$/);
-    assert.equal(visibleWidth(full.at(-1).replace(/[{}]/g, "")), 100);
+    // Full card: hint right-aligned on the footer; none in compact mode.
+    const full = widget.render(100).map(strip);
+    assert.match(full.at(-1), /^╰ \{\/flock\} ─+ \{Ctrl\+Alt\+O tools\} ╯$/);
+    assert.equal(visibleWidth(full.at(-1)), 100);
     assert.doesNotMatch(widget.render(69).concat(widget.render(40)).join("\n"), /Ctrl/);
     tui.terminal.rows = 12;
     assert.doesNotMatch(widget.render(100).join("\n"), /Ctrl/);
@@ -3937,7 +3942,7 @@ it("paints the child card in the same palette colour as the lead widget for ever
     let widget: any;
     registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }), { compact: "always" });
     handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
-    assert.ok(widget.render(80)[0].startsWith(`${PALETTE[phase].ansi} • `), phase);
+    assert.ok(widget.render(80)[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} ${PALETTE[phase].ansi}•`), phase);
     handlers.get("session_shutdown")!({}, {});
     // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
     const row = testApi.widgetState(snapshot, phase);
@@ -3997,7 +4002,7 @@ it("reduced motion: the card neither spins nor pulses and starts no timer", asyn
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f({ requestRender: () => renders++ }, theme); } } };
     handlers.get("session_start")!({}, ctx);
     const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
-    assert.match(strip(widget.render(80)[0]), /^ ◉ WORKING/);
+    assert.match(strip(widget.render(80)[0]), /^╭ ◉ WORKING ─+╮$/);
     state = { title: "WAITING FOR ANSWER", glyph: "?", color: "warning", phase: "question", attention: true };
     handlers.get("session_start")!({}, ctx);
     const first = widget.render(80)[0];
@@ -4032,8 +4037,8 @@ it("keeps the progress card compact and scrolls to the end of a saved recap", as
     }),
   } };
   handlers.get("session_start")!({}, ctx);
-  assert.equal(card.length, 3);
-  assert.ok(card.every((line) => visibleWidth(line) <= 42));
+  assert.equal(card.length, 4);
+  assert.ok(card.every((line) => visibleWidth(line) === 42));
   assert.doesNotMatch(card.join(" "), /FINAL MARKER/);
   await showProgress(ctx as any, state());
 });
@@ -5688,5 +5693,172 @@ describe("ask dialog for user questions in the lead (U-5)", () => {
         assert.deepEqual(sentMessages[0]?.options, { triggerTurn: true, deliverAs: "steer" }, "reminder steers the model");
       }, hasUI));
     }
+  });
+});
+
+describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("frame: every line is exactly the width, ANSI-safe, cut with …", async () => {
+    const { frameBox, frameRow } = await import("../pi-extension/subagents/frame.ts");
+    const coloured = `${paletteModule.PALETTE.working.ansi}a coloured title that is long${paletteModule.RESET}`;
+    for (const width of [1, 2, 3, 4, 5, 10, 20, 47, 120]) {
+      const lines = frameBox({ title: coloured, right: "~/workspace/api", body: [" ◎ a goal that is far too long to fit in a narrow pane", [" left", "right "], ""], hint: "/flock", hintRight: "tools" }, width);
+      assert.equal(lines.length, 5, `width ${width}`);
+      for (const line of lines) assert.equal(visibleWidth(line), width, `width ${width}: ${JSON.stringify(strip(line))}`);
+    }
+    const twenty = frameBox({ title: "title", body: [" ◎ a goal that is far too long"], hint: "/flock" }, 20).map(strip);
+    assert.deepEqual(twenty, ["╭ title ───────────╮", "│ ◎ a goal that is…│", "╰ /flock ──────────╯"]);
+    assert.deepEqual(frameBox({ title: "x", body: ["y"] }, 3).map(strip), ["╭─╮", "│y│", "╰─╯"]);
+    assert.equal(frameBox({ title: "x", body: [] }, 0).length, 0);
+    assert.equal(strip(frameRow("left", "right", 3)), "│…│", "right alone too wide is cut with …");
+  });
+
+  it("lead panel: output unchanged by the frame refactor except … for ... in truncated rows", async () => {
+    const { panelSnapshot } = await import("./panel-snapshot.ts");
+    const before = JSON.parse(readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "fixtures/flock-panel.before.json"), "utf8"));
+    const after = panelSnapshot((agents, width, phases, panel) => subagentsModule.__test__.renderFlockPanelLines(agents, width, phases, panel));
+    let changed = 0;
+    for (const [scenario, widths] of Object.entries(before) as Array<[string, string[][]]>) {
+      widths.forEach((lines, i) => {
+        assert.equal(after[scenario][i].length, lines.length, `${scenario}@${i}: line count`);
+        lines.forEach((line, j) => {
+          const now = after[scenario][i][j];
+          if (now === line) return;
+          changed++;
+          // Truncated row: identical up to where the old "..." started, and cut with "…" now.
+          const [old, cur] = [[...strip(line)], [...strip(now)]];
+          let k = 0;
+          while (old[k] === cur[k]) k++;
+          assert.ok(old[k] === "." && cur.indexOf("…", k) >= 0, `${scenario}@${i}:${j}\n${old.join("")}\n${cur.join("")}`);
+          assert.equal(visibleWidth(now), visibleWidth(line));
+        });
+      });
+    }
+    assert.ok(changed > 0 && changed < 100, `only truncated rows changed (${changed})`);
+  });
+
+  it("child card: framed full and compact card in every phase, with goal, recap and next step", async () => {
+    const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
+    const { PALETTE } = paletteModule;
+    const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
+    const recap = { type: "custom", customType: "ac-recap", timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), data: { text: "Frame shared, tests green" } };
+    const saved = process.env.PI_FLOCK_REDUCED_MOTION;
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    try {
+      for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
+        for (const withRecap of [true, false]) {
+          const { api } = createMockExtensionApi();
+          const handlers = new Map<string, Function>();
+          api.on = (key: string, handler: Function) => handlers.set(key, handler);
+          let widget: any;
+          const tui = { terminal: { rows: 40 }, requestRender() {} };
+          const next = phase === "question" ? { full: "Waiting for an answer · type it here", short: "answer here" } : undefined;
+          registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: PALETTE[phase].glyph, color: "accent", phase, identity: "◆5 api", order: "wo-7", location: "~/workspace/api", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }), { compact: "auto" });
+          handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => (withRecap ? [recap] : []) }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } });
+          const full = widget.render(100);
+          const plain = full.map(strip);
+          assert.ok(full.every((line: string) => visibleWidth(line) === 100), phase);
+          assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · wo-7 ─+ ~/workspace/api ╮$`), phase);
+          assert.ok(full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
+          assert.match(plain[1], /^│ ◎ Ship the frame +│$/);
+          assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/recap +│$/);
+          if (next) assert.match(plain[3], /^│ ↪ Waiting for an answer · type it here +│$/);
+          assert.match(plain.at(-1), next ? /^╰ answer here ─+╯$/ : /^╰ \/flock ─+╯$/);
+          assert.equal(plain.length, next ? 5 : 4);
+          assert.ok(!full.join("").includes("toolPendingBg"));
+
+          tui.terminal.rows = 12;
+          const compact = widget.render(60);
+          assert.equal(compact.length, 1);
+          assert.equal(visibleWidth(compact[0]), 60);
+          assert.match(strip(compact[0]), next ? /^╭ \? ◆5 api · wo-7 · answer here ─+╮$/ : new RegExp(`^╭ \\${PALETTE[phase].glyph} ◆5 api · wo-7 · Ship the frame ─+╮$`), phase);
+          for (const width of [3, 20]) assert.equal(visibleWidth(widget.render(width)[0]), width);
+          handlers.get("session_shutdown")!({}, {});
+        }
+      }
+    } finally {
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", saved);
+    }
+  });
+
+  it("recap reader: picks the last ac-recap entry, reads only new bytes, and is throttled to 10s per child", async () => {
+    const { readRecapUpdate } = await import("../pi-extension/subagents/progress.ts");
+    const dir = mkdtempSync(join(tmpdir(), "recap-"));
+    const file = join(dir, "child.jsonl");
+    const entry = (text: string, minute: number) => JSON.stringify({ type: "custom", customType: "ac-recap", timestamp: new Date(minute * 60_000).toISOString(), data: { text } }) + "\n";
+    const other = JSON.stringify({ type: "message", message: { role: "user", content: "\"ac-recap\" mentioned in text" } }) + "\n";
+    writeFileSync(file, entry("first", 1) + other + entry("second", 2) + other);
+    let cursor = await readRecapUpdate(file);
+    assert.equal(cursor.recap?.text, "second");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("third", 3).slice(0, 20));
+    cursor = await readRecapUpdate(file, cursor);
+    assert.equal(cursor.recap?.text, "second", "a half-written line waits");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("third", 3).slice(20) + other);
+    cursor = await readRecapUpdate(file, cursor);
+    assert.equal(cursor.recap?.text, "third");
+
+    const testApi = (subagentsModule as any).__test__;
+    const agent: any = { sessionFile: file };
+    await testApi.refreshRecaps([agent], 100_000);
+    assert.equal(agent.recapCursor.recap.text, "third");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("fourth", 4));
+    await testApi.refreshRecaps([agent], 109_999);
+    assert.equal(agent.recapCursor.recap.text, "third", "throttled");
+    await testApi.refreshRecaps([agent], 110_000);
+    assert.equal(agent.recapCursor.recap.text, "fourth");
+    // A missing file never throws.
+    await testApi.refreshRecaps([{ sessionFile: join(dir, "missing.jsonl") }], 0);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("dashboard: the selected child shows its goal (surviving a reload via orders.json) and recap", async () => {
+    const testApi = (subagentsModule as any).__test__;
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const dir = mkdtempSync(join(tmpdir(), "dash-goal-"));
+    const sessionFile = join(dir, "api.jsonl");
+    const now = Date.now();
+    const make = () => ({ id: "c1", name: "api", task: "", agent: "repo", surface: "%5", cwd: "/tmp/api", startTime: now, sessionFile, interactive: true, statusState: createStatusState({ startTimeMs: now }) });
+    const first = make();
+    testApi.setOrderState(first, "wo-1", "queued", "Goal: Find the test command\nScope: read only");
+    testApi.setOrderState(first, "wo-1", "accepted");
+    testApi.setOrderState(first, "wo-1", "reported");
+    testApi.setOrderState(first, "wo-2", "queued", "[orchestrator order wo-2]\nGoal: Ship the frame\nContext: x");
+    // Queued orders are not the child's goal yet.
+    assert.equal(testApi.dashboardView([first], { flockOn: true, autoApprove: false }, new Map()).children[0].goal, "Find the test command");
+    testApi.setOrderState(first, "wo-2", "accepted");
+    testApi.setOrderState(first, "wo-3", "queued", "no goal line");
+    testApi.setOrderState(first, "wo-3", "accepted");
+    const saved = JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8"));
+    assert.deepEqual(saved, { "wo-1": { state: "reported", goal: "Find the test command" }, "wo-2": { state: "accepted", goal: "Ship the frame" }, "wo-3": "accepted" });
+
+    // Reload: a fresh RunningSubagent restores orders and goals from orders.json.
+    const reloaded: any = make();
+    writeFileSync(sessionFile, JSON.stringify({ type: "custom", customType: "ac-recap", timestamp: new Date(now - 3 * 60_000).toISOString(), data: { text: "Card framed; dashboard next" } }) + "\n");
+    await testApi.refreshRecaps([reloaded], now);
+    const view = testApi.dashboardView([reloaded], { flockOn: true, autoApprove: false }, new Map());
+    assert.equal(view.children[0].goal, "Ship the frame");
+    assert.deepEqual(view.children[0].recap, { text: "Card framed; dashboard next", age: "3m ago" });
+    assert.equal(view.children[0].order, "wo-3");
+
+    const dashboard = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {});
+    const lines = dashboard.render(120).map(strip);
+    assert.ok(lines.some((line) => /goal +◎ Ship the frame/.test(line)), lines.join("\n"));
+    assert.ok(lines.some((line) => /recap +↳ 3m ago · Card framed; dashboard next/.test(line)), lines.join("\n"));
+    const bare = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, children: [{ ...view.children[0], goal: undefined, recap: undefined }] }), () => {});
+    const bareLines = bare.render(120).map(strip).join("\n");
+    assert.doesNotMatch(bareLines, /goal +◎/);
+    assert.match(bareLines, /recap +↳ No recap yet/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads older orders.json files that store bare states", () => {
+    const testApi = (subagentsModule as any).__test__;
+    const dir = mkdtempSync(join(tmpdir(), "orders-old-"));
+    const sessionFile = join(dir, "s.jsonl");
+    writeFileSync(`${sessionFile}.orders.json`, JSON.stringify({ "wo-1": "reported", "wo-2": "accepted", "wo-3": "bogus" }));
+    const running: any = { sessionFile };
+    assert.deepEqual([...testApi.childOrders(running)], [["wo-1", "reported"], ["wo-2", "accepted"]]);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -28,6 +28,10 @@ export type DashboardChild = {
   order?: string;
   queued: string[];
   snippet?: string;
+  /** Scoped goal of the child's current order. */
+  goal?: string;
+  /** The child's latest `ac-recap` and its age (`12m ago`). */
+  recap?: { text: string; age: string };
   /** Latest report: painted status chip and its prose. */
   report?: { re?: string; chip: string; text: string };
   questions: DashboardQuestion[];
@@ -286,6 +290,8 @@ function detailLines(child: DashboardChild, width: number): string[] {
     ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
     field("order", [child.order ?? "none", child.queued.length ? dim(`· queued ${child.queued.join(", ")}`) : ""].filter(Boolean).join(" ")),
   ];
+  if (child.goal) lines.push(field("goal", `◎ ${oneLine(child.goal)}`));
+  lines.push(field("recap", child.recap ? `↳ ${child.recap.age ? dim(`${child.recap.age} · `) : ""}${oneLine(child.recap.text)}` : dim("↳ No recap yet")));
   if (child.snippet) lines.push(field("latest", dim(`↳ ${oneLine(child.snippet)}`)));
   // One question is in the banner; several are also listed.
   if (child.questions.length > 1) {
