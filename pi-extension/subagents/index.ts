@@ -32,7 +32,7 @@ import { askDialogEnabled, createAskDialogQueue, type AskOption, type DialogUI }
 import { homedir } from "node:os";
 import {
   isTmuxAvailable,
-  muxSetupHint,
+  TMUX_SETUP_HINT,
   createSurface,
   sendCommand,
   sendLongCommand,
@@ -646,7 +646,7 @@ function muxUnavailableResult() {
     content: [
       {
         type: "text" as const,
-        text: `Subagents require tmux. ${muxSetupHint()}`,
+        text: `Subagents require tmux. ${TMUX_SETUP_HINT}`,
       },
     ],
     details: { error: "tmux not available" },
