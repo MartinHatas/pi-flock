@@ -19,7 +19,17 @@ import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { parseInbox, queueQuestion, queueReport, type InboxMessage, type OrderReport } from "./reports.ts";
+import {
+  parseInbox,
+  queueQuestion,
+  queueReport,
+  REPORT_STATUSES,
+  type InboxMessage,
+  type OrderReport,
+  type QuestionAudience,
+  type ReportFields,
+  type ReportStatus,
+} from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
@@ -261,10 +271,88 @@ export function workOrderGoal(text: string): string {
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
 export type ChildPhase = "working" | "question" | "review" | "done" | "interrupted" | "failed" | "ready";
 
+// Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
+const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+const NONE_VALUES = new Set(["none", "n/a", "na"]);
+// Words around a branch/commit value that are neither.
+const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a"]);
+
+/** Value without markdown wrapping; undefined for empty, "none" or "n/a". */
+function fieldValue(raw: string | undefined): string | undefined {
+  const value = (raw ?? "").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
+  const bare = value.replace(/^[`"']+|[`"'.]+$/g, "").toLowerCase();
+  return value && !NONE_VALUES.has(bare) ? value : undefined;
+}
+
+/** Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`. */
+function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "commit"> {
+  const tokens = (value ?? "").split(/[\s,;@()`*]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
+  const commit = tokens.find((token) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token));
+  const branch = tokens.find((token) => token !== commit && !REF_FILLER.has(token.toLowerCase()) && /^[\w./-]+$/.test(token));
+  return { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
+}
+
+/**
+ * Structured fields from a report in the `repo` format (`Status:`, `Contract changes:`,
+ * `Branch/commit:`, `Open questions:`). Tolerates bold labels, bullets and quotes; a value
+ * continues on following lines until the next known label, a code fence, a heading, or a
+ * blank line after content. The first occurrence of a label wins.
+ */
+export function parseReportFields(report: string): ReportFields {
+  const values = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const line of report.split(/\r?\n/)) {
+    const label = line.match(REPORT_LABEL);
+    if (label) {
+      const key = label[1].toLowerCase().replace(/\s+/g, "");
+      current = values.has(key) ? undefined : [label[2]];
+      if (current) values.set(key, current);
+    } else if (/^\s*(```|#)/.test(line) || (!line.trim() && current?.some((part) => part.trim()))) {
+      current = undefined;
+    } else {
+      current?.push(line);
+    }
+  }
+  const get = (key: string) => fieldValue(values.get(key)?.join("\n"));
+  const word = (values.get("status")?.[0] ?? "").match(/^[a-z-]+/i)?.[0]?.toLowerCase();
+  const status: ReportStatus = (REPORT_STATUSES as readonly string[]).includes(word ?? "") ? word as ReportStatus : "unknown";
+  const contractChanges = get("contractchanges");
+  const openQuestions = get("openquestions");
+  return {
+    status,
+    ...(contractChanges ? { contractChanges } : {}),
+    ...parseRef(get("branch/commit")),
+    ...(openQuestions ? { openQuestions } : {}),
+  };
+}
+
 /** True when a report's first `Status:` line says done (markdown emphasis and list bullets tolerated). */
 export function reportSaysDone(report: string): boolean {
-  const match = report.match(/^[ \t>*_-]*status[*_]*[ \t]*:[ \t*_]*([a-z-]+)/im);
-  return match?.[1]?.toLowerCase() === "done";
+  return parseReportFields(report).status === "done";
+}
+
+/** Next `q-N` for this session; the counter lives in `${sessionFile}.questions.json` so a restarted child continues it. */
+export function nextQuestionId(sessionFile: string): string {
+  const file = `${sessionFile}.questions.json`;
+  let last = 0;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"))?.last;
+    if (Number.isInteger(raw) && raw > 0) last = raw;
+  } catch {}
+  writeFileSync(file, JSON.stringify({ last: last + 1 }), { mode: 0o600 });
+  return `q-${last + 1}`;
+}
+
+/**
+ * Questions still pending after a submitted message. Answers tagged `re q-N` clear only
+ * those questions; an answer without `re` (or `re` naming no pending question), any other
+ * orchestrator message, and any human input clear all of them.
+ */
+export function remainingQuestions(text: string, fromOrchestrator: boolean, pending: ReadonlySet<string>): Set<string> {
+  if (!fromOrchestrator) return new Set();
+  const answered = [...text.matchAll(/\[orchestrator answer(?: re ([^\]\s]+))?\]/g)].map((match) => match[1]);
+  if (!answered.length || answered.some((re) => !re || !pending.has(re))) return new Set();
+  return new Set([...pending].filter((id) => !answered.includes(id)));
 }
 
 /** Phase after a turn ends; a running agent is always `working`. */
@@ -273,16 +361,16 @@ export function childPhase(turn: {
   awaitingAnswer: boolean;
   aborted?: boolean;
   failed?: boolean;
-  /** Text of the report queued for the orchestrator this turn, if any. */
-  report?: string;
+  /** Status of the report queued for the orchestrator this turn, if any. */
+  reportStatus?: ReportStatus;
   inboxPending?: boolean;
 }): ChildPhase {
   if (turn.running) return "working";
   if (turn.awaitingAnswer) return "question";
   if (turn.aborted) return "interrupted";
   if (turn.failed) return "failed";
-  if (turn.report === undefined) return "ready";
-  return reportSaysDone(turn.report) && !turn.inboxPending ? "done" : "review";
+  if (turn.reportStatus === undefined) return "ready";
+  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "review";
 }
 
 export default function (pi: ExtensionAPI) {
@@ -391,10 +479,12 @@ export default function (pi: ExtensionAPI) {
   let userTookOver = false;
   let agentStarted = false;
   // Set when ask_question is called; suppresses auto-exit so the session stays
-  // open while it waits for the orchestrator's reply. Cleared when the reply
-  // lands — on `input` (covers a reply steered into the current run) and on
-  // `agent_start` (covers a reply that starts a fresh turn after parking).
+  // open while it waits for the orchestrator's reply. Cleared on `input` once
+  // every pending question is answered (see remainingQuestions); `input` fires
+  // both for a reply steered into the current run and for one starting a turn.
   let awaitingAnswer = false;
+  // Ids (`q-N`) of the questions still waiting for an answer.
+  let pendingQuestions = new Set<string>();
   // Persistent (non-auto-exit) children report each orchestrator-initiated turn
   // back via a `${sessionFile}.reports/` queue and stay open. The first turn is
   // the orchestrator's task; later turns count only when submitted from the
@@ -478,6 +568,7 @@ export default function (pi: ExtensionAPI) {
         // Parked on its order (waiting for an answer): close it now.
         reportPending = false;
         awaitingAnswer = false;
+        pendingQuestions = new Set();
         openOrderId = undefined;
         closeOrder(sessionFile, re, "cancelled", `Order ${re} cancelled while waiting for an answer.`);
         goalState = "ready";
@@ -563,7 +654,9 @@ export default function (pi: ExtensionAPI) {
     // would stay set and agent_end would park the session as `waiting` even
     // though the answer already arrived and was consumed. (The `input` event
     // fires for mid-run steers because prompt() emits it before queueing.)
-    awaitingAnswer = false;
+    // With several questions pending, answers tagged `re q-N` clear only theirs.
+    pendingQuestions = remainingQuestions(text, fromOrchestrator, pendingQuestions);
+    awaitingAnswer = pendingQuestions.size > 0;
     // Ignore the initial task message that starts an autonomous subagent.
     // Only inputs after the first agent run has started count as user takeover.
     if (!shouldMarkUserTookOver(agentStarted)) return;
@@ -587,9 +680,6 @@ export default function (pi: ExtensionAPI) {
     }
     agentStarted = true;
     agentRunning = true;
-    // A new turn is starting — any pending ask_question has now been answered
-    // (or superseded), so let auto-exit resume normally when this turn ends.
-    awaitingAnswer = false;
     recorder.agentStart();
   });
 
@@ -602,17 +692,24 @@ export default function (pi: ExtensionAPI) {
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
     const aborted = !shouldAutoExitOnAgentEnd(false, messages);
-    let report: string | undefined;
+    let reportStatus: ReportStatus | undefined;
     const cancelled = !!cancelRequested && cancelRequested === openOrderId;
-    if (cancelled) awaitingAnswer = false;
+    const errorInfo = findLatestAssistantError(messages);
+    if (cancelled) {
+      awaitingAnswer = false;
+      pendingQuestions = new Set();
+    }
     if (((!autoExit && reportPending && !awaitingAnswer) || cancelled) && reportFile) {
       reportPending = false;
       const re = openOrderId;
       openOrderId = cancelRequested = undefined;
       try {
         const text = lastAssistantText(messages) || "(no assistant text)";
-        queueReport(reportFile, { v: 2, ...(re ? { re } : {}), state: "report", ...(cancelled ? { status: "cancelled" as const } : {}), report: text, aborted });
-        report = text;
+        const fields = parseReportFields(text);
+        if (cancelled) fields.status = "cancelled";
+        else if (errorInfo && fields.status === "unknown") fields.status = "failed";
+        queueReport(reportFile, { v: 2, ...(re ? { re } : {}), state: "report", ...(cancelled ? { status: "cancelled" as const } : {}), report: text, aborted, fields });
+        reportStatus = fields.status;
       } catch {
         // Best effort — the human can still relay the result manually.
       }
@@ -621,8 +718,8 @@ export default function (pi: ExtensionAPI) {
       running: false,
       awaitingAnswer,
       aborted,
-      failed: !!findLatestAssistantError(messages),
-      report,
+      failed: !!errorInfo,
+      reportStatus,
       inboxPending: !!reportFile && existsSync(`${reportFile}.inbox`),
     });
     if (ctx?.hasUI) renderWidget(ctx, null);
@@ -646,7 +743,6 @@ export default function (pi: ExtensionAPI) {
       // can report a clear failure with the underlying error message.
       // Without this the parent would only see exit code 0 and a stale
       // assistant message, mistaking the crash for a successful completion.
-      const errorInfo = findLatestAssistantError(messages);
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
       if (errorInfo && sessionFile) {
         try {
@@ -741,6 +837,9 @@ export default function (pi: ExtensionAPI) {
       "Ask the orchestrator (the parent agent that spawned you) a single question and pause until they reply. " +
       "Use this when requirements are ambiguous, a decision would materially affect your work, you're blocked, " +
       "or you need information or confirmation only the orchestrator has. Prefer asking over guessing. " +
+      "Set `audience: \"user\"` when only the human user can decide (preferences, approvals, product or risk calls): " +
+      "the orchestrator then asks the user and relays the answer instead of answering itself. " +
+      "Each question gets an id (`q-N`), returned by the tool; the reply arrives as `[orchestrator answer re q-N]`. " +
       "Your session stays open while you wait — the answer arrives as your next message, then you continue. " +
       "Ask exactly one question per call; make separate calls for unrelated questions.",
     promptSnippet:
@@ -751,13 +850,18 @@ export default function (pi: ExtensionAPI) {
       "Prefer this tool over guessing when requirements, preferences, or implementation choices are unclear.",
       "Use it when multiple valid paths exist and the right one depends on the orchestrator's intent.",
       "Give enough context in the question that the orchestrator can answer without re-reading your whole task.",
-      "After asking, stop and wait — the reply will arrive as your next message.",
+      "Use audience \"user\" when the decision belongs to the human user, not the orchestrator; the default is \"orchestrator\".",
+      "After asking, stop and wait — the reply will arrive as your next message, tagged with the question id (`re q-N`).",
     ],
     parameters: Type.Object({
       question: Type.String({
         description:
           "The single freeform question to ask the orchestrator. Include enough context to answer it directly.",
       }),
+      audience: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("user")], {
+        description:
+          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" makes the orchestrator ask the human user and relay the answer.",
+      })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
@@ -771,32 +875,41 @@ export default function (pi: ExtensionAPI) {
       // Keep the session open: suppress auto-exit for this turn and park in the
       // "waiting" phase. The parent's watcher picks up the `.ask.d/` signal and
       // notifies the orchestrator, who replies via subagent_message.
+      const audience: QuestionAudience = params.audience === "user" ? "user" : "orchestrator";
+      const id = nextQuestionId(sessionFile);
+      const re = openOrderId;
       awaitingAnswer = true;
+      pendingQuestions.add(id);
       recorder.askQuestion();
-      const askData = {
+      // Queued, not a single file: several calls in one turn must not overwrite each other.
+      queueQuestion(sessionFile, {
+        v: 2,
+        id,
+        ...(re ? { re } : {}),
+        audience,
         name: process.env.PI_SUBAGENT_NAME ?? "subagent",
         agent: process.env.PI_SUBAGENT_AGENT ?? "",
         question: params.question,
-      };
-      // Queued, not a single file: several calls in one turn must not overwrite each other.
-      queueQuestion(sessionFile, askData);
+      });
 
       return {
         content: [
           {
             type: "text",
             text:
-              "Question sent to the orchestrator. Stop here and wait — do not continue working or " +
-              "assume an answer. Their reply will arrive as your next message.",
+              `Question ${id} sent to the ${audience === "user" ? "user (via the orchestrator)" : "orchestrator"}. ` +
+              "Stop here and wait — do not continue working or assume an answer. " +
+              `Their reply will arrive as your next message, tagged \`re ${id}\`.`,
           },
         ],
-        details: { question: params.question },
+        details: { id, ...(re ? { re } : {}), audience, question: params.question },
       };
     },
 
     renderCall(args, theme) {
       const text =
         theme.fg("toolTitle", theme.bold("ask_question ")) +
+        ((args as any).audience === "user" ? theme.fg("warning", "→ user ") : "") +
         theme.fg("muted", String((args as any).question ?? ""));
       return new Text(text, 0, 0);
     },

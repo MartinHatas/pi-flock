@@ -85,7 +85,7 @@ The lead sends more work to an open child with `subagent_message` and the same n
 
 ### Answer questions
 
-A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. The lead gets the question and replies with an `answer` message. You can also answer in the child pane yourself; the work order's report still goes back to the lead. One reply clears every question the child has pending.
+A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user`: the lead must ask you and relay your answer. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
 
 ### Review in the child pane
 
@@ -127,7 +127,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 | Kind | Id | The child sees | Report |
 | --- | --- | --- | --- |
 | `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
-| `answer` | `m-N` | `[orchestrator answer re wo-7]`; continues the current order | None |
+| `answer` (with `re: "q-3"`) | `m-N` | `[orchestrator answer re q-3]`; continues the current order | None |
 | `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one | None |
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
 
@@ -223,7 +223,7 @@ The spawning tools are active only in orchestrator mode.
 | `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | lead | Launch a profile asynchronously. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree. |
 | `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
 | `subagents_list()` | lead | List the profiles this session can spawn. |
-| `ask_question({ question })` | child | Ask the lead for a decision and keep the pane open. |
+| `ask_question({ question, audience? })` | child | Ask the lead (`audience: "orchestrator"`, default) or, through the lead, the user (`"user"`) for a decision and keep the pane open. Returns the question id `q-N`. |
 | `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `researcher` uses it. |
 
 ### Commands

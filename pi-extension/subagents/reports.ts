@@ -2,7 +2,19 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type QueuedQuestion = { name: string; agent: string; question: string };
+/** Who should answer a child's question: the orchestrator itself, or the user via the orchestrator. */
+export type QuestionAudience = "orchestrator" | "user";
+
+/** `ask_question` payload in `.ask.d/`. v2 adds `id` (`q-N`), `re` (the open order) and `audience`; v1 has only name/agent/question. */
+export type QueuedQuestion = {
+  v?: 2;
+  id?: string;
+  re?: string;
+  audience?: QuestionAudience;
+  name: string;
+  agent: string;
+  question: string;
+};
 
 /** Protocol v2 message kinds sent from the orchestrator to a child's inbox. */
 export const MESSAGE_KINDS = ["order", "answer", "info", "cancel"] as const;
@@ -13,6 +25,18 @@ export type InboxMessage = { v?: 2; id?: string; kind: MessageKind; re?: string;
 
 /** Child → parent payloads in `.reports/`: an ack, a terminal report, or a v1 report (no `v`). */
 export type OrderAck = { v: 2; re: string; state: "accepted" };
+
+export const REPORT_STATUSES = ["done", "blocked", "partial", "cancelled", "failed", "unknown"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+/** Fields the child extracts from its report prose (P-7). Absent values ("none", "n/a") are undefined. */
+export type ReportFields = {
+  status: ReportStatus;
+  contractChanges?: string;
+  branch?: string;
+  commit?: string;
+  openQuestions?: string;
+};
+
 export type OrderReport = {
   v?: 2;
   re?: string;
@@ -20,6 +44,8 @@ export type OrderReport = {
   status?: "cancelled" | "unknown-order";
   report: string;
   aborted: boolean;
+  /** Structured fields of the terminal report; missing from v1 children and cancel/unknown-order closes. */
+  fields?: ReportFields;
 };
 /** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
@@ -47,6 +73,16 @@ export function parseInboxLine(line: string): InboxMessage | null {
 /** Messages from raw inbox JSONL; a malformed line is skipped, not the whole batch. */
 export function parseInbox(raw: string): InboxMessage[] {
   return raw.split("\n").map(parseInboxLine).filter((message): message is InboxMessage => !!message);
+}
+
+/** One-line summary of report fields, e.g. `done · contract changes · branch x@abc1234`. */
+export function formatReportChip(fields: ReportFields): string {
+  const ref = fields.branch
+    ? `branch ${fields.branch}${fields.commit ? `@${fields.commit.slice(0, 7)}` : ""}`
+    : fields.commit ? `commit ${fields.commit.slice(0, 7)}` : "";
+  return [fields.status, fields.contractChanges ? "contract changes" : "", ref, fields.openQuestions ? "open questions" : ""]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 let sequence = 0;

@@ -1617,7 +1617,8 @@ describe("subagent-done.ts", () => {
         assert.ok(names.includes("ask_question"));
         assert.ok(!names.includes("caller_ping"));
         const tool = mock.registeredTools.find((t) => t.name === "ask_question");
-        assert.deepEqual(Object.keys(tool.parameters.properties), ["question"]);
+        assert.deepEqual(Object.keys(tool.parameters.properties), ["question", "audience"]);
+        assert.match(tool.description, /audience: "user"/);
         assert.match(tool.description, /orchestrator/i);
       } finally {
         restore();
@@ -1643,8 +1644,8 @@ describe("subagent-done.ts", () => {
         const delivered: any[] = [];
         deliverQuestions(sessionFile, (q) => delivered.push(q));
         assert.deepEqual(delivered, [
-          { name: "scout-2", agent: "scout", question: "Which API base URL?" },
-          { name: "scout-2", agent: "scout", question: "Which auth scheme?" },
+          { v: 2, id: "q-1", audience: "orchestrator", name: "scout-2", agent: "scout", question: "Which API base URL?" },
+          { v: 2, id: "q-2", audience: "orchestrator", name: "scout-2", agent: "scout", question: "Which auth scheme?" },
         ]);
         delivered.length = 0;
         deliverQuestions(sessionFile, (q) => delivered.push(q));
@@ -3552,14 +3553,14 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     }
     const idle = { running: false, awaitingAnswer: false };
     assert.equal(childPhase({ ...idle, running: true, awaitingAnswer: true }), "working");
-    assert.equal(childPhase({ ...idle, awaitingAnswer: true, report: "Status: done" }), "question");
-    assert.equal(childPhase({ ...idle, aborted: true, report: "Status: done" }), "interrupted");
+    assert.equal(childPhase({ ...idle, awaitingAnswer: true, reportStatus: "done" }), "question");
+    assert.equal(childPhase({ ...idle, aborted: true, reportStatus: "done" }), "interrupted");
     assert.equal(childPhase({ ...idle, failed: true }), "failed");
     assert.equal(childPhase(idle), "ready");
-    assert.equal(childPhase({ ...idle, report: "**Status:** done" }), "done");
-    assert.equal(childPhase({ ...idle, report: "Status: done", inboxPending: true }), "review");
-    assert.equal(childPhase({ ...idle, report: "Status: partial" }), "review");
-    assert.equal(childPhase({ ...idle, report: "(no assistant text)" }), "review");
+    assert.equal(childPhase({ ...idle, reportStatus: "done" }), "done");
+    assert.equal(childPhase({ ...idle, reportStatus: "done", inboxPending: true }), "review");
+    assert.equal(childPhase({ ...idle, reportStatus: "partial" }), "review");
+    assert.equal(childPhase({ ...idle, reportStatus: "unknown" }), "review");
   });
 
   it("publishes @pi-child-phase on its pane only when it changes and shows READY TO CLOSE", async () => {
@@ -3934,7 +3935,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       fire("agent_end", { messages: [{ role: "assistant", stopReason, content: [{ type: "text", text: reply }] }] });
     };
     return {
-      sessionFile, userMessages, infos, start, end,
+      sessionFile, userMessages, infos, start, end, tools,
       input: (text: string, source: string) => fire("input", { text, source }),
       fire,
       aborts: () => aborts,
@@ -3971,11 +3972,11 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.equal(child.userMessages.length, 2);
     assert.deepEqual(child.reports(), [
       { v: 2, re: "wo-1", state: "accepted" },
-      { v: 2, re: "wo-1", state: "report", report: "Status: done (task)", aborted: false },
+      { v: 2, re: "wo-1", state: "report", report: "Status: done (task)", aborted: false, fields: { status: "done" } },
       { v: 2, re: "wo-2", state: "accepted" },
-      { v: 2, re: "wo-2", state: "report", report: "Status: done (two)", aborted: false },
+      { v: 2, re: "wo-2", state: "report", report: "Status: done (two)", aborted: false, fields: { status: "done" } },
       { v: 2, re: "wo-3", state: "accepted" },
-      { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false },
+      { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false, fields: { status: "done" } },
     ]);
   });
 
@@ -4021,7 +4022,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     child.tick();
     assert.equal(child.aborts(), 1);
     child.end("Stopped midway", "aborted");
-    assert.deepEqual(child.reports().at(-1), { v: 2, re: "wo-1", state: "report", status: "cancelled", report: "Stopped midway", aborted: true });
+    assert.deepEqual(child.reports().at(-1), { v: 2, re: "wo-1", state: "report", status: "cancelled", report: "Stopped midway", aborted: true, fields: { status: "cancelled" } });
 
     child.send({ id: "wo-2", kind: "order", text: "two" });
     child.tick();
@@ -4064,7 +4065,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(child.reports(), [
       { v: 2, re: "wo-1", state: "accepted" },
       { v: 2, re: "wo-1", state: "takeover", report: "User took over during wo-1" },
-      { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false },
+      { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false, fields: { status: "done" } },
     ]);
   });
 
@@ -4079,6 +4080,103 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(child.reports().map(({ re, state }) => [re, state]), [
       ["wo-1", "accepted"], ["wo-1", "takeover"], ["wo-1", "report"],
     ]);
+  });
+
+  it("numbers questions q-N per session, links them to the open order, and continues the counter after a restart (P-6)", async () => {
+    const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
+    const { nextQuestionId } = await import("../pi-extension/subagents/subagent-done.ts");
+    const child = await bootV2Child();
+    child.start("task");
+    const out = await child.ask("v1 or v2?");
+    assert.match(out.content[0].text, /^Question q-1 sent to the orchestrator\./);
+    assert.deepEqual(out.details, { id: "q-1", re: "wo-1", audience: "orchestrator", question: "v1 or v2?" });
+    await child.tools.get("ask_question").execute("q", { question: "Ship it?", audience: "user" }, undefined, undefined, {});
+    const asked: any[] = [];
+    deliverQuestions(child.sessionFile, (q) => asked.push(q));
+    assert.deepEqual(asked, [
+      { v: 2, id: "q-1", re: "wo-1", audience: "orchestrator", name: "svc", agent: "", question: "v1 or v2?" },
+      { v: 2, id: "q-2", re: "wo-1", audience: "user", name: "svc", agent: "", question: "Ship it?" },
+    ]);
+    // A restarted child reads the counter from `${session}.questions.json`.
+    assert.equal(nextQuestionId(child.sessionFile), "q-3");
+    writeFileSync(`${child.sessionFile}.questions.json`, "{broken");
+    assert.equal(nextQuestionId(child.sessionFile), "q-1", "a corrupt counter file restarts at q-1");
+  });
+
+  it("stays on question until every pending question is answered by id (P-6)", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    await child.ask("first?");
+    await child.ask("second?");
+    child.end("Asked twice.");
+    child.send({ id: "m-1", kind: "answer", re: "q-1", text: "one" });
+    child.tick();
+    assert.equal(child.userMessages[0].text, "[orchestrator answer re q-1]\none");
+    child.run("Still need q-2.");
+    assert.deepEqual(child.reports().filter((r) => r.state === "report"), [], "q-2 still pending: no report yet");
+    child.send({ id: "m-2", kind: "answer", re: "q-2", text: "two" });
+    child.tick();
+    child.run("Status: done");
+    assert.deepEqual(child.reports().filter((r) => r.state === "report").map(({ re, fields }) => [re, fields]), [["wo-1", { status: "done" }]]);
+  });
+
+  it("clears pending questions by id, or all of them for an untagged answer or other input (P-6)", async () => {
+    const { remainingQuestions } = await import("../pi-extension/subagents/subagent-done.ts");
+    const pending = new Set(["q-1", "q-2", "q-3"]);
+    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-2]\nx", true, pending)], ["q-1", "q-3"]);
+    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-1]\nx\n\n[orchestrator answer re q-3]\ny", true, pending)], ["q-2"]);
+    assert.deepEqual([...remainingQuestions("[orchestrator answer]\nx", true, pending)], []);
+    assert.deepEqual([...remainingQuestions("[orchestrator answer re wo-1]\nx", true, pending)], [], "re naming an order answers everything");
+    assert.deepEqual([...remainingQuestions("[orchestrator order wo-2]\nx", true, pending)], []);
+    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-2]\nx", false, pending)], [], "human input answers everything");
+  });
+
+  it("parses report fields from the repo format (P-7)", async () => {
+    const { parseReportFields } = await import("../pi-extension/subagents/subagent-done.ts");
+    assert.deepEqual(parseReportFields([
+      "Status: done",
+      "Changes: x.ts",
+      "Contract changes: none",
+      "Verification: npm test",
+      "Branch/commit: pi-intent/proto-qr-b87a2e76 @ 1a2b3c4d",
+      "Open questions: n/a",
+    ].join("\n")), { status: "done", branch: "pi-intent/proto-qr-b87a2e76", commit: "1a2b3c4d" });
+    // Bold labels, bullets, multi-line values up to the next label.
+    assert.deepEqual(parseReportFields([
+      "Summary first.",
+      "",
+      "- **Status:** Partial",
+      "- **Contract changes**:",
+      "  - `GET /v2/odds` adds `market`",
+      "  - event `odds.updated` v3",
+      "- **Verification:** ok",
+      "* **Branch/commit:** `feature/ABC-1`, uncommitted",
+      "> **Open questions:** Should v1 stay?",
+      "  Who owns the topic?",
+      "",
+      "Thanks!",
+    ].join("\n")), {
+      status: "partial",
+      contractChanges: "- `GET /v2/odds` adds `market`\n  - event `odds.updated` v3",
+      branch: "feature/ABC-1",
+      openQuestions: "Should v1 stay?\n  Who owns the topic?",
+    });
+    assert.deepEqual(parseReportFields("**Status: blocked**\nBranch/commit: commit abc1234 on main\nOpen questions: **None**"), { status: "blocked", branch: "main", commit: "abc1234" });
+    assert.deepEqual(parseReportFields("```\nStatus: done | blocked | partial\nContract changes: none\n```"), { status: "done" });
+    assert.deepEqual(parseReportFields("All good, nothing to add."), { status: "unknown" });
+    assert.deepEqual(parseReportFields("Status: done-ish"), { status: "unknown" });
+  });
+
+  it("adds parsed fields to the terminal report and drives the done phase from fields.status (P-7)", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.end("**Status:** done\nContract changes: `POST /x` now returns 201\nBranch/commit: feat/a@abcdef1\nOpen questions: none");
+    assert.deepEqual(child.reports().at(-1).fields, { status: "done", contractChanges: "`POST /x` now returns 201", branch: "feat/a", commit: "abcdef1" });
+    child.send({ id: "wo-2", kind: "order", text: "two" });
+    child.tick();
+    child.start(child.userMessages[0].text);
+    child.end("Oops", "error");
+    assert.deepEqual(child.reports().at(-1).fields, { status: "failed" }, "a provider error with no Status line reads failed");
   });
 });
 
@@ -4295,4 +4393,90 @@ describe("protocol nudges (P-9, P-10)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const makeChild = (dir: string) => ({
+    id: "c1", name: "api", agent: "repo", task: "", surface: "%pi-test-qr", startTime: Date.now(), interactive: true, persistent: true,
+    sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
+    statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+  });
+
+  /** Fake tmux and no TMUX_PANE, so attention flags never touch the developer's real panes. */
+  function withFakeTmux(run: (dir: string) => Promise<void> | void) {
+    return async () => {
+      const dir = mkdtempSync(join(tmpdir(), "pi-qr-"));
+      writeFileSync(join(dir, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE };
+      process.env.PATH = `${dir}:${prev.path}`;
+      delete process.env.TMUX_PANE;
+      try {
+        await run(dir);
+      } finally {
+        process.env.PATH = prev.path;
+        restoreEnvVar("TMUX_PANE", prev.pane);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+  }
+
+  it("delivers questions with id, order and audience; user questions tell the orchestrator to ask the user", withFakeTmux(async (dir) => {
+    const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir);
+    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on Friday?" });
+    queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
+    queueQuestion(child.sessionFile, { name: "api", agent: "repo", question: "legacy?" });
+    testApi.deliverPendingQuestion(child);
+    const [user, orch, legacy] = sentMessages.map(({ message }) => message);
+    assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on Friday\?/);
+    assert.match(user.content, /The child asked for the USER's decision: ask the user \(ask_user_question\) and relay the answer; do not answer yourself\./);
+    assert.match(user.content, /subagent_message\(\{ name: "api", kind: "answer", re: "q-3", message: "…" \}\)/);
+    assert.deepEqual([user.details.id, user.details.re, user.details.audience], ["q-3", "wo-7", "user"]);
+    assert.match(orch.content, /^Sub-agent "api" asks q-4 \(/);
+    assert.doesNotMatch(orch.content, /USER's decision/);
+    assert.match(legacy.content, /^Sub-agent "api" asks \(/);
+    assert.match(legacy.content, /subagent_message\(\{ name: "api", kind: "answer", message: "…" \}\)/);
+
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
+    const userBox = renderer(user, { expanded: true }, theme).render(120).join("\n");
+    assert.match(userBox, /asks q-3 re wo-7 → user/);
+    assert.match(userBox, /re: "q-3"/);
+    assert.doesNotMatch(renderer(orch, { expanded: false }, theme).render(120).join("\n"), /→ user/);
+    assert.match(renderer(legacy, { expanded: false }, theme).render(120).join("\n"), /asks a question/);
+  }));
+
+  it("puts report fields into details and a header chip; v1 reports stay as before", withFakeTmux(async (dir) => {
+    const { queueReport, formatReportChip } = await import("../pi-extension/subagents/reports.ts");
+    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir);
+    const fields = { status: "done" as const, contractChanges: "GET /x", branch: "feat/x", commit: "abc1234def" };
+    assert.equal(formatReportChip(fields), "done · contract changes · branch feat/x@abc1234");
+    assert.equal(formatReportChip({ status: "partial", commit: "abc1234", openQuestions: "?" }), "partial · commit abc1234 · open questions");
+    queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done\nContract changes: GET /x", aborted: false, fields });
+    queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Stopped", aborted: true, fields: { status: "cancelled" } });
+    queueReport(child.sessionFile, { report: "legacy prose", aborted: false });
+    testApi.deliverPendingReport(child);
+    const [withFields, cancelled, v1] = sentMessages.map(({ message }) => message);
+    assert.equal(withFields.content, `Sub-agent "api" reports on wo-1 [done · contract changes · branch feat/x@abc1234]:\n\nStatus: done\nContract changes: GET /x`);
+    assert.deepEqual(withFields.details.fields, fields);
+    assert.match(cancelled.content, /^Sub-agent "api" reports on wo-2 \(aborted\) \[cancelled\]:/);
+    assert.equal(v1.content, `Sub-agent "api" reports:\n\nlegacy prose`);
+    assert.equal(v1.details.fields, undefined);
+
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
+    const collapsed = renderer(withFields, { expanded: false }, theme).render(120).join("\n");
+    assert.match(collapsed, /✓ api \(repo\) — reports wo-1 · done · contract changes · branch feat\/x@abc1234/);
+    assert.match(collapsed, /Contract changes: GET \/x/);
+    assert.doesNotMatch(collapsed, /Sub-agent "api" reports/, "the content header is not repeated in the body");
+    const long = { ...v1, content: `Sub-agent "api" reports:\n\n${Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\n")}` };
+    const v1Box = renderer(long, { expanded: false }, theme).render(120).join("\n");
+    assert.match(v1Box, /◆ api \(repo\) — reports/);
+    assert.match(v1Box, /… 4 more lines/);
+    assert.match(renderer(long, { expanded: true }, theme).render(120).join("\n"), /line 8/);
+  }));
 });
