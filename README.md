@@ -39,7 +39,7 @@ You can type into any child pane yourself. Those turns stay local; only work fro
 You need [Pi](https://pi.dev/) and tmux. Install the package and start Pi inside tmux:
 
 ```sh
-pi install git:github.com/MartinHatas/pi-flock
+pi install npm:pi-flock
 tmux new -A -s pi 'pi'
 ```
 
@@ -410,7 +410,7 @@ The package used to be called `pi-interactive-subagents`. Swap the source:
 
 ```sh
 pi remove git:github.com/MartinHatas/pi-interactive-subagents
-pi install git:github.com/MartinHatas/pi-flock
+pi install npm:pi-flock
 ```
 
 If you installed Amos Blomqvist's package, remove it too, so Pi loads one copy.

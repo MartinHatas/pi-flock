@@ -129,6 +129,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- npm prep for pi.dev gallery (catalog lists npm packages with keyword `pi-package`): version 0.1.0, `files` whitelist (29 files, 124 kB, no tests/backlog), peerDependencies on `@earendil-works/*` + `typebox` per Pi docs, CHANGELOG.md, README installs `npm:pi-flock`. Publishing needs the owner's `npm login`.
 - Published: GitHub repo renamed to `MartinHatas/pi-flock` (public), history rewritten (work references scrubbed, author email → GitHub noreply), `main` force-pushed (d438303). Pre-publish bundle in `~/backups/`. Local repo reset to the rewritten history; repo-local git email set to noreply. Classic layout (L-1) is on main: panes resize only on spawn/close.
 - U-7 merged (82ec856): `frame.ts` shared by lead panel and child card (no grey background; goal, recap, next step), dashboard shows each child's goal (stored in orders.json) and recap (tail-read every 10s). 278/278.
 - U-7 started (child-frame). S-F split deferred until U-7 merges to avoid conflicts.

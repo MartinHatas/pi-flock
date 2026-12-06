@@ -1,28 +1,43 @@
 {
   "name": "pi-flock",
-  "version": "3.7.2",
-  "description": "A lead Pi session coordinating a flock of persistent per-repo agents in tmux panes",
+  "version": "0.1.0",
+  "description": "One lead Pi session coordinating persistent per-repo agents in tmux panes: work orders, reports, questions, worktrees and a live flock panel.",
   "keywords": [
     "pi-package",
+    "pi-extension",
     "tmux",
+    "subagents",
     "orchestrator",
     "multi-repo"
   ],
   "license": "MIT",
   "author": "Martin Hátaš",
+  "homepage": "https://github.com/MartinHatas/pi-flock#readme",
+  "bugs": {
+    "url": "https://github.com/MartinHatas/pi-flock/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/MartinHatas/pi-flock"
   },
   "type": "module",
+  "files": [
+    "pi-extension/",
+    "agents/",
+    "config.json.example",
+    "README.md",
+    "PROTOCOL.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test test/test.ts",
     "test:integration": "node --test --test-concurrency=1 test/integration/*.test.ts"
   },
   "peerDependencies": {
-    "@mariozechner/pi-coding-agent": "*",
-    "@mariozechner/pi-tui": "*",
-    "@sinclair/typebox": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
   "pi": {
     "extensions": [
