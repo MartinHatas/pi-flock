@@ -34,7 +34,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-8 | One order per turn; answers/info may batch | todo | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
-| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | in-progress (rename-flock) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
+| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
 
 ## P1: fewer manual interventions
 
@@ -83,6 +83,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- R-1 in-repo rebrand merged (0e9593d): package `pi-flock`, README, footer `🦆 Flock`, card `🦆 FLOCK`; compat identifiers unchanged. LICENSE keeps original MIT notice (required). Pending with user: GitHub repo rename + settings.json source switch.
 - User approved protocol v2 P-1…P-10 and name pi-flock. Plan: wave 1 = P-4, P-5, R-1 (parallel, low overlap); wave 2 = P-1+P-2+P-3+P-8 (one child, envelope both ends); wave 3 = P-6, P-7, P-9, P-10.
 - Protocol review written to PROTOCOL.md (12 findings, v2 proposal); P-1…P-10 and R-1 (rename) added. Not started: v2 needs user approval.
 - 24b merged (13fa1e4): child writes `lastText` snippet (≤120 chars, 1/s) to activity file, shown as `↳` line; header falls back to glyph counts; merged worktree is ready-to-close only when phase ≠ working. P2b complete. 205/205.
