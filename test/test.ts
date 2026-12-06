@@ -2865,11 +2865,16 @@ describe("subagents widget rendering", () => {
       assert.match(plain[1], /child-number-2 .* active · bash 5s/);
       assert.match(plain[2], /\? .*child-number-3 .* asking/);
       assert.match(plain[3], /● .*child-number-4 .* review/);
-      assert.match(plain[4], /✓ .*child-number-1 .* ready to close │/);
-      assert.match(plain[5], /✓ .*child-number-5 .* ready to close · merged │/);
+      assert.match(plain[4], /^│   ↳ reported · \/flock → Enter to review its pane +│$/);
+      assert.match(plain[5], /✓ .*child-number-1 .* ready to close · \/flock → c to close │/);
+      // Too wide for one line at 80 columns: the status moves to its own line.
+      assert.match(plain[6], /✓ .*child-number-5 \(worker\) +│$/);
+      assert.match(plain[7], /^│   ↳ ready to close · merged · \/flock → c to close +│$/);
+      // No question for the user: the report is the most urgent next step.
+      assert.match(plain[8], /^╰ ● child-number-4 reported · \/flock then Enter ─+╯$/);
       const raw = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderFlockPanelLines(agents, 80, phases); };
       assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
-      assert.equal(raw(now)[4], raw(now + 500)[4], "ready to close is calm");
+      assert.equal(raw(now)[5], raw(now + 500)[5], "ready to close is calm");
     } finally {
       Date.now = originalNow;
     }
@@ -3719,6 +3724,25 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     scout.fire("session_start");
     assert.equal(scout.progressLines(200, { terminal: { rows: 60 } }).length, 1);
     assert.equal(scout.widgets.get("subagent-tools"), undefined);
+  });
+
+  it("says where to answer while a question is pending, full and compact (U-4)", async () => {
+    const child = await bootChild("repo");
+    child.fire("session_start");
+    child.fire("input", { text: "[orchestrator] Goal: Smoke test\ndo it", source: "extension" });
+    child.fire("agent_start");
+    await child.ask("dev or nonprod?");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    const full = child.progressLines(120, { terminal: { rows: 40 } });
+    assert.match(full[0], /^\? WAITING FOR ANSWER/);
+    assert.equal(full[1], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[1].includes(`${paletteModule.PALETTE.question.ansi}↪ Waiting`), "amber");
+    const compact = child.progressLines(60, { terminal: { rows: 14 } });
+    assert.equal(compact.length, 1);
+    assert.match(compact[0], /^\? svc-a +answer here, or \/flock → a in lead$/);
+    // Answered: the step goes away.
+    child.turn("nonprod", "Status: done");
+    assert.doesNotMatch(child.progressLines(120, { terminal: { rows: 40 } }).join("\n"), /Waiting for an answer/);
   });
 
   it("derives the pane phase from the turn outcome and the report's Status line", async () => {
@@ -4798,14 +4822,25 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
   it("delivers questions with id, order and audience; user questions tell the orchestrator to ask the user", withFakeTmux(async (dir) => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const handlers = new Map<string, Function>();
+    api.on = (event: string, fn: Function) => handlers.set(event, fn);
     (subagentsModule as any).default(api);
+    const notes: string[] = [];
+    handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] },
+      ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
     const child = makeChild(dir);
-    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on Friday?" });
+    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
     queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
     queueQuestion(child.sessionFile, { name: "api", agent: "repo", question: "legacy?" });
     testApi.deliverPendingQuestion(child);
+    // The user hears about their question once, with where to answer it; lead questions stay with the lead.
+    assert.deepEqual(notes, ["warning: api asks you: Ship on Friday? — /flock then a, or answer in its pane"]);
+    queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
+    testApi.deliverPendingQuestion(child);
+    assert.equal(notes.length, 1, "a re-delivered q-3 does not notify again");
+    sentMessages.splice(3);
     const [user, orch, legacy] = sentMessages.map(({ message }) => message);
-    assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on Friday\?/);
+    assert.match(user.content, /^Sub-agent "api" asks q-3 \(re wo-7\) \(\d+s\):\n\nShip on\nFriday\?/);
     assert.match(user.content, /The child asked for the USER's decision: ask the user \(ask_user_question\) and relay the answer; do not answer yourself\./);
     assert.match(user.content, /subagent_message\(\{ name: "api", kind: "answer", re: "q-3", message: "…" \}\)/);
     assert.deepEqual([user.details.id, user.details.re, user.details.audience], ["q-3", "wo-7", "user"]);
@@ -5028,19 +5063,19 @@ describe("/flock command (flock-command.ts)", async () => {
     // Enter focuses the pane and leaves the dashboard closed.
     assert.deepEqual(await run(["\r"]), ["dashboard", "focus api"]);
     assert.deepEqual(await run([DOWN, "p"]), ["dashboard", "peek web", "dashboard"]);
-    assert.deepEqual(await run(["m"], ["Order — new work for api, one report", "  run the e2e suite\n"]), [
-      "dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "message order api: run the e2e suite", "dashboard",
+    assert.deepEqual(await run(["m"], ["New order — new work for api, one report", "  run the e2e suite\n"]), [
+      "dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "message order api: run the e2e suite", "dashboard",
     ]);
     assert.deepEqual((await run(["m"], ["Info — context only, no turn, no report", "fyi"])).at(-2), "message info api: fyi");
-    assert.deepEqual(await run(["m"], [undefined]), ["dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "dashboard"], "Esc in the kind picker sends nothing");
-    assert.deepEqual(await run(["m"], ["Order — new work for api, one report", "  "]), ["dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "dashboard"], "an empty editor sends nothing");
+    assert.deepEqual(await run(["m"], [undefined]), ["dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "dashboard"], "Esc in the kind picker sends nothing");
+    assert.deepEqual(await run(["m"], ["New order — new work for api, one report", "  "]), ["dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "dashboard"], "an empty editor sends nothing");
     // One open question: no picker, `re` is set.
-    assert.deepEqual(await run([DOWN, "a"], ["v2"]), ["dashboard", "editor:Answer to web re q-2", "message answer web re q-2: v2", "dashboard"]);
+    assert.deepEqual(await run([DOWN, "a"], ["v2"]), ["dashboard", 'editor:Answer q-2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
     // Several: pick the q-N; the oldest is first.
     const two = dashboardData();
     two.children[1].questions.push({ id: "q-3", audience: "orchestrator", question: "port?" });
     assert.deepEqual(await run([DOWN, "a"], ["re q-3 · port?", "8080"], {}, two), [
-      "dashboard", "select:Answer web [re q-2 → YOU · v1 or v2? | re q-3 · port?]", "editor:Answer to web re q-3", "message answer web re q-3: 8080", "dashboard",
+      "dashboard", "select:Answer web [re q-2 → YOU · v1 or v2? | re q-3 · port?]", 'editor:Answer q-3 from web: "port?"', "message answer web re q-3: 8080", "dashboard",
     ]);
     assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel wo-7 for api?", "message cancel api re wo-7: ", "dashboard"]);
     assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel wo-7 for api?", "dashboard"]);
@@ -5085,14 +5120,22 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /│ › \? ◆6 web +│/);
     assert.match(text, /│ \? ◆6 web  asking 2m · q-2 → YOU  ⏰ reminder sent +│/);
     assert.match(text, /cwd +\/r\/web/);
-    assert.match(text, /q-2 re wo-3 → YOU  v1 or v2\?/);
+    // The open question leads the details in an amber box that says which key answers it.
+    const amber = paletteModule.PALETTE.question.ansi;
+    const banner = lines.findIndex((line) => line.includes("QUESTION FOR YOU · q-2"));
+    assert.match(lines[banner], /│ ╭─ QUESTION FOR YOU · q-2 ─+╮ │$/);
+    assert.match(lines[banner + 1], /│ │ v1 or v2\? +│ │$/);
+    assert.match(lines[banner + 2], /│ │ Press a to answer +│ │$/);
+    assert.match(lines[banner + 3], /│ ╰─+╯ │$/);
+    assert.ok(raw[banner].includes(`${amber}╭─`), "amber box");
     assert.match(text, /Report on wo-2  ◐ partial/);
     assert.match(text, / Changes: x/);
     data.children[1].report.text = "Status: done\n\x1b[2Jcleared\x07";
     assert.ok(!view.render(110).join("").includes("\x1b[2J"), "control sequences in child text never reach the overlay");
-    // web asks but has no order: `a` lit, `x` dim.
-    const bar = raw.find((line: string) => line.includes("answer"))!;
-    assert.match(bar, /\x1b\[1ma\x1b\[0m answer/);
+    // web asks but has no order: `a` is the next step (inverse amber), `x` dim, the rest lit.
+    const bar = raw.find((line: string) => line.includes("peek"))!;
+    assert.ok(bar.includes(`${amber}\x1b[1;7m a answer \x1b[0m`), "a is highlighted");
+    assert.match(bar, /\x1b\[1mp\x1b\[0m peek/);
     assert.ok(bar.includes(`${paletteModule.PALETTE.ready.ansi}x cancel`), "x is unlit");
 
     // ↑ selects api: its order, queue, branch and snippet; then `?` shows key help without picking.
@@ -5116,6 +5159,79 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(empty, /◎ Ship it/);
     assert.match(empty, /Spawn agent \(s\)/);
     assert.ok(view.render(30).every((line: string) => visibleWidth(line) === 30));
+  });
+
+  it("opens on the child that most needs the user and highlights its next-step key (U-4)", async () => {
+    const { FlockDashboard, urgency } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const { PALETTE } = paletteModule;
+    const kid = (name: string, attention?: string, questions: any[] = []) => ({ name, glyph: "·", identity: name, status: "", queued: [], questions, reminded: false, ...(attention ? { attention } : {}) });
+    const userQ = kid("smoke", "question", [{ id: "q-1", audience: "user", question: "dev or nonprod?" }]);
+    const leadQ = kid("lead-q", "question", [{ id: "q-5", audience: "orchestrator", question: "Which port?" }]);
+    const review = kid("web", "review");
+    const done = kid("docs", "done");
+    assert.deepEqual([userQ, review, done, leadQ, kid("api")].map(urgency), [3, 2, 1, 0, 0]);
+    const open = (children: any[], selected?: string) => {
+      const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children }), () => {}, selected);
+      const raw = view.render(120);
+      const selectedRow = raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).find((line: string) => line.includes("›"))!;
+      return { raw, selected: selectedRow.match(/› · (\S+)/)![1], bar: raw.find((line: string) => line.includes("peek"))! };
+    };
+    assert.equal(open([kid("api"), done, leadQ, review, userQ]).selected, "smoke");
+    assert.equal(open([kid("api"), done, leadQ, review]).selected, "web");
+    assert.equal(open([kid("api"), leadQ, done]).selected, "docs");
+    assert.equal(open([kid("api"), leadQ]).selected, "api", "nothing urgent: the first child");
+    assert.equal(open([kid("api"), userQ], "api").selected, "api", "reopening keeps the chosen child");
+
+    // The recommended key is inverse in its state colour; other keys stay plainly lit.
+    const inverse = (phase: keyof typeof PALETTE, label: string) => `${PALETTE[phase].ansi}\x1b[1;7m ${label} \x1b[0m`;
+    assert.ok(open([userQ]).bar.includes(inverse("question", "a answer")));
+    assert.ok(open([leadQ]).bar.includes(inverse("question", "a answer")));
+    assert.ok(open([review]).bar.includes(inverse("review", "Enter focus")));
+    assert.ok(open([done]).bar.includes(inverse("done", "c close")));
+    assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "no next step, no highlight");
+
+    // A lead question gets the same banner, addressed to the lead.
+    const lead = open([leadQ]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    assert.match(lead, /╭─ QUESTION FOR THE LEAD · q-5 ─+╮/);
+    assert.match(lead, /│ Which port\? +│/);
+    // Several questions: the user's leads the banner, all are listed.
+    const both = open([kid("x", "question", [leadQ.questions[0], userQ.questions[0]])]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    assert.match(both, /QUESTION FOR YOU · q-1/);
+    assert.match(both, /Questions[\s\S]*q-5[\s\S]*q-1 → YOU/);
+  });
+
+  it("m offers to answer an open question first and runs the answer flow; the editor names the question (U-4)", async () => {
+    const answerLabel = 'Answer q-2: "v1 or v2?" — reply to its question; it continues the current order';
+    const menu = `select:Message web [${answerLabel} | New order — new work for web, one report | Info — context only, no turn, no report]`;
+    let h = harness({}, [answerLabel, "v2"], [[DOWN, "m"], []]);
+    await h.run("");
+    assert.deepEqual(h.calls, ["dashboard", menu, 'editor:Answer q-2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
+    // Still possible to send a new order on purpose.
+    h = harness({}, ["New order — new work for web, one report", "next task"], [[DOWN, "m"], []]);
+    await h.run("");
+    assert.deepEqual(h.calls, ["dashboard", menu, "editor:Order for web", "message order web: next task", "dashboard"]);
+    // A long question is shortened in the menu and the editor title.
+    const data = dashboardData();
+    data.children[1].questions[0].question = "word ".repeat(60);
+    h = harness({}, [], [[DOWN, "m"], []], data);
+    await h.run("");
+    assert.match(h.calls[1], /Answer q-2: "(word ){11}word…" — /);
+    h = harness({}, ["x"], [[DOWN, "a"], []], data);
+    await h.run("");
+    assert.match(h.calls[1], /^editor:Answer q-2 from web: "(word ){23}word…"$/);
+  });
+
+  it("? explains what to do in each state, not just the keys (U-4)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData(), () => {});
+    view.handleInput("?");
+    const text = view.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    assert.match(text, /What to do when a child…/);
+    assert.match(text, /\? asks YOU +a → write the answer \(or type it in the child's pane\)/);
+    assert.match(text, /\? asks the lead +nothing: the lead answers; a answers it yourself/);
+    assert.match(text, /● reported +Enter → read the report in its pane/);
+    assert.match(text, /✓ ready to close +c → close it/);
+    assert.match(text, /Keys · unlit keys/);
   });
 
   it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {
@@ -5239,15 +5355,16 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const phases = new Map([["%5", "working"], ["%6", "question"], ["%7", "done"]]);
     const panel = (now: number, width = 120) => { Date.now = () => now; return testApi.renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
     const lines = strip(panel(1_000_000));
-    assert.equal(lines.length, 6);
+    assert.equal(lines.length, 7);
     assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ mode ● auto ○ ╮$/);
     assert.match(lines[1], /◎ Ship odds-api v2 contract · checks 2/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api wo-7 \(\/|◆5 api wo-7 /);
     assert.match(lines[2], /↳ running npm test +working │$/);
     assert.match(lines[3], /\? .*◆6 web .* asking · q-2 → YOU │$/);
-    assert.match(lines[4], /✓ .*◆7 docs .* ready to close · merged │$/);
-    assert.match(lines[5], /^╰ \/flock to open the dashboard ─+╯$/);
+    assert.match(lines[4], /^│   ↳ asks YOU: "v1\?" · \/flock → a to answer +│$/);
+    assert.match(lines[5], /✓ .*◆7 docs .* ready to close · merged · \/flock → c to close │$/);
+    assert.match(lines[6], /^╰ \? web needs your answer · \/flock then a ─+╯$/);
     // The duck waddles one frame per 400ms while a child works and stays still under reduced motion.
     const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
     assert.notEqual(duck(1_000_000), duck(1_000_400));
@@ -5257,6 +5374,44 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     // No one working: the duck sits still.
     delete process.env.PI_FLOCK_REDUCED_MOTION;
     assert.match(strip(testApi.renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 FLOCK · 1 ready to close/);
+  }));
+
+  it("tells the user the next step under each attention row and in the hint, most urgent first (U-4)", withLead((dir) => {
+    const { PALETTE } = paletteModule;
+    const userQ = makeChild(dir, "smoke", "%1", { questions: new Map([["q-1", { re: "wo-1", audience: "user", question: "Use the dev stack or nonprod? ".repeat(6) }]]) });
+    const leadQ = makeChild(dir, "lead-q", "%2", { questions: new Map([["q-5", { audience: "orchestrator", question: "Which port?" }]]) });
+    const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "partial", chip: "partial", text: "Status: partial" } });
+    const done = makeChild(dir, "docs", "%4");
+    const idle = makeChild(dir, "api", "%5");
+    const phases = new Map([["%1", "question"], ["%2", "question"], ["%3", "review"], ["%4", "done"], ["%5", "ready"]]);
+    const render = (agents: any[], width = 100) => testApi.renderFlockPanelLines(agents, width, phases, on);
+    const text = (agents: any[], width = 100) => strip(render(agents, width));
+
+    const all = text([idle, done, review, leadQ, userQ]);
+    // A long question is cut; the instruction after it stays.
+    const userGuide = all.find((line: string) => line.includes("asks YOU"))!;
+    assert.match(userGuide, /^│   ↳ asks YOU: "Use the dev stack or nonprod\? .*…" · \/flock → a to answer │$/);
+    assert.ok(all.some((line: string) => /^│   ↳ asks the lead: "Which port\?" +│$/.test(line)), "lead questions say who answers, no key");
+    assert.ok(all.some((line: string) => /^│   ↳ reported on wo-4 · \/flock → Enter to review its pane +│$/.test(line)));
+    assert.ok(all.some((line: string) => /docs .* ready to close · \/flock → c to close │$/.test(line)));
+    assert.ok(render([userQ]).some((line: string) => line.includes(`${PALETTE.question.ansi}   ↳ asks YOU`)), "question guide is amber");
+    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.review.ansi}   ↳ reported`)), "review guide is in the review colour");
+
+    // Hint priority: question for you > review > ready to close > generic. A lead question is not the user's step.
+    const hint = (agents: any[]) => text(agents).at(-1);
+    assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/flock then a ─+╯$/);
+    assert.match(hint([idle, done, leadQ, review])!, /^╰ ● web reported on wo-4 · \/flock then Enter ─+╯$/);
+    assert.match(hint([idle, leadQ, done])!, /^╰ ✓ docs is ready to close · \/flock then c ─+╯$/);
+    assert.match(hint([idle, leadQ])!, /^╰ \/flock to open the dashboard ─+╯$/);
+    // Bold, in the state's colour.
+    assert.ok(render([userQ]).at(-1)!.includes(`\x1b[1m${PALETTE.question.ansi}? smoke needs your answer`));
+    assert.ok(render([done]).at(-1)!.includes(`\x1b[1m${PALETTE.done.ansi}✓ docs is ready to close`));
+    // Narrow panels stay in bounds.
+    for (const width of [60, 30, 12]) assert.ok(render([userQ, review, done], width).every((line: string) => visibleWidth(line) === width), `width ${width}`);
+
+    // The dashboard view carries the same attention, so it can pick the same child.
+    const view = testApi.dashboardView([idle, done, review, userQ], on, phases);
+    assert.deepEqual(view.children.map((c: any) => [c.name, c.attention]), [["api", undefined], ["web", "review"], ["smoke", "question"], ["docs", "done"]]);
   }));
 
   it("stays within narrow widths, falling back to glyph counts", withLead((dir) => {
@@ -5315,12 +5470,13 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     testApi.deliverPendingReport(child);
     sentMessages.length = 0;
 
-    const answers: unknown[] = ["Order — new work for api, one report", "Bump the version"];
+    const answers: unknown[] = ["New order — new work for api, one report", "Bump the version"];
+    const selects: string[][] = [];
     const opened: any[] = [];
     let screen: string[] = [];
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
       notify() {},
-      select: async () => answers.shift(),
+      select: async (_title: string, options: string[]) => { selects.push(options); return answers.shift(); },
       editor: async () => answers.shift(),
       custom: (factory: Function, options: any) => new Promise((done) => {
         opened.push(options);
@@ -5333,7 +5489,13 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.deepEqual(opened[0], { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
     assert.equal(opened.length, 2, "the dashboard reopens after the editor");
     const text = screen.join("\n");
-    assert.match(text, /q-4 re wo-1 → YOU  Ship Friday\?/);
+    assert.match(text, /QUESTION FOR YOU · q-4/);
+    // m with an open question offers the answer first; a new order is still one choice away.
+    assert.deepEqual(selects[0], [
+      'Answer q-4: "Ship Friday?" — reply to its question; it continues the current order',
+      "New order — new work for api, one report",
+      "Info — context only, no turn, no report",
+    ]);
     assert.match(text, /Report on wo-1  ◐ partial/);
     assert.match(text, /cwd +\/r\/api/);
     assert.equal(sentMessages.length, 1);

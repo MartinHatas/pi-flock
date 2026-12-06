@@ -1,7 +1,7 @@
 import type { AutocompleteItem } from "@mariozechner/pi-tui";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
-import { cancelTarget, showDashboard, type DashboardPick, type DashboardView } from "./flock-dashboard.ts";
+import { cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -174,22 +174,24 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "flock": return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
-      const kinds = [`Order — new work for ${name}, one report`, "Info — context only, no turn, no report"];
-      const kind = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
-      if (kind < 0) return;
-      const text = await ctx.ui.editor(kind === 0 ? `Order for ${name}` : `Info for ${name}`, "");
-      if (text?.trim()) host.message(ctx, name, kind === 0 ? "order" : "info", text.trim());
+      // An open question comes first, so a reply is not sent as a new order by mistake.
+      const questions = child?.questions ?? [];
+      const answers = questions.map((q) => `Answer ${q.id}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);
+      const kinds = [...answers, `New order — new work for ${name}, one report`, "Info — context only, no turn, no report"];
+      const index = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
+      if (index < 0) return;
+      if (index < answers.length) return answerQuestion(ctx, host, name, questions[index]);
+      const order = index === answers.length;
+      const text = await ctx.ui.editor(order ? `Order for ${name}` : `Info for ${name}`, "");
+      if (text?.trim()) host.message(ctx, name, order ? "order" : "info", text.trim());
       return;
     }
     case "answer": {
       const questions = child?.questions ?? [];
       // The oldest open question comes first, so Enter answers it.
-      const labels = questions.map((q) => `re ${q.id}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${q.question.replace(/\s+/g, " ").slice(0, 80)}` : ""}`);
+      const labels = questions.map((q) => `re ${q.id}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${shorten(q.question, 80)}` : ""}`);
       const index = questions.length === 1 ? 0 : labels.indexOf((await ctx.ui.select(`Answer ${name}`, labels)) ?? "");
-      const question = questions[index];
-      if (!question) return;
-      const text = await ctx.ui.editor(`Answer to ${name} re ${question.id}`, "");
-      if (text?.trim()) host.message(ctx, name, "answer", text.trim(), question.id);
+      if (questions[index]) await answerQuestion(ctx, host, name, questions[index]);
       return;
     }
     case "cancel": {
@@ -198,6 +200,19 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       return;
     }
   }
+}
+
+/** Question text on one line, cut to `max` characters. */
+const shorten = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+
+/** The answer editor names the question, so the user sees what they are answering. */
+async function answerQuestion(ctx: ExtensionContext, host: FlockHost, name: string, question: DashboardQuestion): Promise<void> {
+  const title = `Answer ${question.id} from ${name}${question.question ? `: "${shorten(question.question, 120)}"` : ""}`;
+  const text = await ctx.ui.editor(title, "");
+  if (text?.trim()) host.message(ctx, name, "answer", text.trim(), question.id);
 }
 
 async function pickChild(ctx: ExtensionContext, host: FlockHost, verb: ChildVerb): Promise<string | undefined> {
