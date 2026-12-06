@@ -483,6 +483,7 @@ export default function (pi: ExtensionAPI) {
       title: badge.label,
       glyph: badge.glyph,
       color: badge.color,
+      phase: goalState,
       spinning: goalState === "working",
       attention: "attention" in badge,
       objective: scopedGoal,

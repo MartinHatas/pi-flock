@@ -141,7 +141,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 
 ### Footer
 
-The lead's footer shows `🦆 Flock ● · Auto ○`. `Flock` is orchestrator mode: `●` on, `○` off. It starts on in top-level sessions and Pi remembers your choice per session. `Auto` is launch auto-approval. Children show no footer status.
+The lead's footer shows `🦆 Flock ● · Auto ○`. `Flock` is orchestrator mode: `●` on, `○` off. It starts on in top-level sessions and Pi remembers your choice per session. `Auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). Children show no footer status.
 
 ### Progress card (lead)
 
@@ -160,18 +160,23 @@ One row per open child: state icon, elapsed time, badge and name, open orders (`
 
 | Icon | State | Meaning |
 | --- | --- | --- |
-| braille spinner `⠋` | active / running | Working; the label shows the running tool and its duration |
-| `?` (pulsing yellow) | asking | Waiting for an answer; label shows how long |
-| `●` (pulsing yellow) | review | Reported; needs your review |
-| `○` | waiting | Idle |
-| `◌` | starting | Launching |
-| `✗` (pulsing red) | stalled | No progress for 60 s |
+| braille spinner `⠋` (blue) | active / running | Working; the label shows the running tool and its duration |
+| `?` (pulsing amber) | asking | Waiting for an answer; label shows how long |
+| `●` (pulsing magenta) | review | Reported; needs your review |
+| `○` (grey) | waiting | Idle |
+| `◌` (grey) | starting | Launching |
+| `Ⅱ` (orange) | interrupted | Turn aborted |
+| `✗` (red) | stalled / failed | No progress for 60 s, or the turn failed |
 | `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged |
 
 - The header shows counts per state, for example `2 active · 1 asking`. On narrow widths it falls back to glyph counts like `2⠋ 1?`.
 - With up to 6 children, a `↳` line under each row shows the child's latest assistant text (up to 120 characters).
 - With more than 12 children, attention rows come first and the rest collapse into `… +N more`.
 - Ready-to-close rows sort to the bottom.
+
+### Colours
+
+Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The widget row (glyph, label, `wo-7` tag), the header counts, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. The `◆` badge colour says *which* child, not its state. Pick **Legend** from `/flock` for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
 
 ### Child card
 
@@ -257,8 +262,9 @@ The spawning tools are active only in orchestrator mode.
 
 | Command | Use |
 | --- | --- |
-| `/flock` | Open the menu. It lists only what fits right now: Progress, Focus/Peek/Close child ▸, Goal ▸, Spawn agent ▸, and the Flock mode and Auto-approve toggles with their current state. Esc goes back one level. `Ctrl+Alt+F` opens it too. |
+| `/flock` | Open the menu. It lists only what fits right now: Progress, Legend, Focus/Peek/Close child ▸, Goal ▸, Spawn agent ▸, and the Flock mode and Auto-approve toggles with their current state. Esc goes back one level. `Ctrl+Alt+F` opens it too. |
 | `/flock progress` | Full goal, child status and recap. |
+| `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
 | `/flock goal set <objective>` | Pin a goal (up to 2000 characters). |
@@ -310,6 +316,7 @@ Set these before you start the lead.
 | `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind the lead once when a child's question waits longer than this. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
+| `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the footer duck; glyphs stay static. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
 pi-flock sets other `PI_SUBAGENT_*` variables on children itself, for example `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.

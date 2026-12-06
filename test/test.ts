@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { visibleWidth } from "@mariozechner/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
+import * as paletteModule from "../pi-extension/subagents/palette.ts";
 
 import {
   getLeafId,
@@ -2870,6 +2871,34 @@ describe("subagents widget rendering", () => {
     }
   });
 
+  it("colours glyph, label, order tag and header count by state; the name stays bold in its badge colour", () => {
+    const now = 1_200_000; // pulse off phase (floor(now / 700) is even)
+    const originalNow = Date.now;
+    Date.now = () => now;
+    const saved = process.env.PI_FLOCK_REDUCED_MOTION;
+    delete process.env.PI_FLOCK_REDUCED_MOTION;
+    try {
+      const { PALETTE } = paletteModule;
+      const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, "accepted"]]) , phase });
+      const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "review")];
+      const phases = new Map(agents.map((a) => [a.surface, a.phase]));
+      const lines: string[] = subagentsModule.__test__.renderSubagentWidgetLines(agents, 140, phases);
+      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["review", "●", "review"] } as const;
+      for (const [i, [phase, glyph, label]] of Object.entries(expect)) {
+        const row = lines.find((line) => line.includes(`child-number-${i}`))!;
+        const color = PALETTE[phase].ansi;
+        assert.ok(row.includes(`${color}${glyph}\x1b[0m`), `${phase} glyph`);
+        assert.ok(row.includes(`${color} ${label}`), `${phase} label`);
+        assert.ok(row.includes(`${color}wo-${i}\x1b[0m`), `${phase} order tag`);
+        assert.ok(row.includes(`\x1b[1m\x1b[38;5;`) && row.includes(`◆${i} child-number-${i}\x1b[0m`), "bold badge-coloured name");
+        assert.ok(lines[0].includes(`${color}1 ${label === "asking" ? "asking" : label}`), `${phase} header count`);
+      }
+    } finally {
+      Date.now = originalNow;
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", saved);
+    }
+  });
+
   it("shows the latest assistant text as the detail line unless a tool runs", () => {
     const now = 1_200_000;
     const originalNow = Date.now;
@@ -3054,10 +3083,35 @@ describe("subagent display helpers", () => {
       assert.equal(strip(testApi.widgetIcon("asking", 0)), "?");
     });
 
-    it("pulses the colour of attention glyphs over time", () => {
-      assert.notEqual(testApi.widgetIcon("stalled", 0), testApi.widgetIcon("stalled", 500));
-      assert.notEqual(testApi.widgetIcon("asking", 0), testApi.widgetIcon("asking", 500));
-      assert.equal(testApi.widgetIcon("waiting", 0), testApi.widgetIcon("waiting", 500));
+    it("pulses question and review between their colour and bold-inverse; failed and done stay steady", () => {
+      const { PALETTE, PULSE } = { PALETTE: paletteModule.PALETTE, PULSE: 700 };
+      for (const [state, phase] of [["asking", "question"], ["review", "review"]] as const) {
+        assert.equal(testApi.widgetIcon(state, 0, false), `${PALETTE[phase].ansi}${strip(testApi.widgetIcon(state, 0))}\x1b[0m`);
+        assert.ok(testApi.widgetIcon(state, PULSE, false).startsWith(`\x1b[1;7m${PALETTE[phase].ansi}`));
+        assert.equal(testApi.widgetIcon(state, PULSE * 2, false), testApi.widgetIcon(state, 0, false));
+      }
+      for (const state of ["stalled", "failed", "ready", "waiting"]) {
+        assert.equal(testApi.widgetIcon(state, 0, false), testApi.widgetIcon(state, PULSE, false), state);
+      }
+    });
+
+    it("paints every widget state in its palette colour", () => {
+      const expected: Record<string, string> = {
+        active: "working", running: "working", asking: "question", review: "review", waiting: "ready",
+        starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+      };
+      assert.deepEqual(testApi.WIDGET_PHASE, expected);
+      for (const [state, phase] of Object.entries(expected)) {
+        assert.ok(testApi.widgetIcon(state, 0, false).startsWith(paletteModule.PALETTE[phase as keyof typeof paletteModule.PALETTE].ansi), state);
+      }
+    });
+
+    it("reduced motion: static glyphs, no pulse, no fast tick", () => {
+      assert.equal(strip(testApi.widgetIcon("active", 0, true)), "◉");
+      assert.equal(testApi.widgetIcon("active", 0, true), testApi.widgetIcon("active", 120, true));
+      assert.equal(testApi.widgetIcon("asking", 0, true), testApi.widgetIcon("asking", 700, true));
+      assert.equal(testApi.widgetTickMs(["active", "asking"], true), 1000);
+      assert.equal(testApi.widgetTickMs([], true), null);
     });
   });
 
@@ -3066,7 +3120,7 @@ describe("subagent display helpers", () => {
       assert.equal(testApi.widgetTickMs([]), null);
       assert.equal(testApi.widgetTickMs(["waiting", "starting"]), 1000);
       assert.equal(testApi.widgetTickMs(["waiting", "active"]), 120);
-      assert.equal(testApi.widgetTickMs(["stalled"]), 120);
+      assert.equal(testApi.widgetTickMs(["stalled", "failed"]), 1000, "failed rows are steady");
       assert.equal(testApi.widgetTickMs(["asking"]), 120);
     });
 
@@ -3204,6 +3258,7 @@ describe("multi-repo orchestration", () => {
   });
 
   it("orchestrator mode is on by default at top level, with a duck footer status, and honours a persisted off", () => {
+    const testApi = (subagentsModule as any).__test__;
     const boot = (entries: any[], subagentSession?: string) => {
       const { api } = createMockExtensionApi();
       const handlers = new Map<string, Function>();
@@ -3230,13 +3285,31 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.equal(fresh.status.orchestrator, "🦆 Flock ● · Auto ○");
+    const plainStatus = (text?: string) => text?.replace(/\x1b\[[0-9;]*m/g, "");
+    assert.equal(fresh.status.orchestrator, `🦆 Flock ${paletteModule.paint("done", "●")} · Auto ${paletteModule.paint("ready", "○")}`);
+    // The duck waddles only while a child works, one frame per 400ms, and settles when work stops.
+    testApi.animateFooter(true, 0);
+    assert.equal(plainStatus(fresh.status.orchestrator), "🦆   Flock ● · Auto ○");
+    testApi.animateFooter(true, 400);
+    assert.equal(plainStatus(fresh.status.orchestrator), "🦆·  Flock ● · Auto ○");
+    testApi.animateFooter(true, 800);
+    assert.equal(plainStatus(fresh.status.orchestrator), "🦆·· Flock ● · Auto ○");
+    testApi.animateFooter(false, 1200);
+    assert.equal(plainStatus(fresh.status.orchestrator), "🦆 Flock ● · Auto ○");
+    const savedMotion = process.env.PI_FLOCK_REDUCED_MOTION;
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    try {
+      testApi.animateFooter(true, 400);
+      assert.equal(plainStatus(fresh.status.orchestrator), "🦆 Flock ● · Auto ○", "reduced motion keeps the duck still");
+    } finally {
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", savedMotion);
+    }
     assert.equal(fresh.status["auto-approve"], undefined);
     assert.equal(fresh.status["orchestrator-goal"], undefined);
 
     const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
     assert.equal(off.active.includes("subagent"), false);
-    assert.equal(off.status.orchestrator, "🦆 Flock ○ · Auto ○");
+    assert.equal(plainStatus(off.status.orchestrator), "🦆 Flock ○ · Auto ○");
 
     const child = boot([], "/tmp/child.jsonl");
     assert.equal(child.active.includes("subagent"), false);
@@ -3547,8 +3620,8 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       }
     };
     const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, inverse: (t: string) => t };
-    const progressLines = (width = 200, tui: any = null) =>
-      widgets.get("workflow-progress")?.(tui, theme).render(width).map((l: string) => l.trim()) ?? [];
+    const rawProgressLines = (width = 200, tui: any = null): string[] => widgets.get("workflow-progress")?.(tui, theme).render(width) ?? [];
+    const progressLines = (width = 200, tui: any = null) => rawProgressLines(width, tui).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trim());
     const turn = (input: string, reply: string, source = "interactive") => {
       fire("input", { text: input, source });
       fire("agent_start");
@@ -3569,7 +3642,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
     };
-    return { fire, ask, ctx, sessionFile, widgets, shortcuts, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
+    return { fire, ask, ctx, sessionFile, widgets, shortcuts, progressLines, rawProgressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
   }
 
   it("still reports a work order when the human answers its pending question in the pane", async () => {
@@ -3991,6 +4064,56 @@ it("pulses attention states only while the pane is unfocused and right-aligns th
     assert.equal(renders, 4);
   } finally {
     mock.timers.reset();
+  }
+});
+
+it("paints the child card in the same palette colour as the lead widget for every phase", async () => {
+  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
+  const { PALETTE } = paletteModule;
+  const testApi = (subagentsModule as any).__test__;
+  const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
+  const snapshot = classifyStatus(createStatusState({ source: "pi", startTimeMs: 0 }), 1);
+  for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
+    const { api } = createMockExtensionApi();
+    const handlers = new Map<string, Function>();
+    api.on = (key: string, handler: Function) => handlers.set(key, handler);
+    let widget: any;
+    registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }), { compact: "always" });
+    handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
+    assert.ok(widget.render(80)[0].startsWith(`${PALETTE[phase].ansi} • `), phase);
+    handlers.get("session_shutdown")!({}, {});
+    // The lead widget row for a child publishing this phase uses the same colour; `working`/`ready` rows follow the activity file.
+    if (phase !== "ready" && phase !== "working") assert.equal(testApi.WIDGET_PHASE[testApi.widgetState(snapshot, phase)], phase, phase);
+  }
+});
+
+it("reduced motion: the card neither spins nor pulses and starts no timer", async () => {
+  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
+  const saved = process.env.PI_FLOCK_REDUCED_MOTION;
+  process.env.PI_FLOCK_REDUCED_MOTION = "1";
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const { api } = createMockExtensionApi();
+    const handlers = new Map<string, Function>();
+    api.on = (key: string, handler: Function) => handlers.set(key, handler);
+    const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => `[${text}]` };
+    let renders = 0;
+    let widget: any;
+    let state: any = { title: "WORKING", glyph: "◉", color: "accent", phase: "working", spinning: true };
+    registerProgress(api, () => state, { compact: "always" });
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f({ requestRender: () => renders++ }, theme); } } };
+    handlers.get("session_start")!({}, ctx);
+    const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+    assert.match(strip(widget.render(80)[0]), /^ ◉ WORKING/);
+    state = { title: "WAITING FOR ANSWER", glyph: "?", color: "warning", phase: "question", attention: true };
+    handlers.get("session_start")!({}, ctx);
+    const first = widget.render(80)[0];
+    mock.timers.tick(5000);
+    assert.equal(renders, 0);
+    assert.equal(widget.render(80)[0], first);
+  } finally {
+    mock.timers.reset();
+    restoreEnvVar("PI_FLOCK_REDUCED_MOTION", saved);
   }
 });
 
@@ -4604,7 +4727,7 @@ describe("protocol nudges (P-9, P-10)", () => {
       assert.equal(testApi.openOrdersLabel(child), "wo-7");
       const renderer = registeredMessageRenderers.find(({ name }) => name === "subagent_takeover").renderer;
       const theme = { fg: (color: string, text: string) => `<${color}>${text}` };
-      assert.match(renderer(sentMessages[0].message, {}, theme).render(80).join(""), /^<dim>.*User took over during wo-7/);
+      assert.ok(renderer(sentMessages[0].message, {}, theme).render(80).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": User took over during wo-7`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -4613,7 +4736,8 @@ describe("protocol nudges (P-9, P-10)", () => {
 
 describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
   const testApi = (subagentsModule as any).__test__;
-  const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
+  const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
   const makeChild = (dir: string) => ({
     id: "c1", name: "api", agent: "repo", task: "", surface: "%pi-test-qr", startTime: Date.now(), interactive: true, persistent: true,
     sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
@@ -4658,11 +4782,14 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     assert.match(legacy.content, /subagent_message\(\{ name: "api", kind: "answer", message: "…" \}\)/);
 
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
-    const userBox = renderer(user, { expanded: true }, theme).render(120).join("\n");
-    assert.match(userBox, /asks q-3 re wo-7 → user/);
+    const userRaw = renderer(user, { expanded: true }, theme).render(120).join("\n");
+    const userBox = plain([userRaw]);
+    assert.match(userBox, /asks q-3 re wo-7 → user  YOU /);
+    const amber = paletteModule.PALETTE.question.ansi;
+    assert.ok(userRaw.includes(`${amber}?`) && userRaw.includes(`${amber} YOU `), "question icon and YOU tag are question amber");
     assert.match(userBox, /re: "q-3"/);
-    assert.doesNotMatch(renderer(orch, { expanded: false }, theme).render(120).join("\n"), /→ user/);
-    assert.match(renderer(legacy, { expanded: false }, theme).render(120).join("\n"), /asks a question/);
+    assert.doesNotMatch(plain(renderer(orch, { expanded: false }, theme).render(120)), /→ user|YOU/);
+    assert.match(plain(renderer(legacy, { expanded: false }, theme).render(120)), /asks a question/);
   }));
 
   it("puts report fields into details and a header chip; v1 reports stay as before", withFakeTmux(async (dir) => {
@@ -4685,12 +4812,20 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     assert.equal(v1.details.fields, undefined);
 
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
-    const collapsed = renderer(withFields, { expanded: false }, theme).render(120).join("\n");
+    const collapsed = plain(renderer(withFields, { expanded: false }, theme).render(120));
     assert.match(collapsed, /✓ api \(repo\) — reports wo-1 · done · contract changes · branch feat\/x@abc1234/);
     assert.match(collapsed, /Contract changes: GET \/x/);
     assert.doesNotMatch(collapsed, /Sub-agent "api" reports/, "the content header is not repeated in the body");
     const long = { ...v1, content: `Sub-agent "api" reports:\n\n${Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\n")}` };
-    const v1Box = renderer(long, { expanded: false }, theme).render(120).join("\n");
+    const v1Box = plain(renderer(long, { expanded: false }, theme).render(120));
+    // The status chip takes the palette colour of its report status.
+    const { PALETTE } = paletteModule;
+    const chipPhases = { done: "done", blocked: "failed", partial: "interrupted", cancelled: "ready", failed: "failed", unknown: "review" } as const;
+    for (const [status, phase] of Object.entries(chipPhases)) {
+      const msg = { ...withFields, details: { ...withFields.details, fields: { status } } };
+      const header = renderer(msg, { expanded: false }, theme).render(120).find((line: string) => line.includes("reports"));
+      assert.ok(header.includes(`${PALETTE[phase].ansi}${status}`), `${status} chip is ${phase}`);
+    }
     assert.match(v1Box, /◆ api \(repo\) — reports/);
     assert.match(v1Box, /… 4 more lines/);
     assert.match(renderer(long, { expanded: true }, theme).render(120).join("\n"), /line 8/);
@@ -4725,6 +4860,7 @@ describe("/flock command (flock-command.ts)", async () => {
       state: () => s,
       profiles: () => profiles,
       progress: async () => { calls.push("progress"); },
+      legend: async () => { calls.push("legend"); },
       focus: (_: any, name: string) => calls.push(`focus ${name}`),
       peek: async (_: any, name: string) => { calls.push(`peek ${name}`); },
       close: (_: any, name: string) => calls.push(`close ${name}`),
@@ -4739,12 +4875,12 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("shows only the items that fit the state, each with its state in the label", () => {
     assert.deepEqual(labels({ children: [], flockOn: true, autoApprove: false }), [
-      "Progress", "Goal: none ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: off → turn on",
+      "Progress", "Legend", "Goal: none ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: off → turn on",
     ]);
     assert.deepEqual(labels({ children, flockOn: true, autoApprove: true, goal: { status: "active", criteria: [] } }), [
-      "Progress", "Focus child (2) ▸", "Peek child (2) ▸", "Close child (2) ▸", "Goal: active ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: on → turn off",
+      "Progress", "Legend", "Focus child (2) ▸", "Peek child (2) ▸", "Close child (2) ▸", "Goal: active ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: on → turn off",
     ]);
-    assert.deepEqual(labels({ children: [], flockOn: false, autoApprove: false, goal: { status: "paused", criteria: [] } }), ["Progress", "Goal: paused ▸", "Flock mode: off → turn on"]);
+    assert.deepEqual(labels({ children: [], flockOn: false, autoApprove: false, goal: { status: "paused", criteria: [] } }), ["Progress", "Legend", "Goal: paused ▸", "Flock mode: off → turn on"]);
     assert.deepEqual(labels({ inChild: { repo: true, toolsShown: true }, children: [], flockOn: false, autoApprove: false }), ["Progress", "Tools list: shown → hide"]);
     assert.deepEqual(labels({ inChild: { repo: false, toolsShown: false }, children: [], flockOn: false, autoApprove: false }), ["Tools list: hidden → show"]);
   });
@@ -4799,7 +4935,7 @@ describe("/flock command (flock-command.ts)", async () => {
     for (const args of ["", "bogus words", "orchestrate on"]) {
       h = harness({}, [undefined]);
       await h.run(args);
-      assert.match(h.calls[0], /^select:🦆 Flock \[Progress \| Goal: none ▸/);
+      assert.match(h.calls[0], /^select:🦆 Flock \[Progress \| Legend \| Goal: none ▸/);
       assert.equal(h.calls.length, 1);
     }
   });
@@ -4840,10 +4976,46 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
   });
 
+  it("opens the Legend from the menu and directly; it lists every palette state, the badge and ⏰", async () => {
+    let h = harness({}, ["Legend"]);
+    await h.run("");
+    assert.deepEqual(h.calls.at(-1), "legend");
+    h = harness();
+    await h.run("legend");
+    assert.deepEqual(h.calls, ["legend"]);
+
+    const { PALETTE } = paletteModule;
+    const lines: string[] = (subagentsModule as any).__test__.legendLines();
+    for (const [phase, swatch] of Object.entries(PALETTE)) {
+      assert.ok(lines.some((line) => line.startsWith(swatch.ansi) && line.includes(phase) && line.includes(swatch.meaning)), phase);
+    }
+    const plain = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+    assert.ok(plain.some((line) => /◆1 .*identity/.test(line)));
+    assert.ok(plain.some((line) => line.startsWith("⏰")));
+
+    // Same scrollable view as Progress: title, lines, Esc closes.
+    const { api, registeredCommands } = createMockExtensionApi();
+    api.getActiveTools = () => [];
+    (subagentsModule as any).default(api);
+    const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+    let rendered: string[] = [];
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
+      select: async () => "Legend",
+      custom: (factory: Function) => new Promise<void>((done) => {
+        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, theme, {}, done);
+        rendered = view.render(100);
+        view.handleInput("\x1b");
+      }),
+    } };
+    await registeredCommands.find((c: any) => c.name === "flock").handler("legend", ctx);
+    assert.match(rendered[0], /^Legend/);
+    assert.match(rendered.at(-1)!, /Esc close/);
+  });
+
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoApprove: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "focus ", "peek ", "close ", "goal ", "spawn ", "on", "off", "auto "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "goal ", "spawn ", "on", "off", "auto "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);

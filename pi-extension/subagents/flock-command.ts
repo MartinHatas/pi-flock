@@ -20,6 +20,7 @@ export type FlockHost = {
   state(ctx: ExtensionContext): FlockState;
   profiles(): FlockProfile[];
   progress(ctx: ExtensionContext): Promise<void>;
+  legend(ctx: ExtensionContext): Promise<void>;
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
   close(ctx: ExtensionContext, name: string): void;
@@ -31,12 +32,13 @@ export type FlockHost = {
 };
 
 type ChildVerb = "focus" | "peek" | "close";
-type MenuAction = "progress" | ChildVerb | "goal" | "spawn" | "flock" | "auto" | "tools";
+type MenuAction = "progress" | "legend" | ChildVerb | "goal" | "spawn" | "flock" | "auto" | "tools";
 export type MenuItem = { action: MenuAction; label: string };
 type GoalItem = { command: GoalCommand; label: string };
 
 const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "progress", description: "Goal, children and recap" },
+  { name: "legend", description: "What each colour and mark means" },
   { name: "focus", description: "Jump to a child pane", args: true },
   { name: "peek", description: "Show a child pane without moving", args: true },
   { name: "close", description: "Kill a child pane (asks first)", args: true },
@@ -64,6 +66,7 @@ export function flockMenuItems(state: FlockState): MenuItem[] {
   const goal = state.goal ? (state.goal.status === "complete" ? "done" : state.goal.status) : "none";
   return [
     { action: "progress", label: "Progress" },
+    { action: "legend", label: "Legend" },
     ...(n ? (["focus", "peek", "close"] as const).map((action) => ({ action, label: `${VERB_TITLES[action]} (${n}) ▸` })) : []),
     { action: "goal", label: `Goal: ${goal} ▸` },
     ...(state.flockOn ? [{ action: "spawn" as const, label: "Spawn agent ▸" }] : []),
@@ -119,6 +122,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   }
   switch (action) {
     case "progress": return host.progress(ctx);
+    case "legend": return host.legend(ctx);
     case "focus": case "peek": case "close": {
       const name = state.children.some((child) => child.name === arg) ? arg : await pickChild(ctx, host, action);
       if (name) await childAction(ctx, host, action, name);
@@ -159,6 +163,7 @@ async function runItem(ctx: ExtensionContext, host: FlockHost, action: MenuActio
   const state = host.state(ctx);
   switch (action) {
     case "progress": await host.progress(ctx); return true;
+    case "legend": await host.legend(ctx); return true;
     case "tools": host.toggleTools?.(ctx); return true;
     case "flock": host.setFlock(ctx, !state.flockOn); return true;
     case "auto": {
