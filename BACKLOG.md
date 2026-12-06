@@ -46,9 +46,9 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 |---|---|---|---|
 | 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | done (441ca1b) | parent widget + progress card + child card |
 | 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | partial (441ca1b) | data from activity file | tool + duration shipped; assistant snippet needs recorder change (24b)
-| 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | in-progress (ui-layout) | user wants all active panes visible, no hiding |
-| 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | in-progress (ui-layout) | |
-| 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | in-progress (ui-layout) | `display-popup` + `capture-pane` |
+| 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | done (913eb58) | user wants all active panes visible, no hiding |
+| 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | done (913eb58) | |
+| 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | done (913eb58) | `display-popup` + `capture-pane` |
 | 28 | Compact child chrome in narrow panes: one-line card, hide tools widget below a width threshold | done (8fa6331) | |
 | 29 | Auto-exit helpers (scout/researcher) default to the background window | dropped | depends on 25 | user prefers all panes visible
 | 30 | Close-ready signal: child publishes `@pi-child-phase` pane option; idle after a `Status: done` report (and, for worktree children, branch merged) shows ✓ READY TO CLOSE on pane border, child card and parent widget | in-progress (ui-child-chrome, ui-layout, ui-widget) | user request; shares phase contract with item 10/26 |
@@ -65,6 +65,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- 25, 26, 27 merged (913eb58): `layout.ts` planner (busy panes share space, idle min 6 rows via `PI_SUBAGENT_MIN_PANE_ROWS`, busy columns 2x width, up to 4 panes/column in tall windows), 1s debounced rebalance, `● ` attention border cleared on focus, `/orchestrate peek` popup (overlay fallback <3.2). Item 30 provider merged earlier; consumer side pending in ui-layout and ui-widget.
 - 23, 24 merged (441ca1b): parent widget spinner (120ms only while animating, else 1s), blinking stalled/asking, per-state header counts, tool+duration line, height cap >6/>12 children. Follow-ups: assistant snippet (24b), short header on narrow widths. Item 30 consumer side still running in ui-widget.
 - 28 + child-side 23 merged (8fa6331): all children use the progress card; one line when pane <70 cols or <20 rows (always for auto-exit profiles); 120ms spinner only while working; tools box hidden (Ctrl+Alt+O). Question/review use inverse colour, no pulse yet. Item 30 provider side still running in ui-child-chrome.
 - Added 30 (close-ready signal) on user request; split across the three UI children with a shared `@pi-child-phase` contract.
