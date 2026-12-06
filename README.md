@@ -281,6 +281,8 @@ Set these before you start the lead.
 | --- | --- | --- |
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
 | `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
+| `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind the lead once when a child's question waits longer than this. Needs status tracking. |
+| `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
 pi-flock sets other `PI_SUBAGENT_*` variables on children itself, for example `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.

@@ -3935,6 +3935,8 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     };
     return {
       sessionFile, userMessages, infos, start, end,
+      input: (text: string, source: string) => fire("input", { text, source }),
+      fire,
       aborts: () => aborts,
       /** Run the last message the child submitted as a turn. */
       run: (reply: string) => { start(userMessages.at(-1)!.text); end(reply); },
@@ -4049,6 +4051,34 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(child.userMessages, [{ text: "[orchestrator order wo-2]\nmore", deliverAs: "followUp" }]);
     child.end("done");
     assert.deepEqual(child.reports(), [{ v: 2, re: "wo-1", state: "accepted" }, { v: 2, re: "wo-2", state: "accepted" }]);
+  });
+
+  it("queues one display-only takeover per open order when the human types in the pane (P-10)", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    const human = (text: string) => child.input(text, "interactive");
+    human("actually, use v3");
+    human("and rename it");
+    child.end("Status: done");
+    human("my own turn after the report");
+    assert.deepEqual(child.reports(), [
+      { v: 2, re: "wo-1", state: "accepted" },
+      { v: 2, re: "wo-1", state: "takeover", report: "User took over during wo-1" },
+      { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false },
+    ]);
+  });
+
+  it("counts a human answer to a pending question as a takeover and still reports the order (P-10, B3)", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    void child.ask("Which API?");
+    child.end("Asked.");
+    child.input("v2", "interactive");
+    child.fire("agent_start");
+    child.end("Status: done");
+    assert.deepEqual(child.reports().map(({ re, state }) => [re, state]), [
+      ["wo-1", "accepted"], ["wo-1", "takeover"], ["wo-1", "report"],
+    ]);
   });
 });
 
@@ -4166,6 +4196,101 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
       assert.equal(testApi.closeNote(child, result), result);
       assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("protocol nudges (P-9, P-10)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const MIN = 60_000;
+  const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
+  const makeChild = (dir: string) => ({
+    id: "c1", name: "api", task: "", surface: "%7", startTime: 0, interactive: true, persistent: true,
+    sessionFile: join(dir, "api.jsonl"), statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+  });
+
+  it("reads reminder thresholds from env with 10/15 min defaults", async () => {
+    const { loadReminderConfig } = await import("../pi-extension/subagents/reminders.ts");
+    assert.deepEqual(loadReminderConfig({}), config);
+    assert.deepEqual(loadReminderConfig({ PI_FLOCK_QUESTION_REMIND_MS: "1000", PI_FLOCK_ORDER_REMIND_MS: "2000" }), { questionMs: 1000, orderMs: 2000 });
+    assert.deepEqual(loadReminderConfig({ PI_FLOCK_QUESTION_REMIND_MS: "x", PI_FLOCK_ORDER_REMIND_MS: "-5" }), config);
+  });
+
+  it("reminds once about an unanswered question and re-arms after the phase changes", async () => {
+    const { dueReminders } = await import("../pi-extension/subagents/reminders.ts");
+    const clocks = new Map();
+    const asking = { name: "api", phase: "question", order: "wo-7" };
+    assert.deepEqual(dueReminders(clocks, asking, 0, config), []);
+    assert.deepEqual(dueReminders(clocks, asking, 9 * MIN, config), []);
+    assert.deepEqual(dueReminders(clocks, asking, 12 * MIN, config), ['Reminder: "api" has waited 12m for an answer (re wo-7).']);
+    assert.deepEqual(dueReminders(clocks, asking, 30 * MIN, config), [], "once only");
+    dueReminders(clocks, { ...asking, phase: "working" }, 31 * MIN, config);
+    assert.deepEqual(dueReminders(clocks, asking, 32 * MIN, config), []);
+    assert.deepEqual(dueReminders(clocks, asking, 42 * MIN, config), ['Reminder: "api" has waited 10m for an answer (re wo-7).']);
+  });
+
+  it("reminds once about an open order only while the child is idle", async () => {
+    const { dueReminders } = await import("../pi-extension/subagents/reminders.ts");
+    const clocks = new Map();
+    const line = 'Reminder: "api" is idle with order wo-7 open and no report. Check its pane or send a follow-up.';
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "working", order: "wo-7" }, 0, config), []);
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "working", order: "wo-7" }, 60 * MIN, config), [], "working is not idle");
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 61 * MIN, config), []);
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 76 * MIN, config), [line]);
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 99 * MIN, config), [], "once only");
+    assert.deepEqual(dueReminders(new Map(), { name: "api", phase: "ready" }, 0, config), []);
+    const noOrder = new Map();
+    dueReminders(noOrder, { name: "api", phase: "ready" }, 0, config);
+    assert.deepEqual(dueReminders(noOrder, { name: "api", phase: "ready" }, 99 * MIN, config), [], "no open order, no reminder");
+  });
+
+  it("steers reminders from open orders and pane phases, and marks the widget row", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-nudge-"));
+    const { api, sentMessages } = createMockExtensionApi();
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-7", "accepted");
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const phases = new Map([["%7", "question"]]);
+      testApi.sendDueReminders(api, 0, phases, config);
+      testApi.sendDueReminders(api, 12 * MIN, phases, config);
+      testApi.sendDueReminders(api, 13 * MIN, phases, config);
+      assert.equal(sentMessages.length, 1);
+      assert.equal(sentMessages[0].message.customType, "subagent_status");
+      assert.equal(sentMessages[0].message.content, 'Reminder: "api" has waited 12m for an answer (re wo-7).');
+      assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
+      assert.match(testApi.renderSubagentWidgetLines([child], 120, phases).join("\n"), /api\x1b\[0m ⏰/);
+      testApi.setOrderState(child, "wo-7", "reported");
+      testApi.sendDueReminders(api, 14 * MIN, new Map([["%7", "done"]]), config);
+      assert.doesNotMatch(testApi.renderSubagentWidgetLines([child], 120).join("\n"), /⏰/);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows a takeover as a dim display-only message that keeps the order open", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-takeover-"));
+    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-7", "accepted");
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "takeover", report: "User took over during wo-7" });
+      testApi.deliverPendingReport(child);
+      assert.equal(sentMessages.length, 1);
+      assert.equal(sentMessages[0].message.customType, "subagent_takeover");
+      assert.equal(sentMessages[0].message.content, 'Sub-agent "api": User took over during wo-7');
+      assert.deepEqual(sentMessages[0].options, { triggerTurn: false });
+      assert.equal(testApi.openOrdersLabel(child), "wo-7");
+      const renderer = registeredMessageRenderers.find(({ name }) => name === "subagent_takeover").renderer;
+      const theme = { fg: (color: string, text: string) => `<${color}>${text}` };
+      assert.match(renderer(sentMessages[0].message, {}, theme).render(80).join(""), /^<dim>.*User took over during wo-7/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

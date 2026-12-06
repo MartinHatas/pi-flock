@@ -523,11 +523,26 @@ export default function (pi: ExtensionAPI) {
     drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder));
   }
 
+  // P-10: orders the human already took over; the orchestrator hears once per order.
+  const takenOver = new Set<string>();
+  /** Tell the orchestrator (display-only) when the human types into a child mid-order, answers to a question included. */
+  function noteTakeover(fromOrchestrator: boolean) {
+    const sessionFile = process.env.PI_SUBAGENT_SESSION;
+    const re = openOrderId;
+    if (fromOrchestrator || !agentStarted || !sessionFile || !re || !(autoExit || reportPending) || takenOver.has(re)) return;
+    takenOver.add(re);
+    try {
+      queueReport(sessionFile, { v: 2, re, state: "takeover", report: `User took over during ${re}` });
+    } catch {} // Notice only: the human's turn must not fail on it.
+  }
+
   pi.on("input", (event) => {
     recorder.input();
     const text = String((event as any)?.text ?? "");
+    const fromOrchestrator = (event as any)?.source === "extension" && text.startsWith(ORCHESTRATOR_MARKER);
+    noteTakeover(fromOrchestrator);
     if (!autoExit) {
-      if ((event as any)?.source === "extension" && text.startsWith(ORCHESTRATOR_MARKER)) {
+      if (fromOrchestrator) {
         // An answer continues the open order; only an order opens a report.
         if (isOrderText(text)) {
           reportPending = true;

@@ -22,7 +22,8 @@ import {
 import { registerProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
-import { deliverQuestions, deliverReports, isOrderAck, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind } from "./reports.ts";
+import { deliverQuestions, deliverReports, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover } from "./reports.ts";
+import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
 import { homedir } from "node:os";
 import {
   isMuxAvailable,
@@ -765,6 +766,8 @@ interface RunningSubagent {
   orders?: Map<string, OrderState>;
   /** In-memory id counters, used only when the child has no registry entry. */
   idSeq?: { order: number; message: number };
+  /** P-9 reminder clocks per (condition, id). */
+  reminders?: ReminderClocks;
 }
 
 type OrderState = "queued" | "accepted" | "reported" | "cancelled";
@@ -947,7 +950,8 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
     const badge = paneBadge(agent.surface);
     const identity = badge ? `${badge.ansi}${badge.label} ${agent.name}${RST}` : agent.name;
     const orders = openOrdersLabel(agent);
-    const left = ` ${icon} ${elapsed}  ${identity}${orders ? ` ${ICON_DIM}${orders}${RST}` : ""}${agentTag} `;
+    const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
+    const left = ` ${icon} ${elapsed}  ${identity}${reminded}${orders ? ` ${ICON_DIM}${orders}${RST}` : ""}${agentTag} `;
     // A running tool shows its own elapsed time rather than the whole active phase.
     const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
     const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
@@ -1384,6 +1388,12 @@ function startStatusRefresh(pi: ExtensionAPI) {
 
     if (shouldRefreshWidget) updateWidget();
 
+    if (now - lastReminderCheck >= REMINDER_CHECK_MS) {
+      lastReminderCheck = now;
+      childPhases = readPanePhases();
+      sendDueReminders(pi, now, childPhases);
+    }
+
     if (transitionLines.length > 0) {
       const capped = capStatusLines(transitionLines, statusConfig.lineLimit);
       pi.sendMessage(
@@ -1399,6 +1409,35 @@ function startStatusRefresh(pi: ExtensionAPI) {
   }, 1000);
 
   (globalThis as any)[STATUS_INTERVAL_KEY] = statusInterval;
+}
+
+const reminderConfig = loadReminderConfig();
+const REMINDER_CHECK_MS = 10_000;
+let lastReminderCheck = 0;
+
+/** P-9: wake the orchestrator once per long-unanswered question or idle open order (interactive children too). */
+function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, string>, config = reminderConfig): void {
+  const lines: string[] = [];
+  for (const running of runningSubagents.values()) {
+    const order = openOrders(running).accepted.at(-1);
+    lines.push(...dueReminders(running.reminders ??= new Map(), { name: running.name, phase: phases.get(running.surface), order }, now, config));
+  }
+  if (!lines.length) return;
+  pi.sendMessage(
+    { customType: "subagent_status", content: lines.join("\n"), display: true, details: { lines, overflow: 0 } },
+    { triggerTurn: true, deliverAs: "steer" },
+  );
+  updateWidget();
+}
+
+/** P-10: the human took over a child mid-order. Display-only; the order stays open. */
+function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void {
+  latestPi?.sendMessage({
+    customType: "subagent_takeover",
+    content: `Sub-agent "${running.name}": ${payload.report}`,
+    display: true,
+    details: { name: running.name, agent: running.agent, re: payload.re },
+  }, { triggerTurn: false });
 }
 
 // Resuming a finished session replays its original exit mode. Autonomous agents
@@ -1452,6 +1491,7 @@ export const __test__ = {
   userClosedNote,
   closeNote,
   deliverPendingReport,
+  sendDueReminders,
   childOrders,
   setOrderState,
   openOrdersLabel,
@@ -1949,6 +1989,7 @@ function deliverPendingReport(running: RunningSubagent): void {
       updateWidget();
       return;
     }
+    if (isTakeover(payload)) return deliverTakeover(running, payload);
     const { name, agent, cwd, intent } = running;
     const { aborted, re, status } = payload;
     if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
@@ -3367,6 +3408,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
     };
   });
+
+  // ── subagent_takeover message renderer (P-10, display-only) ──
+  pi.registerMessageRenderer("subagent_takeover", (message, _options, theme) => ({
+    render(width: number): string[] {
+      const text = typeof message.content === "string" ? message.content : "";
+      return ["", theme.fg("dim", truncateToWidth(`  ↪ ${text}`, width))];
+    },
+  }));
 
   // ── subagent_undelivered message renderer ──
   pi.registerMessageRenderer("subagent_undelivered", (message, options, theme) => {
