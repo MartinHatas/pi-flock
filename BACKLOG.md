@@ -64,6 +64,20 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-10 | Closed children in dashboard with reopen (= U-3c) | todo | M |
 | UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
 
+## Simplification audit (simplify, 2026-12-06)
+
+~1,000 prod + ~650 test lines removable; index.ts 3.8k → ~900 after split. Waves avoid conflicts.
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| S-A | Wave 1A: dead session.ts helpers (#1), stale `system-prompt-mode.test.ts` (#2), stale integration tests (#18) | todo | safe |
+| S-B | Wave 1B: tmux/status/subagent-done dead bits: mux wrappers tmux side (#10), `shouldMarkUserTookOver`/`PI_DENY_TOOLS`/double `.exit` read (#11b,c,g), dead `formatStatusLine` branches (#12) | todo | safe |
+| S-C | Wave 1C (index.ts): slug/stamp helpers (#6), stopTimer helper (#9), mux wrappers index side (#10), dead bits (#11a,d,e,f), comments + duplicated tool texts (#19) | todo | after direct-ask, home-paths merge |
+| S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | todo | needs approvals |
+| S-E | Wave 2: drop v1/legacy compat (#13) | todo | needs confirmation no pre-v2 panes open |
+| S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | todo | L |
+| S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
+
 ## P1: fewer manual interventions
 
 | ID | Task | Status | Notes |
@@ -111,6 +125,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Simplification audit merged into backlog as S-A…S-G. Approvals pending: remove Claude CLI (#3), fork/lineage modes (#4), resume env + unified completion (#5, #7), v1 compat (#13), tool-text wording (#19).
 - UX audit merged into backlog as UX-1…UX-11 (main finding: every next-step hint lives in the lead pane; nothing signals the lead needs you while you're in a child). Fixed stale statuses P-6, 10; deprioritised 12, 15, 16, 17.
 - Live: bughunt closed mid-order → close note listed wo-1; resend reopened it as wo-2; then a stale `reports on wo-1 (aborted)` arrived and triggered a lead turn → B11.
 - Started audits (bughunt, simplify, ux-map; read-only) and U-5 direct-ask (only code-changing child).
