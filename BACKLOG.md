@@ -40,6 +40,18 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 16 | `/progress` per-child table: last report status, branch/commit, open questions | todo | |
 | 17 | Context window from model registry, not hardcoded | todo | |
 
+## P2b: immersive UI and pane space (user request)
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | todo | parent widget + progress card + child card |
+| 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | todo | data from activity file |
+| 25 | Pane budget: cap visible child panes in the parent window; overflow children run in a background tmux window | todo | layout strategy needs user decision |
+| 26 | Attention swap: child that asks or reports gets swapped into a visible slot (or flagged) automatically | todo | depends on 25 |
+| 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | todo | `display-popup` + `capture-pane` |
+| 28 | Compact child chrome in narrow panes: one-line card, hide tools widget below a width threshold | todo | |
+| 29 | Auto-exit helpers (scout/researcher) default to the background window | todo | depends on 25 |
+
 ## P3: workflow
 
 | ID | Task | Status | Notes |
@@ -52,6 +64,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Added P2b (items 23–29): animation and pane-space optimisation on user request.
 - B3, B6 merged (467f5b1): pane answers to a pending question keep the report; `[orchestrator]` work orders with `Goal:` update the badge; resume passes `PI_SUBAGENT_GOAL`. 173/173 green, also with leaked `PI_SUBAGENT_*` env.
 - B4 merged (31bf15b): questions queue in `${sessionFile}.ask.d/`, legacy `.ask` still read; one reply clears all pending questions.
 - B8, B9 merged (dcb6003): `test/hermetic-env.ts` clears `PI_*` env and isolates cwd/config dir; 168/168 green. Worktree `p0-tests-a46548fb` kept until its pane is closed.
