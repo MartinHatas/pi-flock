@@ -21,7 +21,9 @@ export type OrderReport = {
   report: string;
   aborted: boolean;
 };
-export type ReportPayload = OrderAck | OrderReport;
+/** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
+export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover;
 
 /** Parse one inbox line; null for blank, malformed, or text-less lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -72,6 +74,10 @@ export function queueReport(sessionFile: string, payload: ReportPayload): void {
 
 export function isOrderAck(payload: ReportPayload): payload is OrderAck {
   return (payload as OrderAck).state === "accepted";
+}
+
+export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
+  return (payload as OrderTakeover).state === "takeover";
 }
 
 export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
