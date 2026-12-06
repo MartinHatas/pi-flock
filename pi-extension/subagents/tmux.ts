@@ -15,7 +15,6 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { paneWeightForPhase, panesPerColumn, planLayout, type PaneWeight } from "./layout.ts";
 import { PALETTE, type StatePhase } from "./palette.ts";
 
 const execFileAsync = promisify(execFile);
@@ -72,10 +71,11 @@ export function shellEscape(s: string): string {
 // ── Pane layout ──
 //
 // The parent pi pane (`$TMUX_PANE`) keeps the left column. Subagent panes fill
-// columns to its right, at most `panesPerColumn(height)` (2–4) stacked per
-// column; when every column is full a new full-height column opens at the
-// right edge. Sizes come from layout.ts: busy/attention panes share the space,
-// idle panes shrink to a minimum height, busy columns get extra width.
+// columns to its right, at most SUBAGENT_PANES_PER_COLUMN stacked per column;
+// when every column is full a new full-height column opens at the right edge.
+// Columns share the window width equally; panes in a column share its height.
+
+const SUBAGENT_PANES_PER_COLUMN = 2;
 
 interface PaneGeometry {
   id: string;
@@ -124,33 +124,28 @@ function listWindowPanes(target: string): { panes: PaneGeometry[]; width: number
 export function chooseSubagentSplit(
   columns: PaneGeometry[][],
   rootLeft: number,
-  perColumn = 2,
 ): { direction: "down"; from: string } | { direction: "new-column" } {
   const open = columns.find(
-    (column) => column[0].left > rootLeft && column.length < perColumn,
+    (column) => column[0].left > rootLeft && column.length < SUBAGENT_PANES_PER_COLUMN,
   );
   return open ? { direction: "down", from: open[open.length - 1].id } : { direction: "new-column" };
 }
 
-let rebalanceTimer: ReturnType<typeof setTimeout> | null = null;
-/** Last known weight per child pane; panes not listed (parent, user's own) count as busy. */
-const paneWeights = new Map<string, PaneWeight>();
-/** Child panes that asked or reported and the user has not focused since. */
-const attentionPanes = new Set<string>();
-
-/** A published child phase wins; otherwise our own attention flag, then the status-kind weight. */
-function weightOf(pane: string, phase: string | undefined): PaneWeight {
-  return paneWeightForPhase(phase, attentionPanes.has(pane) ? "busy" : paneWeights.get(pane) ?? "busy");
+/** Size of each of `count` equal slices of `total` cells, one separator cell between neighbors. */
+export function equalSplit(total: number, count: number): number {
+  return Math.floor((total - (count - 1)) / count);
 }
 
+let rebalanceTimer: ReturnType<typeof setTimeout> | null = null;
+
 /**
- * Resize columns and panes in the parent pi window to the layout.ts plan.
+ * Equalize column widths and per-column pane heights in the parent pi window.
  * tmux halves the target pane on every split and dumps freed space onto a
- * neighbor on close, so without this panes drift to uneven sizes. Debounced
- * so bursts of spawns/exits/state flips collapse into one pass, and
+ * neighbor on close, so without this panes drift to uneven sizes. Runs on
+ * spawn and close only, debounced so bursts collapse into one pass, and
  * non-fatal: a cosmetic resize must never break spawning or watching.
  */
-function rebalanceSurfaces(hintPane?: string, delay = 120): void {
+function rebalanceSurfaces(hintPane?: string): void {
   // Prefer the parent pi pane (stable; survives a closing subagent pane).
   const target = process.env.TMUX_PANE ?? hintPane;
   if (!target) return;
@@ -159,66 +154,23 @@ function rebalanceSurfaces(hintPane?: string, delay = 120): void {
     rebalanceTimer = null;
     try {
       const { panes, width, height } = listWindowPanes(target);
-      const phases = readChildPhases();
       const columns = groupPanesIntoColumns(panes);
-      const plan = planLayout(
-        { width, height },
-        columns.map((column) => ({ panes: column.map((pane) => ({ id: pane.id, weight: weightOf(pane.id, phases.get(pane.id)) })) })),
-      );
       // tmux gives the last column/pane whatever is left over.
-      columns.slice(0, -1).forEach((column, i) => {
-        execFileSync("tmux", ["resize-pane", "-t", column[0].id, "-x", String(plan.widths[i])]);
-      });
-      columns.forEach((column, c) => {
-        column.slice(0, -1).forEach((pane, i) => {
-          execFileSync("tmux", ["resize-pane", "-t", pane.id, "-y", String(plan.heights[c][i])]);
-        });
-      });
+      const columnWidth = equalSplit(width, columns.length);
+      for (const column of columns.slice(0, -1)) {
+        execFileSync("tmux", ["resize-pane", "-t", column[0].id, "-x", String(columnWidth)]);
+      }
+      for (const column of columns) {
+        const paneHeight = equalSplit(height, column.length);
+        for (const pane of column.slice(0, -1)) {
+          execFileSync("tmux", ["resize-pane", "-t", pane.id, "-y", String(paneHeight)]);
+        }
+      }
     } catch {
       // Pane/window may be gone; balancing is best-effort.
     }
-  }, delay);
+  }, 120);
   rebalanceTimer.unref?.();
-}
-
-/** State flips settle for this long before panes resize, so quick active↔waiting turns don't jitter. */
-const WEIGHT_REBALANCE_DELAY_MS = 1000;
-
-/**
- * Record a child pane's weight (call on every watch tick) and clear its
- * attention flag once the user has focused it. Resizes only on change.
- */
-export function updateSurfaceWeight(surface: string, weight: PaneWeight): void {
-  let changed = paneWeights.get(surface) !== weight || childPhasesChanged();
-  paneWeights.set(surface, weight);
-  if (attentionPanes.has(surface)) {
-    try {
-      const focused = execFileSync("tmux", ["display-message", "-p", "-t", surface, "#{pane_active}#{window_active}"], { encoding: "utf8" }).trim() === "11";
-      if (focused) {
-        attentionPanes.delete(surface);
-        execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-child-attention"]);
-        changed = true;
-      }
-    } catch {}
-  }
-  if (changed) rebalanceSurfaces(undefined, WEIGHT_REBALANCE_DELAY_MS);
-}
-
-let phaseSnapshot = "";
-let phaseCheckedAt = 0;
-
-/** Children publish phases themselves; poll them at most once a second across all watchers. */
-function childPhasesChanged(): boolean {
-  if (Date.now() - phaseCheckedAt < 1000) return false;
-  phaseCheckedAt = Date.now();
-  try {
-    const snapshot = JSON.stringify([...readChildPhases()]);
-    const changed = snapshot !== phaseSnapshot;
-    phaseSnapshot = snapshot;
-    return changed;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -236,20 +188,6 @@ export function readChildPhases(): Map<string, string> {
   return phases;
 }
 
-/**
- * A child asked a question: give it busy size and a highlighted border label
- * until the user focuses it. Only matters for children that don't publish
- * `@pi-child-phase` (older builds); a published phase overrides this flag.
- */
-export function flagSurfaceAttention(surface: string): void {
-  if (attentionPanes.has(surface)) return;
-  attentionPanes.add(surface);
-  try {
-    execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-attention", "1"]);
-  } catch {}
-  rebalanceSurfaces(undefined, WEIGHT_REBALANCE_DELAY_MS);
-}
-
 // ── Surface primitives ──
 
 /**
@@ -260,9 +198,9 @@ export function createSurface(name: string, cwd?: string): string {
   const root = process.env.TMUX_PANE;
   if (!root) return createSurfaceSplit(name, "right", undefined, { cwd });
   requireTmux();
-  const { panes, height } = listWindowPanes(root);
+  const { panes } = listWindowPanes(root);
   const rootLeft = panes.find((pane) => pane.id === root)?.left ?? 0;
-  const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), rootLeft, panesPerColumn(height));
+  const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), rootLeft);
   if (choice.direction === "down") return createSurfaceSplit(name, "down", choice.from, { cwd });
   return createSurfaceSplit(name, "right", root, { fullHeight: true, cwd });
 }
@@ -387,8 +325,6 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
  */
 export function closeSurface(surface: string): void {
   requireTmux();
-  paneWeights.delete(surface);
-  attentionPanes.delete(surface);
   execFileSync("tmux", ["kill-pane", "-t", surface], { encoding: "utf8" });
   rebalanceSurfaces();
 }
@@ -590,7 +526,10 @@ const LEGACY_BORDER_PREFIXES = [
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
   const [head, tail] = childBorderFormat("\0").split("\0");
-  if (format.startsWith(head) && format.endsWith(tail)) return format.slice(head.length, format.length - tail.length);
+  // Before phase-less children were dropped, `@pi-child-attention` also reversed the label.
+  for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)]) {
+    if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
+  }
   const legacy = LEGACY_BORDER_PREFIXES.find((prefix) => format.startsWith(prefix) && format.endsWith("}"));
   return legacy === undefined ? undefined : format.slice(legacy.length, -1);
 }
@@ -614,20 +553,21 @@ function borderButtons(close: boolean): string {
   return `#{?#{mouse},#[align=right]#[fg=colour244]${zoom} ${float}${kill}#[default],}`;
 }
 
+const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
+const ATTENTION = `#{||:${phaseIs("question")},${phaseIs("review")}}`;
+const LEGACY_ATTENTION = `#{?#{@pi-child-phase},#{?${ATTENTION},1,},#{@pi-child-attention}}`;
+
 /**
  * Child panes: badge label, then ` · <phase>` coloured by state from the
- * child's `@pi-child-phase`; question/review (or our `@pi-child-attention`
- * for children without a phase) reverse the label. The lead pane (`@pi-lead`)
+ * child's `@pi-child-phase`; question/review reverse the label. The lead pane (`@pi-lead`)
  * reads `🦆 lead · <name>` without a close button. Other panes keep `fallback`.
  */
 export function childBorderFormat(fallback: string): string {
-  const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
-  const attention = `#{?#{@pi-child-phase},#{?#{||:${phaseIs("question")},${phaseIs("review")}},1,},#{@pi-child-attention}}`;
   const word = PHASE_WORDS.reduceRight(
     (rest, [phase, text]) => `#{?${phaseIs(phase)},#[fg=${PALETTE[phase].tmux}]${text},${rest}}`,
     "#{@pi-child-phase}",
   );
-  const child = `#[fg=#{@pi-child-color}]#{?${attention},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]${borderButtons(true)}`;
+  const child = `#[fg=#{@pi-child-color}]#{?${ATTENTION},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]${borderButtons(true)}`;
   const lead = `#[bold] 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
   return `#{?@pi-child-label,${child},#{?@pi-lead,${lead},${fallback}}}`;
 }
