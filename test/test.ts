@@ -3034,7 +3034,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(formatInboxBatch(["a", "b"]), "[orchestrator] a\n\n[orchestrator] b");
   });
 
-  async function bootChild(agent?: string, opts: { autoExit?: boolean } = {}) {
+  async function bootChild(agent?: string, opts: { autoExit?: boolean; pane?: string } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "pi-report-"));
     const sessionFile = join(dir, "child.jsonl");
     const saved = {
@@ -3077,14 +3077,18 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     };
     // Handlers read PI_SUBAGENT_SESSION at call time. session_start runs
     // without it so no inbox poll timer keeps the test process alive.
+    // Never touch the developer's real tmux pane.
     const fire = (event: string, payload: any = {}) => {
       const prev = process.env.PI_SUBAGENT_SESSION;
+      const prevPane = process.env.TMUX_PANE;
       if (event === "session_start") delete process.env.PI_SUBAGENT_SESSION;
       else process.env.PI_SUBAGENT_SESSION = sessionFile;
+      restoreEnvVar("TMUX_PANE", opts.pane);
       try {
         for (const fn of handlers.get(event) ?? []) fn(payload, ctx);
       } finally {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
+        restoreEnvVar("TMUX_PANE", prevPane);
       }
     };
     const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, inverse: (t: string) => t };
@@ -3110,7 +3114,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
     };
-    return { fire, ask, ctx, widgets, shortcuts, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
+    return { fire, ask, ctx, sessionFile, widgets, shortcuts, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
   }
 
   it("still reports a work order when the human answers its pending question in the pane", async () => {
@@ -3180,7 +3184,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.equal(lines.length, 1, `${rows}x${width}`);
       assert.ok(visibleWidth(lines[0]) <= width, `${rows}x${width}: ${lines[0]}`);
     }
-    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^◆ svc-a Make child panes/);
+    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a Make child panes/);
     assert.equal(child.widgets.get("subagent-tools"), undefined);
     child.shortcuts.get("ctrl+alt+o").handler(child.ctx);
     assert.ok(child.widgets.get("subagent-tools"));
@@ -3190,6 +3194,58 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     scout.fire("session_start");
     assert.equal(scout.progressLines(200, { terminal: { rows: 60 } }).length, 1);
     assert.equal(scout.widgets.get("subagent-tools"), undefined);
+  });
+
+  it("derives the pane phase from the turn outcome and the report's Status line", async () => {
+    const { childPhase, reportSaysDone } = await import("../pi-extension/subagents/subagent-done.ts");
+    for (const text of ["Status: done", "status: DONE", "**Status:** done", "**Status**: Done", "- Status: done\nChanges: x", "Intro\n> Status: done"]) {
+      assert.equal(reportSaysDone(text), true, text);
+    }
+    for (const text of ["Status: partial", "Status: blocked", "no status line", "Status: done-ish", "Done. Status unknown"]) {
+      assert.equal(reportSaysDone(text), false, text);
+    }
+    const idle = { running: false, awaitingAnswer: false };
+    assert.equal(childPhase({ ...idle, running: true, awaitingAnswer: true }), "working");
+    assert.equal(childPhase({ ...idle, awaitingAnswer: true, report: "Status: done" }), "question");
+    assert.equal(childPhase({ ...idle, aborted: true, report: "Status: done" }), "interrupted");
+    assert.equal(childPhase({ ...idle, failed: true }), "failed");
+    assert.equal(childPhase(idle), "ready");
+    assert.equal(childPhase({ ...idle, report: "**Status:** done" }), "done");
+    assert.equal(childPhase({ ...idle, report: "Status: done", inboxPending: true }), "review");
+    assert.equal(childPhase({ ...idle, report: "Status: partial" }), "review");
+    assert.equal(childPhase({ ...idle, report: "(no assistant text)" }), "review");
+  });
+
+  it("publishes @pi-child-phase on its pane only when it changes and shows READY TO CLOSE", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
+    const log = join(bin, "calls.log");
+    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> ${shellEscape(log)}\n`, { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${bin}:${prevPath}`;
+    try {
+      const child = await bootChild("repo", { pane: "%42" });
+      child.fire("session_start");
+      child.turn("[orchestrator] Goal: x", "**Status:** done", "extension");
+      assert.ok(child.progressLines().some((line: string) => line.startsWith("✓ READY TO CLOSE")), child.progressLines().join("\n"));
+      child.turn("[orchestrator] more", "Status: partial", "extension");
+      assert.ok(child.progressLines()[0].startsWith("◆ REPORTED · REVIEW"));
+      child.turn("[orchestrator] again", "Status: partial", "extension");
+      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
+      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
+      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((line) => line.split(" ").at(-1)),
+        ["ready", "working", "done", "working", "review", "working", "review", "ready"]);
+      assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready$/m);
+
+      // A work order already waiting in the inbox means the pane is not closable yet.
+      const waiting = await bootChild("repo", { pane: "%43" });
+      waiting.fire("session_start");
+      writeFileSync(`${waiting.sessionFile}.inbox`, "");
+      waiting.turn("[orchestrator] Goal: y", "Status: done", "extension");
+      assert.ok(waiting.progressLines()[0].startsWith("◆ REPORTED"));
+    } finally {
+      process.env.PATH = prevPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("spins the card only while working and clears the timer on shutdown", async () => {
