@@ -36,7 +36,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-10 | Human takeover during an open order → display-only info upstream | done (29c6bf7) | F12 |
 | R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
 | D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | done (0099a59) | user request; align v2 subsection after proto-v2 merges |
-| C-1 | Single `/flock` command: state-aware menu, `/flock <action> [arg]` with Tab completion, shortcut; old `/orchestrate` `/goal` `/progress` `/subagent` removed | in-progress (flock-cmd) | user request; absorbs item 14 (close child) |
+| C-1 | Single `/flock` command: state-aware menu, `/flock <action> [arg]` with Tab completion, shortcut; old `/orchestrate` `/goal` `/progress` `/subagent` removed | done (a4e8711) | user request; absorbs item 14 (close child) |
 
 ## P1: fewer manual interventions
 
@@ -54,7 +54,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | 13 | `subagent_report` renderer with status chip and collapsed sections | done (b2bbdc1) | |
-| 14 | `/orchestrate close <name>` | in-progress (flock-cmd) | |
+| 14 | `/orchestrate close <name>` | done (a4e8711) | |
 | 15 | `Alt+1..9` focus child by badge | todo | |
 | 16 | `/progress` per-child table: last report status, branch/commit, open questions | todo | |
 | 17 | Context window from model registry, not hardcoded | todo | |
@@ -85,6 +85,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- C-1 + 14 merged (a4e8711): `/flock` menu (state-aware), `/flock <action> [arg]` with Tab completion, `ctrl+alt+f` in parent and children, Close child with confirm; old commands removed. Accepted: paused/complete goal menus show only valid actions; Spawn only in flock mode. 248/248.
 - C-1 started: user chose `/flock` only, old commands removed (no aliases). This session runs the v2 tools now (`kind`/`re` visible), so a reload happened.
 - Question reminders now keyed by `q-N` (7204de4); parent tracks unanswered ids per child. 240/240.
 - Wave 3 complete (b2bbdc1): questions `q-N` with `re` order and `audience` (user → orchestrator must ask the user); answers clear by id; reports carry `fields` (status, contract changes, branch/commit, open questions) and a header chip; `subagent_report` renderer. Protocol v2 P-1…P-10 all merged. Known gap: pending-question set not persisted across child restart. 238/238.
