@@ -31,7 +31,7 @@ import { dueReminderItems, hasActiveReminder, loadReminderConfig, type ReminderC
 import { askDialogEnabled, createAskDialogQueue, type AskOption, type DialogUI } from "./ask-dialog.ts";
 import { homedir } from "node:os";
 import {
-  isMuxAvailable,
+  isTmuxAvailable,
   muxSetupHint,
   createSurface,
   sendCommand,
@@ -99,17 +99,16 @@ const STATUS_INTERVAL_KEY = Symbol.for("pi-subagents/status-interval");
 const CLOSE_ON_SHUTDOWN = Symbol("close child panes on session shutdown");
 const POLL_ABORT_KEY = Symbol.for("pi-subagents/poll-abort-controller");
 
+/** Clear the timer published under `key` and null the key. Node's clearTimeout also clears intervals. */
+function stopTimer(key: symbol): null {
+  clearTimeout((globalThis as any)[key] ?? undefined);
+  (globalThis as any)[key] = null;
+  return null;
+}
+
 {
-  const prevInterval = (globalThis as any)[WIDGET_INTERVAL_KEY];
-  if (prevInterval) {
-    clearInterval(prevInterval);
-    (globalThis as any)[WIDGET_INTERVAL_KEY] = null;
-  }
-  const prevStatusInterval = (globalThis as any)[STATUS_INTERVAL_KEY];
-  if (prevStatusInterval) {
-    clearInterval(prevStatusInterval);
-    (globalThis as any)[STATUS_INTERVAL_KEY] = null;
-  }
+  stopTimer(WIDGET_INTERVAL_KEY);
+  stopTimer(STATUS_INTERVAL_KEY);
   const prevAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
   if (prevAbort) prevAbort.abort();
   (globalThis as any)[POLL_ABORT_KEY] = new AbortController();
@@ -244,7 +243,7 @@ export function registerToolExtension(name: string, extensionPath: string): void
  */
 function getToolExtensionPath(tool: string): string | undefined {
   if (BUILTIN_TOOLS.has(tool)) return undefined;
-  // The four spawning tools are registered by THIS extension.
+  // The spawning tools are registered by THIS extension.
   if ((SPAWNING_TOOLS as readonly string[]).includes(tool)) {
     return fileURLToPath(import.meta.url);
   }
@@ -399,10 +398,7 @@ function getDefaultSessionDirFor(cwd: string, agentDir: string): string {
   return sessionDir;
 }
 
-function resolveEffectiveSessionMode(
-  params: Static<typeof SubagentParams>,
-  agentDefs: AgentDefaults | null,
-): SubagentSessionMode {
+function resolveEffectiveSessionMode(agentDefs: AgentDefaults | null): SubagentSessionMode {
   return agentDefs?.sessionMode ?? "standalone";
 }
 
@@ -415,7 +411,7 @@ function resolveLaunchBehavior(
   inheritsConversationContext: boolean;
   taskDelivery: "direct" | "artifact";
 } {
-  const sessionMode = resolveEffectiveSessionMode(params, agentDefs);
+  const sessionMode = resolveEffectiveSessionMode(agentDefs);
   const inheritsConversationContext = sessionMode === "fork";
   return {
     sessionMode,
@@ -435,10 +431,7 @@ function resolveLaunchBehavior(
  *      woken on stall/recovery transitions. Agents that don't auto-exit are
  *      driven by the user in their own pane (e.g. repo) and stall pings are noise.
  */
-function resolveEffectiveInteractive(
-  _params: Static<typeof SubagentParams>,
-  agentDefs: AgentDefaults | null,
-): boolean {
+function resolveEffectiveInteractive(agentDefs: AgentDefaults | null): boolean {
   if (agentDefs?.interactive != null) return agentDefs.interactive;
   return !(agentDefs?.autoExit ?? false);
 }
@@ -633,6 +626,21 @@ function getShellReadyDelayMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 500;
 }
 
+/** File-name slug of a child name: lowercase, hyphen-separated, `fallback` when empty. */
+function slug(name: string | undefined, fallback: string): string {
+  return (name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "") || fallback;
+}
+
+/** File-name timestamp to the second, e.g. `2026-12-06T20-52-32`. */
+function stamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+}
+
 function muxUnavailableResult() {
   return {
     content: [
@@ -762,7 +770,7 @@ interface RunningSubagent {
    * When true, status transitions (stalled/recovered) do not wake the parent
    * session via a steer message. The widget still updates locally. Used for
    * long-running agents where the user drives the conversation in the
-   * subagent's pane (e.g. planner).
+   * subagent's pane (e.g. repo).
    */
   interactive: boolean;
   /**
@@ -1130,11 +1138,7 @@ let readPanelState: () => PanelState = () => panelState;
 function updateWidget() {
   if (!latestCtx?.hasUI) return;
 
-  if (runningSubagents.size === 0 && widgetInterval) {
-    clearInterval(widgetInterval);
-    widgetInterval = null;
-    (globalThis as any)[WIDGET_INTERVAL_KEY] = null;
-  }
+  if (runningSubagents.size === 0 && widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
   // A child keeps its own card; it shows the panel only while it runs children of its own.
   if (process.env.PI_SUBAGENT_SESSION && runningSubagents.size === 0) {
     latestCtx.ui.setWidget(FLOCK_PANEL, undefined);
@@ -1155,18 +1159,6 @@ function updateWidget() {
   }, { placement: "aboveEditor" });
 }
 
-/**
- * Build the positional prompt args for a Pi CLI subagent launch.
- *
- * In artifact-backed launches (lineage-only, standalone), Pi's buildInitialMessage()
- * concatenates @file content with messages[0] into one initial prompt. That breaks
- * /skill: expansion because the message no longer starts with "/skill:". Only
- * messages[1..] are sent as separate follow-up prompts where /skill: is recognized.
- *
- * When there are skill prompts AND artifact-backed delivery, we prepend an empty
- * first positional message so that /skill: args land in messages[1..] and arrive
- * as standalone prompts in the child session.
- */
 const SUBAGENT_CONTROL_TOOLS = ["ask_question"] as const;
 
 /**
@@ -1226,14 +1218,7 @@ function applySandboxToParts(
 
   if (loadout.identity) {
     const flag = loadout.systemPromptMode === "replace" ? "--system-prompt" : "--append-system-prompt";
-    const spTimestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const spSafeName = opts.name
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "");
-    const spPath = join(opts.artifactDir, `context/${spSafeName || "subagent"}-sysprompt-${spTimestamp}.md`);
+    const spPath = join(opts.artifactDir, `context/${slug(opts.name, "subagent")}-sysprompt-${stamp()}.md`);
     mkdirSync(dirname(spPath), { recursive: true });
     writeFileSync(spPath, loadout.identity, "utf8");
     parts.push(flag, shellEscape(spPath));
@@ -1257,6 +1242,18 @@ function applySandboxToParts(
   }
 }
 
+/**
+ * Build the positional prompt args for a Pi CLI subagent launch.
+ *
+ * In artifact-backed launches (lineage-only, standalone), Pi's buildInitialMessage()
+ * concatenates @file content with messages[0] into one initial prompt. That breaks
+ * /skill: expansion because the message no longer starts with "/skill:". Only
+ * messages[1..] are sent as separate follow-up prompts where /skill: is recognized.
+ *
+ * When there are skill prompts AND artifact-backed delivery, we prepend an empty
+ * first positional message so that /skill: args land in messages[1..] and arrive
+ * as standalone prompts in the child session.
+ */
 function buildPiPromptArgs(params: {
   effectiveSkills?: string;
   taskDelivery: "direct" | "artifact";
@@ -1549,11 +1546,7 @@ function startStatusRefresh(pi: ExtensionAPI) {
 
   statusInterval = setInterval(() => {
     if (runningSubagents.size === 0) {
-      if (statusInterval) {
-        clearInterval(statusInterval);
-        statusInterval = null;
-        (globalThis as any)[STATUS_INTERVAL_KEY] = null;
-      }
+      if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
       return;
     }
 
@@ -1664,13 +1657,14 @@ function goalEnvParts(agent: string | undefined, text: string): string[] {
 
 export const __test__ = {
   goalEnvParts,
+  slug,
+  stamp,
   borderLine,
   getShellReadyDelayMs,
   renderFlockPanelLines,
   dashboardView,
   childPaneLabel,
   sendUserMessage,
-  FLOCK_PANEL,
   loadAgentDefaults,
   discoverAgentDefinitions,
   resolveEffectiveSessionMode,
@@ -1679,12 +1673,9 @@ export const __test__ = {
   buildSubagentToolAllowlist,
   applySandboxToParts,
   buildPiPromptArgs,
-  formatWidgetRightLabel,
-  observeRunningSubagent,
   getToolExtensionPath,
   resolveRunningByName,
   canonicalDir,
-  approvePane,
   shouldCloseAfterWatchError,
   CLOSE_ON_SHUTDOWN,
   uniqueRunningName,
@@ -1699,16 +1690,12 @@ export const __test__ = {
   deliverPendingReport,
   sendDueReminders,
   deliverPendingQuestion,
-  askDialogs,
-  renderReportLines,
   childOrders,
   setOrderState,
   openOrdersLabel,
-  nextMessageId,
   closeOrphanOnThrow,
   resolveResumeLaunchBehavior,
   runningSubagents,
-  formatElapsed,
   formatTokens,
   formatContextUsage,
   contextWindowFor,
@@ -1722,7 +1709,6 @@ export const __test__ = {
   widgetRowLabel,
   isWorktreeMerged,
   legendLines,
-  paintState,
   widgetGlyph,
   WIDGET_PHASE,
 };
@@ -1853,7 +1839,7 @@ async function launchInPane(
   const effectiveTools = agentDefs?.tools;
   const effectiveSkills = agentDefs?.skills;
   const effectiveThinking = agentDefs?.thinking;
-  const effectiveInteractive = resolveEffectiveInteractive(params, agentDefs);
+  const effectiveInteractive = resolveEffectiveInteractive(agentDefs);
 
   const sessionFile = ctx.sessionManager.getSessionFile();
   if (!sessionFile) throw new Error("No session file");
@@ -1949,12 +1935,7 @@ async function launchInPane(
     const cdPrefix = effectiveCwd ? `cd ${shellEscape(effectiveCwd)} && ` : "";
     const command = `${cdPrefix}${cmdParts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
 
-    const launchScriptName = `${(params.name || "subagent")
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "") || "subagent"}-${id}.sh`;
+    const launchScriptName = `${slug(params.name, "subagent")}-${id}.sh`;
     const launchScriptFile = join(artifactDir, "subagent-scripts", launchScriptName);
 
     sendLongCommand(surface, command, {
@@ -2068,14 +2049,7 @@ async function launchInPane(
   if (launchBehavior.taskDelivery === "direct") {
     taskArg = fullTask;
   } else {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const safeName = params.name
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, "") // strip everything except alphanumeric, spaces, hyphens
-      .replace(/\s+/g, "-") // spaces to hyphens
-      .replace(/-+/g, "-") // collapse multiple hyphens
-      .replace(/^-|-$/g, ""); // trim leading/trailing hyphens
-    const artifactName = `context/${safeName || "subagent"}-${timestamp}.md`;
+    const artifactName = `context/${slug(params.name, "subagent")}-${stamp()}.md`;
     const artifactPath = join(artifactDir, artifactName);
     mkdirSync(dirname(artifactPath), { recursive: true });
     writeFileSync(artifactPath, fullTask, "utf8");
@@ -2096,12 +2070,7 @@ async function launchInPane(
 
   const piCommand = cdPrefix + envPrefix + parts.join(" ");
   const command = `${piCommand}; echo '__SUBAGENT_DONE_'$?'__'`;
-  const launchScriptName = `${(params.name || "subagent")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "") || "subagent"}-${id}.sh`;
+  const launchScriptName = `${slug(params.name, "subagent")}-${id}.sh`;
   const launchScriptFile = join(artifactDir, "subagent-scripts", launchScriptName);
   sendLongCommand(surface, command, {
     scriptPath: launchScriptFile,
@@ -2138,11 +2107,6 @@ async function launchInPane(
   return running;
 }
 
-/**
- * Watch a launched subagent until it exits. Polls for completion, extracts
- * the summary from the session file, cleans up the surface,
- * and removes the entry from runningSubagents.
- */
 const CLAUDE_SESSIONS_DIR = join(
   process.env.HOME ?? "/tmp",
   ".pi", "agent", "sessions", "claude-code",
@@ -2381,6 +2345,11 @@ function labelChild(running: RunningSubagent, owner: string): void {
   }
 }
 
+/**
+ * Watch a launched subagent until it exits. Polls for completion, extracts
+ * the summary from the session file, cleans up the surface,
+ * and removes the entry from runningSubagents.
+ */
 async function watchSubagent(
   running: RunningSubagent,
   signal: AbortSignal,
@@ -2561,10 +2530,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     latestCtx = ctx;
     autoApprove = false;
-    if (ctx.hasUI) {
-      ctx.ui.setStatus("auto-approve", undefined);
-      ctx.ui.setStatus("orchestrator-goal", undefined);
-    }
     // Restore flock mode persisted in this session branch.
     let orchestrate: boolean | undefined;
     for (const entry of ctx.sessionManager.getBranch() as any[]) {
@@ -2623,16 +2588,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
     widgetTui = null;
-    if (widgetInterval) {
-      clearInterval(widgetInterval);
-      widgetInterval = null;
-      (globalThis as any)[WIDGET_INTERVAL_KEY] = null;
-    }
-    if (statusInterval) {
-      clearInterval(statusInterval);
-      statusInterval = null;
-      (globalThis as any)[STATUS_INTERVAL_KEY] = null;
-    }
+    if (widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
+    if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
     if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
@@ -2654,19 +2611,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       label: "Subagent",
       defaultActive: false,
       description:
-        "Spawn a sub-agent in a dedicated terminal multiplexer pane. " +
+        "Spawn a sub-agent in a dedicated tmux pane. " +
         "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
         "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn — you do not need to do anything to receive it. " +
         "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work — the harness handles delivery for you. " +
         "DO NOT fabricate, assume, or summarize results after calling this tool. " +
         "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready.",
-      promptSnippet:
-        "Spawn a sub-agent in a dedicated terminal multiplexer pane. " +
-        "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
-        "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn — you do not need to do anything to receive it. " +
-        "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work — the harness handles delivery for you. " +
-        "DO NOT fabricate, assume, or summarize results after calling this tool. " +
-        "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready.",
+      promptSnippet: "Spawn a sub-agent in a tmux pane; its result arrives automatically as a steer message.",
       parameters: SubagentParams,
       promptGuidelines: [
         "When independent or cross-repo work would benefit from delegation, propose named children and their scope before starting. The launch tool asks for confirmation; if declined, do not retry without the user asking.",
@@ -2678,7 +2629,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ],
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        // Prevent self-spawning (e.g. planner spawning another planner)
+        // Prevent self-spawning (e.g. a scout spawning another scout)
         const currentAgent = process.env.PI_SUBAGENT_AGENT;
         if (params.agent && currentAgent && params.agent === currentAgent) {
           return {
@@ -2759,7 +2710,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
         // Validate prerequisites (need mux + a session file to derive the
         // artifact dir that hosts this session's name registry).
-        if (!isMuxAvailable()) {
+        if (!isTmuxAvailable()) {
           return muxUnavailableResult();
         }
 
@@ -2996,10 +2947,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "List all available subagent definitions. " +
         "Scans project-local .pi/agents/ and global ~/.pi/agent/agents/. " +
         "Project-local agents override global ones with the same name.",
-      promptSnippet:
-        "List all available subagent definitions. " +
-        "Scans project-local .pi/agents/ and global ~/.pi/agent/agents/. " +
-        "Project-local agents override global ones with the same name.",
+      promptSnippet: "List available subagent definitions.",
       parameters: Type.Object({}),
 
       async execute() {
@@ -3137,7 +3085,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text" as const, text: err }], details: { error: err } };
         }
 
-        if (!isMuxAvailable()) {
+        if (!isTmuxAvailable()) {
           return muxUnavailableResult();
         }
 
@@ -3189,15 +3137,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             `Subagent "${requestedName}" is registered but its session file is gone ` +
             `(${sessionPath}). It cannot be resumed. Spawn a fresh subagent instead.`;
           return { content: [{ type: "text" as const, text: err }], details: { error: err } };
-        }
-
-        // Guard: never resume a session that is still running — two processes
-        // mutating the same .jsonl corrupts it. Steer it by name instead.
-        for (const r of runningSubagents.values()) {
-          if (resolve(r.sessionFile) === resolve(sessionPath)) {
-            const err = `Subagent "${requestedName}" is still running as "${r.name}". Your message will steer it; resending as a steer.`;
-            return handleSubagentSteer({ name: r.name, message: params.message, kind: params.kind, re: params.re });
-          }
         }
 
         // Reconstruct the sandbox from the snapshot written at spawn time.
@@ -3269,16 +3208,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
           let resumeMsgFile: string | undefined;
           if (params.message) {
-            const msgTimestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
             resumeMsgFile = join(
               artifactDir,
               "subagent-resume",
-              `${name
-                .toLowerCase()
-                .replace(/[^a-z0-9\s-]/g, "")
-                .replace(/\s+/g, "-")
-                .replace(/-+/g, "-")
-                .replace(/^-|-$/g, "") || "resume"}-${msgTimestamp}.md`,
+              `${slug(name, "resume")}-${stamp()}.md`,
             );
             mkdirSync(dirname(resumeMsgFile), { recursive: true });
             writeFileSync(resumeMsgFile, message, "utf8");
@@ -3318,12 +3251,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           launchScriptFile = join(
             artifactDir,
             "subagent-scripts",
-            `${name
-              .toLowerCase()
-              .replace(/[^a-z0-9\s-]/g, "")
-              .replace(/\s+/g, "-")
-              .replace(/-+/g, "-")
-              .replace(/^-|-$/g, "") || "resume"}-resume-${Date.now()}.sh`,
+            `${slug(name, "resume")}-resume-${Date.now()}.sh`,
           );
           sendLongCommand(surface, command, {
             scriptPath: launchScriptFile,
