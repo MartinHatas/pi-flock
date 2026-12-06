@@ -35,10 +35,6 @@ import { paneBadge } from "./tmux.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
-export function shouldMarkUserTookOver(agentStarted: boolean): boolean {
-  return agentStarted;
-}
-
 /**
  * Number of child subagents this session itself still has in flight.
  *
@@ -65,10 +61,7 @@ export function runningChildrenCount(): number {
   }
 }
 
-export function shouldAutoExitOnAgentEnd(
-  _userTookOver: boolean,
-  messages: any[] | undefined,
-): boolean {
+export function shouldAutoExitOnAgentEnd(messages: any[] | undefined): boolean {
   // Manual input should not strand an auto-exit subagent. If the latest agent
   // turn completed normally, close the session. Escape/abort still leaves it
   // open for inspection or another prompt.
@@ -118,13 +111,6 @@ export function findLatestAssistantError(
     };
   }
   return null;
-}
-
-export function parseDeniedTools(rawValue: string | undefined): string[] {
-  return (rawValue ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
 }
 
 /** Prefix of every orchestrator message the child submits (`[orchestrator order wo-7]`, `[orchestrator answer]`, …). */
@@ -424,7 +410,6 @@ export function createBorderSpinner(intervalMs = 250) {
 
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
-  let denied: string[] = [];
   let expanded = false;
 
   // Read subagent identity from env vars (set by parent orchestrator)
@@ -459,7 +444,6 @@ export default function (pi: ExtensionAPI) {
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
   const subagentAgent = process.env.PI_SUBAGENT_AGENT ?? "";
-  const deniedToolsValue = process.env.PI_DENY_TOOLS;
   const autoExit = process.env.PI_SUBAGENT_AUTO_EXIT === "1";
   const recorder = createSubagentActivityRecorder({
     runningChildId: process.env.PI_SUBAGENT_ID,
@@ -519,22 +503,13 @@ export default function (pi: ExtensionAPI) {
           .map((name: string) => theme.fg("dim", name))
           .join(theme.fg("muted", ", "));
 
-        let deniedLine = "";
-        if (denied.length > 0) {
-          const deniedList = denied
-            .map((name: string) => theme.fg("error", name))
-            .join(theme.fg("muted", ", "));
-          deniedLine = "\n" + theme.fg("muted", "denied: ") + deniedList;
-        }
-
-        box.addChild(new Text(`${agentTag}${countInfo}${hint}\n${toolList}${deniedLine}`, 0, 0));
+        box.addChild(new Text(`${agentTag}${countInfo}${hint}\n${toolList}`, 0, 0));
         return box;
       },
       { placement: "aboveEditor" },
     );
   }
 
-  let userTookOver = false;
   let agentStarted = false;
   // Set when ask_question is called; suppresses auto-exit so the session stays
   // open while it waits for the orchestrator's reply. Cleared on `input` once
@@ -569,7 +544,6 @@ export default function (pi: ExtensionAPI) {
     recorder.sessionStart();
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
-    denied = parseDeniedTools(deniedToolsValue);
 
     if (!scopedGoal && subagentAgent === "repo") {
       const first = ctx.sessionManager?.getBranch?.().find((entry) => entry.type === "message" && entry.message.role === "user");
@@ -715,10 +689,6 @@ export default function (pi: ExtensionAPI) {
     // With several questions pending, answers tagged `re q-N` clear only theirs.
     pendingQuestions = remainingQuestions(text, fromOrchestrator, pendingQuestions);
     awaitingAnswer = pendingQuestions.size > 0;
-    // Ignore the initial task message that starts an autonomous subagent.
-    // Only inputs after the first agent run has started count as user takeover.
-    if (!shouldMarkUserTookOver(agentStarted)) return;
-    userTookOver = true;
   });
 
   pi.on("before_agent_start", () => {
@@ -749,7 +719,7 @@ export default function (pi: ExtensionAPI) {
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    const aborted = !shouldAutoExitOnAgentEnd(false, messages);
+    const aborted = !shouldAutoExitOnAgentEnd(messages);
     let reportStatus: ReportStatus | undefined;
     const cancelled = !!cancelRequested && cancelRequested === openOrderId;
     const errorInfo = findLatestAssistantError(messages);
@@ -793,7 +763,7 @@ export default function (pi: ExtensionAPI) {
       !awaitingAnswer &&
       !hasPendingChildren &&
       autoExit &&
-      shouldAutoExitOnAgentEnd(userTookOver, messages);
+      shouldAutoExitOnAgentEnd(messages);
 
     if (shouldExit) {
       // Surface stopReason: "error" turns (auto-retry exhausted, provider
@@ -826,11 +796,6 @@ export default function (pi: ExtensionAPI) {
     recorder.agentEndWaiting();
     // Auto-exit children stay `working` until they close themselves.
     publishPhase();
-    if (autoExit) {
-      // Reset any recorded manual input marker. Auto-exit is decided by whether
-      // the latest agent turn completed normally, not by who initiated it.
-      userTookOver = false;
-    }
   });
 
   pi.on("turn_start", (event) => {
