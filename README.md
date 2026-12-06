@@ -160,10 +160,10 @@ One row per open child: state icon, elapsed time, badge and name, open orders (`
 
 | Icon | State | Meaning |
 | --- | --- | --- |
-| braille spinner `⠋` (blue) | active / running | Working; the label shows the running tool and its duration |
+| braille spinner `⠋` (blue) | working / active / running | Working; the label shows the running tool and its duration when known |
 | `?` (pulsing amber) | asking | Waiting for an answer; label shows how long |
 | `●` (pulsing magenta) | review | Reported; needs your review |
-| `○` (grey) | waiting | Idle |
+| `○` (grey) | idle / waiting | Idle |
 | `◌` (grey) | starting | Launching |
 | `Ⅱ` (orange) | interrupted | Turn aborted |
 | `✗` (red) | stalled / failed | No progress for 60 s, or the turn failed |
@@ -176,7 +176,7 @@ One row per open child: state icon, elapsed time, badge and name, open orders (`
 
 ### Colours
 
-Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The widget row (glyph, label, `wo-7` tag), the header counts, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. The `◆` badge colour says *which* child, not its state. Pick **Legend** from `/flock` for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
+Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The widget row (glyph, label, `wo-7` tag), the header counts, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. Glyphs come from the same place, so the card, widget, Legend and border agree. The widget follows the phase a child publishes; activity data only adds the tool label and flags a stall (red) for a working child or one without a phase. The `◆` badge colour says *which* child, not its state. Pick **Legend** from `/flock` for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
 
 ### Child card
 
@@ -187,10 +187,10 @@ Each child shows its own card above its editor: a phase badge, its scoped goal (
 | `○ READY` | Idle, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
 | `? WAITING FOR ANSWER` | Asked a question |
-| `◆ REPORTED · REVIEW` | Reported anything other than `Status: done` |
+| `● REPORTED · REVIEW` | Reported anything other than `Status: done` |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued |
 | `Ⅱ INTERRUPTED` | Turn aborted |
-| `! FAILED` | Turn failed |
+| `✗ FAILED` | Turn failed |
 
 The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
 

@@ -600,7 +600,7 @@ const PHASE_WORDS: Array<[StatePhase, string]> = [
   ["working", "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],
   ["question", "question"],
   ["review", "review"],
-  ["done", "✓ READY TO CLOSE"],
+  ["done", `${PALETTE.done.glyph} READY TO CLOSE`],
   ["interrupted", "interrupted"],
   ["failed", "failed"],
   ["ready", "idle"],

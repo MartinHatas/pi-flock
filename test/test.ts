@@ -2928,7 +2928,7 @@ describe("subagents widget rendering", () => {
     assert.deepEqual(sortWidgetRows(rows, true).map((r: any) => r.state), ["stalled", "active", "waiting", "ready"]);
     assert.equal(subagentsModule.__test__.widgetTickMs(["ready", "waiting"]), 1000);
     const snapshot = classifyStatus(createStatusState({ source: "pi", startTimeMs: 0 }), 1);
-    assert.equal(subagentsModule.__test__.widgetState(snapshot, "working", true), "starting", "merged but still working is not ready");
+    assert.equal(subagentsModule.__test__.widgetState(snapshot, "working", true), "working", "merged but still working is not ready");
     assert.equal(subagentsModule.__test__.widgetState(snapshot, "ready", true), "ready");
     assert.equal(subagentsModule.__test__.widgetState(snapshot, undefined, true), "ready");
   });
@@ -3097,8 +3097,8 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", running: "working", asking: "question", review: "review", waiting: "ready",
-        starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+        active: "working", running: "working", working: "working", asking: "question", review: "review", waiting: "ready",
+        idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
       };
       assert.deepEqual(testApi.WIDGET_PHASE, expected);
       for (const [state, phase] of Object.entries(expected)) {
@@ -3136,7 +3136,7 @@ describe("subagent display helpers", () => {
       assert.equal(testApi.widgetState(snapshot), "asking");
       assert.match(testApi.widgetRowLabel("asking", snapshot), /^ asking/);
       // A published phase wins over the activity file's last event.
-      assert.equal(testApi.widgetState(snapshot, "working"), "waiting");
+      assert.equal(testApi.widgetState(snapshot, "working"), "working");
       assert.equal(testApi.widgetState(classifyStatus(state, 20), "question"), "asking");
     });
 
@@ -3756,7 +3756,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.turn("[orchestrator] Goal: x", "**Status:** done", "extension");
       assert.ok(child.progressLines().some((line: string) => line.startsWith("✓ READY TO CLOSE")), child.progressLines().join("\n"));
       child.turn("[orchestrator] more", "Status: partial", "extension");
-      assert.ok(child.progressLines()[0].startsWith("◆ REPORTED · REVIEW"));
+      assert.ok(child.progressLines()[0].startsWith("● REPORTED · REVIEW"));
       child.turn("[orchestrator] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
@@ -3783,7 +3783,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       waiting.fire("session_start");
       writeFileSync(`${waiting.sessionFile}.inbox`, "");
       waiting.turn("[orchestrator] Goal: y", "Status: done", "extension");
-      assert.ok(waiting.progressLines()[0].startsWith("◆ REPORTED"));
+      assert.ok(waiting.progressLines()[0].startsWith("● REPORTED"));
     } finally {
       process.env.PATH = prevPath;
       rmSync(bin, { recursive: true, force: true });
@@ -4082,9 +4082,45 @@ it("paints the child card in the same palette colour as the lead widget for ever
     handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
     assert.ok(widget.render(80)[0].startsWith(`${PALETTE[phase].ansi} • `), phase);
     handlers.get("session_shutdown")!({}, {});
-    // The lead widget row for a child publishing this phase uses the same colour; `working`/`ready` rows follow the activity file.
-    if (phase !== "ready" && phase !== "working") assert.equal(testApi.WIDGET_PHASE[testApi.widgetState(snapshot, phase)], phase, phase);
+    // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
+    const row = testApi.widgetState(snapshot, phase);
+    assert.equal(testApi.WIDGET_PHASE[row], phase, phase);
+    assert.equal(testApi.widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
   }
+});
+
+it("prefers the published phase over activity data; activity only flags a stall", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const start = createStatusState({ source: "pi", startTimeMs: 0 });
+  const waiting = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "agent_end" }, 10), 20);
+  const active = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: 5, latestEvent: "tool_execution_start", activityLabel: "bash" }, 10), 20);
+  const stalled = classifyStatus(start, 61_000); // no activity snapshot for over a minute
+  assert.equal(waiting.kind, "waiting");
+  assert.equal(active.kind, "active");
+  assert.equal(stalled.kind, "stalled");
+  // Working phase: blue even between events; the tool label still shows; a stall turns it red.
+  assert.equal(testApi.widgetState(waiting, "working"), "working");
+  assert.equal(testApi.widgetRowLabel("working", waiting), " working ");
+  assert.equal(testApi.widgetState(active, "working"), "active");
+  assert.equal(testApi.widgetState(stalled, "working"), "stalled");
+  // Idle phase is grey idle whatever the activity says; other phases ignore a stall.
+  for (const snap of [waiting, active, stalled]) {
+    assert.equal(testApi.widgetState(snap, "ready"), "idle");
+    assert.equal(testApi.widgetState(snap, "review"), "review");
+  }
+  // No phase (older children): the activity file decides, including stalled.
+  assert.equal(testApi.widgetState(stalled), "stalled");
+  assert.equal(testApi.widgetState(waiting), "waiting");
+});
+
+it("uses one glyph set from the palette in the widget, legend and child card", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const { PALETTE } = paletteModule;
+  assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.glyph])),
+    { working: "◉", question: "?", review: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
+  const legend = testApi.legendLines().map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  for (const [phase, swatch] of Object.entries(PALETTE)) assert.ok(legend.some((line: string) => line.startsWith(`${swatch.glyph} ${phase}`)), phase);
+  assert.equal(testApi.widgetGlyph("active", 0, false), "⠋", "working spins while motion is on");
 });
 
 it("reduced motion: the card neither spins nor pulses and starts no timer", async () => {

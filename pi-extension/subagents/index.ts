@@ -520,19 +520,19 @@ const BOLD_INVERSE = "\x1b[1;7m";
  * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
  * pane option ("asking", "review", "ready" to close, "interrupted", "failed") or a merged worktree.
  */
-type WidgetState = StatusSnapshot["kind"] | "asking" | "review" | "ready" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "review", "waiting", "starting", "interrupted", "stalled", "failed", "ready"];
+type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "review" | "ready" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "working", "asking", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
 const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
 /** Palette colour of each widget state; the child card and tmux border use the same phases. */
 const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", running: "working", asking: "question", review: "review",
-  waiting: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+  active: "working", running: "working", working: "working", asking: "question", review: "review",
+  waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
 };
 /** Rows that need the human: listed first when the widget overflows. */
 const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled", "failed"]);
 /** Rows that pulse; failed rows stay steady red. */
 const PULSE_STATES = new Set<WidgetState>(["asking", "review"]);
-const ANIMATED_STATES = new Set<WidgetState>(["active", "running", ...PULSE_STATES]);
+const ANIMATED_STATES = new Set<WidgetState>(["active", "running", "working", ...PULSE_STATES]);
 const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
 const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
@@ -547,6 +547,9 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
   if (phase === "question") return "asking";
   if (phase === "review") return "review";
   if (phase === "interrupted" || phase === "failed") return phase;
+  if (phase === "ready") return "idle";
+  // A published `working` phase wins; the activity file only refines it (tool label) or flags a stall.
+  if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "running" || snapshot.kind === "stalled" ? snapshot.kind : "working";
   // Older children publish no phase; fall back to the activity file's last event.
   return phase === undefined && snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
 }
@@ -555,7 +558,7 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
 function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
   if (state === "ready") return ` ready to close${merged ? " · merged" : ""} `;
   if (state === "review") return " review ";
-  if (state === "interrupted" || state === "failed") return ` ${state} `;
+  if (state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${state} `;
   if (state === "asking") return ` asking${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
 }
@@ -597,39 +600,17 @@ function widgetIcon(state: WidgetState, now = Date.now(), still = reducedMotion(
 
 /** Plain row glyph; also used for the abbreviated header counts and the legend. */
 function widgetGlyph(state: WidgetState, now: number, still = reducedMotion()): string {
-  switch (state) {
-    case "active":
-    case "running":
-      return still ? "◉" : spinnerFrame(now);
-    case "asking":
-      return "?";
-    case "review":
-      return "●";
-    case "interrupted":
-      return "Ⅱ";
-    case "stalled":
-    case "failed":
-      return "✗";
-    case "ready":
-      return "✓";
-    case "starting":
-      return "◌";
-    case "waiting":
-    default:
-      return "○";
-  }
+  const phase = WIDGET_PHASE[state];
+  if (phase === "working" && !still) return spinnerFrame(now);
+  // Launching is the one non-phase glyph: grey like idle, but visibly not settled yet.
+  return state === "starting" ? "◌" : PALETTE[phase].glyph;
 }
-
-/** One widget state per palette phase, for the legend. */
-const LEGEND_STATES: Record<StatePhase, WidgetState> = {
-  working: "active", question: "asking", review: "review", done: "ready", interrupted: "interrupted", failed: "failed", ready: "waiting",
-};
 
 /** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
 function legendLines(): string[] {
   return [
     ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
-      const glyph = widgetGlyph(LEGEND_STATES[phase], 0, true);
+      const glyph = PALETTE[phase].glyph;
       return `${paint(phase, `${glyph} ${phase.padEnd(11)}`)} ${PALETTE[phase].meaning}`;
     }),
     "",
@@ -1567,6 +1548,7 @@ export const __test__ = {
   isWorktreeMerged,
   legendLines,
   paintState,
+  widgetGlyph,
   animateFooter: (working: boolean, now: number) => animateFooter(working, now),
   WIDGET_PHASE,
 };

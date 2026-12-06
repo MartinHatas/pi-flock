@@ -10,6 +10,8 @@ type Swatch = {
   tmux: string;
   /** 256-colour foreground escape for raw-ANSI renderers. */
   ansi: string;
+  /** Static state glyph used by every surface (working swaps in a spinner while motion is on). */
+  glyph: string;
   /** Short legend text. */
   meaning: string;
 };
@@ -17,13 +19,13 @@ type Swatch = {
 const fg = (n: number) => `\x1b[38;5;${n}m`;
 
 export const PALETTE: Record<StatePhase, Swatch> = {
-  working: { tmux: "colour39", ansi: fg(39), meaning: "working on an order" },
-  question: { tmux: "colour214", ansi: fg(214), meaning: "waiting for your answer" },
-  review: { tmux: "colour170", ansi: fg(170), meaning: "reported, needs your review" },
-  done: { tmux: "colour42", ansi: fg(42), meaning: "done, ready to close" },
-  interrupted: { tmux: "colour208", ansi: fg(208), meaning: "interrupted" },
-  failed: { tmux: "colour203", ansi: fg(203), meaning: "failed or stalled" },
-  ready: { tmux: "colour244", ansi: fg(244), meaning: "idle" },
+  working: { tmux: "colour39", ansi: fg(39), glyph: "◉", meaning: "working on an order" },
+  question: { tmux: "colour214", ansi: fg(214), glyph: "?", meaning: "waiting for your answer" },
+  review: { tmux: "colour170", ansi: fg(170), glyph: "●", meaning: "reported, needs your review" },
+  done: { tmux: "colour42", ansi: fg(42), glyph: "✓", meaning: "done, ready to close" },
+  interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", meaning: "interrupted" },
+  failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", meaning: "failed or stalled" },
+  ready: { tmux: "colour244", ansi: fg(244), glyph: "○", meaning: "idle" },
 };
 
 export const RESET = "\x1b[0m";
