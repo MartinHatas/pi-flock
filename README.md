@@ -1,138 +1,349 @@
 # pi-flock 🦆
 
-One lead Pi session, a flock of persistent per-repo agents in tmux panes.
+One lead Pi session and a flock of persistent per-repo agents, each in its own tmux pane.
 
-Run Pi agents in separate tmux panes. Use a persistent `repo` agent for each repository in a cross-service change, or delegate a short task to an agent that exits when it finishes.
+## Is this for you?
+
+I built this for my own work. I lead changes that span several repositories from one Pi session in tmux. Each repository gets its own long-lived agent, I send it work orders, and I review its diff in its pane before I close it. The defaults match that loop, and I share them as they are.
+
+It fits you if you:
+
+- already live in tmux and want every agent visible at once;
+- drive cross-repo changes from one lead session and review the work yourself;
+- want agents that stay open after they report, so you can steer them by hand.
+
+Look elsewhere if you don't use tmux, want headless or CI fan-out, or want a general multi-agent framework. pi-flock has no other backend, no unattended mode, and no plugin API beyond agent profiles.
+
+## How it works in 60 seconds
+
+You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` profile stays open after each task. The helper profiles (`scout`, `researcher`, `worker`) exit when they finish.
+
+The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`. The lead or you answer it. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
+
+You can type into any child pane yourself. Those turns stay local; only work from the lead gets reported back.
+
+```
+┌─────────────────────────┬──────────────────┬──────────────────┐
+│ lead Pi session         │ ◆2 api           │ ◆4 web           │
+│                         │  working         │  working         │
+│                         │                  │                  │
+│ 🦆 FLOCK progress card  ├──────────────────┼──────────────────┤
+│ Subagents widget        │ ✓ READY TO CLOSE │  ● ◆5 schema     │
+│ > editor                │   ◆3 events      │  asking          │
+│ 🦆 Flock ● · Auto ○     │                  │                  │
+└─────────────────────────┴──────────────────┴──────────────────┘
+```
 
 ## Quick start
 
-You need [Pi](https://pi.dev/) and tmux. Install this fork, then start Pi inside tmux:
+You need [Pi](https://pi.dev/) and tmux. Install the package and start Pi inside tmux:
 
 ```sh
 pi install git:github.com/MartinHatas/pi-flock
 tmux new -A -s pi 'pi'
 ```
 
-If you already installed the Amos Blomqvist package, remove that source before installing this fork so Pi loads only one copy of the extension.
+Then ask the lead session for a first child:
 
-### Renamed from pi-interactive-subagents
+> Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and find the test command without editing files.
 
-This package was called `pi-interactive-subagents`. To migrate, remove the old source and install the new one:
+You will see:
+
+1. A launch preview with the directory and the work order. Press Enter to approve.
+2. A new pane on the right with a badge like `◆2 api` on its border. The child starts working.
+3. The child's report in the lead session when it finishes. The child pane stays open.
+4. A green `✓ READY TO CLOSE` on the pane border once the child is done. Exit the child from its pane (for example with `/quit`).
+
+If Pi says `Subagents require tmux`, you started Pi outside tmux.
+
+## Daily workflow
+
+### Pin a goal
+
+Run `/goal set <objective>` in the lead, then add acceptance checks with `/goal criterion <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/goal complete`. The full subcommand list is in [Commands](#commands).
+
+### Delegate in dependency order
+
+Give the lead the repository paths and the order. For a shared API or schema, start the provider first, then pass the contract it reports to the consumers verbatim.
+
+Each work order has six sections: **Goal, Context, Contract, Scope, Out of scope, Acceptance**. The [`repo` profile](agents/repo.md) tells the child to treat the Contract as fixed and to end with this report:
+
+```
+Status: done | blocked | partial
+Changes: …
+Contract changes: …
+Verification: …
+Branch/commit: …
+Open questions: …
+```
+
+Before it opens a pane, the lead shows a launch preview (see [Launch approval](#launch-approval)).
+
+### Follow up
+
+The lead sends more work to an open child with `subagent_message` and the same name ([delivery rules](#message-delivery)). Messaging a closed child reopens its session under that name (see [Reload, resume and reopen](#reload-resume-and-reopen)).
+
+### Answer questions
+
+A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. The lead gets the question and replies with an `answer` message. You can also answer in the child pane yourself; the work order's report still goes back to the lead. One reply clears every question the child has pending.
+
+### Review in the child pane
+
+Focus the child (`/orchestrate focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
+
+### Close
+
+A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or the widget shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane. The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
+
+### Reload, resume and reopen
+
+- **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects.
+- **Reopen a closed child.** Send it an order or answer by name. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview. A persistent child resumes as persistent.
+- **Killed panes.** Killing a pane in tmux removes the child from the widget. Unfinished work stays unfinished.
+
+## Delegation details
+
+### Launch approval
+
+Before Pi opens or reopens a pane, it shows a scrollable preview with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order, Enter to approve, Esc to cancel.
+
+`/orchestrate auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
+
+### Same directory, worktrees
+
+pi-flock keeps one persistent child per directory (symlinks resolved):
+
+- A second spawn into an open child's directory goes to that child if it omits `name` or uses the child's name. A different name gets an error naming the child. So does reopening a closed child whose directory another child now holds.
+- To run independent work in the same repository, give each spawn a distinct `intent` and name. The second spawn gets a new branch `pi-intent/<name>-<id>` and a worktree at `<main checkout>/.worktrees/<name>-<id>`, made from committed `HEAD`. Uncommitted changes stay in the original checkout.
+- `worktree: true` isolates the first child too. To reuse an existing worktree, pass its path as `cwd`.
+- Pi adds `/.worktrees/` to the repository's local `.git/info/exclude` if nothing ignores it yet. It doesn't edit `.gitignore` or move older worktrees.
+- Creating a worktree needs a Git checkout with at least one commit.
+- If the first child is still launching, a duplicate spawn fails. Wait for the launch, then send the follow-up by name.
+
+### Message delivery
+
+Every message from the lead has a kind and an id. The lead picks the kind with `subagent_message`'s `kind` field:
+
+| Kind | Id | The child sees | Report |
+| --- | --- | --- | --- |
+| `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
+| `answer` | `m-N` | `[orchestrator answer re wo-7]`; continues the current order | None |
+| `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one | None |
+| `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
+
+- A persistent child runs one order at a time and starts the next only after it reports the previous one. Answers, info and cancels go through at once.
+- The child acknowledges each order it starts. Acks update the widget and `/progress` without waking the lead.
+- Auto-exit children take orders at any time. Their final result answers all of them.
+- Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
+- Pi children read messages from a session inbox file, so multiline text arrives intact. Claude Code profiles (`cli: claude`) get keystrokes instead, and an open selector or a half-typed prompt in that pane can swallow them.
+
+## What you see
+
+### Footer
+
+The lead's footer shows `🦆 Flock ● · Auto ○`. `Flock` is orchestrator mode: `●` on, `○` off. It starts on in top-level sessions and Pi remembers your choice per session. `Auto` is launch auto-approval. Children show no footer status.
+
+### Progress card (lead)
+
+The card above the editor shows:
+
+- the title: `🦆 FLOCK`, or the goal state `◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`;
+- the goal objective;
+- child counts by state, or `No open children`;
+- the latest recap from the companion Recap extension, or `No recap yet · /recap to write one`.
+
+Run `/progress` for the full view: goal, acceptance criteria, each child's badge, name, intent, state, phase, open orders and checkout, and the recap. Scroll with ↑/↓, Page Up/Page Down, Home and End; Esc closes it.
+
+### Subagents widget (lead)
+
+One row per open child: state icon, elapsed time, badge and name, open orders (`wo-7 +2 queued`), `(intent · cwd)` for `repo` children or the profile name for others, and a status label on the right.
+
+| Icon | State | Meaning |
+| --- | --- | --- |
+| braille spinner `⠋` | active / running | Working; the label shows the running tool and its duration |
+| `?` (pulsing yellow) | asking | Waiting for an answer; label shows how long |
+| `●` (pulsing yellow) | review | Reported; needs your review |
+| `○` | waiting | Idle |
+| `◌` | starting | Launching |
+| `✗` (pulsing red) | stalled | No progress for 60 s |
+| `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged |
+
+- The header shows counts per state, for example `2 active · 1 asking`. On narrow widths it falls back to glyph counts like `2⠋ 1?`.
+- With up to 6 children, a `↳` line under each row shows the child's latest assistant text (up to 120 characters).
+- With more than 12 children, attention rows come first and the rest collapse into `… +N more`.
+- Ready-to-close rows sort to the bottom.
+
+### Child card
+
+Each child shows its own card above its editor: a phase badge, its scoped goal (from the work order's `Goal:` line), its name and its checkout.
+
+| Badge | Phase |
+| --- | --- |
+| `○ READY` | Idle, no report pending |
+| `◉ WORKING` | Running a turn (spinner) |
+| `? WAITING FOR ANSWER` | Asked a question |
+| `◆ REPORTED · REVIEW` | Reported anything other than `Status: done` |
+| `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued |
+| `Ⅱ INTERRUPTED` | Turn aborted |
+| `! FAILED` | Turn failed |
+
+The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
+
+### Pane borders
+
+If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and `/progress`. If you already use your own border format, pi-flock leaves it alone.
+
+- A child asking a question or waiting for review gets a reversed ` ● ` before its label until you focus it.
+- A child ready to close shows a green `✓ READY TO CLOSE`.
+
+### Layout
+
+The lead stays on the left. Children fill columns on the right, two panes per column, up to four in tall windows. Every child stays visible:
+
+- Working, starting and attention-needing children share the space; their columns get twice the width.
+- Idle, done and stalled children shrink to a strip of `PI_SUBAGENT_MIN_PANE_ROWS` rows.
+- A child that asks or reports grows back.
+
+pi-flock rebalances at most once a second.
+
+### Peek and focus
+
+- `/orchestrate peek [name]` shows a child's screen in a large tmux popup without changing the layout. Any key closes it. tmux older than 3.2 gets a Pi overlay instead.
+- `/orchestrate focus [name]` moves tmux focus to the child. Without a name, both commands let you pick from a list.
+- In the lead, `Ctrl+O` expands collapsed result messages.
+
+## Reference
+
+### Tools
+
+The spawning tools are active only in orchestrator mode.
+
+| Tool | Where | Use |
+| --- | --- | --- |
+| `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | lead | Launch a profile asynchronously. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree. |
+| `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
+| `subagents_list()` | lead | List the profiles this session can spawn. |
+| `ask_question({ question })` | child | Ask the lead for a decision and keep the pane open. |
+| `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `researcher` uses it. |
+
+### Commands
+
+| Command | Use |
+| --- | --- |
+| `/orchestrate [on\|off]` | Turn orchestrator mode on or off; no argument toggles. |
+| `/orchestrate auto on\|off` | Skip or restore launch approval. |
+| `/orchestrate focus [name]` | Focus a child pane. |
+| `/orchestrate peek [name]` | Show a child's screen in a popup. |
+| `/subagent <agent> [task]` | Ask the lead to spawn a profile from the editor. |
+| `/goal set <objective>` | Pin a goal (up to 2000 characters). |
+| `/goal criterion <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
+| `/goal status` | Show the goal. Bare `/goal` does the same. |
+| `/goal pause\|resume` | Leave the goal out of prompts, or put it back. |
+| `/goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
+| `/progress` | Full goal, child status and recap. |
+
+`/goal` commands don't start an agent turn. They exist only in the lead.
+
+### Profiles
+
+| Profile | Role | Lifecycle | Model |
+| --- | --- | --- | --- |
+| `repo` | Implement and review changes in one repository with your normal Pi setup | Persistent | Your default |
+| `scout` | Read-only codebase recon | Auto-exit | `openrouter/z-ai/glm-5.3` |
+| `researcher` | Web research and a sourced brief | Auto-exit | `openrouter/z-ai/glm-5.3` |
+| `worker` | Implement changes; may spawn `scout` and `researcher` | Auto-exit | `openrouter/z-ai/glm-5.3` |
+
+An auto-exit child stays open while it has an unanswered question or running children of its own.
+
+Add your own profiles in `.pi/agents/` (one project) or `~/.pi/agent/agents/` (all projects). For duplicate names, project beats global beats bundled. See [`agents/`](agents/) for examples.
+
+| Frontmatter | Meaning |
+| --- | --- |
+| `name`, `description` | Identifier and the description `subagents_list` shows. |
+| `model`, `thinking`, `skills` | Model ID, thinking level, comma-separated skills. |
+| `cwd` | Default directory; a spawn's `cwd` overrides it. |
+| `tools` | Comma-separated tool allowlist. Omit it, as `repo` does, for normal extension and tool discovery. |
+| `subagent_agents` | Profiles this child may spawn. |
+| `session-mode` | `standalone` (default) starts fresh; `lineage-only` links to the parent session without copying turns; `fork` copies the parent's conversation. |
+| `system-prompt` | `append` or `replace` uses the body as a system prompt; otherwise the body goes into the task. |
+| `auto-exit` | `true` exits when done; `false` keeps the pane open and reports each work order. |
+| `interactive` | Whether the child is user-driven. Non-interactive children wake the lead when they stall or recover. Defaults to the opposite of `auto-exit`. |
+| `disable-model-invocation` | `true` hides the profile from `subagents_list`. |
+| `cli` | `claude` runs the profile through Claude Code. |
+
+A profile with `tools` runs Pi with `--no-extensions` and `--tools`, plus the extensions that provide its allowed tools. That limits what Pi exposes to the model. It is not an OS sandbox. Other extensions can register their tool's path with `globalThis.__pi_interactive_subagents.registerToolExtension(name, path)`.
+
+### Environment variables
+
+Set these before you start the lead.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
+| `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
+| `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
+
+pi-flock sets other `PI_SUBAGENT_*` variables on children itself, for example `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.
+
+### Config file
+
+Copy [`config.json.example`](config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `status.enabled` | `true` | Live status labels in the widget, and stall/recover notes for non-interactive children. With `false`, rows show `starting…` until a phase applies. |
+
+## Protocol at a glance
+
+| Direction | Channel | Carries |
+| --- | --- | --- |
+| lead → child | Launch prompt file | First work order |
+| lead → child | `<session>.inbox` (JSONL) | `subagent_message` envelopes `{v, id, kind, re, text}` |
+| lead → child | Resume in a new pane | Message to a closed child |
+| child → lead | `<session>.reports/` | Order acks, and one report per order with `re` |
+| lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |
+| child → lead | `<session>.ask.d/` | `ask_question` |
+| child → lead | Session file on exit | Auto-exit result |
+| child → lead | `@pi-child-phase` tmux option, activity file | Display only: phase, current tool, latest text |
+
+Every report, question and result starts a turn in the lead; acks don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules and known problems; [`BACKLOG.md`](BACKLOG.md) tracks the protocol work not built yet.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
+| `/goal` behaves differently from this README | Another extension registers `/goal` too. Uninstall one of them. |
+| After a reload, a child is missing from the widget | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
+| A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
+| `scout`, `researcher` or `worker` fails at once with a provider or model error | You haven't configured OpenRouter. Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
+| `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
+
+## Development
+
+```sh
+npm ci
+npm test                                         # unit tests
+node --test test/integration/tmux-surface.test.ts  # real tmux panes, no model calls
+npm run test:integration                         # also runs model-backed lifecycle tests
+```
+
+Run the tmux checks from a disposable tmux window; they create and focus real panes. The integration suite needs a model you can reach; set it with `PI_TEST_MODEL`. The unit tests isolate your Pi config and environment (`test/hermetic-env.ts`).
+
+[`BACKLOG.md`](BACKLOG.md) tracks bugs, planned work and the roadmap.
+
+## Migrating from pi-interactive-subagents
+
+The package used to be called `pi-interactive-subagents`. Swap the source:
 
 ```sh
 pi remove git:github.com/MartinHatas/pi-interactive-subagents
 pi install git:github.com/MartinHatas/pi-flock
 ```
 
-Only the brand changed. These identifiers are unchanged, so running sessions and saved state keep working: the `PI_SUBAGENT_*` environment variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys, tool names (`subagent`, `subagent_message`, `subagents_list`, `ask_question`), and commands (`/orchestrate`, `/subagent`, `/goal`, `/progress`).
+If you installed Amos Blomqvist's package, remove it too, so Pi loads one copy.
 
-In the parent Pi session, try:
-
-> Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and identify the test command without editing files.
-
-The footer groups both switches: `🦆 Flock ● · Auto ○` (`●` on, `○` off). Orchestrator mode starts on in top-level sessions. Use `/orchestrate off` to hide the delegation tools, `/orchestrate on` to restore them, or `/orchestrate` to toggle. Pi remembers the setting for that session.
-
-## Pin a goal
-
-Run `/goal set <objective>` in the parent, then add each acceptance check with `/goal criterion <check>`. Use `/goal status` to review it, `/goal pause` or `/goal resume` to control when Pi includes it in prompts, and `/goal complete` to confirm completion yourself. Goal commands do not start an agent turn. Don't load a second extension that also registers `/goal`.
-
-The parent uses the goal to scope child work orders. Each child gets its own task and acceptance criteria, not permission to close the overall goal. If you use the companion Recap extension, the parent recap includes the pinned goal and child reports; child recaps stay local. A recap is a status snapshot, not an instruction to continue working.
-
-## Work across repositories
-
-1. Give the orchestrator the repository paths and the dependency order. For a shared API or schema, start with the provider, then pass the exact contract it reports to the consumers.
-2. Give each child a work order with **Goal, Context, Contract, Scope, Out of scope, and Acceptance**. The bundled [`repo` profile](agents/repo.md) asks children to report what changed, contract changes, verification, branch or commit, and open questions.
-3. Open the child pane to inspect the diff or steer it yourself. Use `/diff-review` or MR-comment tooling if you have installed them. Manual turns in the child stay local; orchestrator work orders report back to the parent.
-4. Exit each child when you finish reviewing it. A `repo` agent stays open after reporting and does not auto-exit.
-
-Pi leaves the parent on the left and adds child columns on the right, stacking two panes per column (up to four in tall windows). Every child stays visible: working children share the space, while waiting children shrink to a short strip. A child that asks a question or wants a review gets full size and a reversed ` ● ` border label. A finished child shrinks and its border shows a green `✓ READY TO CLOSE`. The parent progress card shows the goal, child status counts, and a short recap. The separate Subagents panel lists each open child with its badge, checkout path, elapsed time, and live status. Run `/progress` for the full saved recap, acceptance criteria, and each child's badge, checkout path, and activity. Use the arrow keys or Page Up/Page Down to scroll, End to jump to the bottom, and Esc to close. Match the `◆<pane number>` badge to the child footer and tmux border. The extension leaves existing visible border styling alone.
-
-Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to jump directly to it. `/orchestrate peek [name]` shows a child's screen in a large tmux popup without changing the layout; any key closes it (tmux before 3.2 gets a pi overlay instead). In a child, `Ctrl+Alt+O` expands its tools widget. In the parent, `Ctrl+O` expands completion messages.
-
-## Delegate and follow up
-
-| Command or tool | Use |
-| --- | --- |
-| `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | Launch a named profile asynchronously. Use `cwd` for the target directory and `model` to override the profile's model. |
-| `subagent_message({ name, message, kind?, re? })` | Send an `order` (default), `answer`, `info`, or `cancel` (with `re`: the order id) to an open child; an order or answer to a closed child reopens it under the same name. |
-| `subagents_list()` | Discover agent profiles available to this session. |
-| `ask_question({ question })` | In a child, ask the parent for a decision and keep the pane open. The parent answers with `subagent_message`. |
-| `/subagent <agent> <task>` | Ask the parent to delegate to a named profile from the editor. For a specific directory, give the parent the path and have it use `cwd`. |
-
-A second persistent spawn targeting an already open directory sends the task to the existing child only if it omits `name` or uses that child's name; a different name is rejected, and so is reopening a closed child whose directory another running child now holds. Directory matching resolves symlinks. To run independent tasks against the same repository, supply distinct `intent` labels and child names. If the requested checkout is occupied, Pi creates a branch and worktree under the main checkout’s `.worktrees/<name>` from committed `HEAD`. Pi uses Git’s local `info/exclude` to ignore `/.worktrees/` if it is not already ignored; it does not edit `.gitignore` or move older worktrees. Uncommitted changes stay in the original checkout. Worktrees and branches remain for review; Pi does not remove them. Set `worktree: true` to isolate the first child too, or pass an existing worktree as `cwd`. Pi and the pane start in that checkout, so `/diff-review` sees its changes. A Git checkout with a committed `HEAD` is required to create a worktree. If the first child is still launching, the duplicate spawn is rejected; wait for launch and send the follow-up by name.
-
-Before opening or reopening a pane, Pi shows a scrollable launch preview with the directory, worktree details where applicable, and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order and return to the preview, Enter to approve, or Esc to cancel. Follow-ups to a pane that's already open don't need approval. Use `/orchestrate auto on` to skip approval for new child launches (including worktree creation), and `/orchestrate auto off` to restore it. `Auto` in the parent footer shows `○` off or `●` on. Reloading, switching sessions, or turning the orchestrator off resets auto-approval. Reopening closed children still requires approval.
-
-Pi children read multiline messages from a session inbox instead of receiving keystrokes. Claude Code CLI profiles still receive keystrokes, so an open selector or partially typed prompt can interfere.
-
-### Message protocol (v2)
-
-Every message has a kind and an id; see [PROTOCOL.md](PROTOCOL.md).
-
-- `order` gets id `wo-N` (the spawn task is `wo-1`, a reopen message the next one). A persistent child runs one order per turn, the next only after the previous one's report, and sends exactly one report per order: `Sub-agent "api" reports on wo-7`.
-- `answer` replies to `ask_question` and continues the child's current order; `info` reaches the child on its next turn without starting one and gets no report. Both get id `m-N`.
-- `cancel` with `re: "wo-7"` aborts that order if it runs, drops it if it is still queued, and is answered by a report with status `cancelled` (or `unknown-order`).
-- The child acknowledges each order it starts; acks update the widget (`wo-7 +2 queued`) and `/progress` without waking the parent. Id counters live in the parent's name registry, order states in `<child session>.orders.json`, so both survive reload and reopen.
-- When a child closes, the parent posts one message. If inbox messages were never delivered or a persistent child accepted an order it never reported, that message lists them and wakes the parent; otherwise it is the usual result or quiet "closed by the user" note. An auto-exit child's final result answers all its orders.
-
-### Reload, close, and resume
-
-- To reconnect to live children, reload or resume the **same parent session in the same tmux window**. Reload detaches watchers without killing panes, including auto-exit agents still working. Only children launched with pane tagging can reconnect. The parent drains queued reports when it reconnects.
-- Exit a child from its own Pi pane when done. Closing a persistent child posts a "closed by the user" note without waking the parent. Killing a pane in tmux also removes it from the parent's widget; it does not complete any unfinished work.
-- Message a closed Pi child by name to reopen its session using its saved tool and model settings. The parent needs the original session file and its loadout snapshot. A persistent child resumes as persistent.
-- Treat the inbox as a live work queue. If a child closes before handling an order, verify the outcome before assuming the work ran.
-
-## Agent profiles and configuration
-
-| Profile | Role | Lifecycle |
-| --- | --- | --- |
-| `repo` | Implement and review changes in one repository with normal Pi configuration | Persistent |
-| `scout` | Inspect a codebase with read-only tools | Auto-exit |
-| `researcher` | Search the web and write a sourced brief | Auto-exit |
-| `worker` | Implement changes; may delegate to `scout` and `researcher` | Auto-exit |
-
-The three auto-exit profiles ship with `openrouter/z-ai/glm-5.3`; configure that provider or supply a model override. `repo` uses the child Pi configuration's default model. Auto-exit Pi agents stay open if a question is unanswered or their own children are still running.
-
-Place profiles in `.pi/agents/` for one project or `~/.pi/agent/agents/` for all projects. Pi resolves duplicate profile names in this order: project, global, bundled. See [`agents/`](agents/) for complete examples.
-
-| Frontmatter | Meaning |
-| --- | --- |
-| `name`, `description` | Profile identifier and description in `subagents_list`. |
-| `model`, `thinking`, `skills` | Model ID, thinking level, and comma-separated skills to load. |
-| `cwd` | Default working directory; an explicit spawn `cwd` overrides it. |
-| `tools` | Comma-separated tool allowlist for a restricted Pi child. Omit it, as `repo` does, to use normal extension and tool discovery when no nested spawning grant is configured. |
-| `subagent_agents` | Comma-separated profiles that a restricted child may spawn. |
-| `session-mode` | `standalone` starts fresh; `lineage-only` links to the parent without copying turns; `fork` copies the parent's conversation context. |
-| `system-prompt` | `append` or `replace` uses the profile body as a system prompt. Otherwise, the body goes into the task. |
-| `auto-exit`, `interactive` | Control whether the child exits when done and whether stall/recovery notifications wake the parent. |
-| `disable-model-invocation`, `cli` | Hide a profile from discovery output, or set `cli: claude` to run it through Claude Code. |
-
-Restricted Pi profiles use `--no-extensions` and `--tools`; the launcher loads registered extensions for allowed tools. These flags limit Pi tool exposure; they are not an OS sandbox. Extensions can register tool paths with `globalThis.__pi_interactive_subagents.registerToolExtension(name, path)`.
-
-Copy [`config.json.example`](config.json.example) to `config.json` at the package root to configure status tracking. If new panes open but shell startup eats the launch command, increase the launch delay before starting Pi:
-
-```sh
-export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500  # default: 500
-```
-
-Waiting children shrink to `PI_SUBAGENT_MIN_PANE_ROWS` rows (default: 6).
-
-## Testing
-
-From a checkout, install the development dependencies and run the unit suite:
-
-```sh
-npm ci
-npm test
-```
-
-Run the tmux-only checks from a disposable tmux window. They create and focus real panes but make no model calls:
-
-```sh
-node --test test/integration/tmux-surface.test.ts
-```
-
-`npm run test:integration` also runs model-backed lifecycle tests. Use `PI_TEST_MODEL` to select a model you can access. Some unit tests discover profiles and extensions from your Pi configuration, so local overrides can affect their results.
+Only the name changed. Running sessions and saved state keep working because these identifiers stay the same: `PI_SUBAGENT_*` variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys, tool names and commands.
 
 ## Credits and license
 
