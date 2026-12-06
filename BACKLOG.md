@@ -16,8 +16,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | B4 | `ask_question` uses a queue dir, not a single `.ask` file (parallel questions overwrite) | in-progress (p0-ask-queue) | mirror `reports.ts` |
 | B6 | Repo child goal badge follows each `[orchestrator]` work order with a `Goal:` line; resume passes `PI_SUBAGENT_GOAL` | in-progress (p0-child-report) | |
 | B7 | Failed launch after pane creation closes the orphan pane | in-progress (p0-exit) | |
-| B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | in-progress (p0-tests) | user `worker.md` breaks 1 test |
-| B9 | Remove stray `// test` in `index.ts` | in-progress (p0-tests) | `package.json` metadata moves to item 22 |
+| B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | done (dcb6003) | user `worker.md` breaks 1 test |
+| B9 | Remove stray `// test` in `index.ts` | done (dcb6003) | `package.json` metadata moves to item 22 |
 
 ## P1: fewer manual interventions
 
@@ -52,5 +52,6 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- B8, B9 merged (dcb6003): `test/hermetic-env.ts` clears `PI_*` env and isolates cwd/config dir; 168/168 green. Worktree `p0-tests-a46548fb` kept until its pane is closed.
 - Kickoff: P0 delegated to 4 repo children on worktree branches `pi-intent/p0-*` (exit, child-report, ask-queue, tests).
 - Backlog created from code review and session mining (370 reports, 180 results).
