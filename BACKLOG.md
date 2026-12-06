@@ -48,6 +48,22 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
 
+## UX audit (ux-map, 2026-12-06): top 10
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| UX-1 | Lead needs you, wherever you are: lead border `● NEEDS YOU` + tmux message/bell for approvals, user questions, direct-ask dialog (absorbs 11) | todo | after U-5 |
+| UX-2 | Child card next-step lines for review/done/failed; `Back to lead` in child `/flock` | todo | S |
+| UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | todo | S |
+| UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | todo | S, bug-like |
+| UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | todo | S |
+| UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | todo | M |
+| UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
+| UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
+| UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | todo | S |
+| UX-10 | Closed children in dashboard with reopen (= U-3c) | todo | M |
+| UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
+
 ## P1: fewer manual interventions
 
 | ID | Task | Status | Notes |
@@ -55,7 +71,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 7 | Nested spawns: inherit parent auto-approve (env) or auto-approve read-only profiles; parent shows "waiting · approval" | todo | B5 |
 | 8 | One approval dialog for a parallel spawn batch | todo | |
 | 9 | Persist auto-approve per session branch (opt-in) | todo | safety trade-off; confirm with user |
-| 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | todo | |
+| 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | done (via `@pi-child-phase`) | |
 | 11 | tmux notification + bell when a child asks or reports while user is in another pane | todo | |
 | 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | todo | |
 
@@ -95,6 +111,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX audit merged into backlog as UX-1…UX-11 (main finding: every next-step hint lives in the lead pane; nothing signals the lead needs you while you're in a child). Fixed stale statuses P-6, 10; deprioritised 12, 15, 16, 17.
 - Live: bughunt closed mid-order → close note listed wo-1; resend reopened it as wo-2; then a stale `reports on wo-1 (aborted)` arrived and triggered a lead turn → B11.
 - Started audits (bughunt, simplify, ux-map; read-only) and U-5 direct-ask (only code-changing child).
 - Live smoke (U-4): user answered q-1 via dashboard `a`; dim `You sent answer m-1 re q-1` note, child got `re q-1`, report `on wo-1` arrived — guided flow works end to end. Found chip noise (`branch read-only`, `open questions` for 'none. …'); fixed parser so leading none/n/a means empty.
