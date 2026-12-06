@@ -235,7 +235,11 @@ export function readChildPhases(): Map<string, string> {
   return phases;
 }
 
-/** A child asked or reported: give it busy size and a highlighted border label until the user focuses it. */
+/**
+ * A child asked a question: give it busy size and a highlighted border label
+ * until the user focuses it. Only matters for children that don't publish
+ * `@pi-child-phase` (older builds); a published phase overrides this flag.
+ */
 export function flagSurfaceAttention(surface: string): void {
   if (attentionPanes.has(surface)) return;
   attentionPanes.add(surface);

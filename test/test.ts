@@ -3097,7 +3097,7 @@ describe("weighted pane layout (layout.ts)", () => {
   it("allocate respects weights, minimum and total", async () => {
     const { allocate } = await import("../pi-extension/subagents/layout.ts");
     assert.deepEqual(allocate(38, [1, 0, 0], 6), [26, 6, 6]);
-    assert.deepEqual(allocate(38, [0, 0], 6), [19, 19]);
+    assert.deepEqual(allocate(38, [0, 0], 6), [6, 32]); // all idle: min strips, last takes the rest
     assert.deepEqual(allocate(10, [1, 0, 0], 6), [4, 3, 3]); // min doesn't fit: equal floor
     assert.deepEqual(allocate(97, [2, 2, 2, 1], 20), [26, 26, 25, 20]); // idle column clamped up to min
     assert.deepEqual(allocate(0, [], 6), []);
@@ -3109,7 +3109,7 @@ describe("weighted pane layout (layout.ts)", () => {
     const plan = planLayout({ width: 160, height: 40 }, [col("busy"), col("busy", "idle"), col("busy", "busy"), col("idle", "idle")], { minRows: 6, minColumnWidth: 20 });
     assert.equal(sum(plan.widths), 157);
     assert.ok(plan.widths[3] < plan.widths[1], "all-idle column is narrower");
-    assert.deepEqual(plan.heights, [[40], [33, 6], [20, 19], [20, 19]]);
+    assert.deepEqual(plan.heights, [[40], [33, 6], [20, 19], [6, 33]]);
   });
 
   it("fits 8 children in 100x40 with every pane at least min size", async () => {
@@ -3125,7 +3125,7 @@ describe("weighted pane layout (layout.ts)", () => {
       assert.ok(heights.every((h) => h >= 6), `column ${i}: ${heights}`);
     });
     assert.deepEqual(plan.heights[1], [6, 26, 6]);
-    assert.deepEqual(plan.heights[2], [13, 13, 12]); // all idle: equal
+    assert.deepEqual(plan.heights[2], [6, 6, 26]); // all idle: min strips, last takes the rest
   });
 
   it("maps status kinds and the env override", async () => {
