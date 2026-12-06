@@ -1,15 +1,18 @@
 {
-  "name": "pi-interactive-subagents",
+  "name": "pi-flock",
   "version": "3.7.2",
-  "description": "Interactive subagents for pi - spawn, orchestrate, and manage sub-agent sessions in tmux",
+  "description": "A lead Pi session coordinating a flock of persistent per-repo agents in tmux panes",
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "tmux",
+    "orchestrator",
+    "multi-repo"
   ],
   "license": "MIT",
-  "author": "Amos Blomqvist",
+  "author": "Martin Hátaš",
   "repository": {
     "type": "git",
-    "url": "https://github.com/amosblomqvist/pi-interactive-subagents"
+    "url": "https://github.com/MartinHatas/pi-flock"
   },
   "type": "module",
   "scripts": {

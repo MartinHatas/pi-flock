@@ -2024,7 +2024,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const snapshots = children.map((child) => classifyStatus(child.statusState, now));
       const states = children.map((child) => childWidgetState(child, now));
       const counts = formatStateCounts(states);
-      const badge = goal ? goalBadges[goal.status] : { label: "◆ ORCHESTRATOR", color: "accent" } as const;
+      const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
       return {
         title: badge.label, color: badge.color, objective: goal?.objective,
         spinning: snapshots.some(({ kind }) => kind === "active" || kind === "running"),
@@ -2044,7 +2044,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   const updateOrchestratorFooter = (ctx: Pick<ExtensionContext, "hasUI" | "ui">, on: boolean) => {
     if (!ctx.hasUI || process.env.PI_SUBAGENT_SESSION) return;
-    ctx.ui.setStatus("orchestrator", `🦆 Orch ${on ? "●" : "○"} · Auto ${autoApprove ? "●" : "○"}`);
+    ctx.ui.setStatus("orchestrator", `🦆 Flock ${on ? "●" : "○"} · Auto ${autoApprove ? "●" : "○"}`);
   };
   const setOrchestrating = (on: boolean, ctx?: Pick<ExtensionContext, "hasUI" | "ui">) => {
     const active = new Set(pi.getActiveTools());
