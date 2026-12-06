@@ -1,11 +1,14 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
+import { PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
 export type ProgressState = {
   title: string;
   color: "accent" | "warning" | "success" | "error" | "dim";
+  /** Child state: overrides `color` with the shared palette so the card matches the lead widget. */
+  phase?: StatePhase;
   objective?: string;
   summary?: string;
   details?: string[];
@@ -28,6 +31,13 @@ export type ProgressOptions = {
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export const SPINNER_INTERVAL_MS = 120;
 export const PULSE_INTERVAL_MS = 700;
+
+/** Palette foreground that resets only the foreground, so surrounding backgrounds survive. */
+export function stateFg(phase: StatePhase, text: string): string {
+  return `${PALETTE[phase].ansi}${text}\x1b[39m`;
+}
+
+const stateColor = (theme: any, state: ProgressState, text: string) => (state.phase ? stateFg(state.phase, text) : theme.fg(state.color, text));
 
 /** Small tmux panes get one line of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {
@@ -71,7 +81,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
     if (!ctx?.hasUI) return stopTimer();
     const recap = latestRecap(ctx);
     const state = stateFor(ctx);
-    const kind = state.spinning ? "spin" : state.attention ? "pulse" : undefined;
+    const kind = reducedMotion() ? undefined : state.spinning ? "spin" : state.attention ? "pulse" : undefined;
     if (kind !== timerKind) {
       stopTimer();
       if (kind) {
@@ -85,9 +95,9 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
       render(width: number) {
         liveTui = tui;
         if (width <= 0) return [];
-        const glyph = state.spinning ? SPINNER_FRAMES[frame] : state.glyph;
+        const glyph = state.spinning && timerKind === "spin" ? SPINNER_FRAMES[frame] : state.glyph;
         const paint = (text: string) => {
-          const styled = theme.bold(theme.fg(state.color, text));
+          const styled = theme.bold(stateColor(theme, state, text));
           return state.attention && pulseOn ? theme.inverse(styled) : styled;
         };
         if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
@@ -124,6 +134,12 @@ export async function showProgress(ctx: ExtensionContext, state: ProgressState):
   const recap = latestRecap(ctx);
   const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /recap to write one."]
     .filter((line): line is string => typeof line === "string").map(clean);
+  await showScrollView(ctx, (theme) => theme.bold(stateColor(theme, state, `Progress · ${state.title}`)), content);
+}
+
+/** Scrollable full-screen view shared by Progress and Legend: a title, wrapped lines, Esc to close. */
+export async function showScrollView(ctx: ExtensionContext, title: (theme: any) => string, content: string[]): Promise<void> {
+  if (!ctx.hasUI) return;
   await ctx.ui.custom<void>((tui, theme, _keys, done) => {
     let offset = 0;
     let page = 1;
@@ -136,7 +152,7 @@ export async function showProgress(ctx: ExtensionContext, state: ProgressState):
         page = Math.max(1, tui.terminal.rows - 8);
         total = lines.length;
         offset = Math.max(0, Math.min(offset, total - page));
-        return [theme.bold(theme.fg(state.color, `Progress · ${state.title}`)), ...lines.slice(offset, offset + page), theme.fg("dim", `${offset + 1}–${Math.min(offset + page, total)}/${total} · ↑↓ PgUp/Dn · Esc close`)].map((line) => truncateToWidth(line, width, "…"));
+        return [title(theme), ...lines.slice(offset, offset + page), theme.fg("dim", `${offset + 1}–${Math.min(offset + page, total)}/${total} · ↑↓ PgUp/Dn · Esc close`)].map((line) => truncateToWidth(line, width, "…"));
       },
       handleInput(data: string) {
         if (matchesKey(data, "escape")) return done();

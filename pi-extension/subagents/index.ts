@@ -19,7 +19,8 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { registerProgress, showProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS, type ProgressState } from "./progress.ts";
+import { PULSE_INTERVAL_MS, registerProgress, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
+import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree } from "./worktree.ts";
@@ -510,25 +511,34 @@ function formatUsageSegments(stats: SessionStats): string[] {
   return segs;
 }
 
-/** ANSI colors for widget status icons (raw, since the widget bypasses theme). */
-const ICON_GREEN = "\x1b[38;2;126;186;103m";
-const ICON_YELLOW = "\x1b[38;2;214;181;94m";
-const ICON_RED = "\x1b[38;2;224;108;117m";
-const ICON_DIM = "\x1b[38;2;128;128;128m";
+/** Dim grey for secondary widget text (snippets); state colours come from PALETTE. */
+const ICON_DIM = PALETTE.ready.ansi;
+const BOLD = "\x1b[1m";
+const BOLD_INVERSE = "\x1b[1;7m";
 
 /**
  * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
- * pane option ("asking", "review", "ready" to close) or a merged worktree.
+ * pane option ("asking", "review", "ready" to close, "interrupted", "failed") or a merged worktree.
  */
-type WidgetState = StatusSnapshot["kind"] | "asking" | "review" | "ready";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "review", "waiting", "starting", "stalled", "ready"];
+type WidgetState = StatusSnapshot["kind"] | "asking" | "review" | "ready" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "review", "waiting", "starting", "interrupted", "stalled", "failed", "ready"];
 const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
-const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled"]);
-const ANIMATED_STATES = new Set<WidgetState>(["active", "running", ...ATTENTION_STATES]);
+/** Palette colour of each widget state; the child card and tmux border use the same phases. */
+const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
+  active: "working", running: "working", asking: "question", review: "review",
+  waiting: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+};
+/** Rows that need the human: listed first when the widget overflows. */
+const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled", "failed"]);
+/** Rows that pulse; failed rows stay steady red. */
+const PULSE_STATES = new Set<WidgetState>(["asking", "review"]);
+const ANIMATED_STATES = new Set<WidgetState>(["active", "running", ...PULSE_STATES]);
 const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
 const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
 const MAX_DETAILED_WIDGET_ROWS = 6;
+const DUCK_FRAMES = ["🦆  ", "🦆· ", "🦆··"];
+const DUCK_FRAME_MS = 400;
 const MAX_WIDGET_ROWS = 12;
 
 function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
@@ -536,6 +546,7 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
   if (phase === "done" || (merged && phase !== "working")) return "ready";
   if (phase === "question") return "asking";
   if (phase === "review") return "review";
+  if (phase === "interrupted" || phase === "failed") return phase;
   // Older children publish no phase; fall back to the activity file's last event.
   return phase === undefined && snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
 }
@@ -544,6 +555,7 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
 function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
   if (state === "ready") return ` ready to close${merged ? " · merged" : ""} `;
   if (state === "review") return " review ";
+  if (state === "interrupted" || state === "failed") return ` ${state} `;
   if (state === "asking") return ` asking${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
 }
@@ -554,46 +566,49 @@ function sortWidgetRows<T extends { state: WidgetState }>(rows: T[], overflow: b
   return [...rows].sort((a, b) => rank(a.state) - rank(b.state));
 }
 
-/** Header/summary text, e.g. "2 active · 1 waiting". */
-function formatStateCounts(states: WidgetState[], short?: { now: number }): string {
+/** Header/summary text, e.g. "2 active · 1 waiting"; `after` resumes the surrounding colour when counts are painted. */
+function formatStateCounts(states: WidgetState[], short?: { now: number }, paintAfter?: string): string {
   return WIDGET_STATE_ORDER
     .map((state) => [state, states.filter((s) => s === state).length] as const)
     .filter(([, n]) => n > 0)
-    .map(([state, n]) => short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state] ?? state}`)
+    .map(([state, n]) => {
+      const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state] ?? state}`;
+      return paintAfter === undefined ? text : `${PALETTE[WIDGET_PHASE[state]].ansi}${text}${paintAfter}`;
+    })
     .join(short ? " " : " · ");
 }
 
-/** Fast tick only while some row animates; slow tick otherwise; none without children. */
-function widgetTickMs(states: WidgetState[]): number | null {
+/** Fast tick only while some row animates; slow tick otherwise (and always under reduced motion); none without children. */
+function widgetTickMs(states: WidgetState[], still = reducedMotion()): number | null {
   if (states.length === 0) return null;
-  return states.some((state) => ANIMATED_STATES.has(state)) ? SPINNER_INTERVAL_MS : SLOW_WIDGET_TICK_MS;
+  return !still && states.some((state) => ANIMATED_STATES.has(state)) ? SPINNER_INTERVAL_MS : SLOW_WIDGET_TICK_MS;
 }
 
-/** Attention rows blink between their colour and dim, twice a second. */
-function pulseColor(color: string, now: number): string {
-  return Math.floor(now / 500) % 2 === 0 ? color : ICON_DIM;
+/** Paint text in a widget state's colour; attention states alternate with bold-inverse every PULSE_INTERVAL_MS. */
+function paintState(state: WidgetState, text: string, now: number, still = reducedMotion()): string {
+  const pulse = PULSE_STATES.has(state) && !still && Math.floor(now / PULSE_INTERVAL_MS) % 2 === 1 ? BOLD_INVERSE : "";
+  return `${pulse}${PALETTE[WIDGET_PHASE[state]].ansi}${text}${RST}`;
 }
 
 /** Map a widget state to a colored single-char icon; animated states derive their frame from `now`. */
-function widgetIcon(state: WidgetState, now = Date.now()): string {
-  const color = state === "active" || state === "running" || state === "ready" ? ICON_GREEN
-    : state === "asking" || state === "review" ? pulseColor(ICON_YELLOW, now)
-      : state === "stalled" ? pulseColor(ICON_RED, now)
-        : ICON_DIM;
-  return `${color}${widgetGlyph(state, now)}${RST}`;
+function widgetIcon(state: WidgetState, now = Date.now(), still = reducedMotion()): string {
+  return paintState(state, widgetGlyph(state, now, still), now, still);
 }
 
-/** Plain row glyph; also used for the abbreviated header counts. */
-function widgetGlyph(state: WidgetState, now: number): string {
+/** Plain row glyph; also used for the abbreviated header counts and the legend. */
+function widgetGlyph(state: WidgetState, now: number, still = reducedMotion()): string {
   switch (state) {
     case "active":
     case "running":
-      return spinnerFrame(now);
+      return still ? "◉" : spinnerFrame(now);
     case "asking":
       return "?";
     case "review":
       return "●";
+    case "interrupted":
+      return "Ⅱ";
     case "stalled":
+    case "failed":
       return "✗";
     case "ready":
       return "✓";
@@ -603,6 +618,25 @@ function widgetGlyph(state: WidgetState, now: number): string {
     default:
       return "○";
   }
+}
+
+/** One widget state per palette phase, for the legend. */
+const LEGEND_STATES: Record<StatePhase, WidgetState> = {
+  working: "active", question: "asking", review: "review", done: "ready", interrupted: "interrupted", failed: "failed", ready: "waiting",
+};
+
+/** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
+function legendLines(): string[] {
+  return [
+    ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
+      const glyph = widgetGlyph(LEGEND_STATES[phase], 0, true);
+      return `${paint(phase, `${glyph} ${phase.padEnd(11)}`)} ${PALETTE[phase].meaning}`;
+    }),
+    "",
+    `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
+    "⏰           a reminder went out: unanswered question or idle order",
+    `${paint("working", "wo-7")}         open order id, in the row's state colour`,
+  ];
 }
 
 /**
@@ -842,6 +876,8 @@ const RUNNING_CHILDREN_COUNT_KEY = Symbol.for("pi-subagents/running-children-cou
 
 /** Latest ExtensionContext from session_start, used for widget updates. */
 let refreshProgress = () => {};
+/** Footer duck: waddles while any child works; driven by the widget tick, so it adds no timer of its own. */
+let animateFooter = (_working: boolean, _now: number) => {};
 let latestCtx: ExtensionContext | null = null;
 /** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
 let latestPi: ExtensionAPI | null = null;
@@ -928,8 +964,11 @@ function widgetHeader(states: WidgetState[], width: number, now: number): string
   const short = formatStateCounts(states, { now });
   // borderTop overhead: corners (2) + "─ title " (title + 3) + " info ─" (info + 3).
   const fits = (title: string, info: string) => (title ? title.length + 3 : 1) + info.length + 3 + 2 <= width;
-  const [title, info] = ([["Subagents", full], ["Subagents", short], ["", short]] as const).find(([t, i]) => fits(t, i)) ?? ["", short];
-  return borderTop(title, info, width);
+  const [title, info, isShort] = ([["Subagents", full, false], ["Subagents", short, true], ["", short, true]] as const).find(([t, i]) => fits(t, i)) ?? ["", short, true];
+  const line = borderTop(title, info, width);
+  // Colour each count once the plain text has been laid out; a truncated header stays plain.
+  const painted = formatStateCounts(states, isShort ? { now } : undefined, ACCENT);
+  return line.includes(` ${info} `) ? line.replace(` ${info} `, ` ${painted} `) : line;
 }
 
 function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, phases = childPhases): string[] {
@@ -953,10 +992,10 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
     const agentTag = location ? ` (${location})` : "";
     const icon = widgetIcon(state, now);
     const badge = paneBadge(agent.surface);
-    const identity = badge ? `${badge.ansi}${badge.label} ${agent.name}${RST}` : agent.name;
+    const identity = `${BOLD}${badge ? `${badge.ansi}${badge.label} ` : ""}${agent.name}${RST}`;
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-    const left = ` ${icon} ${elapsed}  ${identity}${reminded}${orders ? ` ${ICON_DIM}${orders}${RST}` : ""}${agentTag} `;
+    const left = ` ${icon} ${elapsed}  ${identity}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
     // A running tool shows its own elapsed time rather than the whole active phase.
     const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
     const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
@@ -964,9 +1003,7 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
       : agent.cli === "claude"
         ? " running… "
         : " starting… ";
-    const right = ATTENTION_STATES.has(state)
-      ? `${pulseColor(state === "stalled" ? ICON_RED : ICON_YELLOW, now)}${label}${RST}`
-      : state === "ready" ? `${ICON_GREEN}${label}${RST}` : label;
+    const right = paintState(state, label, now);
 
     // Latest assistant text, unless a tool is running (the tool label says more).
     const snippet = detailed && !agent.activity?.toolActive && agent.activity?.lastText
@@ -1528,6 +1565,10 @@ export const __test__ = {
   widgetHeader,
   widgetRowLabel,
   isWorktreeMerged,
+  legendLines,
+  paintState,
+  animateFooter: (working: boolean, now: number) => animateFooter(working, now),
+  WIDGET_PHASE,
 };
 
 /** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
@@ -1594,7 +1635,9 @@ function widgetTick() {
   } else {
     widgetTui?.requestRender();
   }
-  const ms = widgetTickMs([...runningSubagents.values()].map((agent) => childWidgetState(agent, now)));
+  const states = [...runningSubagents.values()].map((agent) => childWidgetState(agent, now));
+  animateFooter(states.some((state) => WIDGET_PHASE[state] === "working"), now);
+  const ms = widgetTickMs(states);
   widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
   (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
 }
@@ -2322,9 +2365,20 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   let autoApprove = false;
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
+  // Waddle frame while a child works (padded to one width so the footer doesn't jitter); null when still.
+  let duckFrame: number | null = null;
   const updateOrchestratorFooter = (ctx: Pick<ExtensionContext, "hasUI" | "ui">, on: boolean) => {
     if (!ctx.hasUI || process.env.PI_SUBAGENT_SESSION) return;
-    ctx.ui.setStatus("orchestrator", `🦆 Flock ${on ? "●" : "○"} · Auto ${autoApprove ? "●" : "○"}`);
+    const dot = (lit: boolean) => (lit ? paint("done", "●") : paint("ready", "○"));
+    const duck = on && duckFrame !== null ? DUCK_FRAMES[duckFrame] : "🦆";
+    ctx.ui.setStatus("orchestrator", `${duck} Flock ${dot(on)} · Auto ${dot(autoApprove)}`);
+  };
+  animateFooter = (working, now) => {
+    const ctx = latestCtx;
+    const frame = working && !reducedMotion() ? Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length : null;
+    if (frame === duckFrame || !ctx?.hasUI || !isOrchestrating()) return;
+    duckFrame = frame;
+    updateOrchestratorFooter(ctx, true);
   };
   const setOrchestrating = (on: boolean, ctx?: Pick<ExtensionContext, "hasUI" | "ui">) => {
     const active = new Set(pi.getActiveTools());
@@ -3239,6 +3293,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
     progress: (ctx) => showProgress(ctx, progressState(ctx)),
+    legend: (ctx) => showScrollView(ctx, (theme) => theme.bold("Legend · what the colours mean"), legendLines()),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
@@ -3284,7 +3339,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   if (!process.env.PI_SUBAGENT_SESSION) {
     pi.registerCommand("flock", {
-      description: "Flock menu: progress, children, goal, spawn, modes",
+      description: "Flock menu: progress, legend, children, goal, spawn, modes",
       getArgumentCompletions: (prefix) => latestCtx ? flockCompletions(prefix, flockHost.state(latestCtx), flockHost.profiles) : null,
       handler: (args, ctx) => runFlock(args, ctx, flockHost),
     });
@@ -3308,9 +3363,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           ? (text: string) => theme.bg("toolErrorBg", text)
           : (text: string) => theme.bg("toolSuccessBg", text);
         const stats = (details.stats ?? null) as SessionStats | null;
-        const icon = failed
-          ? theme.fg("error", "✗")
-          : theme.fg("success", "✓");
+        const icon = failed ? stateFg("failed", "✗") : stateFg("done", "✓");
         const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
         const modelTag = stats?.model ? theme.fg("dim", ` (${stats.model})`) : "";
         const titleSegment = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag}${modelTag} ${theme.fg("dim", "—")} `;
@@ -3322,7 +3375,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const reason = errorMessage === PANE_CLOSED
             ? "failed (pane closed)"
             : errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`;
-          header = `${titleSegment}${theme.fg("error", reason)} ${theme.fg("dim", `· ${elapsed}`)}`;
+          header = `${titleSegment}${stateFg("failed", reason)} ${theme.fg("dim", `· ${elapsed}`)}`;
         } else if (closed) {
           header = `${titleSegment}${theme.fg("dim", `closed by the user · ${elapsed}`)}`;
         } else {
@@ -3418,7 +3471,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       render(width: number): string[] {
         const lineWidth = Math.max(0, width - 6);
         const contentLines = [
-          `${theme.fg("accent", "•")} ${theme.fg("toolTitle", theme.bold("Subagent status"))}`,
+          `${stateFg("working", "•")} ${theme.fg("toolTitle", theme.bold("Subagent status"))}`,
           ...lines.map((line: string) => theme.fg("dim", truncateToWidth(line, lineWidth))),
         ];
 
@@ -3440,7 +3493,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.registerMessageRenderer("subagent_takeover", (message, _options, theme) => ({
     render(width: number): string[] {
       const text = typeof message.content === "string" ? message.content : "";
-      return ["", theme.fg("dim", truncateToWidth(`  ↪ ${text}`, width))];
+      return ["", stateFg("ready", truncateToWidth(`  ↪ ${text}`, width))];
     },
   }));
 
@@ -3459,8 +3512,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           messages.length ? `${messages.length} undelivered message(s)` : "",
           openOrders.length ? `${openOrders.length} unreported order(s)` : "",
         ].filter(Boolean).join(", ") || "inbox not checked";
-        const header = `${theme.fg("warning", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
-          theme.fg("warning", `— closed with ${open}`);
+        const header = `${stateFg("failed", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
+          stateFg("failed", `— closed with ${open}`);
         const contentLines = [header];
         if (options.expanded) {
           contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
@@ -3486,9 +3539,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
         const bgFn = (text: string) => theme.bg("toolSuccessBg", text);
 
-        const icon = theme.fg("accent", "?");
+        const icon = stateFg("question", "?");
         const ids = [details.id, details.re ? `re ${details.re}` : ""].filter(Boolean).join(" ");
-        const userTag = details.audience === "user" ? ` ${theme.fg("warning", "→ user")}` : "";
+        const userTag = details.audience === "user" ? ` ${stateFg("question", "→ user")} ${theme.bold(theme.inverse(stateFg("question", " YOU ")))}` : "";
         const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", `— asks ${ids || "a question"}`)}${userTag}`;
 
         const contentLines = [header];
@@ -3526,13 +3579,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
 }
 
-const REPORT_BADGES: Record<ReportStatus, { glyph: string; color: string }> = {
-  done: { glyph: "✓", color: "success" },
-  partial: { glyph: "◐", color: "warning" },
-  blocked: { glyph: "!", color: "error" },
-  failed: { glyph: "✗", color: "error" },
-  cancelled: { glyph: "⊘", color: "warning" },
-  unknown: { glyph: "◆", color: "accent" },
+const REPORT_BADGES: Record<ReportStatus, { glyph: string; phase: StatePhase }> = {
+  done: { glyph: "✓", phase: "done" },
+  partial: { glyph: "◐", phase: "interrupted" },
+  blocked: { glyph: "!", phase: "failed" },
+  failed: { glyph: "✗", phase: "failed" },
+  cancelled: { glyph: "⊘", phase: "ready" },
+  unknown: { glyph: "◆", phase: "review" },
 };
 
 /** `subagent_report` box: header with order id and status chip; prose collapsed to a preview. */
@@ -3543,9 +3596,13 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   const badge = REPORT_BADGES[status] ?? REPORT_BADGES.unknown;
   const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
   const chip = fields ? formatReportChip(fields) : details.status ?? "";
-  const meta = [details.re, chip, details.aborted ? "aborted" : ""].filter(Boolean).join(" · ");
-  const header = `${theme.fg(badge.color, badge.glyph)} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
-    theme.fg("dim", `— reports${meta ? ` ${meta}` : ""}`);
+  const meta = [
+    details.re ? theme.fg("dim", details.re) : "",
+    chip ? stateFg(badge.phase, chip) : "",
+    details.aborted ? theme.fg("dim", "aborted") : "",
+  ].filter(Boolean).join(theme.fg("dim", " · "));
+  const header = `${stateFg(badge.phase, badge.glyph)} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
+    `${theme.fg("dim", "— reports")}${meta ? ` ${meta}` : ""}`;
   // The prose follows the one-line content header.
   const body = content.replace(/^[^\n]*\n\n/, "");
   const lines = body.split("\n");
