@@ -3028,6 +3028,60 @@ describe("tmux column layout", () => {
   });
 });
 
+describe("weighted pane layout (layout.ts)", () => {
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const col = (...weights: Array<"busy" | "idle">) => ({ panes: weights.map((weight, i) => ({ id: `%${i}`, weight })) });
+
+  it("allocate respects weights, minimum and total", async () => {
+    const { allocate } = await import("../pi-extension/subagents/layout.ts");
+    assert.deepEqual(allocate(38, [1, 0, 0], 6), [26, 6, 6]);
+    assert.deepEqual(allocate(38, [0, 0], 6), [19, 19]);
+    assert.deepEqual(allocate(10, [1, 0, 0], 6), [4, 3, 3]); // min doesn't fit: equal floor
+    assert.deepEqual(allocate(97, [2, 2, 2, 1], 20), [26, 26, 25, 20]); // idle column clamped up to min
+    assert.deepEqual(allocate(0, [], 6), []);
+  });
+
+  it("shrinks idle panes to min rows and widens busy columns", async () => {
+    const { planLayout } = await import("../pi-extension/subagents/layout.ts");
+    // Parent + 6 children: 2 busy, 1 attention (busy), 3 idle.
+    const plan = planLayout({ width: 160, height: 40 }, [col("busy"), col("busy", "idle"), col("busy", "busy"), col("idle", "idle")], { minRows: 6, minColumnWidth: 20 });
+    assert.equal(sum(plan.widths), 157);
+    assert.ok(plan.widths[3] < plan.widths[1], "all-idle column is narrower");
+    assert.deepEqual(plan.heights, [[40], [33, 6], [20, 19], [20, 19]]);
+  });
+
+  it("fits 8 children in 100x40 with every pane at least min size", async () => {
+    const { planLayout, panesPerColumn } = await import("../pi-extension/subagents/layout.ts");
+    assert.equal(panesPerColumn(40, 6), 3);
+    assert.equal(panesPerColumn(24, 6), 2);
+    assert.equal(panesPerColumn(80, 6), 4);
+    const plan = planLayout({ width: 100, height: 40 }, [col("busy"), col("idle", "busy", "idle"), col("idle", "idle", "idle"), col("busy", "idle")], { minRows: 6, minColumnWidth: 20 });
+    assert.equal(sum(plan.widths), 97);
+    assert.ok(plan.widths.every((w) => w >= 20));
+    plan.heights.forEach((heights, i) => {
+      assert.equal(sum(heights), 40 - (heights.length - 1));
+      assert.ok(heights.every((h) => h >= 6), `column ${i}: ${heights}`);
+    });
+    assert.deepEqual(plan.heights[1], [6, 26, 6]);
+    assert.deepEqual(plan.heights[2], [13, 13, 12]); // all idle: equal
+  });
+
+  it("maps status kinds and the env override", async () => {
+    const { paneWeightForKind, minPaneRows } = await import("../pi-extension/subagents/layout.ts");
+    assert.deepEqual(["starting", "active", "running", "waiting", "stalled"].map((k) => paneWeightForKind(k as any)), ["busy", "busy", "busy", "idle", "idle"]);
+    assert.equal(minPaneRows({}), 6);
+    assert.equal(minPaneRows({ PI_SUBAGENT_MIN_PANE_ROWS: "4" }), 4);
+    assert.equal(minPaneRows({ PI_SUBAGENT_MIN_PANE_ROWS: "x" }), 6);
+  });
+
+  it("peek popup needs tmux 3.2 and attention keeps a custom fallback", async () => {
+    const { supportsPopup, childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
+    assert.deepEqual(["tmux 3.1c", "tmux 3.2a", "tmux 3.8", "tmux next-3.4", "tmux master", "tmux 2.9"].map(supportsPopup), [false, true, true, true, true, false]);
+    assert.ok(childBorderFormat("#{pane_title}").endsWith(",#{pane_title}}"));
+    assert.ok(childBorderFormat("").includes("#{?@pi-child-attention,"));
+  });
+});
+
 describe("persistent child reporting (subagent-done.ts)", () => {
   it("batches queued inbox messages into one marked user message", async () => {
     const { formatInboxBatch } = await import("../pi-extension/subagents/subagent-done.ts");

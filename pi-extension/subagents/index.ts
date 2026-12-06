@@ -36,7 +36,12 @@ import {
   markChildPane,
   paneBadge,
   readChildPanes,
+  updateSurfaceWeight,
+  flagSurfaceAttention,
+  peekSurface,
+  capturePane,
 } from "./tmux.ts";
+import { paneWeightForKind } from "./layout.ts";
 
 import {
   countSessionEntryLines,
@@ -1671,6 +1676,7 @@ function copyClaudeSession(sentinelFile: string): string | null {
  */
 function deliverPendingQuestion(running: RunningSubagent): void {
   deliverQuestions(running.sessionFile, (payload) => {
+    flagSurfaceAttention(running.surface);
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
@@ -1700,6 +1706,7 @@ function deliverPendingQuestion(running: RunningSubagent): void {
 function deliverPendingReport(running: RunningSubagent): void {
   if (!latestPi) return;
   deliverReports(running.sessionFile, (payload) => {
+    flagSurfaceAttention(running.surface);
     const { name, agent, cwd, intent } = running;
     const aborted = payload.aborted;
     latestPi!.sendMessage({
@@ -1743,6 +1750,18 @@ function shouldCloseAfterWatchError(persistent: boolean | undefined, signal: Abo
   return !persistent && (!signal.aborted || signal.reason === CLOSE_ON_SHUTDOWN);
 }
 
+/** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
+function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {
+  return ctx.ui.custom<void>((tui, theme, _keys, done) => ({
+    invalidate() {},
+    render(width: number) {
+      const body = lines.slice(-Math.max(1, Math.floor(tui.terminal.rows * 0.8) - 2));
+      return [theme.bold(`peek · ${name}`), ...body, theme.fg("dim", "any key closes")].map((line) => truncateToWidth(line, width, "…"));
+    },
+    handleInput() { done(); },
+  }), { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%" } });
+}
+
 function labelChild(running: RunningSubagent, owner: string): void {
   const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive, cli, sentinelFile } = running;
   try {
@@ -1767,6 +1786,7 @@ async function watchSubagent(
       sentinelFile: running.sentinelFile,
       onTick() {
         observeRunningSubagent(running);
+        updateSurfaceWeight(running.surface, paneWeightForKind(classifyStatus(running.statusState, Date.now()).kind));
         deliverPendingQuestion(running);
         deliverPendingReport(running);
       },
@@ -2757,9 +2777,20 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // /orchestrate — spawning tools are inactive by default; enable them only for
   // multi-repo sessions where this session orchestrates per-repo children.
   pi.registerCommand("orchestrate", {
-    description: "Manage orchestrator: /orchestrate [on|off|auto on|auto off|focus [name]]",
+    description: "Manage orchestrator: /orchestrate [on|off|auto on|auto off|focus [name]|peek [name]]",
     handler: async (args, ctx) => {
       const command = args.trim();
+      if (command === "peek" || command.startsWith("peek ")) {
+        const children = [...runningSubagents.values()];
+        const name = command.slice(4).trim() || await ctx.ui.select("Peek at child pane", children.map((child) => child.name));
+        if (!name) return;
+        const child = children.find((child) => child.name === name);
+        if (!child) { ctx.ui.notify(`No open child named ${name}`, "warning"); return; }
+        try {
+          if (!peekSurface(child.surface, `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`)) await peekOverlay(ctx, child.name, capturePane(child.surface));
+        } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+        return;
+      }
       if (command === "focus" || command.startsWith("focus ")) {
         const children = [...runningSubagents.values()];
         const name = command.slice(5).trim() || await ctx.ui.select("Focus child pane", children.map((child) => child.name));
@@ -2781,7 +2812,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return;
       }
       if (arg && arg !== "on" && arg !== "off") {
-        ctx.ui.notify("Usage: /orchestrate [on|off|auto on|auto off|focus [name]]", "warning");
+        ctx.ui.notify("Usage: /orchestrate [on|off|auto on|auto off|focus [name]|peek [name]]", "warning");
         return;
       }
       const on = arg ? arg === "on" : !isOrchestrating();
