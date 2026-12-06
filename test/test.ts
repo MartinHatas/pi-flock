@@ -2759,15 +2759,18 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.equal(fresh.status.orchestrator, "🦆 orchestrator: ON");
+    assert.equal(fresh.status.orchestrator, "🦆 Orch ● · Auto ○");
+    assert.equal(fresh.status["auto-approve"], undefined);
+    assert.equal(fresh.status["orchestrator-goal"], undefined);
 
     const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
     assert.equal(off.active.includes("subagent"), false);
-    assert.equal(off.status.orchestrator, "🦆 orchestrator: OFF");
+    assert.equal(off.status.orchestrator, "🦆 Orch ○ · Auto ○");
 
     const child = boot([], "/tmp/child.jsonl");
     assert.equal(child.active.includes("subagent"), false);
     assert.equal(child.status.orchestrator, undefined);
+    assert.equal(child.status["auto-approve"], undefined);
   });
 
   it("canonicalDir treats a symlinked path and its target as one directory", async () => {
@@ -2959,20 +2962,23 @@ it("extracts the scoped child goal from plain and markdown work orders", async (
 
 it("scrolls long launch previews and requires approval again after editing", async () => {
   const { approvePane } = subagentsModule.__test__;
-  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
   const task = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join("\n");
   let previews = 0;
   const ctx = { hasUI: true, ui: {
     custom: (factory: Function) => new Promise((done) => {
-      const component = factory({ terminal: { rows: 24 }, requestRender() {} }, theme, {}, done);
+      const component = factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done);
       previews++;
       const first = component.render(64);
+      assert.match(first[0], /APPROVAL REQUIRED/);
+      assert.ok(first[0].includes("48;5;221m"));
+      assert.ok(first[1].includes("48;5;23m"));
+      assert.ok(first.at(-1).includes("48;5;221m"));
       assert.ok(first.length <= 18);
       assert.ok(first.every((line: string) => visibleWidth(line) <= 64));
       if (previews === 1) {
         assert.doesNotMatch(first.join("\n"), /Line 60/);
         component.handleInput("\x1b[6~");
-        assert.doesNotMatch(component.render(64).join("\n"), /^  Line 1$/m);
+        assert.doesNotMatch(component.render(64).join("\n"), /Line 1 /);
         component.handleInput("\x1b[F");
         assert.match(component.render(64).join("\n"), /Line 60/);
         component.handleInput("e");
@@ -3013,4 +3019,50 @@ it("serializes pane approval and refuses cancelled or headless launches", async 
   assert.equal(await second, undefined);
   assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
   assert.equal(shown, 1);
+});
+
+it("detaches both auto-exit and persistent pane watchers on reload", () => {
+  const { shouldCloseAfterWatchError, CLOSE_ON_SHUTDOWN } = subagentsModule.__test__;
+  assert.equal(shouldCloseAfterWatchError(false, AbortSignal.abort()), false);
+  assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort()), false);
+  assert.equal(shouldCloseAfterWatchError(false, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), true);
+  assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), false);
+});
+
+it("keeps the progress card compact and scrolls to the end of a saved recap", async () => {
+  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
+  const { api, registeredCommands } = createMockExtensionApi();
+  const handlers = new Map<string, Function>();
+  api.on = (key: string, handler: Function) => handlers.set(key, handler);
+  const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text };
+  const tui = { terminal: { rows: 14 }, requestRender() {} };
+  let card: string[] = [];
+  const recap = "A long saved recap with decisions and evidence. ".repeat(12) + "FINAL MARKER";
+  registerProgress(api, () => ({ title: "IN PROGRESS", color: "accent", objective: "Ship changes" }));
+  const ctx = { hasUI: true, sessionManager: { getBranch: () => [{ type: "custom", customType: "ac-recap", timestamp: new Date().toISOString(), data: { text: recap } }] }, ui: {
+    setWidget: (_key: string, factory: Function) => { card = factory(tui, theme).render(42); },
+    custom: (factory: Function) => new Promise((done) => {
+      const view = factory(tui, theme, {}, done);
+      assert.doesNotMatch(view.render(42).join(" "), /FINAL MARKER/);
+      view.handleInput("\x1b[F");
+      assert.match(view.render(42).join(" "), /FINAL MARKER/);
+      view.handleInput("\x1b");
+    }),
+  } };
+  handlers.get("session_start")!({}, ctx);
+  assert.equal(card.length, 3);
+  assert.ok(card.every((line) => visibleWidth(line) <= 42));
+  assert.doesNotMatch(card.join(" "), /FINAL MARKER/);
+  await registeredCommands.find((item) => item.name === "progress").handler("", ctx);
+});
+
+it("auto-approves only when opted in and refuses aborted requests", async () => {
+  const { approvePane } = subagentsModule.__test__;
+  let previews = 0;
+  const ctx = { hasUI: true, ui: { custom: async () => { previews++; return "cancel"; } } } as Parameters<typeof approvePane>[0];
+  assert.equal(await approvePane(ctx, undefined, "Launch", [], "work"), undefined);
+  assert.equal(previews, 1);
+  assert.equal(await approvePane(ctx, undefined, "Launch", [], "work", true), "work");
+  assert.equal(await approvePane(ctx, AbortSignal.abort(), "Launch", [], "work", true), undefined);
+  assert.equal(previews, 1);
 });

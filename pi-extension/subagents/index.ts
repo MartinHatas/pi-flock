@@ -17,7 +17,8 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { registerGoal } from "./goal.ts";
+import { registerProgress } from "./progress.ts";
+import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { deliverReports } from "./reports.ts";
 import { homedir } from "node:os";
@@ -80,6 +81,7 @@ const SUBAGENTS_DIR = dirname(fileURLToPath(import.meta.url));
 // the old module keep running. See https://github.com/HazAT/pi-interactive-subagents/issues/5
 const WIDGET_INTERVAL_KEY = Symbol.for("pi-subagents/widget-interval");
 const STATUS_INTERVAL_KEY = Symbol.for("pi-subagents/status-interval");
+const CLOSE_ON_SHUTDOWN = Symbol("close child panes on session shutdown");
 const POLL_ABORT_KEY = Symbol.for("pi-subagents/poll-abort-controller");
 
 {
@@ -678,6 +680,7 @@ const RUNNING_CHILDREN_COUNT_KEY = Symbol.for("pi-subagents/running-children-cou
 // ── Widget management ──
 
 /** Latest ExtensionContext from session_start, used for widget updates. */
+let refreshProgress = () => {};
 let latestCtx: ExtensionContext | null = null;
 /** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
 let latestPi: ExtensionAPI | null = null;
@@ -787,6 +790,7 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number): st
 function updateWidget() {
   if (!latestCtx?.hasUI) return;
 
+  refreshProgress();
   if (runningSubagents.size === 0) {
     latestCtx.ui.setWidget("subagent-status", undefined);
     if (widgetInterval) {
@@ -797,18 +801,12 @@ function updateWidget() {
     return;
   }
 
-  latestCtx.ui.setWidget(
-    "subagent-status",
-    (_tui: any, _theme: any) => {
-      return {
-        invalidate() {},
-        render(width: number) {
-          return renderSubagentWidgetLines(Array.from(runningSubagents.values()), width);
-        },
-      };
+  latestCtx.ui.setWidget("subagent-status", () => ({
+    invalidate() {},
+    render(width: number) {
+      return renderSubagentWidgetLines([...runningSubagents.values()], width);
     },
-    { placement: "aboveEditor" },
-  );
+  }), { placement: "aboveEditor" });
 }
 
 /**
@@ -1187,6 +1185,8 @@ export const __test__ = {
   resolveRunningByName,
   canonicalDir,
   approvePane,
+  shouldCloseAfterWatchError,
+  CLOSE_ON_SHUTDOWN,
   uniqueRunningName,
   reservedNames,
   steerSubagent,
@@ -1600,11 +1600,15 @@ function deliverPendingReport(running: RunningSubagent): void {
   });
 }
 
+function shouldCloseAfterWatchError(persistent: boolean | undefined, signal: AbortSignal): boolean {
+  return !persistent && (!signal.aborted || signal.reason === CLOSE_ON_SHUTDOWN);
+}
+
 function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive, cli, sentinelFile } = running;
   try {
     const label = agent === "repo" && cwd ? `${name}${intent ? ` · ${intent}` : ""} (${cwd})` : name;
-    markChildPane(running.surface, persistent ? JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile }) : "", label);
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive, cli, sentinelFile }), label);
   } catch {
     latestCtx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }
@@ -1629,6 +1633,7 @@ async function watchSubagent(
       },
     });
 
+    watchSignal.throwIfAborted();
     const elapsed = Math.floor((Date.now() - startTime) / 1000);
 
     if (running.cli === "claude") {
@@ -1641,7 +1646,7 @@ async function watchSubagent(
         } catch {}
       }
 
-      if (!summary) {
+      if (!summary && result.errorMessage !== "tmux pane closed") {
         summary = readScreen(surface, 200)
           .replace(/__SUBAGENT_DONE_\d+__/, "")
           .trimEnd();
@@ -1661,13 +1666,12 @@ async function watchSubagent(
         try { unlinkSync(running.sentinelFile + ".transcript"); } catch {}
       }
 
-      closeSurface(surface);
+      if (result.errorMessage !== "tmux pane closed") closeSurface(surface);
       runningSubagents.delete(running.id);
 
       return { name, task, summary, exitCode: result.exitCode, elapsed, ...(sessionId ? { claudeSessionId: sessionId } : {}) };
     }
 
-    if (watchSignal.aborted) throw new Error("Watcher detached");
     deliverPendingReport(running);
 
     // Pi subagent result extraction
@@ -1707,9 +1711,8 @@ async function watchSubagent(
       ...(stats ? { stats } : {}),
     };
   } catch (err: any) {
-    // Orchestrator exit/reload aborts the watcher. Persistent panes belong to
-    // the human from then on — leave them open.
-    if (!running.persistent) {
+    // A reload detaches the watcher; it is not permission to close a pane.
+    if (shouldCloseAfterWatchError(running.persistent, watchSignal)) {
       try {
         closeSurface(surface);
       } catch {}
@@ -1741,18 +1744,46 @@ async function watchSubagent(
 export default function subagentsExtension(pi: ExtensionAPI) {
   latestPi = pi;
   registerGoal(pi);
+  if (!process.env.PI_SUBAGENT_SESSION) {
+    refreshProgress = registerProgress(pi, (ctx) => {
+      const goal = readGoal(ctx);
+      const children = [...runningSubagents.values()];
+      const snapshots = children.map((child) => classifyStatus(child.statusState, Date.now()));
+      const counts = [...new Set(snapshots.map(({ kind }) => kind))].map((kind) => `${snapshots.filter((snapshot) => snapshot.kind === kind).length} ${kind}`);
+      const badge = goal ? goalBadges[goal.status] : { label: "◆ ORCHESTRATOR", color: "accent" } as const;
+      return {
+        title: badge.label, color: badge.color, objective: goal?.objective,
+        summary: counts.length ? counts.join(" · ") : "No open children",
+        details: [
+          ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
+          ...children.map((child, i) => `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${formatWidgetRightLabel(snapshots[i]).trim()}${child.cwd ? ` · ${child.cwd}` : ""}`),
+        ],
+      };
+    });
+  }
 
+  let autoApprove = false;
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
-  const setOrchestrating = (on: boolean, ctx?: { hasUI?: boolean; ui: { setStatus: Function } }) => {
+  const updateOrchestratorFooter = (ctx: Pick<ExtensionContext, "hasUI" | "ui">, on: boolean) => {
+    if (!ctx.hasUI || process.env.PI_SUBAGENT_SESSION) return;
+    ctx.ui.setStatus("orchestrator", `🦆 Orch ${on ? "●" : "○"} · Auto ${autoApprove ? "●" : "○"}`);
+  };
+  const setOrchestrating = (on: boolean, ctx?: Pick<ExtensionContext, "hasUI" | "ui">) => {
     const active = new Set(pi.getActiveTools());
     for (const tool of SPAWNING_TOOLS) on ? active.add(tool) : active.delete(tool);
     pi.setActiveTools([...active]);
-    if (ctx?.hasUI) ctx.ui.setStatus("orchestrator", `🦆 orchestrator: ${on ? "ON" : "OFF"}`);
+    if (!on) autoApprove = false;
+    if (ctx) updateOrchestratorFooter(ctx, on);
   };
 
   // Capture the UI context for widget updates
   pi.on("session_start", (_event, ctx) => {
     latestCtx = ctx;
+    autoApprove = false;
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("auto-approve", undefined);
+      ctx.ui.setStatus("orchestrator-goal", undefined);
+    }
     // Restore /orchestrate state persisted in this session branch.
     let orchestrate: boolean | undefined;
     for (const entry of ctx.sessionManager.getBranch() as any[]) {
@@ -1779,8 +1810,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const state = JSON.parse(metadata);
         if (state.owner !== owner || runningSubagents.has(state.id)) continue;
         const running: RunningSubagent = {
-          ...state, task: "", surface, persistent: true, interactive: true,
-          statusState: createStatusState({ source: "pi", startTimeMs: state.startTime }),
+          ...state, task: "", surface, persistent: state.persistent ?? true, interactive: state.interactive ?? true,
+          statusState: createStatusState({ source: state.cli === "claude" ? "claude" : "pi", startTimeMs: state.startTime }),
           abortController: new AbortController(),
         };
         runningSubagents.set(running.id, running);
@@ -1801,7 +1832,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
 
   // Clean up on session shutdown
-  pi.on("session_shutdown", (_event, _ctx) => {
+  pi.on("session_shutdown", (event, _ctx) => {
     if (widgetInterval) {
       clearInterval(widgetInterval);
       widgetInterval = null;
@@ -1813,9 +1844,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       (globalThis as any)[STATUS_INTERVAL_KEY] = null;
     }
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
-    if (moduleAbort) moduleAbort.abort();
+    const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
+    moduleAbort?.abort(reason);
     for (const [_id, agent] of runningSubagents) {
-      agent.abortController?.abort();
+      agent.abortController?.abort(reason);
     }
     runningSubagents.clear();
   });
@@ -1995,7 +2027,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             `Directory: ${cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd}`,
             ...(params.intent ? [`Intent: ${params.intent}`] : []),
             ...(isolate ? ["Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD."] : []),
-          ], params.task);
+          ], params.task, autoApprove && isOrchestrating());
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
@@ -2570,7 +2602,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // /orchestrate — spawning tools are inactive by default; enable them only for
   // multi-repo sessions where this session orchestrates per-repo children.
   pi.registerCommand("orchestrate", {
-    description: "Toggle orchestrator mode or focus a child: /orchestrate [on|off|focus [name]]",
+    description: "Manage orchestrator: /orchestrate [on|off|auto on|auto off|focus [name]]",
     handler: async (args, ctx) => {
       const command = args.trim();
       if (command === "focus" || command.startsWith("focus ")) {
@@ -2583,8 +2615,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return;
       }
       const arg = command.toLowerCase();
+      if (arg === "auto on" || arg === "auto off") {
+        if (process.env.PI_SUBAGENT_SESSION || !ctx.hasUI || !isOrchestrating()) {
+          ctx.ui.notify("Auto-approval requires orchestrator mode in the parent pane.", "warning");
+          return;
+        }
+        autoApprove = arg === "auto on";
+        updateOrchestratorFooter(ctx, true);
+        ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
+        return;
+      }
       if (arg && arg !== "on" && arg !== "off") {
-        ctx.ui.notify("Usage: /orchestrate [on|off|focus [name]]", "warning");
+        ctx.ui.notify("Usage: /orchestrate [on|off|auto on|auto off|focus [name]]", "warning");
         return;
       }
       const on = arg ? arg === "on" : !isOrchestrating();

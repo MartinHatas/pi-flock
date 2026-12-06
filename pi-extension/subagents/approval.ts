@@ -1,9 +1,13 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 type Action = "approve" | "edit" | "cancel";
+// Keep permission prompts distinct from ordinary output, regardless of the Pi theme.
+const BANNER = "\x1b[1;38;5;234;48;5;221m";
+const BODY = "\x1b[38;5;255;48;5;23m";
+const RESET = "\x1b[0m";
 let approvalQueue: Promise<unknown> = Promise.resolve();
 
 function displayText(text: string): string {
@@ -11,7 +15,7 @@ function displayText(text: string): string {
 }
 
 function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], task: string) {
-  return ctx.ui.custom<Action>((tui, theme, _keys, done) => {
+  return ctx.ui.custom<Action>((tui, _theme, _keys, done) => {
     let offset = 0;
     let total = 0;
     let page = 1;
@@ -35,10 +39,16 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: s
         page = Math.max(1, height - 3);
         offset = Math.max(0, Math.min(offset, total - page));
         const footer = "↑↓ PgUp/Dn · E edit · Enter approve · Esc cancel";
-        const header = theme.fg("accent", theme.bold(`◆ ${displayText(title)}`));
-        const position = theme.fg("dim", `Lines ${offset + 1}–${Math.min(offset + page, total)} of ${total}`);
+        const header = `◆ APPROVAL REQUIRED · ${displayText(title)}`;
+        const position = `Lines ${offset + 1}–${Math.min(offset + page, total)} of ${total}`;
         const content = lines.slice(offset, offset + page).map((line) => `  ${line}`);
-        return [header, ...content, position, theme.fg("dim", footer)].slice(0, height).map((line) => truncateToWidth(line, width, "…"));
+        const rows = [header, ...content, position, footer].slice(0, height);
+        return rows.map((line, index) => {
+          const clipped = truncateToWidth(line, width, "…");
+          const padded = clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
+          const style = index === 0 || (index === rows.length - 1 && line === footer) ? BANNER : BODY;
+          return `${style}${padded}${RESET}`;
+        });
       },
       handleInput(data: string) {
         if (matchesKey(data, "escape")) return finish("cancel");
@@ -57,9 +67,10 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: s
   }, { blocked: { kind: "permission", message: title } });
 }
 
-export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], initialTask: string): Promise<string | undefined> {
+export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], initialTask: string, autoApprove = false): Promise<string | undefined> {
   const approval = approvalQueue.then(async () => {
     if (!ctx.hasUI || signal?.aborted) return;
+    if (autoApprove) return initialTask.trim() ? initialTask : undefined;
     let task = initialTask;
     while (!signal?.aborted) {
       const action = await preview(ctx, signal, title, details, task);

@@ -1,3 +1,4 @@
+import { registerProgress } from "./progress.ts";
 /**
  * Extension loaded into sub-agents.
  * - Shows agent identity + available tools as a styled widget above the editor (toggle with Ctrl+Alt+O)
@@ -13,7 +14,7 @@
  * replies with subagent_message — which lands as the subagent's next turn.
  */
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Box, Text, truncateToWidth } from "@mariozechner/pi-tui";
+import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { queueReport } from "./reports.ts";
@@ -206,20 +207,23 @@ export default function (pi: ExtensionAPI) {
     activityFile: process.env.PI_SUBAGENT_ACTIVITY_FILE,
   });
 
+  const refreshProgress = subagentAgent === "repo" ? registerProgress(pi, () => ({
+    title: goalBadges[goalState].label,
+    color: goalBadges[goalState].color,
+    objective: scopedGoal,
+    summary: subagentName,
+    details: [`Checkout: ${process.cwd()}`],
+  })) : () => {};
+
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
+    refreshProgress();
+    if (subagentAgent === "repo" && !expanded) {
+      ctx.ui.setWidget("subagent-tools", undefined);
+      return;
+    }
     ctx.ui.setWidget(
       "subagent-tools",
       (_tui: any, theme: any) => {
-        if (scopedGoal && !expanded) {
-          return {
-            invalidate() {},
-            render(width: number) {
-              const badge = goalBadges[goalState];
-              const line = theme.bold(theme.fg(badge.color, badge.label)) + `  Goal: ${scopedGoal}`;
-              return width > 0 ? [truncateToWidth(line, width, "…")] : [];
-            },
-          };
-        }
         const box = new Box(1, 0, (text: string) => theme.bg("toolSuccessBg", text));
 
         const label = subagentAgent || subagentName;
@@ -261,10 +265,6 @@ export default function (pi: ExtensionAPI) {
           box.addChild(content);
         }
 
-        if (scopedGoal) {
-          const badge = goalBadges[goalState];
-          box.addChild(new Text(theme.bold(theme.fg(badge.color, badge.label)) + `  Goal: ${scopedGoal}`, 0, 0));
-        }
         return box;
       },
       { placement: "aboveEditor" },
@@ -360,7 +360,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", (_event, ctx) => {
-    if (scopedGoal) {
+    if (subagentAgent === "repo") {
       goalState = "working";
       if (ctx.hasUI) renderWidget(ctx, null);
     }
@@ -381,7 +381,7 @@ export default function (pi: ExtensionAPI) {
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    if (scopedGoal) {
+    if (subagentAgent === "repo") {
       if (awaitingAnswer) goalState = "question";
       else if (!shouldAutoExitOnAgentEnd(false, messages)) goalState = "interrupted";
       else if (findLatestAssistantError(messages)) goalState = "failed";
@@ -392,12 +392,12 @@ export default function (pi: ExtensionAPI) {
       const aborted = !shouldAutoExitOnAgentEnd(false, messages);
       try {
         queueReport(reportFile, { aborted, report: lastAssistantText(messages) || "(no assistant text)" });
-        if (scopedGoal && goalState === "ready") goalState = "reported";
+        if (subagentAgent === "repo" && goalState === "ready") goalState = "reported";
       } catch {
         // Best effort — the human can still relay the result manually.
       }
     }
-    if (scopedGoal && ctx.hasUI) renderWidget(ctx, null);
+    if (subagentAgent === "repo" && ctx.hasUI) renderWidget(ctx, null);
     // Never shut down while this session still has work in flight:
     //  - awaitingAnswer: an ask_question is pending the orchestrator's reply.
     //  - runningChildrenCount(): this subagent spawned its own children and is

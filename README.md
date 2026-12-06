@@ -17,7 +17,7 @@ In the parent Pi session, try:
 
 > Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and identify the test command without editing files.
 
-Look for `🦆 orchestrator: ON` in the footer. Orchestrator mode starts on in top-level sessions. Use `/orchestrate off` to hide the delegation tools, `/orchestrate on` to restore them, or `/orchestrate` to toggle. Pi remembers the setting for that session.
+The footer groups both switches: `🦆 Orch ● · Auto ○` (`●` on, `○` off). Orchestrator mode starts on in top-level sessions. Use `/orchestrate off` to hide the delegation tools, `/orchestrate on` to restore them, or `/orchestrate` to toggle. Pi remembers the setting for that session.
 
 ## Pin a goal
 
@@ -32,7 +32,7 @@ The parent uses the goal to scope child work orders. Each child gets its own tas
 3. Open the child pane to inspect the diff or steer it yourself. Use `/diff-review` or MR-comment tooling if you have installed them. Manual turns in the child stay local; orchestrator work orders report back to the parent.
 4. Exit each child when you finish reviewing it. A `repo` agent stays open after reporting and does not auto-exit.
 
-Pi leaves the parent on the left and adds child columns on the right, stacking up to two panes per column. The parent widget shows each repo child's working directory, badge, elapsed time, and status. Match the colored `◆<pane number>` badge to the child footer and tmux border. The extension leaves existing visible border styling alone.
+Pi leaves the parent on the left and adds child columns on the right, stacking up to two panes per column. The parent progress card shows the goal, child status counts, and a short recap. The separate Subagents panel lists each open child with its badge, checkout path, elapsed time, and live status. Run `/progress` for the full saved recap, acceptance criteria, and each child's badge, checkout path, and activity. Use the arrow keys or Page Up/Page Down to scroll, End to jump to the bottom, and Esc to close. Match the `◆<pane number>` badge to the child footer and tmux border. The extension leaves existing visible border styling alone.
 
 Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to jump directly to it. In a child, `Ctrl+Alt+O` expands its tools widget. In the parent, `Ctrl+O` expands completion messages.
 
@@ -48,13 +48,13 @@ Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to ju
 
 A second persistent spawn targeting an already open directory sends the task to the existing child. Directory matching resolves symlinks. To run independent tasks against the same repository, supply distinct `intent` labels and child names. If the requested checkout is occupied, Pi creates a branch and worktree under the main checkout’s `.worktrees/<name>` from committed `HEAD`. Pi uses Git’s local `info/exclude` to ignore `/.worktrees/` if it is not already ignored; it does not edit `.gitignore` or move older worktrees. Uncommitted changes stay in the original checkout. Worktrees and branches remain for review; Pi does not remove them. Set `worktree: true` to isolate the first child too, or pass an existing worktree as `cwd`. Pi and the pane start in that checkout, so `/diff-review` sees its changes. A Git checkout with a committed `HEAD` is required to create a worktree. If the first child is still launching, the duplicate spawn is rejected; wait for launch and send the follow-up by name.
 
-Before opening or reopening a pane, Pi shows a scrollable launch preview with the directory, worktree details where applicable, and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order and return to the preview, Enter to approve, or Esc to cancel. Follow-ups to a pane that's already open don't need approval.
+Before opening or reopening a pane, Pi shows a scrollable launch preview with the directory, worktree details where applicable, and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order and return to the preview, Enter to approve, or Esc to cancel. Follow-ups to a pane that's already open don't need approval. Use `/orchestrate auto on` to skip approval for new child launches (including worktree creation), and `/orchestrate auto off` to restore it. `Auto` in the parent footer shows `○` off or `●` on. Reloading, switching sessions, or turning the orchestrator off resets auto-approval. Reopening closed children still requires approval.
 
 Pi children read multiline work orders from a session inbox instead of receiving keystrokes. Persistent children take inbox work after the current turn ends. Orders queued together may share one turn and one report. Claude Code CLI profiles still receive keystrokes, so an open selector or partially typed prompt can interfere.
 
 ### Reload, close, and resume
 
-- To reconnect to live children, reload or resume the **same parent session in the same tmux window**. Only children launched with pane tagging can reconnect. The parent drains queued reports when it reconnects.
+- To reconnect to live children, reload or resume the **same parent session in the same tmux window**. Reload detaches watchers without killing panes, including auto-exit agents still working. Only children launched with pane tagging can reconnect. The parent drains queued reports when it reconnects.
 - Exit a child from its own Pi pane when done. Killing a pane in tmux also removes it from the parent's widget; it does not complete any unfinished work.
 - Message a closed Pi child by name to reopen its session using its saved tool and model settings. The parent needs the original session file and its loadout snapshot. A persistent child resumes as persistent.
 - Treat the inbox as a live work queue. If a child closes before handling an order, verify the outcome before assuming the work ran.

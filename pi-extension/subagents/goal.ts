@@ -1,8 +1,7 @@
-import { stripVTControlCharacters } from "node:util";
-import { truncateToWidth } from "@mariozechner/pi-tui";
+import { PROGRESS_CHANGED } from "./progress.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 
-const goalBadges = {
+export const goalBadges = {
   active: { label: "◉ IN PROGRESS", color: "accent" },
   paused: { label: "Ⅱ PAUSED", color: "warning" },
   complete: { label: "✓ DONE", color: "success" },
@@ -11,7 +10,7 @@ const goalBadges = {
 const ENTRY = "pi-orchestrator-goal";
 type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete" };
 
-function readGoal(ctx: ExtensionContext): Goal | undefined {
+export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
   return entry?.type === "custom" ? (entry.data as Goal | null | undefined) ?? undefined : undefined;
 }
@@ -20,17 +19,7 @@ export function registerGoal(pi: ExtensionAPI): void {
   if (process.env.PI_SUBAGENT_SESSION) return;
   const refresh = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
-    const goal = readGoal(ctx);
-    const badge = goal && goalBadges[goal.status];
-    ctx.ui.setStatus("orchestrator-goal", badge ? `Goal: ${badge.label}` : undefined);
-    const objective = goal && stripVTControlCharacters(goal.objective).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 240);
-    ctx.ui.setWidget("orchestrator-goal", badge && objective ? (_tui, theme) => ({
-      invalidate() {},
-      render(width: number) {
-        const line = theme.bold(theme.fg(badge.color, badge.label)) + `  Goal: ${objective}`;
-        return width > 0 ? [truncateToWidth(line, width, "…")] : [];
-      },
-    }) : undefined, { placement: "aboveEditor" });
+    pi.events?.emit(PROGRESS_CHANGED, {});
   };
   pi.on("session_start", (_event, ctx) => refresh(ctx));
   pi.on("session_tree", (_event, ctx) => refresh(ctx));
