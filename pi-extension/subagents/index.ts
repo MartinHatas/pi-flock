@@ -1,5 +1,5 @@
 import { approvePane } from "./approval.ts";
-import { listTakenFiles, workOrderGoal } from "./subagent-done.ts";
+import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { keyHint } from "@mariozechner/pi-coding-agent";
 import { Type, type Static } from "@sinclair/typebox";
@@ -22,7 +22,7 @@ import {
 import { registerProgress, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
-import { deliverQuestions, deliverReports } from "./reports.ts";
+import { deliverQuestions, deliverReports, isOrderAck, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind } from "./reports.ts";
 import { homedir } from "node:os";
 import {
   isMuxAvailable,
@@ -53,6 +53,7 @@ import {
   getSessionId,
   readNameRegistry,
   readSubagentLoadout,
+  allocateMessageId,
   registerName,
   resolveNameInRegistry,
   seedSubagentSessionFile,
@@ -758,6 +759,63 @@ interface RunningSubagent {
   /** Worktree branch is merged into the source checkout (best-effort, refreshed every 10s). */
   merged?: boolean;
   mergedCheckedAt?: number;
+  /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
+  registryDir?: string;
+  /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
+  orders?: Map<string, OrderState>;
+  /** In-memory id counters, used only when the child has no registry entry. */
+  idSeq?: { order: number; message: number };
+}
+
+type OrderState = "queued" | "accepted" | "reported" | "cancelled";
+const ORDER_STATES = new Set<string>(["queued", "accepted", "reported", "cancelled"]);
+
+/** Orders of a child, restored from `${sessionFile}.orders.json` (written by the parent) on first use. */
+function childOrders(running: Pick<RunningSubagent, "sessionFile" | "orders">): Map<string, OrderState> {
+  if (running.orders) return running.orders;
+  running.orders = new Map();
+  try {
+    const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
+    for (const [id, state] of Object.entries(saved ?? {})) {
+      if (ORDER_STATES.has(state as string)) running.orders.set(id, state as OrderState);
+    }
+  } catch {}
+  return running.orders;
+}
+
+function setOrderState(running: Pick<RunningSubagent, "sessionFile" | "orders">, id: string, state: OrderState): void {
+  const orders = childOrders(running);
+  // A terminal state never goes back to open (late or duplicate ack).
+  const current = orders.get(id);
+  if ((current === "reported" || current === "cancelled") && (state === "queued" || state === "accepted")) return;
+  orders.set(id, state);
+  try {
+    writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(Object.fromEntries(orders)));
+  } catch {} // Tracking only: delivery never depends on it.
+}
+
+/** Open orders of a child: the accepted ones (oldest first) and the queued ones. */
+function openOrders(running: Pick<RunningSubagent, "sessionFile" | "orders">): { accepted: string[]; queued: string[] } {
+  const entries = [...childOrders(running)];
+  return {
+    accepted: entries.filter(([, state]) => state === "accepted").map(([id]) => id),
+    queued: entries.filter(([, state]) => state === "queued").map(([id]) => id),
+  };
+}
+
+/** Compact widget label: `wo-7`, `wo-7 +2 queued`, or `+1 queued`. */
+function openOrdersLabel(running: Pick<RunningSubagent, "sessionFile" | "orders">): string {
+  const { accepted, queued } = openOrders(running);
+  return [accepted.at(-1), queued.length ? `+${queued.length} queued` : ""].filter(Boolean).join(" ");
+}
+
+/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. */
+function nextMessageId(running: Pick<RunningSubagent, "name" | "registryDir" | "idSeq">, kind: MessageKind): string {
+  const counter = kind === "order" ? "order" : "message";
+  const persisted = running.registryDir ? allocateMessageId(running.registryDir, running.name, counter) : null;
+  if (persisted) return persisted;
+  running.idSeq ??= { order: 0, message: 0 };
+  return `${counter === "order" ? "wo" : "m"}-${++running.idSeq[counter]}`;
 }
 
 /** All currently running subagents, keyed by id. */
@@ -888,7 +946,8 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
     const icon = widgetIcon(state, now);
     const badge = paneBadge(agent.surface);
     const identity = badge ? `${badge.ansi}${badge.label} ${agent.name}${RST}` : agent.name;
-    const left = ` ${icon} ${elapsed}  ${identity}${agentTag} `;
+    const orders = openOrdersLabel(agent);
+    const left = ` ${icon} ${elapsed}  ${identity}${orders ? ` ${ICON_DIM}${orders}${RST}` : ""}${agentTag} `;
     // A running tool shows its own elapsed time rather than the whole active phase.
     const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
     const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
@@ -1176,13 +1235,15 @@ function steerSubagent(
   running: RunningSubagent,
   message: string,
   send?: (surface: string, command: string) => void,
+  envelope: { id: string; kind: MessageKind; re?: string } = { id: "", kind: "order" },
 ): { ok: true } | { error: string } {
   const text = message.trim();
   try {
     if (send || running.cli === "claude") {
       (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
     } else {
-      appendFileSync(`${running.sessionFile}.inbox`, JSON.stringify({ text }) + "\n");
+      const { id, kind, re } = envelope;
+      appendFileSync(`${running.sessionFile}.inbox`, JSON.stringify({ v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text }) + "\n");
     }
     return { ok: true };
   } catch (error: any) {
@@ -1194,15 +1255,33 @@ function steerSubagent(
   }
 }
 
+/** Validate `kind`/`re` of a subagent_message call; an error text, or undefined when valid. */
+function messageKindError(kind: string, re: string | undefined, message: string): string | undefined {
+  if (!(MESSAGE_KINDS as readonly string[]).includes(kind)) return `Unknown kind "${kind}". Use one of: ${MESSAGE_KINDS.join(", ")}.`;
+  if (kind === "cancel" && !re) return "`re` is required for kind cancel: the id of the order to cancel (e.g. wo-7).";
+  if (kind !== "cancel" && !message) return "`message` is required to steer a running subagent.";
+  return undefined;
+}
+
+/** Tool result text for a queued message; states its id so the orchestrator can match the report. */
+function queuedMessageText(name: string, id: string, kind: MessageKind, re?: string): string {
+  switch (kind) {
+    case "info": return `Info ${id} queued for "${name}". The child sees it on its next turn; no turn, no report.`;
+    case "answer": return `Answer ${id}${re ? ` re ${re}` : ""} queued for "${name}". It continues the child's current order; no new report.`;
+    case "cancel": return `Cancel ${id} for ${re} queued for "${name}". Expect one report on ${re}: status cancelled, or unknown-order if it is not open.`;
+    default: return `Order ${id} queued for "${name}". It starts after the child's current order; expect exactly one report on ${id}.`;
+  }
+}
+
 function handleSubagentSteer(
-  params: { name?: string; message?: string },
+  params: { name?: string; message?: string; kind?: string; re?: string },
   send?: (surface: string, command: string) => void,
 ) {
-  const message = params.message?.trim();
-  if (!message) {
-    const err = "`message` is required to steer a running subagent.";
-    return { content: [{ type: "text" as const, text: err }], details: { error: err } };
-  }
+  const message = params.message?.trim() ?? "";
+  const kind = (params.kind ?? "order") as MessageKind;
+  const re = params.re?.trim() || undefined;
+  const invalid = messageKindError(kind, re, message);
+  if (invalid) return { content: [{ type: "text" as const, text: invalid }], details: { error: invalid } };
 
   const resolved = resolveRunningByName(params.name ?? "");
   if ("error" in resolved) {
@@ -1216,25 +1295,22 @@ function handleSubagentSteer(
   const now = Date.now();
   observeRunningSubagent(running, now);
 
-  const steer = steerSubagent(running, message, send);
+  const messageId = nextMessageId(running, kind);
+  const steer = steerSubagent(running, message, send, { id: messageId, kind, re });
   if ("error" in steer) {
     return {
       content: [{ type: "text" as const, text: steer.error }],
       details: { error: steer.error, id: running.id, name: running.name },
     };
   }
+  if (kind === "order") setOrderState(running, messageId, "queued");
 
   running.statusState = forceStatusAfterInterrupt(running.statusState, now);
   updateWidget();
 
   return {
-    content: [{
-      type: "text" as const,
-      text:
-        `Message delivered to running subagent "${running.name}". It picks this up at its next ` +
-        `turn boundary. If it exits, its result still arrives as a steer message.`,
-    }],
-    details: { id: running.id, name: running.name, status: "steered" },
+    content: [{ type: "text" as const, text: queuedMessageText(running.name, messageId, kind, re) }],
+    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}) },
   };
 }
 
@@ -1336,6 +1412,9 @@ function resolveResumeLaunchBehavior(
   return { autoExit: true, interactive: false };
 }
 
+/** Id of the spawn task: every new child name starts its order counter here. */
+const FIRST_ORDER = "wo-1";
+
 /** Repo children show the work order's Goal line; pass it on launch and resume. */
 function goalEnvParts(agent: string | undefined, text: string): string[] {
   const goal = agent === "repo" ? workOrderGoal(text) : "";
@@ -1371,7 +1450,12 @@ export const __test__ = {
   occupiedReopenError,
   resolveResultPresentation,
   userClosedNote,
-  undeliveredNote,
+  closeNote,
+  deliverPendingReport,
+  childOrders,
+  setOrderState,
+  openOrdersLabel,
+  nextMessageId,
   closeOrphanOnThrow,
   resolveResumeLaunchBehavior,
   runningSubagents,
@@ -1701,6 +1785,8 @@ async function launchInPane(
     envParts.push(`PI_SUBAGENT_ALLOWED=${shellEscape(agentDefs.subagentAgents.join(","))}`);
   }
   envParts.push(`PI_SUBAGENT_NAME=${shellEscape(params.name)}`);
+  // The spawn task is the child's first order; its report carries `re: "wo-1"`.
+  envParts.push(`PI_SUBAGENT_ORDER=${FIRST_ORDER}`);
   envParts.push(...goalEnvParts(params.agent, params.task));
   if (params.agent) {
     envParts.push(`PI_SUBAGENT_AGENT=${shellEscape(params.agent)}`);
@@ -1857,14 +1943,23 @@ function deliverPendingQuestion(running: RunningSubagent): void {
 function deliverPendingReport(running: RunningSubagent): void {
   if (!latestPi) return;
   deliverReports(running.sessionFile, (payload) => {
+    // Acks only move the order to accepted: no message, no turn.
+    if (isOrderAck(payload)) {
+      setOrderState(running, payload.re, "accepted");
+      updateWidget();
+      return;
+    }
     const { name, agent, cwd, intent } = running;
-    const aborted = payload.aborted;
+    const { aborted, re, status } = payload;
+    if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
+    const flags = [aborted ? "aborted" : "", status ?? ""].filter(Boolean).join(", ");
     latestPi!.sendMessage({
       customType: "subagent_report",
-      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${aborted ? " (aborted)" : ""}:\n\n${payload.report}`,
+      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}:\n\n${payload.report}`,
       display: true,
-      details: { name, agent, cwd, intent, aborted },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}) },
     }, { triggerTurn: true, deliverAs: "steer" });
+    updateWidget();
   });
 }
 
@@ -1896,54 +1991,79 @@ function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persi
   };
 }
 
-/**
- * Orchestrator messages still queued for a child whose watcher ended. Moves
- * them to `${sessionFile}.inbox.undelivered-<ts>` and returns one steer that
- * lists them (it replaces the quiet closed note); undefined when none are left.
- */
-function undeliveredNote(running: Pick<RunningSubagent, "name" | "agent" | "sessionFile">, now = Date.now()) {
-  const inbox = `${running.sessionFile}.inbox`;
+type ParentMessage = { message: { customType: string; content: string; display: boolean; details?: any }; options: { triggerTurn: boolean; deliverAs?: "steer" } };
+
+/** Inbox lines still queued for a closed child; moved to `${inbox}.undelivered-<ts>`. */
+function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; file?: string; error?: string } {
+  const inbox = `${sessionFile}.inbox`;
   let files: string[];
-  let lines: string[];
+  let raw: string[];
   try {
     files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
-    lines = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+    raw = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
   } catch (error: any) {
-    // Can't prove the inbox is empty: say so rather than claim a clean close.
-    return {
-      message: {
-        customType: "subagent_undelivered",
-        content: `Sub-agent "${running.name}" closed; its inbox (${inbox}) could not be checked: ${error?.message ?? error}. Verify before assuming queued messages ran.`,
-        display: true,
-        details: { name: running.name, agent: running.agent, messages: [], error: String(error?.message ?? error) },
-      },
-      options: { triggerTurn: true, deliverAs: "steer" as const },
-    };
+    return { lines: [], error: String(error?.message ?? error) };
   }
-  if (lines.length === 0) return undefined;
-  const texts = lines.map((line) => {
-    try {
-      const text = JSON.parse(line)?.text;
-      if (typeof text === "string") return text;
-    } catch {}
-    return line;
-  }).map((text) => text.length > 500 ? `${text.slice(0, 500)}…` : text);
-  const undeliveredFile = `${inbox}.undelivered-${now}`;
+  if (raw.length === 0) return { lines: [] };
+  const file = `${inbox}.undelivered-${now}`;
   try {
-    appendFileSync(undeliveredFile, lines.join("\n") + "\n");
-    for (const file of files) unlinkSync(file);
-  } catch {} // The note below still carries every message; a failed move only leaves the files in place.
+    appendFileSync(file, raw.join("\n") + "\n");
+    for (const taken of files) unlinkSync(taken);
+  } catch {} // The note still carries every message; a failed move only leaves the files in place.
+  return { lines: raw.map((line) => parseInboxLine(line) ?? { kind: "order", text: line }), file };
+}
+
+/**
+ * The ONE terminal message for a closed child. `result` is what the close
+ * would say on its own (the quiet user-close note or the result steer). Inbox
+ * lines the child never took and orders it accepted but never reported are
+ * listed in a single `subagent_undelivered` steer instead. Every open order is
+ * closed here: this message (or an auto-exit child's final result) is its reply.
+ */
+function closeNote(
+  running: Pick<RunningSubagent, "name" | "agent" | "sessionFile" | "persistent" | "orders">,
+  result: ParentMessage,
+  now = Date.now(),
+): ParentMessage {
+  const undelivered = takeUndelivered(running.sessionFile, now);
+  const { accepted, queued } = openOrders(running);
+  const listed = new Set(undelivered.lines.map((line) => line.id).filter(Boolean));
+  // An auto-exit child's final result answers every order it took.
+  const unreported = running.persistent
+    ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
+    : [];
+  for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  if (!undelivered.error && !undelivered.lines.length && !unreported.length) return result;
+
+  const inbox = `${running.sessionFile}.inbox`;
+  const texts = undelivered.lines.map((line) => {
+    const text = line.text.length > 500 ? `${line.text.slice(0, 500)}…` : line.text;
+    return line.id || line.kind !== "order" ? formatInboxMessage(line).replace("]\n", "] ") : text;
+  });
+  const closed = result.message.details?.closed;
+  const sections = [
+    closed ? `Sub-agent "${running.name}" closed by the user with open work.` : result.message.content,
+    ...(unreported.length ? [`Orders accepted but never reported:\n${unreported.map((line) => `- ${line}`).join("\n")}`] : []),
+    ...(texts.length ? [`${texts.length} undelivered message(s):\n\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
+    ...(undelivered.error ? [`Its inbox (${inbox}) could not be checked: ${undelivered.error}. Verify before assuming queued messages ran.`] : []),
+    `Resend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
+  ];
   return {
     message: {
       customType: "subagent_undelivered",
-      content:
-        `Sub-agent "${running.name}" closed with ${texts.length} undelivered message(s):\n\n` +
-        texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n") +
-        `\n\nResend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
+      content: sections.join("\n\n"),
       display: true,
-      details: { name: running.name, agent: running.agent, messages: texts, undeliveredFile },
+      details: {
+        ...result.message.details,
+        name: running.name,
+        agent: running.agent,
+        messages: texts,
+        openOrders: unreported,
+        ...(undelivered.file ? { undeliveredFile: undelivered.file } : {}),
+        ...(undelivered.error ? { error: undelivered.error } : {}),
+      },
     },
-    options: { triggerTurn: true, deliverAs: "steer" as const },
+    options: { triggerTurn: true, deliverAs: "steer" },
   };
 }
 
@@ -2121,7 +2241,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
           ...children.map((child, i) => {
             const phase = childPhases.get(child.surface);
-            return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
+            const { accepted, queued } = openOrders(child);
+            const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
+            return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
           }),
         ],
       };
@@ -2171,12 +2293,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     const owner = ctx.sessionManager.getSessionId?.();
     if (!owner) return;
+    const sessionDir = ctx.sessionManager.getSessionDir?.();
+    const registryDir = sessionDir ? getArtifactDir(sessionDir, owner) : undefined;
     try {
       for (const { surface, metadata } of readChildPanes()) {
         const state = JSON.parse(metadata);
         if (state.owner !== owner || runningSubagents.has(state.id)) continue;
         const running: RunningSubagent = {
           ...state, task: "", surface, persistent: state.persistent ?? true, interactive: state.interactive ?? true,
+          registryDir,
           statusState: createStatusState({ source: state.cli === "claude" ? "claude" : "pi", startTimeMs: state.startTime }),
           abortController: new AbortController(),
         };
@@ -2185,11 +2310,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         void watchSubagent(running, running.abortController!.signal).then((result) => {
           if (result.error === "cancelled") return;
           updateWidget();
-          const undelivered = undeliveredNote(running);
-          const note = userClosedNote(running, result);
-          if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
-          pi.sendMessage({ customType: "subagent_result", content: resolveResultPresentation(result, running.name), display: true }, { triggerTurn: true, deliverAs: "steer" });
-          if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
+          const final = closeNote(running, userClosedNote(running, result) ?? {
+            message: { customType: "subagent_result", content: resolveResultPresentation(result, running.name), display: true },
+            options: { triggerTurn: true, deliverAs: "steer" },
+          });
+          pi.sendMessage(final.message, final.options);
         });
       }
       if (runningSubagents.size) {
@@ -2422,7 +2547,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         registerName(parentArtifactDir, running.name, {
           sessionFile: running.sessionFile,
           sessionId: getSessionId(running.sessionFile),
+          lastOrder: 1,
         });
+        running.registryDir = parentArtifactDir;
+        setOrderState(running, FIRST_ORDER, "queued");
 
         // Create a separate AbortController for the watcher
         // (the tool's signal completes when we return)
@@ -2440,14 +2568,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             // child may live on (persistent panes). Report nothing.
             if (result.error === "cancelled") return;
             updateWidget();
-            const undelivered = undeliveredNote(running);
-            const note = userClosedNote(running, result);
-            if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
-
             const presentation = resolveResultPresentation(result, running.name);
-
-            pi.sendMessage(
-              {
+            const final = closeNote(running, userClosedNote(running, result) ?? {
+              message: {
                 customType: "subagent_result",
                 content: presentation,
                 display: true,
@@ -2464,9 +2587,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
                   ...(result.stats ? { stats: result.stats } : {}),
                 },
               },
-              { triggerTurn: true, deliverAs: "steer" },
-            );
-            if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
+              options: { triggerTurn: true, deliverAs: "steer" },
+            });
+            pi.sendMessage(final.message, final.options);
           })
           .catch((err) => {
             updateWidget();
@@ -2487,7 +2610,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             {
               type: "text",
               text:
-                `Sub-agent "${params.name}" launched and is now running in the background. ` +
+                `Sub-agent "${params.name}" launched with order ${FIRST_ORDER} and is now running in the background. ` +
                 (worktree ? `Isolated worktree: ${worktree.path}; branch: ${worktree.branch} (committed HEAD only). ` : "") +
                 `Do NOT generate or assume any results — you have no idea what the sub-agent will do or produce. ` +
                 `The results will be delivered to you automatically as a steer message when the sub-agent finishes. ` +
@@ -2502,6 +2625,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             sessionFile: running.sessionFile,
             launchScriptFile: running.launchScriptFile,
             status: "started",
+            messageId: FIRST_ORDER,
           },
         };
       },
@@ -2633,14 +2757,25 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "so the SAME name works whether the subagent is running or finished: if it is still running, your message steers its live session; " +
         "if it has finished, your message resumes that session and continues it. " +
         "`name` and `message` are both required. " +
-        "Steering a running subagent returns immediately with a local acknowledgement and does NOT, by itself, emit a new result. " +
+        "Every message has a `kind`: `order` (default) is a work order — the child runs orders one at a time and sends exactly one report per order, tagged with its id (`wo-N`); " +
+        "`answer` replies to the child's ask_question and continues its current order (no new report); " +
+        "`info` is a heads-up the child sees on its next turn (no turn, no report); " +
+        "`cancel` with `re: \"wo-N\"` stops that order (one report with status cancelled). " +
+        "The result states the id assigned (e.g. `Order wo-7 queued`). " +
+        "Messaging a running subagent returns immediately with that acknowledgement and does NOT, by itself, emit a new result. " +
         "Resuming is a fire-and-forget async call: when the resumed sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up. " +
         "DO NOT poll, sleep, tail logs, or read session files to detect completion — the harness handles delivery. " +
         "DO NOT fabricate or assume results. After calling, either end your turn or work on other independent tasks.",
       promptSnippet:
         "Message a subagent by name: steers it if running, resumes it if finished (same name either way). " +
-        "`name` and `message` are required. Steering returns immediately; resuming delivers its result later as a steer message. " +
+        "`name` and `message` are required. `kind`: order (default, one report per order), answer (reply to ask_question), info (no turn, no report), cancel (with `re` = order id). " +
         "Do not poll or fabricate results.",
+      promptGuidelines: [
+        "Use subagent_message kind `info` for heads-ups and context the child does not have to act on: it costs no child turn and produces no report.",
+        "Reply to a child's ask_question with kind `answer` (optionally `re` = the order it asked about), not a new order.",
+        "Stop an order with kind `cancel` and `re` = its id (e.g. wo-7); a closed child cannot be cancelled.",
+        "Expect exactly one report per order, tagged with its id (`reports on wo-7`). Don't resend an order that is queued or accepted; wait for its report.",
+      ],
       parameters: Type.Object({
         name: Type.String({
           description:
@@ -2650,6 +2785,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           description:
             "The message to deliver: a follow-up instruction for a running subagent, or the next task for a resumed session.",
         }),
+        kind: Type.Optional(Type.Union(MESSAGE_KINDS.map((kind) => Type.Literal(kind)), {
+          description:
+            "order (default): work order, one report. answer: reply to ask_question, continues the current order. " +
+            "info: heads-up, no turn, no report. cancel: stop the order named in `re`.",
+        })),
+        re: Type.Optional(Type.String({
+          description: "Order id this message refers to: required for cancel (e.g. wo-7), optional for answer.",
+        })),
       }),
 
       renderCall(args, theme) {
@@ -2712,7 +2855,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // A name that matches a currently-running subagent always steers it.
         const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
         if (runningMatch) {
-          return handleSubagentSteer({ name: requestedName, message: params.message });
+          return handleSubagentSteer({ name: requestedName, message: params.message, kind: params.kind, re: params.re });
+        }
+        const kind = params.kind ?? "order";
+        const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
+        if (invalidKind) return { content: [{ type: "text" as const, text: invalidKind }], details: { error: invalidKind } };
+        if (kind === "info" || kind === "cancel") {
+          const err = `"${requestedName}" is not running, so the ${kind} was not delivered. Send an order to reopen it.`;
+          return { content: [{ type: "text" as const, text: err }], details: { error: err } };
         }
 
         // ── Resume a finished session by name ──
@@ -2750,7 +2900,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         for (const r of runningSubagents.values()) {
           if (resolve(r.sessionFile) === resolve(sessionPath)) {
             const err = `Subagent "${requestedName}" is still running as "${r.name}". Your message will steer it; resending as a steer.`;
-            return handleSubagentSteer({ name: r.name, message: params.message });
+            return handleSubagentSteer({ name: r.name, message: params.message, kind: params.kind, re: params.re });
           }
         }
 
@@ -2785,6 +2935,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           launchingDirectories.add(resumeCwd);
         }
         let surface: string;
+        let orderId = FIRST_ORDER;
         try {
           const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
             `Directory: ${loadout.cwd ?? ctx.cwd}`,
@@ -2794,6 +2945,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           }
           message = approvedTask;
           surface = createSurface(name, loadout.cwd ?? ctx.cwd);
+          // The reopen message is the child's next order (an answer to a closed child reopens it as one).
+          orderId = allocateMessageId(parentArtifactDir, name, "order") ?? FIRST_ORDER;
           await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
         } finally {
           if (resumeCwd) launchingDirectories.delete(resumeCwd);
@@ -2852,6 +3005,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           }
           resumeEnvParts.push(...goalEnvParts(loadout.agent, message));
           resumeEnvParts.push(`PI_SUBAGENT_NAME=${shellEscape(name)}`);
+          resumeEnvParts.push(`PI_SUBAGENT_ORDER=${orderId}`);
           resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
           resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
           resumeEnvParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
@@ -2906,11 +3060,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           cwd: resumeCwd ?? loadout.cwd ?? undefined,
           sourceCwd: loadout.sourceCwd,
           intent: loadout.intent,
+          registryDir: parentArtifactDir,
           statusState: createStatusState({
             source: "pi",
             startTimeMs: startTime,
           }),
         };
+        setOrderState(running, orderId, "queued");
         runningSubagents.set(id, running);
         labelChild(running, ctx.sessionManager.getSessionId());
         startWidgetRefresh();
@@ -2924,9 +3080,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           .then((result) => {
             if (result.error === "cancelled") return; // parent shutdown/reload — see spawn path
             updateWidget();
-            const undelivered = undeliveredNote(running);
             const note = userClosedNote(running, { ...result, sessionId: resumedSessionId });
-            if (note) return pi.sendMessage((undelivered ?? note).message, (undelivered ?? note).options);
+            if (note) {
+              const final = closeNote(running, note);
+              return pi.sendMessage(final.message, final.options);
+            }
 
             const allEntries = getNewEntries(sessionPath, entryCountBefore);
             const summary = findLastAssistantMessage(allEntries) ??
@@ -2940,8 +3098,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
               name,
             );
 
-            pi.sendMessage(
-              {
+            const final = closeNote(running, {
+              message: {
                 customType: "subagent_result",
                 content: presentation,
                 display: true,
@@ -2955,9 +3113,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
                   ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
                 },
               },
-              { triggerTurn: true, deliverAs: "steer" },
-            );
-            if (undelivered) pi.sendMessage(undelivered.message, undelivered.options);
+              options: { triggerTurn: true, deliverAs: "steer" },
+            });
+            pi.sendMessage(final.message, final.options);
           })
           .catch((err) => {
             updateWidget();
@@ -2973,8 +3131,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           });
 
         return {
-          content: [{ type: "text", text: `Session "${name}" resumed.` }],
+          content: [{ type: "text", text: `Order ${orderId} queued for "${name}"; its session reopens in a new pane. Expect exactly one report on ${orderId}.` }],
           details: {
+            messageId: orderId,
             id,
             name,
             sessionId: resumedSessionId,
@@ -3218,14 +3377,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       render(width: number): string[] {
         const name = details.name ?? "subagent";
         const messages: string[] = details.messages ?? [];
+        const openOrders: string[] = details.openOrders ?? [];
         const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
+        const open = [
+          messages.length ? `${messages.length} undelivered message(s)` : "",
+          openOrders.length ? `${openOrders.length} unreported order(s)` : "",
+        ].filter(Boolean).join(", ") || "inbox not checked";
         const header = `${theme.fg("warning", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
-          theme.fg("warning", `— closed with ${messages.length} undelivered message(s)`);
+          theme.fg("warning", `— closed with ${open}`);
         const contentLines = [header];
         if (options.expanded) {
           contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
         } else {
-          contentLines.push(theme.fg("dim", (messages[0] ?? "").split("\n")[0].slice(0, width - 10)));
+          contentLines.push(theme.fg("dim", (messages[0] ?? openOrders[0] ?? "").split("\n")[0].slice(0, width - 10)));
           contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
         }
         const box = new Box(1, 1, (text: string) => theme.bg("toolErrorBg", text));
