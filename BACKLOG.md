@@ -46,7 +46,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | done (f7e47c5) | user request |
 | U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
-| L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | in-progress (layout-classic) | user prefers previous layout |
+| L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
 
@@ -108,8 +108,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | done (441ca1b) | parent widget + progress card + child card |
 | 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | done (13fa1e4) | data from activity file | tool + duration shipped; assistant snippet needs recorder change (24b)
 | 24b | Assistant snippet in parent widget row + glyph-only header on narrow widths; `merged` only when phase is not `working` | done (13fa1e4) | follow-up of 23/24/30 |
-| 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | done (913eb58) | user wants all active panes visible, no hiding |
-| 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | done (913eb58) | |
+| 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | reverted by L-1 (04493fc) | user wants all active panes visible, no hiding |
+| 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | border marker kept; resize reverted by L-1 | |
 | 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | done (913eb58) | `display-popup` + `capture-pane` |
 | 28 | Compact child chrome in narrow panes: one-line card, hide tools widget below a width threshold | done (8fa6331) | |
 | 29 | Auto-exit helpers (scout/researcher) default to the background window | dropped | depends on 25 | user prefers all panes visible
@@ -127,6 +127,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- L-1 merged (04493fc): classic layout back (lead left, ≤2 panes per column, equal sizes, rebalance on spawn/close only); `layout.ts`, weighting and `@pi-child-attention` removed (+97/−287). 285/285.
 - U-5 merged (f7e47c5): user-audience questions open a dialog in the lead immediately (options/multiSelect, queue, Answer later, reminder reopens once, `PI_FLOCK_ASK_DIALOG=0`), lead model gets display-only record. Orchestrator removed the redundant arrival toast while the dialog shows. Known: pane answers reach the lead only when the child's phase settles; multi-select is repeated selects. 287/287.
 - U-6 merged (98c3b06). User approved all simplification decisions (#3 Claude CLI, #4 fork/lineage, #5+#7, #13 v1 compat, #19 tool texts). User wants the old layout back (L-1).
 - Simplification audit merged into backlog as S-A…S-G. Approvals pending: remove Claude CLI (#3), fork/lineage modes (#4), resume env + unified completion (#5, #7), v1 compat (#13), tool-text wording (#19).
