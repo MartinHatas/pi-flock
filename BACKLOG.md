@@ -44,8 +44,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | in-progress (ui-widget) | parent widget + progress card + child card |
-| 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | in-progress (ui-widget) | data from activity file |
+| 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | done (441ca1b) | parent widget + progress card + child card |
+| 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | partial (441ca1b) | data from activity file | tool + duration shipped; assistant snippet needs recorder change (24b)
 | 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | in-progress (ui-layout) | user wants all active panes visible, no hiding |
 | 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | in-progress (ui-layout) | |
 | 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | in-progress (ui-layout) | `display-popup` + `capture-pane` |
@@ -65,6 +65,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- 23, 24 merged (441ca1b): parent widget spinner (120ms only while animating, else 1s), blinking stalled/asking, per-state header counts, tool+duration line, height cap >6/>12 children. Follow-ups: assistant snippet (24b), short header on narrow widths. Item 30 consumer side still running in ui-widget.
 - 28 + child-side 23 merged (8fa6331): all children use the progress card; one line when pane <70 cols or <20 rows (always for auto-exit profiles); 120ms spinner only while working; tools box hidden (Ctrl+Alt+O). Question/review use inverse colour, no pulse yet. Item 30 provider side still running in ui-child-chrome.
 - Added 30 (close-ready signal) on user request; split across the three UI children with a shared `@pi-child-phase` contract.
 - P0 worktrees and `pi-intent/p0-*` branches removed after their panes closed. The 4 closes still woke this session with repeated summaries because it runs pre-B1 code; `/reload` picks up the fix.
