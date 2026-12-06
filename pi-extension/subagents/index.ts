@@ -39,6 +39,7 @@ import {
   focusSurface,
   markChildPane,
   markLeadPane,
+  unmarkLeadPane,
   paneBadge,
   readChildPanes,
   readChildPhases,
@@ -2410,6 +2411,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
+    if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
     moduleAbort?.abort(reason);
     for (const [_id, agent] of runningSubagents) {
       agent.abortController?.abort(reason);

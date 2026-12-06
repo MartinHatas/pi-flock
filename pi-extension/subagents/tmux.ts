@@ -555,6 +555,15 @@ export function markLeadPane(surface: string, name: string): void {
   }
 }
 
+/** Drop the lead mark when pi quits, so a plain shell left in the pane is not labelled lead. */
+export function unmarkLeadPane(surface: string): void {
+  if (!/^%\d+$/.test(surface) || !isTmuxAvailable()) return;
+  try {
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead"]);
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-name"]);
+  } catch {}
+}
+
 /** Install our format when borders are off (`install`), or upgrade one we wrote before. A custom format is left alone. */
 function installBorderFormat(surface: string, install: boolean): void {
   const format = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-format"], { encoding: "utf8" }).trim();
