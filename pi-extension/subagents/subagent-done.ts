@@ -190,12 +190,12 @@ export default function (pi: ExtensionAPI) {
   // Read subagent identity from env vars (set by parent orchestrator)
   let goalState: "ready" | "working" | "question" | "reported" | "interrupted" | "failed" = "ready";
   const goalBadges = {
-    ready: { label: "○ READY", color: "dim" },
-    working: { label: "◉ WORKING", color: "accent" },
-    question: { label: "? WAITING FOR ANSWER", color: "warning" },
-    reported: { label: "◆ REPORTED · REVIEW", color: "accent" },
-    interrupted: { label: "Ⅱ INTERRUPTED", color: "warning" },
-    failed: { label: "! FAILED", color: "error" },
+    ready: { glyph: "○", label: "READY", color: "dim" },
+    working: { glyph: "◉", label: "WORKING", color: "accent" },
+    question: { glyph: "?", label: "WAITING FOR ANSWER", color: "warning", attention: true },
+    reported: { glyph: "◆", label: "REPORTED · REVIEW", color: "success", attention: true },
+    interrupted: { glyph: "Ⅱ", label: "INTERRUPTED", color: "warning" },
+    failed: { glyph: "!", label: "FAILED", color: "error" },
   } as const;
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
@@ -207,17 +207,25 @@ export default function (pi: ExtensionAPI) {
     activityFile: process.env.PI_SUBAGENT_ACTIVITY_FILE,
   });
 
-  const refreshProgress = subagentAgent === "repo" ? registerProgress(pi, () => ({
-    title: goalBadges[goalState].label,
-    color: goalBadges[goalState].color,
-    objective: scopedGoal,
-    summary: subagentName,
-    details: [`Checkout: ${process.cwd()}`],
-  })) : () => {};
+  // Repo children get the full card in roomy panes; short-lived children only ever need one line.
+  const refreshProgress = registerProgress(pi, () => {
+    const badge = goalBadges[goalState];
+    return {
+      title: badge.label,
+      glyph: badge.glyph,
+      color: badge.color,
+      spinning: goalState === "working",
+      attention: "attention" in badge,
+      objective: scopedGoal,
+      summary: subagentName || subagentAgent,
+      details: [`Checkout: ${process.cwd()}`],
+    };
+  }, { compact: subagentAgent === "repo" ? "auto" : "always" });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
-    if (subagentAgent === "repo" && !expanded) {
+    // The tools list is on demand only: panes are small and the card already names the agent.
+    if (!expanded) {
       ctx.ui.setWidget("subagent-tools", undefined);
       return;
     }
@@ -228,43 +236,22 @@ export default function (pi: ExtensionAPI) {
 
         const label = subagentAgent || subagentName;
         const agentTag = label ? theme.bold(theme.fg("accent", `[${label}]`)) : "";
+        const countInfo = theme.fg("dim", ` — ${toolNames.length} available`);
+        const hint = theme.fg("muted", "  (Ctrl+Alt+O to collapse)");
 
-        if (expanded) {
-          // Expanded: full tool list + denied
-          const countInfo = theme.fg("dim", ` — ${toolNames.length} available`);
-          const hint = theme.fg("muted", "  (Ctrl+Alt+O to collapse)");
+        const toolList = toolNames
+          .map((name: string) => theme.fg("dim", name))
+          .join(theme.fg("muted", ", "));
 
-          const toolList = toolNames
-            .map((name: string) => theme.fg("dim", name))
+        let deniedLine = "";
+        if (denied.length > 0) {
+          const deniedList = denied
+            .map((name: string) => theme.fg("error", name))
             .join(theme.fg("muted", ", "));
-
-          let deniedLine = "";
-          if (denied.length > 0) {
-            const deniedList = denied
-              .map((name: string) => theme.fg("error", name))
-              .join(theme.fg("muted", ", "));
-            deniedLine = "\n" + theme.fg("muted", "denied: ") + deniedList;
-          }
-
-          const content = new Text(
-            `${agentTag}${countInfo}${hint}\n${toolList}${deniedLine}`,
-            0,
-            0,
-          );
-          box.addChild(content);
-        } else {
-          // Collapsed: one-line summary
-          const countInfo = theme.fg("dim", ` — ${toolNames.length} tools`);
-          const deniedInfo =
-            denied.length > 0
-              ? theme.fg("dim", " · ") + theme.fg("error", `${denied.length} denied`)
-              : "";
-          const hint = theme.fg("muted", "  (Ctrl+Alt+O to expand)");
-
-          const content = new Text(`${agentTag}${countInfo}${deniedInfo}${hint}`, 0, 0);
-          box.addChild(content);
+          deniedLine = "\n" + theme.fg("muted", "denied: ") + deniedList;
         }
 
+        box.addChild(new Text(`${agentTag}${countInfo}${hint}\n${toolList}${deniedLine}`, 0, 0));
         return box;
       },
       { placement: "aboveEditor" },
@@ -309,7 +296,8 @@ export default function (pi: ExtensionAPI) {
     }
     renderWidget(ctx, null);
     const badge = paneBadge(process.env.TMUX_PANE ?? "");
-    if (badge && subagentName && ctx.hasUI) ctx.ui.setStatus("repo-child", `${badge.ansi}${badge.label} ${subagentName}\x1b[0m`);
+    // The card and pane border already carry the name; the footer only matches the pane colour.
+    if (badge && ctx.hasUI) ctx.ui.setStatus("repo-child", `${badge.ansi}${badge.label}\x1b[0m`);
 
     // Orchestrator messages arrive through a file inbox, not tmux keystrokes,
     // so delivery never depends on what the pane UI is showing.
@@ -363,10 +351,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", (_event, ctx) => {
-    if (subagentAgent === "repo") {
-      goalState = "working";
-      if (ctx.hasUI) renderWidget(ctx, null);
-    }
+    goalState = "working";
+    if (ctx?.hasUI) renderWidget(ctx, null);
     inboxStartingAt = 0;
     agentStarted = true;
     agentRunning = true;
@@ -384,23 +370,21 @@ export default function (pi: ExtensionAPI) {
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    if (subagentAgent === "repo") {
-      if (awaitingAnswer) goalState = "question";
-      else if (!shouldAutoExitOnAgentEnd(false, messages)) goalState = "interrupted";
-      else if (findLatestAssistantError(messages)) goalState = "failed";
-      else goalState = "ready";
-    }
+    if (awaitingAnswer) goalState = "question";
+    else if (!shouldAutoExitOnAgentEnd(false, messages)) goalState = "interrupted";
+    else if (findLatestAssistantError(messages)) goalState = "failed";
+    else goalState = "ready";
     if (!autoExit && reportPending && !awaitingAnswer && reportFile) {
       reportPending = false;
       const aborted = !shouldAutoExitOnAgentEnd(false, messages);
       try {
         queueReport(reportFile, { aborted, report: lastAssistantText(messages) || "(no assistant text)" });
-        if (subagentAgent === "repo" && goalState === "ready") goalState = "reported";
+        if (goalState === "ready") goalState = "reported";
       } catch {
         // Best effort — the human can still relay the result manually.
       }
     }
-    if (subagentAgent === "repo" && ctx.hasUI) renderWidget(ctx, null);
+    if (ctx?.hasUI) renderWidget(ctx, null);
     // Never shut down while this session still has work in flight:
     //  - awaitingAnswer: an ask_question is pending the orchestrator's reply.
     //  - runningChildrenCount(): this subagent spawned its own children and is
