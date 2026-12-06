@@ -506,8 +506,8 @@ function installBorderFormat(surface: string, install: boolean): void {
 
 /** Formats earlier pi-flock versions wrote: `<prefix><user's format>}`. */
 const LEGACY_BORDER_PREFIXES = [
+  // Pre-v2, but still live in tmux windows work:0 and streaming:0 on 2026-12-06; drop once those are recycled.
   "#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],",
-  "#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],",
   "#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],",
 ];
 

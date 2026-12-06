@@ -5,9 +5,9 @@ import { join } from "node:path";
 /** Who should answer a child's question: the orchestrator itself, or the user via the orchestrator. */
 export type QuestionAudience = "orchestrator" | "user";
 
-/** `ask_question` payload in `.ask.d/`. v2 adds `id` (`q-N`), `re` (the open order), `audience` and optional choices; v1 has only name/agent/question. */
+/** `ask_question` payload in `.ask.d/`: `id` (`q-N`), `re` (the open order), `audience` and optional choices. */
 export type QueuedQuestion = {
-  v?: 2;
+  v: 2;
   id?: string;
   re?: string;
   audience?: QuestionAudience;
@@ -23,10 +23,10 @@ export type QueuedQuestion = {
 export const MESSAGE_KINDS = ["order", "answer", "info", "cancel"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
-/** One inbox line. v1 lines (`{text}`) parse as an order without id. */
+/** One inbox line (v2 only). */
 export type InboxMessage = { v?: 2; id?: string; kind: MessageKind; re?: string; text: string };
 
-/** Child → parent payloads in `.reports/`: an ack, a terminal report, or a v1 report (no `v`). */
+/** Child → parent payloads in `.reports/`: an ack, a terminal report, or a takeover notice. */
 export type OrderAck = { v: 2; re: string; state: "accepted" };
 
 export const REPORT_STATUSES = ["done", "blocked", "partial", "cancelled", "failed", "unknown"] as const;
@@ -41,20 +41,20 @@ export type ReportFields = {
 };
 
 export type OrderReport = {
-  v?: 2;
+  v: 2;
   re?: string;
-  state?: "report";
+  state: "report";
   status?: "cancelled" | "unknown-order";
   report: string;
   aborted: boolean;
-  /** Structured fields of the terminal report; missing from v1 children and cancel/unknown-order closes. */
+  /** Structured fields of the terminal report; missing from cancel/unknown-order closes. */
   fields?: ReportFields;
 };
 /** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
 export type ReportPayload = OrderAck | OrderReport | OrderTakeover;
 
-/** Parse one inbox line; null for blank, malformed, or text-less lines. */
+/** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
   if (!line.trim()) return null;
   let raw: any;
@@ -63,9 +63,8 @@ export function parseInboxLine(line: string): InboxMessage | null {
   } catch {
     return null;
   }
-  if (typeof raw?.text !== "string") return null;
+  if (raw?.v !== 2 || typeof raw.text !== "string") return null;
   const str = (value: unknown) => (typeof value === "string" && value ? value : undefined);
-  if (raw.v !== 2) return raw.text.trim() ? { kind: "order", text: raw.text } : null;
   const kind: MessageKind = MESSAGE_KINDS.includes(raw.kind) ? raw.kind : "order";
   const id = str(raw.id);
   const re = str(raw.re);
@@ -122,8 +121,8 @@ export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
 export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
   for (const file of queuedFiles(`${sessionFile}.reports`)) {
     const payload = JSON.parse(readFileSync(file, "utf8"));
-    const ack = payload?.v === 2 && payload.state === "accepted" && typeof payload.re === "string";
-    if (!ack && typeof payload?.report !== "string") continue;
+    const ack = payload?.state === "accepted" && typeof payload.re === "string";
+    if (payload?.v !== 2 || (!ack && typeof payload.report !== "string")) continue;
     deliver(payload);
     unlinkSync(file);
   }
@@ -134,12 +133,11 @@ export function queueQuestion(sessionFile: string, payload: QueuedQuestion): voi
 }
 
 /**
- * Deliver queued `ask_question` payloads in order, plus a legacy single
- * `${sessionFile}.ask` file from children launched by an older parent build.
- * Malformed or question-less files are dropped so they never block the queue.
+ * Deliver queued `ask_question` payloads in order. Malformed, non-v2 or
+ * question-less files are dropped so they never block the queue.
  */
 export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion) => void): void {
-  for (const file of [`${sessionFile}.ask`, ...queuedFiles(`${sessionFile}.ask.d`)]) {
+  for (const file of queuedFiles(`${sessionFile}.ask.d`)) {
     let payload: any;
     try {
       payload = JSON.parse(readFileSync(file, "utf8"));
@@ -149,6 +147,6 @@ export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQ
     try {
       unlinkSync(file);
     } catch {}
-    if (typeof payload?.question === "string" && payload.question) deliver(payload);
+    if (payload?.v === 2 && typeof payload.question === "string" && payload.question) deliver(payload);
   }
 }
