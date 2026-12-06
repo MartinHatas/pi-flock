@@ -1,5 +1,5 @@
 import "./hermetic-env.ts";
-import { describe, it, before, after, beforeEach, mock } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -1952,9 +1952,11 @@ describe("tool registration", () => {
     const props = messageTool.parameters.properties;
     assert.deepEqual(
       Object.keys(props).sort(),
-      ["message", "name"],
-      "only name/message should remain (sessionId dropped)",
+      ["kind", "message", "name", "re"],
+      "name/message plus the v2 kind/re (sessionId dropped)",
     );
+    assert.deepEqual(props.kind.anyOf.map((option: any) => option.const), ["order", "answer", "info", "cancel"]);
+    assert.ok(messageTool.promptGuidelines.some((line: string) => /`info`.*no report/.test(line)));
     assert.equal(props.message.type, "string");
     assert.equal(props.name.type, "string");
     assert.deepEqual(
@@ -2212,7 +2214,7 @@ describe("subagent interruption", () => {
         assert.ok(result.content[0].text.startsWith(`Reused running child "svc-y" in ${dir}; no new pane.`));
         assert.equal(result.details.status, "steered");
         assert.equal(result.details.reused, true);
-        assert.deepEqual(inboxLines(), [JSON.stringify({ text: "do x" })]);
+        assert.deepEqual(inboxLines(), [JSON.stringify({ v: 2, id: "wo-1", kind: "order", text: "do x" })]);
       });
     }
 
@@ -2236,8 +2238,8 @@ describe("subagent interruption", () => {
 
     it("still steers a running child by exact name", () => {
       const result = testApi.handleSubagentSteer({ name: "svc-y", message: "go" });
-      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered" });
-      assert.deepEqual(inboxLines(), [JSON.stringify({ text: "go" })]);
+      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered", messageId: "wo-1", kind: "order" });
+      assert.deepEqual(inboxLines(), [JSON.stringify({ v: 2, id: "wo-1", kind: "order", text: "go" })]);
     });
   });
 
@@ -2399,8 +2401,8 @@ describe("subagent interruption", () => {
 
       assert.equal(sentSurface, "pane-1");
       assert.equal(sentText, "keep going");
-      assert.equal(result.content[0].text.includes('Message delivered to running subagent "Worker"'), true);
-      assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered" });
+      assert.match(result.content[0].text, /^Order wo-1 queued for "Worker"\./);
+      assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered", messageId: "wo-1", kind: "order" });
       const snapshot = classifyStatus(runningMap.get("a1").statusState, 20_000);
       assert.equal(snapshot.kind, "waiting");
       assert.equal(runningMap.has("a1"), true);
@@ -2535,17 +2537,18 @@ describe("child exit reporting", () => {
     const sessionFile = join(dir, "repo.jsonl");
     writeFileSync(`${sessionFile}.inbox.taken.7.1`, '{"text":"first"}\n');
     writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ text: "x".repeat(600) })}\n\n`);
-    const note = testApi.undeliveredNote({ name: "repo", agent: "repo", sessionFile }, 42);
+    const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
+    const note = testApi.closeNote({ name: "repo", agent: "repo", sessionFile, persistent: true }, quiet, 42);
     assert.equal(note.message.customType, "subagent_undelivered");
     assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
-    assert.match(note.message.content, /^Sub-agent "repo" closed with 2 undelivered message\(s\):/);
+    assert.match(note.message.content, /^Sub-agent "repo" closed by the user with open work\.\n\n2 undelivered message\(s\):/);
     assert.match(note.message.content, /1\. first\n\n2\. x{500}…\n/);
     assert.doesNotMatch(note.message.content, /x{501}/);
     assert.match(note.message.content, /subagent_message/);
     assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.undelivered-42"]);
     assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 2);
-    // Moved away: a second watcher end reports nothing.
-    assert.equal(testApi.undeliveredNote({ name: "repo", sessionFile }), undefined);
+    // Moved away: a second watcher end reports only the quiet note.
+    assert.equal(testApi.closeNote({ name: "repo", sessionFile, persistent: true }, quiet), quiet);
 
     const { api, registeredMessageRenderers } = createMockExtensionApi();
     (subagentsModule as any).default(api);
@@ -2563,7 +2566,8 @@ describe("child exit reporting", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-undelivered-"));
     const sessionFile = join(dir, "repo.jsonl");
     writeFileSync(`${sessionFile}.inbox`, "\n");
-    assert.equal(testApi.undeliveredNote({ name: "repo", sessionFile }), undefined);
+    const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
+    assert.equal(testApi.closeNote({ name: "repo", sessionFile, persistent: true }, quiet), quiet);
     assert.ok(existsSync(`${sessionFile}.inbox`));
     assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, result).options.triggerTurn, false);
     rmSync(dir, { recursive: true, force: true });
@@ -3145,8 +3149,9 @@ describe("multi-repo orchestration", () => {
     assert.deepEqual(testApi.steerSubagent(running, "second"), { ok: true });
     // Newlines survive (no pane typing); both queued messages come out in order.
     const sent: string[][] = [];
-    assert.deepEqual(drainInbox(running.sessionFile, (texts) => sent.push(texts)), ["Goal: x\nScope: y", "second"]);
-    assert.deepEqual(drainInbox(running.sessionFile, (texts) => sent.push(texts)), []);
+    const texts = (messages: any[]) => messages.map((message) => message.text);
+    assert.deepEqual(texts(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); })), ["Goal: x\nScope: y", "second"]);
+    assert.deepEqual(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); }), []);
     assert.deepEqual(sent, [["Goal: x\nScope: y", "second"]]);
     rmSync(dir, { recursive: true, force: true });
   });
@@ -3164,7 +3169,8 @@ describe("multi-repo orchestration", () => {
     }), []);
     assert.equal(readFileSync(inbox, "utf8"), '{"text":"one"}\n{"text":"two"}\n{"text":"three"}\n');
     const sent: string[][] = [];
-    assert.deepEqual(drainInbox(sessionFile, (texts) => sent.push(texts)), ["one", "two", "three"]);
+    const texts = (messages: any[]) => messages.map((message) => message.text);
+    assert.deepEqual(texts(drainInbox(sessionFile, (messages) => { sent.push(texts(messages)); })), ["one", "two", "three"]);
     assert.deepEqual(sent, [["one", "two", "three"]]);
     assert.deepEqual(readdirSync(dir), []);
     rmSync(dir, { recursive: true, force: true });
@@ -3360,9 +3366,18 @@ describe("weighted pane layout (layout.ts)", () => {
 });
 
 describe("persistent child reporting (subagent-done.ts)", () => {
-  it("batches queued inbox messages into one marked user message", async () => {
-    const { formatInboxBatch } = await import("../pi-extension/subagents/subagent-done.ts");
-    assert.equal(formatInboxBatch(["a", "b"]), "[orchestrator] a\n\n[orchestrator] b");
+  it("renders each inbox kind with an [orchestrator … header", async () => {
+    const { formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } = await import("../pi-extension/subagents/subagent-done.ts");
+    const order = formatInboxMessage({ v: 2, id: "wo-7", kind: "order", text: "do x" });
+    const answer = formatInboxMessage({ v: 2, id: "m-2", kind: "answer", re: "wo-7", text: "v2" });
+    const info = formatInboxMessage({ v: 2, id: "m-3", kind: "info", text: "fyi" });
+    assert.equal(order, "[orchestrator order wo-7]\ndo x");
+    assert.equal(answer, "[orchestrator answer re wo-7]\nv2");
+    assert.equal(formatInboxMessage({ kind: "answer", text: "v2" }), "[orchestrator answer]\nv2");
+    assert.equal(info, "[orchestrator info m-3]\nfyi");
+    assert.equal(formatInboxMessage({ kind: "order", text: "legacy" }), "[orchestrator order]\nlegacy");
+    for (const text of [order, answer, info]) assert.ok(text.startsWith(ORCHESTRATOR_MARKER));
+    assert.deepEqual([order, answer, info, "[orchestrator] v1 order"].map(isOrderText), [true, false, false, true]);
   });
 
   async function bootChild(agent?: string, opts: { autoExit?: boolean; pane?: string } = {}) {
@@ -3848,4 +3863,311 @@ it("auto-approves only when opted in and refuses aborted requests", async () => 
   assert.equal(await approvePane(ctx, undefined, "Launch", [], "work", true), "work");
   assert.equal(await approvePane(ctx, AbortSignal.abort(), "Launch", [], "work", true), undefined);
   assert.equal(previews, 1);
+});
+
+describe("protocol v2 envelope (P-1)", () => {
+  it("parses v2 lines and falls back to an id-less order for v1 lines", async () => {
+    const { parseInboxLine, parseInbox } = await import("../pi-extension/subagents/reports.ts");
+    assert.deepEqual(parseInboxLine('{"v":2,"id":"wo-7","kind":"order","text":"do x"}'), { v: 2, id: "wo-7", kind: "order", text: "do x" });
+    assert.deepEqual(parseInboxLine('{"v":2,"id":"m-2","kind":"answer","re":"wo-7","text":"v2"}'), { v: 2, id: "m-2", kind: "answer", re: "wo-7", text: "v2" });
+    assert.deepEqual(parseInboxLine('{"v":2,"id":"m-3","kind":"cancel","re":"wo-7","text":""}'), { v: 2, id: "m-3", kind: "cancel", re: "wo-7", text: "" });
+    assert.deepEqual(parseInboxLine('{"text":"legacy"}'), { kind: "order", text: "legacy" });
+    // A cancel needs `re`; unknown kinds are orders; blanks and junk are skipped.
+    assert.equal(parseInboxLine('{"v":2,"id":"m-4","kind":"cancel","text":"stop"}'), null);
+    assert.equal(parseInboxLine('{"v":2,"kind":"bogus","text":"x"}')?.kind, "order");
+    assert.deepEqual(parseInbox('{"text":"a"}\n\nnot json\n{"text":"  "}\n{"v":2,"id":"m-1","kind":"info","text":"b"}\n').map((m) => m.text), ["a", "b"]);
+  });
+});
+
+describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
+  const ENV = ["PI_SUBAGENT_SESSION", "PI_SUBAGENT_AUTO_EXIT", "PI_SUBAGENT_NAME", "PI_SUBAGENT_AGENT", "PI_SUBAGENT_ORDER", "PI_SUBAGENT_GOAL", "TMUX_PANE"];
+  const cleanup: Array<() => void> = [];
+  beforeEach(() => mock.timers.enable({ apis: ["setInterval"] }));
+  afterEach(() => {
+    for (const fn of cleanup.splice(0)) fn();
+    mock.timers.reset();
+  });
+
+  async function bootV2Child(opts: { autoExit?: boolean } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-"));
+    const sessionFile = join(dir, "child.jsonl");
+    const saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
+    for (const key of ENV) delete process.env[key];
+    process.env.PI_SUBAGENT_SESSION = sessionFile;
+    process.env.PI_SUBAGENT_NAME = "svc";
+    process.env.PI_SUBAGENT_ORDER = "wo-1";
+    if (opts.autoExit) process.env.PI_SUBAGENT_AUTO_EXIT = "1";
+    const handlers = new Map<string, Function[]>();
+    const tools = new Map<string, any>();
+    const userMessages: Array<{ text: string; deliverAs?: string }> = [];
+    const infos: Array<{ message: any; options: any }> = [];
+    let running = false;
+    let aborts = 0;
+    const ctx = {
+      hasUI: false, isIdle: () => !running, abort: () => { aborts++; },
+      sessionManager: { getBranch: () => [] }, ui: { setWidget() {}, setStatus() {} }, shutdown() {},
+    };
+    const fire = (event: string, payload: any = {}) => { for (const fn of handlers.get(event) ?? []) fn(payload, ctx); };
+    const mod = await import("../pi-extension/subagents/subagent-done.ts");
+    mod.default({
+      on: (event: string, fn: Function) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
+      registerShortcut() {}, registerCommand() {}, registerMessageRenderer() {},
+      registerTool: (tool: any) => tools.set(tool.name, tool),
+      getAllTools: () => [],
+      sendUserMessage: (text: string, options?: any) => userMessages.push({ text, deliverAs: options?.deliverAs }),
+      sendMessage: (message: any, options: any) => infos.push({ message, options }),
+    } as any);
+    fire("session_start");
+    cleanup.push(() => {
+      fire("session_shutdown");
+      for (const key of ENV) restoreEnvVar(key, saved[key]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const { deliverReports } = await import("../pi-extension/subagents/reports.ts");
+    const start = (text: string) => {
+      fire("input", { text, source: "extension" });
+      running = true;
+      fire("agent_start");
+    };
+    const end = (reply: string, stopReason = "stop") => {
+      running = false;
+      fire("agent_end", { messages: [{ role: "assistant", stopReason, content: [{ type: "text", text: reply }] }] });
+    };
+    return {
+      sessionFile, userMessages, infos, start, end,
+      aborts: () => aborts,
+      /** Run the last message the child submitted as a turn. */
+      run: (reply: string) => { start(userMessages.at(-1)!.text); end(reply); },
+      tick: () => mock.timers.tick(500),
+      send: (message: object) => writeFileSync(`${sessionFile}.inbox`, JSON.stringify({ v: 2, ...message }) + "\n", { flag: "a" }),
+      ask: (question: string) => tools.get("ask_question").execute("q", { question }, undefined, undefined, ctx),
+      reports: () => {
+        const out: any[] = [];
+        deliverReports(sessionFile, (payload) => out.push(payload));
+        return out;
+      },
+    };
+  }
+
+  it("acks and reports the spawn order, then runs two queued orders as two turns with two reports", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.end("Status: done (task)");
+    child.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    child.send({ id: "wo-3", kind: "order", text: "Goal: three" });
+    child.tick();
+    assert.deepEqual(child.userMessages, [{ text: "[orchestrator order wo-2]\nGoal: two", deliverAs: "followUp" }]);
+    assert.match(readFileSync(`${child.sessionFile}.inbox`, "utf8"), /wo-3/, "the next order waits in the inbox");
+    child.start(child.userMessages[0].text);
+    child.tick(); // running: no second order mid-turn
+    assert.equal(child.userMessages.length, 1);
+    child.end("Status: done (two)");
+    child.tick();
+    assert.equal(child.userMessages[1].text, "[orchestrator order wo-3]\nGoal: three");
+    child.run("Status: done (three)");
+    child.tick();
+    assert.equal(child.userMessages.length, 2);
+    assert.deepEqual(child.reports(), [
+      { v: 2, re: "wo-1", state: "accepted" },
+      { v: 2, re: "wo-1", state: "report", report: "Status: done (task)", aborted: false },
+      { v: 2, re: "wo-2", state: "accepted" },
+      { v: 2, re: "wo-2", state: "report", report: "Status: done (two)", aborted: false },
+      { v: 2, re: "wo-3", state: "accepted" },
+      { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false },
+    ]);
+  });
+
+  it("delivers info as a nextTurn message with no turn and no report, even mid-run", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.send({ id: "m-1", kind: "info", text: "fyi: api moved" });
+    child.tick();
+    child.end("Status: done");
+    child.reports();
+    child.send({ id: "m-2", kind: "info", text: "fyi: idle" });
+    child.tick();
+    assert.deepEqual(child.infos.map(({ message, options }) => [message.customType, message.content, message.display, options]), [
+      ["orchestrator_info", "[orchestrator info m-1]\nfyi: api moved", true, { deliverAs: "nextTurn" }],
+      ["orchestrator_info", "[orchestrator info m-2]\nfyi: idle", true, { deliverAs: "nextTurn" }],
+    ]);
+    assert.deepEqual(child.userMessages, []);
+    assert.deepEqual(child.reports(), []);
+  });
+
+  it("continues the current order with an answer and sends one report for it", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    await child.ask("v1 or v2?");
+    child.end("Asked.");
+    child.send({ id: "m-1", kind: "answer", re: "wo-1", text: "v2" });
+    child.tick();
+    assert.deepEqual(child.userMessages, [{ text: "[orchestrator answer re wo-1]\nv2", deliverAs: "followUp" }]);
+    child.run("Status: done");
+    // Mid-run answers are steered into the run.
+    child.start("[orchestrator order wo-2]\nnext");
+    child.send({ id: "m-2", kind: "answer", text: "also v3" });
+    child.tick();
+    assert.deepEqual(child.userMessages[1], { text: "[orchestrator answer]\nalso v3", deliverAs: "steer" });
+    child.end("Status: done (two)");
+    assert.deepEqual(child.reports().filter((r) => r.state === "report").map(({ re, report }) => [re, report]), [["wo-1", "Status: done"], [undefined, "Status: done (two)"]]);
+  });
+
+  it("cancels the running order, a queued order, and ignores an unknown one", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.send({ id: "m-1", kind: "cancel", re: "wo-1", text: "" });
+    child.tick();
+    assert.equal(child.aborts(), 1);
+    child.end("Stopped midway", "aborted");
+    assert.deepEqual(child.reports().at(-1), { v: 2, re: "wo-1", state: "report", status: "cancelled", report: "Stopped midway", aborted: true });
+
+    child.send({ id: "wo-2", kind: "order", text: "two" });
+    child.tick();
+    child.start(child.userMessages[0].text);
+    child.send({ id: "wo-3", kind: "order", text: "three" });
+    child.send({ id: "m-2", kind: "cancel", re: "wo-3", text: "" });
+    child.send({ id: "m-3", kind: "cancel", re: "wo-9", text: "" });
+    child.tick();
+    assert.equal(child.aborts(), 1);
+    assert.ok(!existsSync(`${child.sessionFile}.inbox`), "the cancelled order left the queue");
+    assert.deepEqual(child.reports().map(({ re, state, status }) => [re, state, status]), [
+      ["wo-2", "accepted", undefined],
+      ["wo-3", "report", "cancelled"],
+      ["wo-9", "report", "unknown-order"],
+    ]);
+    child.end("Status: done (two)");
+    child.tick();
+    assert.equal(child.userMessages.length, 1, "wo-3 never runs");
+    assert.deepEqual(child.reports().map(({ re, status }) => [re, status]), [["wo-2", undefined]]);
+  });
+
+  it("auto-exit children take orders any time and only ack them", async () => {
+    const child = await bootV2Child({ autoExit: true });
+    child.start("task");
+    child.send({ id: "wo-2", kind: "order", text: "more" });
+    child.tick();
+    assert.deepEqual(child.userMessages, [{ text: "[orchestrator order wo-2]\nmore", deliverAs: "followUp" }]);
+    child.end("done");
+    assert.deepEqual(child.reports(), [{ v: 2, re: "wo-1", state: "accepted" }, { v: 2, re: "wo-2", state: "accepted" }]);
+  });
+});
+
+describe("protocol v2 parent order tracking (P-1, P-2)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const makeChild = (dir: string, overrides: Record<string, unknown> = {}) => ({
+    id: "c1", name: "api", task: "", surface: "pane-7", startTime: 0, interactive: true, persistent: true,
+    sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
+    statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+    ...overrides,
+  });
+
+  it("assigns per-child wo-N / m-N ids that survive a reload", async () => {
+    const { registerName } = await import("../pi-extension/subagents/session.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-ids-"));
+    try {
+      const child = makeChild(dir);
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null, lastOrder: 1 });
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const order = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      assert.match(order.content[0].text, /^Order wo-2 queued for "api"\./);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "fyi", kind: "info" }).content[0].text, /^Info m-1 queued for "api"\./);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "v2", kind: "answer", re: "wo-2" }).content[0].text, /^Answer m-2 re wo-2 queued/);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "", kind: "cancel" }).content[0].text, /`re` is required/);
+      const lines = readFileSync(`${child.sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(lines, [
+        { v: 2, id: "wo-2", kind: "order", text: "Goal: x" },
+        { v: 2, id: "m-1", kind: "info", text: "fyi" },
+        { v: 2, id: "m-2", kind: "answer", re: "wo-2", text: "v2" },
+      ]);
+
+      // Reload: fresh module state, same registry and orders file.
+      runningMap.clear();
+      const reloaded = makeChild(dir);
+      runningMap.set("c1", reloaded);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "again" }).content[0].text, /^Order wo-3 /);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "x", kind: "cancel", re: "wo-3" }).content[0].text, /^Cancel m-3 for wo-3 /);
+      assert.deepEqual([...testApi.childOrders(makeChild(dir))], [["wo-2", "queued"], ["wo-3", "queued"]]);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies acks silently and sends terminal reports tagged with their order", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-acks-"));
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "queued");
+      testApi.setOrderState(child, "wo-2", "queued");
+      testApi.setOrderState(child, "wo-3", "queued");
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "accepted" });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(sentMessages, [], "acks never message the orchestrator");
+      assert.equal(testApi.openOrdersLabel(child), "wo-1 +2 queued");
+
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Cancelled.", aborted: false });
+      queueReport(child.sessionFile, { report: "legacy", aborted: false });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(sentMessages.map(({ message }) => message.content), [
+        `Sub-agent "api" reports on wo-1:\n\nStatus: done`,
+        `Sub-agent "api" reports on wo-2 (cancelled):\n\nCancelled.`,
+        `Sub-agent "api" reports:\n\nlegacy`,
+      ]);
+      assert.deepEqual(sentMessages.map(({ message }) => [message.customType, message.details.re, message.details.status]), [
+        ["subagent_report", "wo-1", undefined], ["subagent_report", "wo-2", "cancelled"], ["subagent_report", undefined, undefined],
+      ]);
+      assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "cancelled", "wo-3": "queued" });
+      assert.equal(testApi.openOrdersLabel(child), "+1 queued");
+      assert.match(testApi.renderSubagentWidgetLines([child], 120).join("\n"), /api.*\+1 queued/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes with ONE message listing unreported orders and undelivered inbox lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-close-"));
+    runningMap.clear();
+    try {
+      const child = makeChild(dir);
+      runningMap.set("c1", child);
+      testApi.setOrderState(child, "wo-1", "reported");
+      testApi.setOrderState(child, "wo-2", "accepted");
+      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1 by in-memory counter (no registry entry)
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const note = testApi.closeNote(child, quiet, 7);
+      assert.equal(note.message.customType, "subagent_undelivered");
+      assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
+      assert.match(note.message.content, /^Sub-agent "api" closed by the user with open work\./);
+      assert.match(note.message.content, /Orders accepted but never reported:\n- wo-2 \(accepted\)/);
+      assert.match(note.message.content, /1 undelivered message\(s\):\n\n1\. \[orchestrator order wo-1\] Goal: three/);
+      assert.deepEqual(note.message.details.openOrders, ["wo-2 (accepted)"]);
+      assert.equal(testApi.openOrdersLabel(child), "", "the close message is every open order's terminal reply");
+      // Nothing left: a second close is the quiet note again.
+      assert.equal(testApi.closeNote(child, quiet), quiet);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats an auto-exit child's final result as the reply to all its open orders", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-auto-"));
+    try {
+      const child = makeChild(dir, { persistent: false });
+      testApi.setOrderState(child, "wo-1", "accepted");
+      testApi.setOrderState(child, "wo-2", "accepted");
+      const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
+      assert.equal(testApi.closeNote(child, result), result);
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -19,7 +19,7 @@ import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { queueQuestion, queueReport } from "./reports.ts";
+import { parseInbox, queueQuestion, queueReport, type InboxMessage, type OrderReport } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
@@ -115,12 +115,19 @@ export function parseDeniedTools(rawValue: string | undefined): string[] {
     .filter(Boolean);
 }
 
-/** Prefix on orchestrator messages the child submits from its inbox. */
-export const ORCHESTRATOR_MARKER = "[orchestrator]";
+/** Prefix of every orchestrator message the child submits (`[orchestrator order wo-7]`, `[orchestrator answer]`, …). */
+export const ORCHESTRATOR_MARKER = "[orchestrator";
 
-/** Join queued orchestrator messages into one user message. */
-export function formatInboxBatch(texts: string[]): string {
-  return texts.map((text) => `${ORCHESTRATOR_MARKER} ${text}`).join("\n\n");
+/** The text the child's model sees for one inbox message. */
+export function formatInboxMessage(message: InboxMessage): string {
+  if (message.kind === "answer") return `[orchestrator answer${message.re ? ` re ${message.re}` : ""}]\n${message.text}`;
+  if (message.kind === "info") return `[orchestrator info${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
+  return `[orchestrator order${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
+}
+
+/** True for a submitted work order: v2 `[orchestrator order …]` or a v1 `[orchestrator] …` message. */
+export function isOrderText(text: string): boolean {
+  return text.startsWith("[orchestrator order") || text.startsWith("[orchestrator]");
 }
 
 let lastTakenTs = 0;
@@ -141,19 +148,6 @@ export function listTakenFiles(inbox: string): string[] {
   }
   const ts = (name: string) => Number(name.split(".").pop()) || 0;
   return names.sort((a, b) => ts(a) - ts(b)).map((name) => join(dirname(inbox), name));
-}
-
-/** Message texts from raw inbox lines; a malformed line is skipped, not the whole batch. */
-export function inboxTexts(raw: string): string[] {
-  const texts: string[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const text = JSON.parse(line)?.text;
-      if (typeof text === "string" && text.trim()) texts.push(text);
-    } catch {}
-  }
-  return texts;
 }
 
 /**
@@ -192,8 +186,11 @@ export function requeueInFront(inbox: string, files: string[]): void {
  * parent's subagent_message) to `send`. Rename first so a concurrent append
  * lands in a fresh inbox; delete the taken file only after `send` returned, and
  * on a throw put its lines back in front of the inbox for the next tick.
+ * Messages `send` returns are not consumed yet: they go back in front of the
+ * inbox, so queued orders stay on disk (and count as undelivered on close).
+ * Returns the consumed messages.
  */
-export function drainInbox(sessionFile: string, send: (texts: string[]) => void): string[] {
+export function drainInbox(sessionFile: string, send: (messages: InboxMessage[]) => InboxMessage[] | void): InboxMessage[] {
   const inbox = `${sessionFile}.inbox`;
   if (!existsSync(inbox)) return [];
   const taken = takenPath(inbox);
@@ -202,9 +199,11 @@ export function drainInbox(sessionFile: string, send: (texts: string[]) => void)
   } catch {
     return [];
   }
-  const texts = inboxTexts(readFileSync(taken, "utf8"));
+  const messages = parseInbox(readFileSync(taken, "utf8"));
+  let keep: InboxMessage[] = [];
   try {
-    if (texts.length) send(texts);
+    const out = messages.length ? send(messages) : undefined;
+    if (Array.isArray(out)) keep = out;
   } catch {
     try {
       requeueInFront(inbox, [taken]);
@@ -214,9 +213,23 @@ export function drainInbox(sessionFile: string, send: (texts: string[]) => void)
     return [];
   }
   try {
-    unlinkSync(taken);
+    if (keep.length) {
+      writeFileSync(taken, keep.map((message) => JSON.stringify(message)).join("\n") + "\n");
+      requeueInFront(inbox, [taken]);
+    } else {
+      unlinkSync(taken);
+    }
   } catch {}
-  return texts;
+  return messages.filter((message) => !keep.includes(message));
+}
+
+/** Peek without taking: does the inbox hold anything the child can act on now? */
+export function inboxHasWork(sessionFile: string, canStartOrder: boolean): boolean {
+  try {
+    return parseInbox(readFileSync(`${sessionFile}.inbox`, "utf8")).some((message) => canStartOrder || message.kind !== "order");
+  } catch {
+    return false;
+  }
 }
 
 /** Text of the latest assistant message in an agent_end `messages` array. */
@@ -388,6 +401,12 @@ export default function (pi: ExtensionAPI) {
   // inbox (source "extension" + ORCHESTRATOR_MARKER). Turns the human types in
   // the pane stay silent.
   let reportPending = !autoExit;
+  // Protocol v2 order the pending report answers (`re`). The first turn's
+  // order comes from the parent via PI_SUBAGENT_ORDER; later ones from the inbox.
+  const initialOrder = process.env.PI_SUBAGENT_ORDER || undefined;
+  let openOrderId = initialOrder;
+  // Order the orchestrator cancelled while it was running; its report says `cancelled`.
+  let cancelRequested: string | undefined;
   let agentRunning = false;
   let initialTurnEnded = false;
   let inboxTimer: ReturnType<typeof setInterval> | null = null;
@@ -440,27 +459,81 @@ export default function (pi: ExtensionAPI) {
           // Files stay put; the parent reports them as undelivered on close.
         }
       }
-      inboxTimer = setInterval(() => {
-        // Pi can run queued follow-ups inside the same agent loop. Wait for
-        // agent_end so each persistent work order gets its own report.
-        if (!autoExit && (!initialTurnEnded || !ctx.isIdle())) return;
-        if (Date.now() - inboxStartingAt < 10_000) return;
-        const idle = ctx.isIdle();
-        // One message per batch: several sends in one tick race each other.
-        const texts = drainInbox(sessionFile, (batch) => pi.sendUserMessage(formatInboxBatch(batch), { deliverAs: "followUp" }));
-        if (texts.length && idle) inboxStartingAt = Date.now();
-      }, 500);
+      inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
     }
   });
+
+  const closeOrder = (sessionFile: string, re: string, status: NonNullable<OrderReport["status"]>, report: string) =>
+    queueReport(sessionFile, { v: 2, re, state: "report", status, report, aborted: false });
+
+  /** Act on a drained inbox batch; returns the orders that must wait for a later turn. */
+  function deliverInbox(sessionFile: string, messages: InboxMessage[], ctx: any, idle: boolean, canStartOrder: boolean): InboxMessage[] {
+    let orders = messages.filter((message) => message.kind === "order");
+    for (const cancel of messages.filter((message) => message.kind === "cancel")) {
+      const re = cancel.re!;
+      if (re === openOrderId && (reportPending || autoExit) && agentRunning) {
+        cancelRequested = re;
+        ctx.abort?.();
+      } else if (re === openOrderId && reportPending) {
+        // Parked on its order (waiting for an answer): close it now.
+        reportPending = false;
+        awaitingAnswer = false;
+        openOrderId = undefined;
+        closeOrder(sessionFile, re, "cancelled", `Order ${re} cancelled while waiting for an answer.`);
+        goalState = "ready";
+        publishPhase();
+      } else if (orders.some((order) => order.id === re)) {
+        orders = orders.filter((order) => order.id !== re);
+        closeOrder(sessionFile, re, "cancelled", `Order ${re} cancelled before it started.`);
+      } else {
+        closeOrder(sessionFile, re, "unknown-order", `No open or queued order ${re}; cancel ignored.`);
+      }
+    }
+    for (const info of messages.filter((message) => message.kind === "info")) {
+      pi.sendMessage({ customType: "orchestrator_info", content: formatInboxMessage(info), display: true }, { deliverAs: "nextTurn" });
+    }
+    const answers = messages.filter((message) => message.kind === "answer");
+    // One user message per tick: several sends in one tick race each other.
+    if (answers.length) {
+      pi.sendUserMessage(answers.map(formatInboxMessage).join("\n\n"), { deliverAs: idle ? "followUp" : "steer" });
+      if (idle) inboxStartingAt = Date.now();
+      return orders;
+    }
+    if (!canStartOrder || !orders.length) return orders;
+    // One order per turn: the next one waits for this one's report.
+    const [order, ...rest] = orders;
+    openOrderId = order.id;
+    cancelRequested = undefined;
+    if (!autoExit) reportPending = true;
+    if (order.id) queueReport(sessionFile, { v: 2, re: order.id, state: "accepted" });
+    pi.sendUserMessage(formatInboxMessage(order), { deliverAs: "followUp" });
+    if (idle) inboxStartingAt = Date.now();
+    return rest;
+  }
+
+  function inboxTick(sessionFile: string, ctx: any) {
+    // Answers and info may arrive mid-run; persistent children start orders only when idle.
+    if (!autoExit && !agentStarted) return;
+    if (Date.now() - inboxStartingAt < 10_000) return;
+    const idle = ctx.isIdle();
+    // Pi can run queued follow-ups inside the same agent loop: wait for the
+    // previous order's report so each persistent work order gets its own.
+    const canStartOrder = autoExit || (initialTurnEnded && idle && !reportPending);
+    if (!inboxHasWork(sessionFile, canStartOrder)) return;
+    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder));
+  }
 
   pi.on("input", (event) => {
     recorder.input();
     const text = String((event as any)?.text ?? "");
     if (!autoExit) {
       if ((event as any)?.source === "extension" && text.startsWith(ORCHESTRATOR_MARKER)) {
-        reportPending = true;
-        const goal = subagentAgent === "repo" ? workOrderGoal(text.replaceAll(`${ORCHESTRATOR_MARKER} `, "")) : "";
-        if (goal) scopedGoal = goal;
+        // An answer continues the open order; only an order opens a report.
+        if (isOrderText(text)) {
+          reportPending = true;
+          const goal = subagentAgent === "repo" ? workOrderGoal(text.replace(/^\[orchestrator[^\]]*\]\s?/, "")) : "";
+          if (goal) scopedGoal = goal;
+        }
       }
       // A human prompt on an idle session is their own turn. Mid-run human
       // steers don't cancel an orchestrator turn's report, and neither does a
@@ -491,6 +564,12 @@ export default function (pi: ExtensionAPI) {
     publishPhase();
     if (ctx?.hasUI) renderWidget(ctx, null);
     inboxStartingAt = 0;
+    const sessionFile = process.env.PI_SUBAGENT_SESSION;
+    if (!agentStarted && initialOrder && sessionFile) {
+      try {
+        queueReport(sessionFile, { v: 2, re: initialOrder, state: "accepted" });
+      } catch {}
+    }
     agentStarted = true;
     agentRunning = true;
     // A new turn is starting — any pending ask_question has now been answered
@@ -509,11 +588,15 @@ export default function (pi: ExtensionAPI) {
     const reportFile = process.env.PI_SUBAGENT_SESSION;
     const aborted = !shouldAutoExitOnAgentEnd(false, messages);
     let report: string | undefined;
-    if (!autoExit && reportPending && !awaitingAnswer && reportFile) {
+    const cancelled = !!cancelRequested && cancelRequested === openOrderId;
+    if (cancelled) awaitingAnswer = false;
+    if (((!autoExit && reportPending && !awaitingAnswer) || cancelled) && reportFile) {
       reportPending = false;
+      const re = openOrderId;
+      openOrderId = cancelRequested = undefined;
       try {
         const text = lastAssistantText(messages) || "(no assistant text)";
-        queueReport(reportFile, { aborted, report: text });
+        queueReport(reportFile, { v: 2, ...(re ? { re } : {}), state: "report", ...(cancelled ? { status: "cancelled" as const } : {}), report: text, aborted });
         report = text;
       } catch {
         // Best effort — the human can still relay the result manually.

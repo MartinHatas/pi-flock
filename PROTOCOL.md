@@ -1,10 +1,26 @@
 # Orchestrator ↔ child protocol
 
-Status: **review + v2 proposal** (not implemented). Source of truth for how the parent (orchestrator) and children talk. Backlog items P-1…P-10 track the changes.
+Status: **v2 partly implemented**: envelope and kinds (P-1), order lifecycle (P-2), `info` without a turn (P-3), no silent loss (P-4), no silent redirect (P-5), one order per turn (P-8). Still proposals: P-6, P-7, P-9, P-10. Source of truth for how the parent (orchestrator) and children talk.
 
-## 1. Current protocol (v1, as built on `main`)
+## 1. Current protocol (v2 for P-1/2/3/8, as built on `main`)
 
-### Channels
+| Direction | Channel | Shape | Notes |
+|---|---|---|---|
+| P→C | Spawn: `@<artifact>.md` + env `PI_SUBAGENT_ORDER=wo-1` | order `wo-1` | |
+| P→C | Reopen: `@<msg>.md` + env `PI_SUBAGENT_ORDER=wo-N` | next order id | `info`/`cancel` to a closed child are refused |
+| P→C | `${session}.inbox` JSONL | `{"v":2,"id":"wo-7","kind":"order"\|"answer"\|"info"\|"cancel","re"?,"text"}`; v1 `{text}` = order without id | ids: `wo-N` orders, `m-N` others, counters `lastOrder`/`lastMessage` in the parent's name registry entry |
+| C→P | `${session}.reports/*.json` | ack `{"v":2,"re":"wo-7","state":"accepted"}`; terminal `{"v":2,"re":"wo-7","state":"report","status"?:"cancelled"\|"unknown-order","report","aborted"}`; v1 `{report,aborted}` | acks are silent; terminal reports become `subagent_report` steers `Sub-agent "api" reports on wo-7` with `details.re`/`details.status` |
+| parent | `${session}.orders.json` | `{ "wo-7": "queued"\|"accepted"\|"reported"\|"cancelled" }` | restored on reconnect; widget shows `wo-7 +2 queued`, `/progress` lists open orders |
+
+Child rendering: order `[orchestrator order wo-7]\n<text>` (a turn, one report); answer `[orchestrator answer re wo-7]\n<text>` (a turn when idle, a steer when running; continues the current order); info `pi.sendMessage({customType:"orchestrator_info"}, {deliverAs:"nextTurn"})` (no turn, no report). Cancel: running order → `ctx.abort()` and a `cancelled` report; order parked on a question → `cancelled` report at once; queued order → dropped with a `cancelled` report; else `unknown-order`.
+
+One order per turn: queued orders stay in the inbox file until the previous order's terminal report; answers, info, and cancels are taken at once. Auto-exit children take orders any time, ack them, and their final `subagent_result` answers all their orders.
+
+Close: one terminal message. Undelivered inbox lines and (persistent) accepted-but-unreported orders → one `subagent_undelivered` steer listing both; otherwise the result or quiet closed note. All open orders count as answered afterwards.
+
+### v1 baseline (before v2)
+
+#### Channels
 
 | Direction | Channel | Written by | Read by | Delivery |
 |---|---|---|---|---|
@@ -20,7 +36,7 @@ Status: **review + v2 proposal** (not implemented). Source of truth for how the 
 | C→P | Activity file (phase, tool, lastText) | child recorder | parent widget | display only |
 | C→P | tmux `@pi-child-phase` | child | parent widget, tmux border, layout | display only |
 
-### Child turn rules (persistent `repo`)
+#### Child turn rules (persistent `repo`)
 - `reportPending` = true for first turn and any turn started from the inbox; false when the human starts a turn on an idle child (unless a question is pending).
 - Report = last assistant text at `agent_end`, skipped while `ask_question` is pending.
 
