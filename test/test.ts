@@ -1407,9 +1407,10 @@ describe("subagent-done.ts", () => {
       const sessionFile = join(dir, "s.jsonl");
       try {
         const { queueQuestion, deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
-        queueQuestion(sessionFile, { v: 2, name: "a", agent: "x", question: "first?" });
+        queueQuestion(sessionFile, { v: 2, id: "q-1", name: "a", agent: "x", question: "first?" });
         writeFileSync(join(`${sessionFile}.ask.d`, "0-bad.json"), "{not json");
-        queueQuestion(sessionFile, { v: 2, name: "a", agent: "x", question: "second?" });
+        queueQuestion(sessionFile, { v: 2, name: "a", agent: "x", question: "no id?" } as any);
+        queueQuestion(sessionFile, { v: 2, id: "q-2", name: "a", agent: "x", question: "second?" });
         const delivered: string[] = [];
         deliverQuestions(sessionFile, (q) => delivered.push(q.question));
         assert.deepEqual(delivered, ["first?", "second?"]);
@@ -2908,13 +2909,12 @@ describe("subagent display helpers", () => {
       assert.equal(testApi.formatStateCounts([]), "");
     });
 
-    it("treats a waiting child whose last event is ask_question as asking", () => {
+    it("shows asking only from the published question phase", () => {
       const state = createStatusState({ startTimeMs: 0 });
       const asking = observeStatus(state, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "ask_question" }, 10);
       const snapshot = classifyStatus(asking, 20);
-      assert.equal(testApi.widgetState(snapshot), "asking");
+      assert.equal(testApi.widgetState(snapshot), "waiting");
       assert.match(testApi.widgetRowLabel("asking", snapshot), /^ asking/);
-      // A published phase wins over the activity file's last event.
       assert.equal(testApi.widgetState(snapshot, "working"), "working");
       assert.equal(testApi.widgetState(classifyStatus(state, 20), "question"), "asking");
     });

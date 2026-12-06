@@ -504,8 +504,7 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
   if (phase === "ready") return "idle";
   // A published `working` phase wins; the activity file only refines it (tool label) or flags a stall.
   if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "stalled" ? snapshot.kind : "working";
-  // Older children publish no phase; fall back to the activity file's last event.
-  return phase === undefined && snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
+  return snapshot.kind;
 }
 
 /** Status-column text for a row; phase-driven states override the activity label. */
@@ -1978,7 +1977,7 @@ async function launchInPane(
 /**
  * Detect `ask_question` signals from a still-running subagent and notify the
  * orchestrator without ending the subagent. Each subagent has its own
- * `${sessionFile}.ask.d/` queue (plus a legacy single `.ask` file) and its own
+ * `${sessionFile}.ask.d/` queue and its own
  * watcher. Every queued question is delivered once, in order, as its own
  * message so each keeps its own reply hint and details.
  */
@@ -1988,16 +1987,16 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience, options, multiSelect } = payload;
-    const fresh = !id || !running.questions?.has(id);
-    if (id) (running.questions ??= new Map()).set(id, { re, audience, question: payload.question, ...(options?.length ? { options, multiSelect } : {}) });
+    const fresh = !running.questions?.has(id);
+    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question, ...(options?.length ? { options, multiSelect } : {}) });
     const toUser = audience === "user";
     // U-5: the user answers in a dialog; the lead model only gets a display-only record.
-    const dialog = toUser && !!id && askDialogOn();
+    const dialog = toUser && askDialogOn();
     // Tell the user where to answer, not only the lead's model; once per question. The dialog already does that.
     if (toUser && fresh && !dialog && latestCtx?.hasUI) {
       latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
     }
-    const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
+    const reply = `subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
     const userHint = dialog
       ? "\n\nShown to the user in a dialog; their answer goes straight to the child. Do not ask the user or answer it yourself."
@@ -2009,13 +2008,13 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     latestPi?.sendMessage(
       {
         customType: "subagent_question",
-        content: `Sub-agent "${name}" asks${id ? ` ${id}` : ""}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${dialog ? `\n\nIf the user tells you the answer instead, relay it with ${reply}.` : replyHint}`,
+        content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${dialog ? `\n\nIf the user tells you the answer instead, relay it with ${reply}.` : replyHint}`,
         display: true,
         details: {
           name,
           agent: running.agent,
           question: payload.question,
-          ...(id ? { id } : {}),
+          id,
           ...(re ? { re } : {}),
           ...(audience ? { audience } : {}),
           ...(sessionId ? { sessionId } : {}),
@@ -2023,7 +2022,7 @@ function deliverPendingQuestion(running: RunningSubagent): void {
       },
       dialog ? { triggerTurn: false } : { triggerTurn: true, deliverAs: "steer" },
     );
-    if (dialog && fresh) void openAskDialog(running, id!);
+    if (dialog && fresh) void openAskDialog(running, id);
   });
 }
 
