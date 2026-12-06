@@ -18,7 +18,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | B7 | Failed launch after pane creation closes the orphan pane | done (8a75983) | |
 | B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | done (dcb6003) | user `worker.md` breaks 1 test |
 | B9 | Remove stray `// test` in `index.ts` | done (dcb6003) | `package.json` metadata moves to item 22 |
-| B10 | Batched inbox work orders: children act on the first and drop later ones (ui-widget, ui-layout each skipped a follow-up). Number orders `[orchestrator 1/2]` and ask for one report section per order | todo | seen during P2b |
+| B10 | Suspected: batched or crossing inbox work orders get partly handled in a later turn (ui-layout skipped one fix once; ui-widget cases were messages crossing its report). Consider numbering batched orders `[orchestrator 1/2]` and one report section per order | todo | weak evidence; re-check before building |
 
 ## P1: fewer manual interventions
 
