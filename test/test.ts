@@ -3318,8 +3318,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.equal(renders, 3);
       assert.notEqual(child.progressLines(100, tui)[0], first);
 
-      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }] });
-      mock.timers.tick(1000);
+      // READY TO CLOSE is the resting state: no spinner, no pulse.
+      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
+      mock.timers.tick(5000);
       assert.equal(renders, 3);
 
       child.fire("agent_start");
@@ -3467,6 +3468,61 @@ it("detaches both auto-exit and persistent pane watchers on reload", () => {
   assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort()), false);
   assert.equal(shouldCloseAfterWatchError(false, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), true);
   assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), false);
+});
+
+it("pulses attention states only while the pane is unfocused and right-aligns the tools hint", async () => {
+  const { registerProgress, PULSE_INTERVAL_MS } = await import("../pi-extension/subagents/progress.ts");
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const { api } = createMockExtensionApi();
+    const handlers = new Map<string, Function>();
+    api.on = (key: string, handler: Function) => handlers.set(key, handler);
+    const theme = { fg: (c: string, text: string) => (c === "dim" ? `{${text}}` : text), bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => `[${text}]` };
+    let renders = 0;
+    const tui = { terminal: { rows: 40 }, requestRender: () => renders++ };
+    let widget: any;
+    let focused = false;
+    let state: any = { title: "WAITING FOR ANSWER", glyph: "?", color: "warning", attention: true, summary: "svc-a" };
+    registerProgress(api, () => state, { compact: "auto", hint: "Ctrl+Alt+O tools", focused: () => focused });
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } };
+    handlers.get("session_start")!({}, ctx);
+    const head = () => widget.render(100)[0];
+    assert.match(head(), /^ \[\? WAITING/);
+    mock.timers.tick(PULSE_INTERVAL_MS);
+    assert.match(head(), /^ \? WAITING/);
+    mock.timers.tick(PULSE_INTERVAL_MS);
+    assert.match(head(), /^ \[\? WAITING/);
+    assert.equal(renders, 2);
+
+    // Focused: steady inverse, no further renders.
+    mock.timers.tick(PULSE_INTERVAL_MS);
+    focused = true;
+    mock.timers.tick(PULSE_INTERVAL_MS * 4);
+    assert.equal(renders, 4);
+    assert.match(head(), /^ \[\? WAITING/);
+
+    // Full card: hint right-aligned on the recap line; none in compact mode.
+    const full = widget.render(100);
+    assert.match(full.at(-1), /\{ Ctrl\+Alt\+O tools \}$/);
+    assert.equal(visibleWidth(full.at(-1).replace(/[{}]/g, "")), 100);
+    assert.doesNotMatch(widget.render(69).concat(widget.render(40)).join("\n"), /Ctrl/);
+    tui.terminal.rows = 12;
+    assert.doesNotMatch(widget.render(100).join("\n"), /Ctrl/);
+
+    // Calm states and shutdown stop the pulse.
+    focused = false;
+    state = { title: "READY TO CLOSE", glyph: "✓", color: "success", summary: "svc-a" };
+    handlers.get("session_start")!({}, ctx);
+    mock.timers.tick(PULSE_INTERVAL_MS * 4);
+    assert.equal(renders, 4);
+    state = { ...state, attention: true };
+    handlers.get("session_start")!({}, ctx);
+    handlers.get("session_shutdown")!({}, ctx);
+    mock.timers.tick(PULSE_INTERVAL_MS * 4);
+    assert.equal(renders, 4);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 it("keeps the progress card compact and scrolls to the end of a saved recap", async () => {
