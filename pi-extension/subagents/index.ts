@@ -25,6 +25,7 @@ import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.t
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { createIntentWorktree } from "./worktree.ts";
+import { displayPath } from "./display.ts";
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
 import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
 import { homedir } from "node:os";
@@ -1053,7 +1054,7 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
 
   for (const { agent, snapshot, state } of shown) {
     const elapsed = formatElapsedMMSS(agent.startTime);
-    const location = agent.agent === "repo" ? [agent.intent, agent.cwd].filter(Boolean).join(" · ") || agent.agent : agent.agent;
+    const location = agent.agent === "repo" ? [agent.intent, agent.cwd && displayPath(agent.cwd)].filter(Boolean).join(" · ") || agent.agent : agent.agent;
     const agentTag = location ? ` (${location})` : "";
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
@@ -1643,6 +1644,7 @@ export const __test__ = {
   getShellReadyDelayMs,
   renderFlockPanelLines,
   dashboardView,
+  childPaneLabel,
   sendUserMessage,
   FLOCK_PANEL,
   loadAgentDefaults,
@@ -2335,11 +2337,15 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
   }), { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%" } });
 }
 
+/** tmux border label: `name · intent (~/repo)` for repo children, else the name. */
+function childPaneLabel({ name, agent, cwd, intent }: RunningSubagent): string {
+  return agent === "repo" && cwd ? `${name}${intent ? ` · ${intent}` : ""} (${displayPath(cwd)})` : name;
+}
+
 function labelChild(running: RunningSubagent, owner: string): void {
   const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive, cli, sentinelFile } = running;
   try {
-    const label = agent === "repo" && cwd ? `${name}${intent ? ` · ${intent}` : ""} (${cwd})` : name;
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive, cli, sentinelFile }), label);
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive, cli, sentinelFile }), childPaneLabel(running));
   } catch {
     latestCtx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }
@@ -2494,7 +2500,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const phase = childPhases.get(child.surface);
           const { accepted, queued } = openOrders(child);
           const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
-          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
+          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
         }),
       ],
     };
@@ -2780,7 +2786,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         try {
           const approvedTask = await approvePane(ctx, _signal, `Launch ${params.name}`, [
             `Profile: ${params.agent}`,
-            `Directory: ${cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd}`,
+            `Directory: ${displayPath(cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd)}`,
             ...(params.intent ? [`Intent: ${params.intent}`] : []),
             ...(isolate ? ["Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD."] : []),
           ], params.task, autoApprove && isOrchestrating());
@@ -2904,7 +2910,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const agent =
           agentName && name !== agentName ? theme.fg("dim", ` (${agentName})`) : "";
         const cwdHint = typeof partialArgs.cwd === "string" && partialArgs.cwd
-          ? theme.fg("dim", ` in ${partialArgs.cwd}`)
+          ? theme.fg("dim", ` in ${displayPath(partialArgs.cwd)}`)
           : "";
         let text =
           "○ " +
@@ -3199,7 +3205,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         let orderId = FIRST_ORDER;
         try {
           const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
-            `Directory: ${loadout.cwd ?? ctx.cwd}`,
+            `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
           ], message);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
@@ -3577,7 +3583,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
               );
             }
             if (details.sessionFile) {
-              contentLines.push(theme.fg("muted", `Session file: ${details.sessionFile}`));
+              contentLines.push(theme.fg("muted", `Session file: ${displayPath(details.sessionFile)}`));
             }
           }
         } else {

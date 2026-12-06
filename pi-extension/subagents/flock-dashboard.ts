@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@mariozechner/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
+import { displayPath } from "./display.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -280,7 +281,7 @@ function detailLines(child: DashboardChild, width: number): string[] {
     ...(asked ? [...questionBanner(asked, width), ""] : []),
     `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
     "",
-    ...(child.cwd ? [field("cwd", child.cwd)] : []),
+    ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
     ...(child.branch ? [field("branch", child.branch)] : []),
     ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
     field("order", [child.order ?? "none", child.queued.length ? dim(`· queued ${child.queued.join(", ")}`) : ""].filter(Boolean).join(" ")),

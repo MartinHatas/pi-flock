@@ -3,7 +3,7 @@ import { describe, it, before, after, beforeEach, afterEach, mock } from "node:t
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { visibleWidth } from "@mariozechner/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
@@ -5511,4 +5511,61 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const rendered = renderer(note.message, { expanded: false }, {}).render(80);
     assert.ok(rendered[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
   }));
+});
+
+describe("home-relative display paths (U-6)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const home = homedir();
+  const repo = join(home, "workspace", "pi-flock");
+  const plain = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+
+  it("displayPath shortens only paths under home, on a path boundary", async () => {
+    const { displayPath } = await import("../pi-extension/subagents/display.ts");
+    const h = "/Users/someone";
+    assert.equal(displayPath("/Users/someone", h), "~");
+    assert.equal(displayPath("/Users/someone/", h), "~");
+    assert.equal(displayPath("/Users/someone/workspace/pi-flock", h), "~/workspace/pi-flock");
+    assert.equal(displayPath("/Users/someone/workspace/pi-flock/", h), "~/workspace/pi-flock/");
+    assert.equal(displayPath("/Users/someone/x", `${h}/`), "~/x", "trailing slash on home");
+    assert.equal(displayPath("/Users/someone2/x", h), "/Users/someone2/x", "sibling prefix");
+    assert.equal(displayPath("/Users/someone2", h), "/Users/someone2");
+    assert.equal(displayPath("/tmp/repo", h), "/tmp/repo");
+    assert.equal(displayPath("workspace/pi-flock", h), "workspace/pi-flock", "relative path");
+    assert.equal(displayPath("/x", "/"), "/x", "root home never shortens");
+    assert.equal(displayPath(repo), "~/workspace/pi-flock", "defaults to os.homedir()");
+  });
+
+  const child = { id: "repo-1", name: "orders", task: "", agent: "repo", cwd: repo, intent: "fix", surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true };
+
+  it("panel row, dashboard and border label show ~/…", async () => {
+    const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ source: "pi", startTimeMs: Date.now() }) }], 120));
+    assert.match(lines[1], /\(fix · ~\/workspace\/pi-flock\)/);
+    assert.ok(!lines.join("\n").includes(home));
+
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const data = { title: "t", flockOn: true, autoApprove: false, children: [{ name: "orders", glyph: "○", identity: "◆5 orders", status: "idle", cwd: repo, queued: [], questions: [], reminded: false }] };
+    const text = plain(new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data as any, () => {}, "orders").render(110)).join("\n");
+    assert.match(text, /cwd +~\/workspace\/pi-flock/);
+    assert.ok(!text.includes(home));
+
+    assert.equal(testApi.childPaneLabel(child), "orders · fix (~/workspace/pi-flock)");
+    assert.equal(testApi.childPaneLabel({ ...child, agent: "scout" }), "orders");
+  });
+
+  it("lead message content and tool result text keep the absolute path", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-home-paths-"));
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const running = { ...child, sessionFile: join(dir, "orders.jsonl"), persistent: true, statusState: createStatusState({ source: "pi", startTimeMs: 0 }) };
+      queueReport(running.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false } as any);
+      testApi.deliverPendingReport(running);
+      assert.equal(sentMessages.at(-1).message.content, `Sub-agent "orders" (fix) [${repo}] reports on wo-1:\n\nStatus: done`);
+      const occupied = testApi.handleOccupiedSpawn({ name: "other", task: "x" }, { name: "orders" }, repo);
+      assert.ok(occupied.content[0].text.startsWith(`Directory ${repo} already has`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
