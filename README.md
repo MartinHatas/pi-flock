@@ -126,7 +126,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 
 | Kind | Id | The child sees | Report |
 | --- | --- | --- | --- |
-| `order` (default) | `wo-N`; the spawn task is `wo-1` | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
+| `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
 | `answer` | `m-N` | `[orchestrator answer re wo-7]`; continues the current order | None |
 | `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one | None |
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
@@ -283,7 +283,7 @@ Set these before you start the lead.
 | `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
-pi-flock sets other `PI_SUBAGENT_*` variables on children itself. Don't set them by hand.
+pi-flock sets other `PI_SUBAGENT_*` variables on children itself, for example `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.
 
 ### Config file
 
@@ -306,7 +306,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | child → lead | Session file on exit | Auto-exit result |
 | child → lead | `@pi-child-phase` tmux option, activity file | Display only: phase, current tool, latest text |
 
-Every report, question and result starts a turn in the lead; acks don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules, known problems and the rest of the v2 plan.
+Every report, question and result starts a turn in the lead; acks don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules and known problems; [`BACKLOG.md`](BACKLOG.md) tracks the protocol work not built yet.
 
 ## Troubleshooting
 
