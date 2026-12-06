@@ -160,6 +160,9 @@ export interface NameRegistryEntry {
   sessionFile: string;
   /** Canonical session header id (kept for display/lineage). */
   sessionId: string | null;
+  /** Last protocol v2 ids handed out to this child: `wo-<lastOrder>`, `m-<lastMessage>`. */
+  lastOrder?: number;
+  lastMessage?: number;
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;
@@ -204,6 +207,21 @@ export function registerName(
     // Best-effort: a failed registration only means resume-by-name won't find
     // this subagent later; it never breaks the spawn itself.
   }
+}
+
+/**
+ * Next protocol v2 id for child `name`: `wo-N` for orders, `m-N` for
+ * answer/info/cancel. The counter lives in the registry entry so ids keep
+ * increasing across reload and reopen. Null when `name` is not registered.
+ */
+export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string | null {
+  const registry = readNameRegistry(artifactDir);
+  const entry = registry[name];
+  if (!entry || typeof entry.sessionFile !== "string") return null;
+  const key = kind === "order" ? "lastOrder" : "lastMessage";
+  const next = (Number(entry[key]) || 0) + 1;
+  registerName(artifactDir, name, { ...entry, [key]: next });
+  return `${kind === "order" ? "wo" : "m"}-${next}`;
 }
 
 /** Resolve a name to its registry entry within a spawner session, or null. */

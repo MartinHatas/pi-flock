@@ -4,6 +4,49 @@ import { join } from "node:path";
 
 export type QueuedQuestion = { name: string; agent: string; question: string };
 
+/** Protocol v2 message kinds sent from the orchestrator to a child's inbox. */
+export const MESSAGE_KINDS = ["order", "answer", "info", "cancel"] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
+
+/** One inbox line. v1 lines (`{text}`) parse as an order without id. */
+export type InboxMessage = { v?: 2; id?: string; kind: MessageKind; re?: string; text: string };
+
+/** Child → parent payloads in `.reports/`: an ack, a terminal report, or a v1 report (no `v`). */
+export type OrderAck = { v: 2; re: string; state: "accepted" };
+export type OrderReport = {
+  v?: 2;
+  re?: string;
+  state?: "report";
+  status?: "cancelled" | "unknown-order";
+  report: string;
+  aborted: boolean;
+};
+export type ReportPayload = OrderAck | OrderReport;
+
+/** Parse one inbox line; null for blank, malformed, or text-less lines. */
+export function parseInboxLine(line: string): InboxMessage | null {
+  if (!line.trim()) return null;
+  let raw: any;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof raw?.text !== "string") return null;
+  const str = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  if (raw.v !== 2) return raw.text.trim() ? { kind: "order", text: raw.text } : null;
+  const kind: MessageKind = MESSAGE_KINDS.includes(raw.kind) ? raw.kind : "order";
+  const id = str(raw.id);
+  const re = str(raw.re);
+  if (kind === "cancel" ? !re : !raw.text.trim()) return null;
+  return { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text: raw.text };
+}
+
+/** Messages from raw inbox JSONL; a malformed line is skipped, not the whole batch. */
+export function parseInbox(raw: string): InboxMessage[] {
+  return raw.split("\n").map(parseInboxLine).filter((message): message is InboxMessage => !!message);
+}
+
 let sequence = 0;
 
 /** Atomically add one JSON payload to a queue dir; files sort in write order. */
@@ -23,14 +66,19 @@ function queuedFiles(dir: string): string[] {
   }
 }
 
-export function queueReport(sessionFile: string, payload: { report: string; aborted: boolean }): void {
+export function queueReport(sessionFile: string, payload: ReportPayload): void {
   enqueue(`${sessionFile}.reports`, payload);
 }
 
-export function deliverReports(sessionFile: string, deliver: (payload: { report: string; aborted: boolean }) => void): void {
+export function isOrderAck(payload: ReportPayload): payload is OrderAck {
+  return (payload as OrderAck).state === "accepted";
+}
+
+export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
   for (const file of queuedFiles(`${sessionFile}.reports`)) {
     const payload = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof payload.report !== "string") continue;
+    const ack = payload?.v === 2 && payload.state === "accepted" && typeof payload.re === "string";
+    if (!ack && typeof payload?.report !== "string") continue;
     deliver(payload);
     unlinkSync(file);
   }
