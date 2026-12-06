@@ -3078,7 +3078,30 @@ describe("weighted pane layout (layout.ts)", () => {
     const { supportsPopup, childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
     assert.deepEqual(["tmux 3.1c", "tmux 3.2a", "tmux 3.8", "tmux next-3.4", "tmux master", "tmux 2.9"].map(supportsPopup), [false, true, true, true, true, false]);
     assert.ok(childBorderFormat("#{pane_title}").endsWith(",#{pane_title}}"));
-    assert.ok(childBorderFormat("").includes("#{?@pi-child-attention,"));
+  });
+
+  it("border format marks done panes ready to close and phase-driven attention", async () => {
+    const { childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
+    const format = childBorderFormat("#{pane_title}");
+    assert.ok(format.includes("#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}"));
+    assert.ok(format.includes("#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}}"));
+    // Without a phase (older children) our own attention flag decides.
+    assert.ok(format.includes("#{?#{@pi-child-phase},") && format.includes(",#{@pi-child-attention}}"));
+    // Balanced braces, so tmux parses the nested conditionals.
+    let depth = 0;
+    for (const ch of format.replaceAll("#{", "{")) {
+      if (ch === "{") depth++;
+      if (ch === "}") depth--;
+      assert.ok(depth >= 0);
+    }
+    assert.equal(depth, 0);
+  });
+
+  it("maps published child phases to pane weights", async () => {
+    const { paneWeightForPhase } = await import("../pi-extension/subagents/layout.ts");
+    const phases = ["working", "question", "review", "done", "ready", "interrupted", "failed", undefined, "bogus"];
+    assert.deepEqual(phases.map((phase) => paneWeightForPhase(phase, "idle")), ["busy", "busy", "busy", "idle", "idle", "idle", "idle", "idle", "idle"]);
+    assert.deepEqual(phases.map((phase) => paneWeightForPhase(phase, "busy")), ["busy", "busy", "busy", "idle", "idle", "idle", "busy", "busy", "busy"]);
   });
 });
 

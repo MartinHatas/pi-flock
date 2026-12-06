@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { panesPerColumn, planLayout, type PaneWeight } from "./layout.ts";
+import { paneWeightForPhase, panesPerColumn, planLayout, type PaneWeight } from "./layout.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -137,8 +137,9 @@ const paneWeights = new Map<string, PaneWeight>();
 /** Child panes that asked or reported and the user has not focused since. */
 const attentionPanes = new Set<string>();
 
-function weightOf(pane: string): PaneWeight {
-  return attentionPanes.has(pane) ? "busy" : paneWeights.get(pane) ?? "busy";
+/** A published child phase wins; otherwise our own attention flag, then the status-kind weight. */
+function weightOf(pane: string, phase: string | undefined): PaneWeight {
+  return paneWeightForPhase(phase, attentionPanes.has(pane) ? "busy" : paneWeights.get(pane) ?? "busy");
 }
 
 /**
@@ -157,10 +158,11 @@ function rebalanceSurfaces(hintPane?: string, delay = 120): void {
     rebalanceTimer = null;
     try {
       const { panes, width, height } = listWindowPanes(target);
+      const phases = readChildPhases();
       const columns = groupPanesIntoColumns(panes);
       const plan = planLayout(
         { width, height },
-        columns.map((column) => ({ panes: column.map((pane) => ({ id: pane.id, weight: weightOf(pane.id) })) })),
+        columns.map((column) => ({ panes: column.map((pane) => ({ id: pane.id, weight: weightOf(pane.id, phases.get(pane.id)) })) })),
       );
       // tmux gives the last column/pane whatever is left over.
       columns.slice(0, -1).forEach((column, i) => {
@@ -186,7 +188,7 @@ const WEIGHT_REBALANCE_DELAY_MS = 1000;
  * attention flag once the user has focused it. Resizes only on change.
  */
 export function updateSurfaceWeight(surface: string, weight: PaneWeight): void {
-  let changed = paneWeights.get(surface) !== weight;
+  let changed = paneWeights.get(surface) !== weight || childPhasesChanged();
   paneWeights.set(surface, weight);
   if (attentionPanes.has(surface)) {
     try {
@@ -199,6 +201,38 @@ export function updateSurfaceWeight(surface: string, weight: PaneWeight): void {
     } catch {}
   }
   if (changed) rebalanceSurfaces(undefined, WEIGHT_REBALANCE_DELAY_MS);
+}
+
+let phaseSnapshot = "";
+let phaseCheckedAt = 0;
+
+/** Children publish phases themselves; poll them at most once a second across all watchers. */
+function childPhasesChanged(): boolean {
+  if (Date.now() - phaseCheckedAt < 1000) return false;
+  phaseCheckedAt = Date.now();
+  try {
+    const snapshot = JSON.stringify([...readChildPhases()]);
+    const changed = snapshot !== phaseSnapshot;
+    phaseSnapshot = snapshot;
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Phase each child published as `@pi-child-phase` in the parent pi window,
+ * keyed by pane id (e.g. `%12`). Panes without a phase are omitted. One tmux call.
+ */
+export function readChildPhases(): Map<string, string> {
+  const phases = new Map<string, string>();
+  if (!isTmuxAvailable() || !process.env.TMUX_PANE) return phases;
+  const out = execFileSync("tmux", ["list-panes", "-t", process.env.TMUX_PANE, "-F", "#{pane_id} #{@pi-child-phase}"], { encoding: "utf8" });
+  for (const line of out.split("\n")) {
+    const [id, phase] = line.trim().split(" ");
+    if (id && phase) phases.set(id, phase);
+  }
+  return phases;
 }
 
 /** A child asked or reported: give it busy size and a highlighted border label until the user focuses it. */
@@ -499,17 +533,29 @@ export function markChildPane(surface: string, metadata: string, name: string): 
   if (status === "off" && !format.includes("@pi-child-label")) {
     execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format)]);
     execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-status", "top"]);
-  } else if (format.startsWith(LEGACY_BORDER_PREFIX)) {
-    // Our pre-attention format from an earlier run in this window: upgrade it.
-    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format.slice(LEGACY_BORDER_PREFIX.length, -1))]);
+  } else {
+    // Our older format from an earlier run in this window: upgrade it.
+    const legacy = LEGACY_BORDER_PREFIXES.find((prefix) => format.startsWith(prefix));
+    if (legacy) execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format.slice(legacy.length, -1))]);
   }
 }
 
-const LEGACY_BORDER_PREFIX = "#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],";
+const LEGACY_BORDER_PREFIXES = [
+  "#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],",
+  "#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],",
+];
 
-/** Child panes show their badge label; attention panes get a reversed ` ● ` prefix. Others keep `fallback`. */
+/**
+ * Child panes show their badge label, prefixed live from the child's
+ * `@pi-child-phase`: done → green ` ✓ READY TO CLOSE`; question/review →
+ * reversed ` ● `. Children without a phase use our `@pi-child-attention`
+ * flag instead. Non-child panes keep `fallback`.
+ */
 export function childBorderFormat(fallback: string): string {
-  return `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],${fallback}}`;
+  const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
+  const ready = `#{?${phaseIs("done")},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}`;
+  const attention = `#{?#{@pi-child-phase},#{?#{||:${phaseIs("question")},${phaseIs("review")}},1,},#{@pi-child-attention}}`;
+  return `#{?@pi-child-label,#[fg=#{@pi-child-color}]${ready}#{?${attention},#[reverse] ● , }#{@pi-child-label} #[default],${fallback}}`;
 }
 
 // ── Peek ──
