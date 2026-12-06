@@ -324,7 +324,7 @@ export interface PollResult {
  * sidecar and are detected via the terminal sentinel instead.
  *
  * Note: ask_question does NOT write a `.exit` sidecar — it keeps the session
- * open and signals the parent via a separate `.ask` file (see deliverPendingQuestion).
+ * open and signals the parent via a separate `.ask.d/` queue (see deliverPendingQuestion).
  */
 function interpretExitSidecar(data: any): PollResult {
   if (data?.type === "error") {

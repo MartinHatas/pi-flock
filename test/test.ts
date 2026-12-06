@@ -1624,7 +1624,7 @@ describe("subagent-done.ts", () => {
       }
     });
 
-    it("writes a .ask signal with name/agent/question and does NOT shut the session down", async () => {
+    it("queues every question with name/agent and does NOT shut the session down", async () => {
       const dir = createTestDir();
       const sessionFile = join(dir, "s.jsonl");
       const { mock, restore } = setupSubagentExtension(sessionFile);
@@ -1637,16 +1637,53 @@ describe("subagent-done.ts", () => {
         assert.equal(shutdownCalled, false, "ask_question must keep the session open");
         assert.match(out.content[0].text, /wait/i);
 
-        const askFile = `${sessionFile}.ask`;
-        assert.ok(existsSync(askFile), ".ask signal file should be written");
-        const payload = JSON.parse(readFileSync(askFile, "utf-8"));
-        assert.equal(payload.question, "Which API base URL?");
-        assert.equal(payload.name, "scout-2");
-        assert.equal(payload.agent, "scout");
+        await tool.execute("call-2", { question: "Which auth scheme?" }, undefined, undefined, ctx);
+        const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
+        const delivered: any[] = [];
+        deliverQuestions(sessionFile, (q) => delivered.push(q));
+        assert.deepEqual(delivered, [
+          { name: "scout-2", agent: "scout", question: "Which API base URL?" },
+          { name: "scout-2", agent: "scout", question: "Which auth scheme?" },
+        ]);
+        delivered.length = 0;
+        deliverQuestions(sessionFile, (q) => delivered.push(q));
+        assert.deepEqual(delivered, [], "each question is delivered once");
         // No .exit sidecar — the session is not exiting.
         assert.ok(!existsSync(`${sessionFile}.exit`));
       } finally {
         restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("skips a malformed queued question without blocking later ones", async () => {
+      const dir = createTestDir();
+      const sessionFile = join(dir, "s.jsonl");
+      try {
+        const { queueQuestion, deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
+        queueQuestion(sessionFile, { name: "a", agent: "x", question: "first?" });
+        writeFileSync(join(`${sessionFile}.ask.d`, "0-bad.json"), "{not json");
+        queueQuestion(sessionFile, { name: "a", agent: "x", question: "second?" });
+        const delivered: string[] = [];
+        deliverQuestions(sessionFile, (q) => delivered.push(q.question));
+        assert.deepEqual(delivered, ["first?", "second?"]);
+        assert.ok(!existsSync(join(`${sessionFile}.ask.d`, "0-bad.json")), "malformed file is dropped");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("still delivers a legacy single .ask file from an older child", async () => {
+      const dir = createTestDir();
+      const sessionFile = join(dir, "s.jsonl");
+      try {
+        const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
+        writeFileSync(`${sessionFile}.ask`, JSON.stringify({ name: "a", agent: "x", question: "legacy?" }));
+        const delivered: string[] = [];
+        deliverQuestions(sessionFile, (q) => delivered.push(q.question));
+        assert.deepEqual(delivered, ["legacy?"]);
+        assert.ok(!existsSync(`${sessionFile}.ask`));
+      } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     });
