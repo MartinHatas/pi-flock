@@ -13,7 +13,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | B1 | Clean exit of a persistent child posts a display-only "closed" note, no `triggerTurn`, no repeated summary | in-progress (p0-exit) | 85 redundant orchestrator turns found in sessions |
 | B2 | Pane killed in tmux reported as "pane closed by user", not provider error | in-progress (p0-exit) | `web-ui` 151m false failure |
 | B3 | Human answer to a pending `ask_question` in the child pane keeps the work-order report pending | in-progress (p0-child-report) | `subagent-done.ts` input handler |
-| B4 | `ask_question` uses a queue dir, not a single `.ask` file (parallel questions overwrite) | in-progress (p0-ask-queue) | mirror `reports.ts` |
+| B4 | `ask_question` uses a queue dir, not a single `.ask` file (parallel questions overwrite) | done (31bf15b) | mirror `reports.ts` |
 | B6 | Repo child goal badge follows each `[orchestrator]` work order with a `Goal:` line; resume passes `PI_SUBAGENT_GOAL` | in-progress (p0-child-report) | |
 | B7 | Failed launch after pane creation closes the orphan pane | in-progress (p0-exit) | |
 | B8 | Hermetic tests: temp `PI_CODING_AGENT_DIR` and cwd for profile discovery | done (dcb6003) | user `worker.md` breaks 1 test |
@@ -52,6 +52,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- B4 merged (31bf15b): questions queue in `${sessionFile}.ask.d/`, legacy `.ask` still read; one reply clears all pending questions.
 - B8, B9 merged (dcb6003): `test/hermetic-env.ts` clears `PI_*` env and isolates cwd/config dir; 168/168 green. Worktree `p0-tests-a46548fb` kept until its pane is closed.
 - Kickoff: P0 delegated to 4 repo children on worktree branches `pi-intent/p0-*` (exit, child-report, ask-queue, tests).
 - Backlog created from code review and session mining (370 reports, 180 results).
