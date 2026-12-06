@@ -1,0 +1,88 @@
+# Orchestrator ↔ child protocol
+
+Status: **review + v2 proposal** (not implemented). Source of truth for how the parent (orchestrator) and children talk. Backlog items P-1…P-10 track the changes.
+
+## 1. Current protocol (v1, as built on `main`)
+
+### Channels
+
+| Direction | Channel | Written by | Read by | Delivery |
+|---|---|---|---|---|
+| P→C | Initial task: `@<artifact>.md` prompt arg | parent at launch | child pi | first turn |
+| P→C | `${session}.inbox` JSONL `{text}` | `subagent_message` / spawn-into-occupied-cwd | child, 500ms poll | persistent: only when idle after first turn; auto-exit: any time as followUp. Batch prefixed `[orchestrator] ` and joined |
+| P→C | Resume: new pane, `pi --session … @<msg>.md` | `subagent_message` to closed child | child pi | first turn of reopened pane |
+| P→C | tmux keystrokes | Claude CLI children only | Claude TUI | immediate |
+| C→P | `${session}.reports/*.json` `{report, aborted}` | persistent child, `agent_end` of a turn started by an orchestrator message | parent watcher 1s | `subagent_report` steer, triggers turn |
+| C→P | `${session}.ask.d/*.json` `{name, agent, question}` | `ask_question` | parent watcher 1s | `subagent_question` steer, triggers turn |
+| C→P | Final result: last assistant message in session file | auto-exit child exit | parent watcher | `subagent_result` steer, triggers turn |
+| C→P | `${session}.exit` `{type:"error"}` | child on provider error | parent watcher | failed `subagent_result` |
+| C→P | Sentinel `__SUBAGENT_DONE_<code>__` on pane / pane gone | shell / tmux | parent watcher | exit detection |
+| C→P | Activity file (phase, tool, lastText) | child recorder | parent widget | display only |
+| C→P | tmux `@pi-child-phase` | child | parent widget, tmux border, layout | display only |
+
+### Child turn rules (persistent `repo`)
+- `reportPending` = true for first turn and any turn started from the inbox; false when the human starts a turn on an idle child (unless a question is pending).
+- Report = last assistant text at `agent_end`, skipped while `ask_question` is pending.
+
+## 2. Findings
+
+Evidence tags: **[S]** seen in this development session, **[L]** seen in saved session logs, **[C]** from code reading.
+
+| # | Problem | Effect | Evidence |
+|---|---|---|---|
+| F1 | **No correlation between orders and reports.** Inbox messages carry no id; reports don't say which order they answer | Crossing messages: orchestrator re-sent tasks a child had already done; child re-asked a question the orchestrator had answered | [S] ui-widget rounds 2–3 |
+| F2 | **Every message is a work order.** FYI / heads-up text starts a full child turn and produces a report | Noise turns and duplicate reports in both directions | [S] hermetic-env FYI → p0-ask-queue and p0-child-report each re-reported |
+| F3 | **"Delivered" means appended to a file, not received.** No ack; parent can't tell queued vs consumed | Orchestrator assumes the child is working on it while it waits behind a human turn or a long run | [C] `steerSubagent` |
+| F4 | **Inbox lost on close.** Child exits (or user closes pane) with undrained inbox; nothing tells the orchestrator | Silent work loss; README only warns | [C] |
+| F5 | **Inbox lost on failed send.** Child drains the file, then `sendUserMessage` throws → messages gone | Rare silent loss | [C] subagent-done inbox timer |
+| F6 | **Silent redirect.** Spawning into an occupied cwd, or messaging a closed child whose cwd is now occupied, steers a *different* child | Work order lands in the wrong child's context | [C] index.ts spawn `existing` + resume `resumeCwd` |
+| F7 | **Answer vs new order is ambiguous.** A reply to `ask_question` arrives exactly like a new work order | Child may treat an answer as a new scope or vice versa | [C] |
+| F8 | **Who answers a question is undefined.** Orchestrator model answers child questions itself, even when only the user can decide | Decisions made on the user's behalf | [C] + [L] 80 questions |
+| F9 | **Report format is prose by convention.** `Status:` is free text in the last message; missing/odd format → treated as review | Ready-to-close and contract relay depend on brittle parsing | [C] `reportSaysDone` |
+| F10 | **Batched orders merge into one turn and one report.** Several queued orders become one user message | Later orders get partial attention; one report for many orders | [S] weak (B10) |
+| F11 | **No timeouts / reminders.** Unanswered question or unreported order waits forever with no nudge | Deadlock-looking stalls the user must notice | [C] |
+| F12 | **Human turns are invisible to the orchestrator.** User steers a child into a different state; orchestrator's model of the child goes stale | Orchestrator sends orders that conflict with the user's direction | [C] |
+
+## 3. Protocol v2 proposal
+
+Principle: every message has a **kind** and an **id**; every order gets exactly one **terminal reply**; nothing is lost silently.
+
+### Envelope (inbox line and report/question payloads)
+```json
+{ "v": 2, "id": "wo-7", "kind": "order|answer|info|cancel", "re": "q-3", "text": "…" }
+```
+- `order`: work order. Child must reply with one report carrying `re: "wo-7"`.
+- `answer`: reply to a question `q-N`. Continues the order the question belongs to; no new report obligation.
+- `info`: context only. Child sees it on its next turn (pi `sendMessage` with `deliverAs: "nextTurn"`), **no turn, no report**.
+- `cancel`: abort current order `wo-N` (child aborts the run if it is on that order, replies `Status: cancelled`).
+
+Child renders them unambiguously: `[orchestrator order wo-7]`, `[orchestrator answer to q-3]`, `[orchestrator info]`.
+
+### Lifecycle per order
+`queued` (in inbox) → `accepted` (child drained it; child writes ack `{re:"wo-7", state:"accepted"}` to `.reports/`) → `report` (terminal: `done|blocked|partial|cancelled|failed`).
+Parent tracks open orders per child; widget shows `queued 1` / `on wo-7`.
+
+### Questions
+`ask_question({ question, audience?: "orchestrator"|"user" })` → id `q-N`, linked to current order. `audience: "user"` tells the orchestrator to escalate via `ask_user_question` instead of answering.
+
+### Reports
+Structured fields written by the child next to the prose: `{ re, status, contractChanges?, branch?, openQuestions? }`. The `repo` profile keeps the prose format; the child extracts fields (tolerant parser, today's `reportSaysDone`) and the parent no longer re-parses.
+
+### No silent loss
+- Child exit/close with undrained inbox or accepted-but-unreported orders → parent sends `subagent_result` listing them (triggers a turn).
+- Child drains inbox to a `.inbox.taken` file and deletes it only after `sendUserMessage` succeeds.
+- No silent redirect: spawn/message that would land in a different child returns an error naming that child; caller retries explicitly with that name.
+
+### Batching
+One order per turn: the child submits queued orders one at a time (next after the previous order's report). `info` and `answer` may batch.
+
+### Timeouts (nudges, not failures)
+- Question unanswered > 10 min → parent widget flags it; orchestrator gets one reminder message.
+- Order accepted but no report > N min while child idle → reminder to orchestrator.
+
+### Human turns
+When the user starts a turn in a child that has open orders, the child sends `info` upstream: `user took over during wo-7` (display-only, no orchestrator turn).
+
+## 4. Compatibility
+- Parent accepts v1 payloads (no `v`) from older children: treated as `order`/plain report.
+- Child accepts v1 inbox lines (`{text}`) as `order` without id.

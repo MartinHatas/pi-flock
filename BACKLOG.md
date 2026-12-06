@@ -20,6 +20,22 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | B9 | Remove stray `// test` in `index.ts` | done (dcb6003) | `package.json` metadata moves to item 22 |
 | B10 | Suspected: batched or crossing inbox work orders get partly handled in a later turn (ui-layout skipped one fix once; ui-widget cases were messages crossing its report). Consider numbering batched orders `[orchestrator 1/2]` and one report section per order | todo | weak evidence; re-check before building |
 
+## P0b: protocol v2 (see PROTOCOL.md)
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| P-1 | Envelope `{v,id,kind,re,text}` on inbox; kinds order/answer/info/cancel; child renders `[orchestrator order wo-7]` etc. | todo | F1, F2, F7 |
+| P-2 | Order lifecycle queued → accepted (ack) → report with `re`; parent tracks open orders per child, widget shows them | todo | F1, F3 |
+| P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | todo | F2 |
+| P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | todo | F4, F5 |
+| P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | todo | F6 |
+| P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
+| P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | todo | F9; feeds 12, 16, 30 |
+| P-8 | One order per turn; answers/info may batch | todo | F10, replaces B10 |
+| P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
+| P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
+| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | todo | name pending user choice |
+
 ## P1: fewer manual interventions
 
 | ID | Task | Status | Notes |
@@ -67,6 +83,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Protocol review written to PROTOCOL.md (12 findings, v2 proposal); P-1…P-10 and R-1 (rename) added. Not started: v2 needs user approval.
 - 24b merged (13fa1e4): child writes `lastText` snippet (≤120 chars, 1/s) to activity file, shown as `↳` line; header falls back to glyph counts; merged worktree is ready-to-close only when phase ≠ working. P2b complete. 205/205.
 - Item 30 complete (23fdf3b): children publish `@pi-child-phase`; border shows green `✓ READY TO CLOSE`, `● ` only for question/review; done panes shrink; widget rows `✓ ready to close` (+ `· merged` for merged worktree branches); phase survives pane restart. All-idle columns use min height. 201/201. Found B10 (batched follow-ups dropped).
 - 25, 26, 27 merged (913eb58): `layout.ts` planner (busy panes share space, idle min 6 rows via `PI_SUBAGENT_MIN_PANE_ROWS`, busy columns 2x width, up to 4 panes/column in tall windows), 1s debounced rebalance, `● ` attention border cleared on focus, `/orchestrate peek` popup (overlay fallback <3.2). Item 30 provider merged earlier; consumer side pending in ui-layout and ui-widget.
