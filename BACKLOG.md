@@ -30,10 +30,10 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | done (460fb6c) | F4, F5 |
 | P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | done (3dbd310) | F6 |
 | P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
-| P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | todo | F9; feeds 12, 16, 30 |
+| P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | in-progress (proto-qr) | F9; feeds 12, 16, 30 |
 | P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
-| P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
-| P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
+| P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | in-progress (proto-nudges) | F11 |
+| P-10 | Human takeover during an open order → display-only info upstream | in-progress (proto-nudges) | F12 |
 | R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | partial (0e9593d) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
 | D-1 | First-class README: personal-workflow disclaimer, 60-second model, quick start, daily workflow, UI tour, reference tables, protocol at a glance, troubleshooting; every fact once | in-progress (readme) | user request; align v2 subsection after proto-v2 merges |
 
@@ -52,7 +52,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| 13 | `subagent_report` renderer with status chip and collapsed sections | todo | |
+| 13 | `subagent_report` renderer with status chip and collapsed sections | in-progress (proto-qr) | |
 | 14 | `/orchestrate close <name>` | todo | |
 | 15 | `Alt+1..9` focus child by badge | todo | |
 | 16 | `/progress` per-child table: last report status, branch/commit, open questions | todo | |
@@ -84,6 +84,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Wave 3 started: proto-qr (P-6, P-7, item 13 report renderer), proto-nudges (P-9, P-10). readme told to align with merged v2.
 - Wave 2 merged (57719dd): v2 envelope with ids `wo-N`/`m-N` persisted in the name registry, kinds order/answer/info/cancel, acks silent, reports `on wo-N`, one order per turn (queued orders stay in the inbox file), info via nextTurn, single close message, `PI_SUBAGENT_ORDER` env. Accepted deviations: cancel while parked closes immediately; info/cancel to a closed child refused; answer to a closed child reopens as new order; answer with no open order gets no report. B10 superseded by P-8. 224/224.
 - D-1 README rewrite started (readme child); v2 behaviour isolated in one subsection to absorb proto-v2.
 - Wave 2 started: proto-v2 (P-1, P-2, P-3, P-8) incl. folding close messages into one terminal message.
