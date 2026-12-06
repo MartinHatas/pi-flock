@@ -46,6 +46,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | in-progress (direct-ask) | user request |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
+| B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
 
 ## P1: fewer manual interventions
 
@@ -94,6 +95,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Live: bughunt closed mid-order → close note listed wo-1; resend reopened it as wo-2; then a stale `reports on wo-1 (aborted)` arrived and triggered a lead turn → B11.
 - Started audits (bughunt, simplify, ux-map; read-only) and U-5 direct-ask (only code-changing child).
 - Live smoke (U-4): user answered q-1 via dashboard `a`; dim `You sent answer m-1 re q-1` note, child got `re q-1`, report `on wo-1` arrived — guided flow works end to end. Found chip noise (`branch read-only`, `open questions` for 'none. …'); fixed parser so leading none/n/a means empty.
 - U-4 merged in `~/workspace/pi-flock` (8b46252): next-step lines per attention state, urgent bottom hint, dashboard auto-selects the child needing you with a QUESTION FOR YOU box and highlighted key, `m` offers Answer first, notify once per user question, child card says where to answer. 272/272.
