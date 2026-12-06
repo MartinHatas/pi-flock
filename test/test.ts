@@ -50,6 +50,7 @@ import {
   findLatestAssistantError,
   runningChildrenCount,
 } from "../pi-extension/subagents/subagent-done.ts";
+import { approvePane } from "../pi-extension/subagents/approval.ts";
 import subagentDoneExtension from "../pi-extension/subagents/subagent-done.ts";
 import { __pollForExitTest__ } from "../pi-extension/subagents/tmux.ts";
 
@@ -1007,21 +1008,21 @@ describe("subagent discovery", () => {
   it("resolveEffectiveInteractive defaults to the inverse of auto-exit", () => {
     // Autonomous agents (auto-exit: true) are NOT interactive — parent gets stall pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ name: "A", task: "T" }, { autoExit: true }),
+      testApi.resolveEffectiveInteractive({ autoExit: true }),
       false,
     );
     // Agents without auto-exit ARE interactive — parent does not receive status transition pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ name: "A", task: "T" }, { autoExit: false }),
+      testApi.resolveEffectiveInteractive({ autoExit: false }),
       true,
     );
     assert.equal(
-      testApi.resolveEffectiveInteractive({ name: "A", task: "T" }, {}),
+      testApi.resolveEffectiveInteractive({}),
       true,
     );
     // Bare spawn with no agent defs (e.g. /iterate fork) is interactive by default.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ name: "A", task: "T" }, null),
+      testApi.resolveEffectiveInteractive(null),
       true,
     );
   });
@@ -1029,18 +1030,12 @@ describe("subagent discovery", () => {
   it("resolveEffectiveInteractive honors explicit frontmatter over the auto-exit default", () => {
     // Autonomous agent that still wants to be treated as interactive.
     assert.equal(
-      testApi.resolveEffectiveInteractive(
-        { name: "A", task: "T" },
-        { autoExit: true, interactive: true },
-      ),
+      testApi.resolveEffectiveInteractive({ autoExit: true, interactive: true }),
       true,
     );
     // Non-auto-exit agent that opts back into stall pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive(
-        { name: "A", task: "T" },
-        { interactive: false },
-      ),
+      testApi.resolveEffectiveInteractive({ interactive: false }),
       false,
     );
   });
@@ -1050,7 +1045,7 @@ describe("subagent discovery", () => {
       const defs = testApi.loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(
-        testApi.resolveEffectiveInteractive({ name, task: "" }, defs),
+        testApi.resolveEffectiveInteractive(defs),
         false,
         `${name} should resolve as non-interactive (autonomous, auto-exit)`,
       );
@@ -1113,13 +1108,13 @@ describe("subagent discovery", () => {
   });
 
   it("resolves session mode from frontmatter (standalone default)", () => {
-    assert.equal(testApi.resolveEffectiveSessionMode({ name: "A", task: "T" }, null), "standalone");
+    assert.equal(testApi.resolveEffectiveSessionMode(null), "standalone");
     assert.equal(
-      testApi.resolveEffectiveSessionMode({ name: "A", task: "T" }, { sessionMode: "lineage-only" }),
+      testApi.resolveEffectiveSessionMode({ sessionMode: "lineage-only" }),
       "lineage-only",
     );
     assert.equal(
-      testApi.resolveEffectiveSessionMode({ name: "A", task: "T" }, { sessionMode: "fork" }),
+      testApi.resolveEffectiveSessionMode({ sessionMode: "fork" }),
       "fork",
     );
   });
@@ -3186,6 +3181,30 @@ describe("multi-repo orchestration", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("names artifact and script files exactly as before the slug/stamp helpers", () => {
+    const { slug, stamp } = (subagentsModule as any).__test__;
+    // The inline chain slug() replaced; file names must not change.
+    const legacy = (name: string) => name
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, "")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+    for (const name of ["Scout", "repo: API v2", "  Fix -- the  bug!  ", "über-child", "---", "", "a_b.c"]) {
+      assert.equal(slug(name, "subagent"), legacy(name) || "subagent", name);
+      assert.equal(slug(name, "resume"), legacy(name) || "resume", name);
+    }
+    assert.equal(slug(undefined, "subagent"), "subagent");
+    assert.equal(slug("My Child", "subagent"), "my-child");
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-06T20:52:32.123Z") });
+    try {
+      assert.equal(stamp(), "2026-12-06T20-52-32");
+      assert.equal(stamp(), new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19));
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
   it("passes the work order goal to repo children on launch and resume", () => {
     const { goalEnvParts } = (subagentsModule as any).__test__;
     assert.deepEqual(goalEnvParts("repo", "Intent: x\nGoal: Ship it\n"), [`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`]);
@@ -3823,7 +3842,6 @@ it("extracts the scoped child goal from plain and markdown work orders", async (
 });
 
 it("scrolls long launch previews and requires approval again after editing", async () => {
-  const { approvePane } = subagentsModule.__test__;
   const task = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join("\n");
   let previews = 0;
   const ctx = { hasUI: true, ui: {
@@ -3860,7 +3878,6 @@ it("scrolls long launch previews and requires approval again after editing", asy
 });
 
 it("serializes pane approval and refuses cancelled or headless launches", async () => {
-  const { approvePane } = subagentsModule.__test__;
   let shown = 0;
   let cancel!: () => void;
   const ctx = { hasUI: true, ui: { custom(factory: Function) {
@@ -4061,7 +4078,6 @@ it("keeps the progress card compact and scrolls to the end of a saved recap", as
 });
 
 it("auto-approves only when opted in and refuses aborted requests", async () => {
-  const { approvePane } = subagentsModule.__test__;
   let previews = 0;
   const ctx = { hasUI: true, ui: { custom: async () => { previews++; return "cancel"; } } } as Parameters<typeof approvePane>[0];
   assert.equal(await approvePane(ctx, undefined, "Launch", [], "work"), undefined);
