@@ -8,7 +8,7 @@ import { registerProgress } from "./progress.ts";
  * automatically when their agent loop ends (see the `agent_end` handler);
  * interactive agents end when the human exits the pane.
  *
- * `ask_question` keeps the session OPEN: it writes a `${sessionFile}.ask`
+ * `ask_question` keeps the session OPEN: it queues a `${sessionFile}.ask.d/`
  * signal the parent's watcher picks up, parks the session in a "waiting" state
  * (auto-exit is suppressed for that turn via `awaitingAnswer`), and the parent
  * replies with subagent_message — which lands as the subagent's next turn.
@@ -17,7 +17,7 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { queueReport } from "./reports.ts";
+import { queueQuestion, queueReport } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
@@ -539,7 +539,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       // Keep the session open: suppress auto-exit for this turn and park in the
-      // "waiting" phase. The parent's watcher picks up the `.ask` signal and
+      // "waiting" phase. The parent's watcher picks up the `.ask.d/` signal and
       // notifies the orchestrator, who replies via subagent_message.
       awaitingAnswer = true;
       recorder.askQuestion();
@@ -548,7 +548,8 @@ export default function (pi: ExtensionAPI) {
         agent: process.env.PI_SUBAGENT_AGENT ?? "",
         question: params.question,
       };
-      writeFileSync(`${sessionFile}.ask`, JSON.stringify(askData));
+      // Queued, not a single file: several calls in one turn must not overwrite each other.
+      queueQuestion(sessionFile, askData);
 
       return {
         content: [

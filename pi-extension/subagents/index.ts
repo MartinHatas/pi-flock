@@ -20,7 +20,7 @@ import {
 import { registerProgress } from "./progress.ts";
 import { goalBadges, readGoal, registerGoal } from "./goal.ts";
 import { createIntentWorktree } from "./worktree.ts";
-import { deliverReports } from "./reports.ts";
+import { deliverQuestions, deliverReports } from "./reports.ts";
 import { homedir } from "node:os";
 import {
   isMuxAvailable,
@@ -1541,45 +1541,34 @@ function copyClaudeSession(sentinelFile: string): string | null {
 }
 
 /**
- * Detect an `ask_question` signal from a still-running subagent and notify the
+ * Detect `ask_question` signals from a still-running subagent and notify the
  * orchestrator without ending the subagent. Each subagent has its own
- * `${sessionFile}.ask` file and its own watcher, so parallel questions from
- * multiple subagents are delivered independently. The file is deleted after
- * delivery so it fires once per question (a subagent may ask again later).
+ * `${sessionFile}.ask.d/` queue (plus a legacy single `.ask` file) and its own
+ * watcher. Every queued question is delivered once, in order, as its own
+ * message so each keeps its own reply hint and details.
  */
 function deliverPendingQuestion(running: RunningSubagent): void {
-  const askFile = `${running.sessionFile}.ask`;
-  let payload: any = null;
-  try {
-    if (!existsSync(askFile)) return;
-    payload = JSON.parse(readFileSync(askFile, "utf-8"));
-  } catch {
-    // Malformed/partway-written file — drop it and move on.
-  }
-  try {
-    unlinkSync(askFile);
-  } catch {}
-  if (!payload?.question) return;
+  deliverQuestions(running.sessionFile, (payload) => {
+    const name = running.name; // unique per session (deduped at spawn) — targets the reply
+    const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
+    const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
+    const replyHint = `\n\nReply with subagent_message({ name: "${name}", message: "…" }) — the same name works whether it is still running or has since exited. It stays open until you reply.`;
 
-  const name = running.name; // unique per session (deduped at spawn) — targets the reply
-  const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
-  const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
-  const replyHint = `\n\nReply with subagent_message({ name: "${name}", message: "…" }) — the same name works whether it is still running or has since exited. It stays open until you reply.`;
-
-  latestPi?.sendMessage(
-    {
-      customType: "subagent_question",
-      content: `Sub-agent "${name}" asks (${formatElapsed(elapsed)}):\n\n${payload.question}${replyHint}`,
-      display: true,
-      details: {
-        name,
-        agent: running.agent,
-        question: payload.question,
-        ...(sessionId ? { sessionId } : {}),
+    latestPi?.sendMessage(
+      {
+        customType: "subagent_question",
+        content: `Sub-agent "${name}" asks (${formatElapsed(elapsed)}):\n\n${payload.question}${replyHint}`,
+        display: true,
+        details: {
+          name,
+          agent: running.agent,
+          question: payload.question,
+          ...(sessionId ? { sessionId } : {}),
+        },
       },
-    },
-    { triggerTurn: true, deliverAs: "steer" },
-  );
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
 }
 
 /**
