@@ -44,13 +44,13 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | todo | parent widget + progress card + child card |
-| 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | todo | data from activity file |
-| 25 | Pane budget: cap visible child panes in the parent window; overflow children run in a background tmux window | todo | layout strategy needs user decision |
-| 26 | Attention swap: child that asks or reports gets swapped into a visible slot (or flagged) automatically | todo | depends on 25 |
-| 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | todo | `display-popup` + `capture-pane` |
-| 28 | Compact child chrome in narrow panes: one-line card, hide tools widget below a width threshold | todo | |
-| 29 | Auto-exit helpers (scout/researcher) default to the background window | todo | depends on 25 |
+| 23 | Animated widget: braille spinner per active child, pulsing highlight for children needing attention (question/review), fast tick only while something animates | in-progress (ui-widget) | parent widget + progress card + child card |
+| 24 | Live activity line per child in parent widget: current tool / last assistant snippet, so panes need not be watched | in-progress (ui-widget) | data from activity file |
+| 25 | Activity-weighted layout: every child pane stays visible; active children share the space, idle/waiting panes shrink to a minimum strip | in-progress (ui-layout) | user wants all active panes visible, no hiding |
+| 26 | Attention: child that asks or reports grows back from a strip and its border highlights until focused | in-progress (ui-layout) | |
+| 27 | Peek: `/orchestrate peek <name>` / shortcut opens a tmux popup or overlay with the child's screen, without re-layout | in-progress (ui-layout) | `display-popup` + `capture-pane` |
+| 28 | Compact child chrome in narrow panes: one-line card, hide tools widget below a width threshold | in-progress (ui-child-chrome) | |
+| 29 | Auto-exit helpers (scout/researcher) default to the background window | dropped | depends on 25 | user prefers all panes visible
 
 ## P3: workflow
 
@@ -64,6 +64,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- P2b kickoff: user keeps all child panes visible, so 25/26 became activity-weighted layout + attention grow; 29 dropped. Children: ui-widget (23, 24), ui-layout (25, 26, 27), ui-child-chrome (28 + child-side animation).
 - B1, B2, B7 merged (8a75983): persistent close posts a quiet 'closed by the user' note (no turn); killed panes read 'pane closed', not provider error; panes closed when launch/resume throws. 178/178 green. P0 complete; live tmux close not yet verified.
 - Added P2b (items 23–29): animation and pane-space optimisation on user request.
 - B3, B6 merged (467f5b1): pane answers to a pending question keep the report; `[orchestrator]` work orders with `Goal:` update the badge; resume passes `PI_SUBAGENT_GOAL`. 173/173 green, also with leaked `PI_SUBAGENT_*` env.
