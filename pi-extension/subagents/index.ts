@@ -38,6 +38,7 @@ import {
   markChildPane,
   paneBadge,
   readChildPanes,
+  readChildPhases,
   updateSurfaceWeight,
   flagSurfaceAttention,
   peekSurface,
@@ -1329,18 +1330,10 @@ export const __test__ = {
 /** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
 let childPhases = new Map<string, string>();
 
-/**
- * Read every pane's `@pi-child-phase` in one tmux call. Unset/older children
- * are simply absent.
- * shortcut: local copy until tmux.ts `readChildPhases()` (ui-layout) merges; swap then.
- */
-function readChildPhases(): Map<string, string> {
+/** Pane phases for the widget; a tmux failure must never break rendering. */
+function readPanePhases(): Map<string, string> {
   try {
-    const out = execFileSync("tmux", ["list-panes", "-a", "-F", "#{pane_id} #{@pi-child-phase}"], { encoding: "utf8" });
-    return new Map(out.split("\n").flatMap((line) => {
-      const [pane, phase] = line.trim().split(" ");
-      return pane && phase ? [[pane, phase] as [string, string]] : [];
-    }));
+    return readChildPhases();
   } catch {
     return new Map();
   }
@@ -1391,7 +1384,7 @@ function widgetTick() {
   if (now - lastWidgetUpdate >= SLOW_WIDGET_TICK_MS) {
     lastWidgetUpdate = now;
     if (runningSubagents.size) {
-      childPhases = readChildPhases();
+      childPhases = readPanePhases();
       refreshMergedChecks(now);
     }
     updateWidget();
