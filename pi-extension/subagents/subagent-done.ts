@@ -349,6 +349,16 @@ export default function (pi: ExtensionAPI) {
         scopedGoal = workOrderGoal(typeof content === "string" ? content : content.filter((part) => part.type === "text").map((part) => part.text).join("\n"));
       }
     }
+    // A resumed pane keeps the outcome it published before (e.g. READY TO CLOSE) until a new turn runs.
+    const pane = process.env.TMUX_PANE;
+    if (pane && !agentStarted && goalState === "ready") {
+      try {
+        const previous = execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+        if (previous === "done" || previous === "review") goalState = publishedPhase = previous;
+      } catch {
+        // Best effort: no tmux, or the option is unset.
+      }
+    }
     renderWidget(ctx, null);
     publishPhase();
     const badge = paneBadge(process.env.TMUX_PANE ?? "");
