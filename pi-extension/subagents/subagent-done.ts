@@ -16,6 +16,7 @@ import { registerProgress } from "./progress.ts";
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { queueQuestion, queueReport } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
@@ -182,18 +183,58 @@ export function workOrderGoal(text: string): string {
   return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
 }
 
+/** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
+export type ChildPhase = "working" | "question" | "review" | "done" | "interrupted" | "failed" | "ready";
+
+/** True when a report's first `Status:` line says done (markdown emphasis and list bullets tolerated). */
+export function reportSaysDone(report: string): boolean {
+  const match = report.match(/^[ \t>*_-]*status[*_]*[ \t]*:[ \t*_]*([a-z-]+)/im);
+  return match?.[1]?.toLowerCase() === "done";
+}
+
+/** Phase after a turn ends; a running agent is always `working`. */
+export function childPhase(turn: {
+  running: boolean;
+  awaitingAnswer: boolean;
+  aborted?: boolean;
+  failed?: boolean;
+  /** Text of the report queued for the orchestrator this turn, if any. */
+  report?: string;
+  inboxPending?: boolean;
+}): ChildPhase {
+  if (turn.running) return "working";
+  if (turn.awaitingAnswer) return "question";
+  if (turn.aborted) return "interrupted";
+  if (turn.failed) return "failed";
+  if (turn.report === undefined) return "ready";
+  return reportSaysDone(turn.report) && !turn.inboxPending ? "done" : "review";
+}
+
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
   let denied: string[] = [];
   let expanded = false;
 
   // Read subagent identity from env vars (set by parent orchestrator)
-  let goalState: "ready" | "working" | "question" | "reported" | "interrupted" | "failed" = "ready";
+  let goalState: ChildPhase = "ready";
+  let publishedPhase = "";
+  // Lets the parent's layout and widget see at a glance which panes need the human or can close.
+  const publishPhase = () => {
+    const pane = process.env.TMUX_PANE;
+    if (!pane || publishedPhase === goalState) return;
+    publishedPhase = goalState;
+    try {
+      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState], { stdio: "ignore", timeout: 2000 });
+    } catch {
+      // Best effort: the pane may be gone or tmux unavailable.
+    }
+  };
   const goalBadges = {
     ready: { glyph: "○", label: "READY", color: "dim" },
     working: { glyph: "◉", label: "WORKING", color: "accent" },
     question: { glyph: "?", label: "WAITING FOR ANSWER", color: "warning", attention: true },
-    reported: { glyph: "◆", label: "REPORTED · REVIEW", color: "success", attention: true },
+    review: { glyph: "◆", label: "REPORTED · REVIEW", color: "accent", attention: true },
+    done: { glyph: "✓", label: "READY TO CLOSE", color: "success" },
     interrupted: { glyph: "Ⅱ", label: "INTERRUPTED", color: "warning" },
     failed: { glyph: "!", label: "FAILED", color: "error" },
   } as const;
@@ -295,6 +336,7 @@ export default function (pi: ExtensionAPI) {
       }
     }
     renderWidget(ctx, null);
+    publishPhase();
     const badge = paneBadge(process.env.TMUX_PANE ?? "");
     // The card and pane border already carry the name; the footer only matches the pane colour.
     if (badge && ctx.hasUI) ctx.ui.setStatus("repo-child", `${badge.ansi}${badge.label}\x1b[0m`);
@@ -352,6 +394,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", (_event, ctx) => {
     goalState = "working";
+    publishPhase();
     if (ctx?.hasUI) renderWidget(ctx, null);
     inboxStartingAt = 0;
     agentStarted = true;
@@ -370,20 +413,26 @@ export default function (pi: ExtensionAPI) {
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    if (awaitingAnswer) goalState = "question";
-    else if (!shouldAutoExitOnAgentEnd(false, messages)) goalState = "interrupted";
-    else if (findLatestAssistantError(messages)) goalState = "failed";
-    else goalState = "ready";
+    const aborted = !shouldAutoExitOnAgentEnd(false, messages);
+    let report: string | undefined;
     if (!autoExit && reportPending && !awaitingAnswer && reportFile) {
       reportPending = false;
-      const aborted = !shouldAutoExitOnAgentEnd(false, messages);
       try {
-        queueReport(reportFile, { aborted, report: lastAssistantText(messages) || "(no assistant text)" });
-        if (goalState === "ready") goalState = "reported";
+        const text = lastAssistantText(messages) || "(no assistant text)";
+        queueReport(reportFile, { aborted, report: text });
+        report = text;
       } catch {
         // Best effort — the human can still relay the result manually.
       }
     }
+    goalState = childPhase({
+      running: false,
+      awaitingAnswer,
+      aborted,
+      failed: !!findLatestAssistantError(messages),
+      report,
+      inboxPending: !!reportFile && existsSync(`${reportFile}.inbox`),
+    });
     if (ctx?.hasUI) renderWidget(ctx, null);
     // Never shut down while this session still has work in flight:
     //  - awaitingAnswer: an ask_question is pending the orchestrator's reply.
@@ -429,6 +478,8 @@ export default function (pi: ExtensionAPI) {
     }
 
     recorder.agentEndWaiting();
+    // Auto-exit children stay `working` until they close themselves.
+    publishPhase();
     if (autoExit) {
       // Reset any recorded manual input marker. Auto-exit is decided by whether
       // the latest agent turn completed normally, not by who initiated it.
