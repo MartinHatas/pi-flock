@@ -50,10 +50,6 @@ export function isTmuxAvailable(): boolean {
 
 export const TMUX_SETUP_HINT = "Start pi inside tmux (`tmux new -A -s pi 'pi'`).";
 
-// shortcut: old names kept until index.ts and the integration harness switch (simplify-c / simplify-a); delete then.
-export const isMuxAvailable = isTmuxAvailable;
-export const muxSetupHint = (): string => TMUX_SETUP_HINT;
-
 function requireTmux(): void {
   if (!isTmuxAvailable()) {
     throw new Error(`tmux is required for subagents. ${TMUX_SETUP_HINT}`);
