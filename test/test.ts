@@ -2830,6 +2830,13 @@ describe("multi-repo orchestration", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("passes the work order goal to repo children on launch and resume", () => {
+    const { goalEnvParts } = (subagentsModule as any).__test__;
+    assert.deepEqual(goalEnvParts("repo", "Intent: x\nGoal: Ship it\n"), [`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`]);
+    assert.deepEqual(goalEnvParts("repo", "no header"), []);
+    assert.deepEqual(goalEnvParts("worker", "Goal: Ship it"), []);
+  });
+
   it("resumes persistent sessions as persistent, others as autonomous", () => {
     const testApi = (subagentsModule as any).__test__;
     assert.deepEqual(testApi.resolveResumeLaunchBehavior({ autoExit: false }), { autoExit: false, interactive: true });
@@ -2874,37 +2881,60 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(formatInboxBatch(["a", "b"]), "[orchestrator] a\n\n[orchestrator] b");
   });
 
-  async function bootChild() {
+  async function bootChild(agent?: string) {
     const dir = mkdtempSync(join(tmpdir(), "pi-report-"));
     const sessionFile = join(dir, "child.jsonl");
     const saved = {
       session: process.env.PI_SUBAGENT_SESSION,
       autoExit: process.env.PI_SUBAGENT_AUTO_EXIT,
       name: process.env.PI_SUBAGENT_NAME,
+      agent: process.env.PI_SUBAGENT_AGENT,
+      goal: process.env.PI_SUBAGENT_GOAL,
     };
     process.env.PI_SUBAGENT_SESSION = sessionFile;
     process.env.PI_SUBAGENT_NAME = "svc-a";
     delete process.env.PI_SUBAGENT_AUTO_EXIT;
-    const handlers = new Map<string, Function>();
+    delete process.env.PI_SUBAGENT_GOAL;
+    if (agent) process.env.PI_SUBAGENT_AGENT = agent;
+    else delete process.env.PI_SUBAGENT_AGENT;
+    const handlers = new Map<string, Function[]>();
+    const tools = new Map<string, any>();
     const mod = await import("../pi-extension/subagents/subagent-done.ts");
     mod.default({
-      on: (event: string, fn: Function) => handlers.set(event, fn),
+      on: (event: string, fn: Function) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
       registerShortcut() {},
-      registerTool() {},
+      registerCommand() {},
+      registerTool: (tool: any) => tools.set(tool.name, tool),
       getAllTools: () => [],
     } as any);
     restoreEnvVar("PI_SUBAGENT_SESSION", saved.session);
     restoreEnvVar("PI_SUBAGENT_AUTO_EXIT", saved.autoExit);
     restoreEnvVar("PI_SUBAGENT_NAME", saved.name);
-    // Handlers read PI_SUBAGENT_SESSION at call time.
+    restoreEnvVar("PI_SUBAGENT_AGENT", saved.agent);
+    restoreEnvVar("PI_SUBAGENT_GOAL", saved.goal);
+    const widgets = new Map<string, any>();
+    const ctx = {
+      hasUI: true,
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [] },
+      ui: { setWidget: (key: string, w: any) => widgets.set(key, w), setStatus() {} },
+      shutdown() { throw new Error("must not exit"); },
+    };
+    // Handlers read PI_SUBAGENT_SESSION at call time. session_start runs
+    // without it so no inbox poll timer keeps the test process alive.
     const fire = (event: string, payload: any = {}) => {
       const prev = process.env.PI_SUBAGENT_SESSION;
-      process.env.PI_SUBAGENT_SESSION = sessionFile;
+      if (event === "session_start") delete process.env.PI_SUBAGENT_SESSION;
+      else process.env.PI_SUBAGENT_SESSION = sessionFile;
       try {
-        handlers.get(event)?.(payload, { shutdown() { throw new Error("must not exit"); } });
+        for (const fn of handlers.get(event) ?? []) fn(payload, ctx);
       } finally {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
+    };
+    const progressLines = () => {
+      const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t };
+      return widgets.get("workflow-progress")?.(null, theme).render(200).map((l: string) => l.trim()) ?? [];
     };
     const turn = (input: string, reply: string, source = "interactive") => {
       fire("input", { text: input, source });
@@ -2917,8 +2947,43 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       deliverReports(sessionFile, (report) => reports.push(report));
       return reports;
     };
-    return { turn, takeReports, takeReport: () => takeReports()[0] ?? null };
+    const ask = async (question: string) => {
+      const prev = process.env.PI_SUBAGENT_SESSION;
+      process.env.PI_SUBAGENT_SESSION = sessionFile;
+      try {
+        await tools.get("ask_question").execute("ask-1", { question }, undefined, undefined, ctx);
+      } finally {
+        restoreEnvVar("PI_SUBAGENT_SESSION", prev);
+      }
+    };
+    return { fire, ask, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
   }
+
+  it("still reports a work order when the human answers its pending question in the pane", async () => {
+    const child = await bootChild();
+    child.fire("input", { text: "[orchestrator] do the thing", source: "extension" });
+    child.fire("agent_start");
+    await child.ask("Which API?");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    assert.equal(child.takeReport(), null);
+
+    child.turn("use v2", "Status: done");
+    assert.equal(child.takeReport()?.report, "Status: done");
+  });
+
+  it("updates the repo child's goal from later orchestrator work orders", async () => {
+    const child = await bootChild("repo");
+    child.fire("session_start");
+    child.turn("Goal: First task", "Status: done");
+    child.fire("session_start");
+    child.turn("[orchestrator] Goal: Second task\nScope: tests", "Status: done", "extension");
+    assert.ok(child.progressLines().includes("◎ Second task"), child.progressLines().join("\n"));
+
+    // A human prompt or a work order without a Goal line keeps the goal.
+    child.turn("Goal: human idea", "ok");
+    child.turn("[orchestrator] follow up", "ok", "extension");
+    assert.ok(child.progressLines().includes("◎ Second task"), child.progressLines().join("\n"));
+  });
 
   it("queues both reports when the parent has not read the first", async () => {
     const child = await bootChild();
