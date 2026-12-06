@@ -43,6 +43,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-3 | Flock panel (one lead widget: goal, counts, switches, child rows; replaces card + Subagents box + footer) and `/flock` dashboard overlay (child list + details + key actions incl. direct order/info/answer/cancel with display-only note to lead) | done (ab163ac) | user-approved design |
 | U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
 | U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
+| U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | in-progress (ux-guide) | live test: user could not find how to answer, sent an order instead |
 
 ## P1: fewer manual interventions
 
@@ -91,6 +92,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Live smoke test: reports `on wo-1` with chip OK; cancel of queued wo-2 OK (`cancelled before it started`); user-audience question reached lead model which asked the user. UX failure: blinking `→ YOU` row gave no next step, user sent an order via `m` instead of answering. Started U-4.
 - U-3 merged (ab163ac): `flock-panel` widget replaces card + Subagents box + footer in the lead; `/flock` opens a 90%×80% dashboard (child list, details, goal/recap, key bar Enter/p/m/a/x/c/g/s/l/o/u/?), direct sends share the tool path and leave a dim `flock_user_message` note. tsc strict: no new errors. Not run live. 267/267.
 - U-1b merged (aa0d5e4): `PALETTE[phase].glyph` single glyph set; published phase wins over activity data. U-3 (panel + dashboard) started in flock-panel. 258/258.
 - U-1 merged (6cc51a5): palette colours in widget rows/header, child card, report chip by status, `YOU` tag for user questions; question/review pulse 700ms; footer duck waddle; `/flock legend`. Reduced motion keeps only the 1s data tick (accepted). Follow-up U-1b: one glyph set for card+widget+legend; widget prefers published `working` phase.
