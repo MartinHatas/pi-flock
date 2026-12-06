@@ -72,7 +72,7 @@ Principle: every message has a **kind** and an **id**; every order gets exactly 
 - `info`: context only. Child sees it on its next turn (pi `sendMessage` with `deliverAs: "nextTurn"`), **no turn, no report**.
 - `cancel`: abort current order `wo-N` (child aborts the run if it is on that order, replies `Status: cancelled`).
 
-Child renders them unambiguously: `[orchestrator order wo-7]`, `[orchestrator answer to q-3]`, `[orchestrator info]`.
+Child renders them unambiguously: `[orchestrator order wo-7]`, `[orchestrator answer to q-3]`, `[orchestrator info m-3]`.
 
 ### Lifecycle per order
 `queued` (in inbox) → `accepted` (child drained it; child writes ack `{re:"wo-7", state:"accepted"}` to `.reports/`) → `report` (terminal: `done|blocked|partial|cancelled|failed`).

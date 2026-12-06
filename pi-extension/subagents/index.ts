@@ -126,8 +126,8 @@ const SubagentParams = Type.Object({
   name: Type.Optional(
     Type.String({
       description:
-        "Optional cosmetic label for the subagent's pane and widget row. Defaults to the agent name. " +
-        "Has no effect on which agent runs — use `agent` for that.",
+        "Child name: the handle for subagent_message, the pane/widget label and the worktree slug. Defaults to the agent name. " +
+        "A different name for an occupied directory is an error; it does not pick the profile — use `agent` for that.",
     }),
   ),
   model: Type.Optional(Type.String({ description: "Model override (overrides agent default)" })),
@@ -428,7 +428,7 @@ function resolveLaunchBehavior(
  *   2. Default: the inverse of `auto-exit`. Agents that auto-exit are
  *      autonomous (scout, researcher) and the parent session should be
  *      woken on stall/recovery transitions. Agents that don't auto-exit are
- *      driven by the user in their own pane (worker) and stall pings are noise.
+ *      driven by the user in their own pane (e.g. repo) and stall pings are noise.
  */
 function resolveEffectiveInteractive(
   _params: Static<typeof SubagentParams>,
@@ -2756,7 +2756,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "Send a message to a subagent by name. Names are unique within your session and persist after a subagent finishes, " +
         "so the SAME name works whether the subagent is running or finished: if it is still running, your message steers its live session; " +
         "if it has finished, your message resumes that session and continues it. " +
-        "`name` and `message` are both required. " +
+        "`name` is required; `message` is required except for `kind: cancel`. " +
         "Every message has a `kind`: `order` (default) is a work order — the child runs orders one at a time and sends exactly one report per order, tagged with its id (`wo-N`); " +
         "`answer` replies to the child's ask_question and continues its current order (no new report); " +
         "`info` is a heads-up the child sees on its next turn (no turn, no report); " +
@@ -2768,7 +2768,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "DO NOT fabricate or assume results. After calling, either end your turn or work on other independent tasks.",
       promptSnippet:
         "Message a subagent by name: steers it if running, resumes it if finished (same name either way). " +
-        "`name` and `message` are required. `kind`: order (default, one report per order), answer (reply to ask_question), info (no turn, no report), cancel (with `re` = order id). " +
+        "`name` is required; `message` too except for cancel. `kind`: order (default, one report per order), answer (reply to ask_question), info (no turn, no report), cancel (with `re` = order id). " +
         "Do not poll or fabricate results.",
       promptGuidelines: [
         "Use subagent_message kind `info` for heads-ups and context the child does not have to act on: it costs no child turn and produces no report.",
@@ -3195,7 +3195,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // /subagent command — spawn a subagent by name
   pi.registerCommand("subagent", {
-    description: "Spawn a subagent: /subagent <agent> <task>",
+    description: "Spawn a subagent: /subagent <agent> [task]",
     handler: async (args, ctx) => {
       const trimmed = args.trim();
       if (!trimmed) {
