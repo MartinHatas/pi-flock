@@ -48,17 +48,15 @@ export function isTmuxAvailable(): boolean {
   return !!process.env.TMUX && hasCommand("tmux");
 }
 
-export function isMuxAvailable(): boolean {
-  return isTmuxAvailable();
-}
+export const TMUX_SETUP_HINT = "Start pi inside tmux (`tmux new -A -s pi 'pi'`).";
 
-export function muxSetupHint(): string {
-  return "Start pi inside tmux (`tmux new -A -s pi 'pi'`).";
-}
+// shortcut: old names kept until index.ts and the integration harness switch (simplify-c / simplify-a); delete then.
+export const isMuxAvailable = isTmuxAvailable;
+export const muxSetupHint = (): string => TMUX_SETUP_HINT;
 
 function requireTmux(): void {
   if (!isTmuxAvailable()) {
-    throw new Error(`tmux is required for subagents. ${muxSetupHint()}`);
+    throw new Error(`tmux is required for subagents. ${TMUX_SETUP_HINT}`);
   }
 }
 
@@ -384,7 +382,13 @@ export async function pollForExit(
       throw new Error("Aborted while waiting for subagent to finish");
     }
 
-    // Fast path: check for .exit sidecar file (written by the error path)
+    // Read the screen first so a pane that died mid-read still gets the sidecar check below.
+    let screen: string | null = null;
+    try {
+      screen = await readScreenAsync(surface, 5);
+    } catch {}
+
+    // .exit sidecar (written by the error path) wins over any sentinel.
     if (options.sessionFile) {
       try {
         const exitFile = `${options.sessionFile}.exit`;
@@ -405,25 +409,13 @@ export async function pollForExit(
       } catch {}
     }
 
-    // Slow path: read terminal screen for sentinel (crash detection)
-    try {
-      const screen = await readScreenAsync(surface, 5);
+    // Terminal sentinel (clean completion) or a vanished pane (crash).
+    if (screen !== null) {
       const match = screen.match(/__SUBAGENT_DONE_(\d+)__/);
       if (match) {
         return { reason: "sentinel", exitCode: parseInt(match[1], 10) };
       }
-    } catch {
-      // Surface may have been destroyed — check if .exit file appeared in the meantime
-      if (options.sessionFile) {
-        try {
-          const exitFile = `${options.sessionFile}.exit`;
-          if (existsSync(exitFile)) {
-            const data = JSON.parse(readFileSync(exitFile, "utf-8"));
-            rmSync(exitFile, { force: true });
-            return interpretExitSidecar(data);
-          }
-        } catch {}
-      }
+    } else {
       const { stdout } = await execFileAsync("tmux", ["list-panes", "-a", "-F", "#{pane_id}"]);
       if (!stdout.split("\n").includes(surface)) {
         return { reason: "error", exitCode: 1, errorMessage: "tmux pane closed" };

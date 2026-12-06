@@ -34,7 +34,6 @@ import {
   createStatusState,
   forceStatusAfterInterrupt,
   formatStatusAggregate,
-  formatStatusLine,
   formatTransitionLine,
   observeStatus,
   loadStatusConfig,
@@ -47,7 +46,6 @@ import {
   readSubagentActivityFile,
 } from "../pi-extension/subagents/activity.ts";
 import {
-  shouldMarkUserTookOver,
   shouldAutoExitOnAgentEnd,
   findLatestAssistantError,
   runningChildrenCount,
@@ -901,7 +899,7 @@ describe("status.ts", () => {
       },
       299_000,
     );
-    const line = formatStatusLine(longName, classifyStatus(stalledState, 240_000));
+    const line = formatTransitionLine(longName, classifyStatus(stalledState, 240_000), "stalled");
     const recovered = formatTransitionLine(longName, classifyStatus(activeState, 300_000), "recovered");
 
     assert.doesNotMatch(line, /\n/);
@@ -911,11 +909,6 @@ describe("status.ts", () => {
   });
 
   it("caps visible status lines and reports overflow consistently", () => {
-    const waitingState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
-      { snapshot: "present", updatedAt: 180_000, sequence: 1, phase: "waiting", waitingSince: 180_000 },
-      180_000,
-    );
     const activeState = observeStatus(
       createStatusState({ source: "pi", startTimeMs: 0 }),
       {
@@ -930,15 +923,14 @@ describe("status.ts", () => {
       },
       419_000,
     );
-    const waitingLine = formatStatusLine("Worker", classifyStatus(waitingState, 300_000));
+    const stalledLine = "Worker running 5m, stalled.";
     const recoveredLine = formatTransitionLine("Worker", classifyStatus(activeState, 420_000), "recovered");
-    const lines = [waitingLine, recoveredLine, "Scout running 2m.", "Reviewer running 4m.", "Planner running 6m."];
+    const lines = [stalledLine, recoveredLine, "Scout running 2m.", "Reviewer running 4m.", "Planner running 6m."];
     const capped = capStatusLines(lines, 3);
     const aggregate = formatStatusAggregate(lines, 3);
 
-    assert.equal(waitingLine, "Worker running 5m, waiting 2m.");
     assert.equal(recoveredLine, "Worker running 7m, recovered; active (bash 1s).");
-    assert.deepEqual(capped.visibleLines, [waitingLine, recoveredLine, "Scout running 2m."]);
+    assert.deepEqual(capped.visibleLines, [stalledLine, recoveredLine, "Scout running 2m."]);
     assert.equal(capped.overflow, 2);
     assert.match(aggregate, /^Subagent status:/);
     assert.match(aggregate, /\+2 more running\./);
@@ -1357,30 +1349,15 @@ describe("subagent discovery", () => {
   });
 });
 describe("subagent-done.ts", () => {
-  describe("shouldMarkUserTookOver", () => {
-    it("ignores the initial injected task before the first agent run", () => {
-      assert.equal(shouldMarkUserTookOver(false), false);
-    });
-
-    it("treats later input as manual takeover", () => {
-      assert.equal(shouldMarkUserTookOver(true), true);
-    });
-  });
-
   describe("shouldAutoExitOnAgentEnd", () => {
-    it("auto-exits after normal completion when there was no takeover", () => {
+    it("auto-exits after normal completion", () => {
       const messages = [{ role: "assistant", stopReason: "stop" }];
-      assert.equal(shouldAutoExitOnAgentEnd(false, messages), true);
-    });
-
-    it("auto-exits after normal completion even when the user sent the prompt", () => {
-      const messages = [{ role: "assistant", stopReason: "stop" }];
-      assert.equal(shouldAutoExitOnAgentEnd(true, messages), true);
+      assert.equal(shouldAutoExitOnAgentEnd(messages), true);
     });
 
     it("stays open after Escape aborts the run", () => {
       const messages = [{ role: "assistant", stopReason: "aborted" }];
-      assert.equal(shouldAutoExitOnAgentEnd(false, messages), false);
+      assert.equal(shouldAutoExitOnAgentEnd(messages), false);
     });
 
     it("still exits when the latest turn ended with stopReason=error", () => {
@@ -1388,7 +1365,7 @@ describe("subagent-done.ts", () => {
       // parent is woken. The error sidecar (written separately) carries the
       // failure detail; staying open would just strand the worker.
       const messages = [{ role: "assistant", stopReason: "error", errorMessage: "529 overloaded" }];
-      assert.equal(shouldAutoExitOnAgentEnd(false, messages), true);
+      assert.equal(shouldAutoExitOnAgentEnd(messages), true);
     });
   });
 

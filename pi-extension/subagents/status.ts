@@ -454,34 +454,6 @@ function formatStalledDetail(snapshot: StatusSnapshot): string {
   return `stalled${duration}${detail}`;
 }
 
-export function formatStatusLine(name: string, snapshot: StatusSnapshot): string {
-  const boundedName = normalizeStatusName(name);
-
-  if (snapshot.kind === "starting") {
-    const label = snapshot.statusLabel ? ` (${snapshot.statusLabel})` : "";
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, starting${label}.`);
-  }
-
-  if (snapshot.kind === "running") {
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}.`);
-  }
-
-  if (snapshot.kind === "active") {
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatActiveDetail(snapshot)}.`);
-  }
-
-  if (snapshot.kind === "waiting") {
-    const problem = snapshot.statusLabel && snapshot.statusLabel !== "done"
-      ? ` (${snapshot.statusLabel})`
-      : snapshot.statusLabel === "done"
-        ? " (done)"
-        : "";
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatWaitingDetail(snapshot)}${problem}.`);
-  }
-
-  return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatStalledDetail(snapshot)}.`);
-}
-
 export function formatTransitionLine(
   name: string,
   snapshot: StatusSnapshot,
@@ -494,7 +466,8 @@ export function formatTransitionLine(
     return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, recovered; ${detail}.`);
   }
 
-  return formatStatusLine(boundedName, snapshot);
+  // transition === "stalled" implies snapshot.kind === "stalled".
+  return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatStalledDetail(snapshot)}.`);
 }
 
 export function capStatusLines(lines: string[], lineLimit: number): CappedStatusLines {
