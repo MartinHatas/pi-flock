@@ -72,13 +72,14 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| S-A | Wave 1A: dead session.ts helpers (#1), stale `system-prompt-mode.test.ts` (#2), stale integration tests (#18) | in-progress (simplify-a) | safe |
+| S-A | Wave 1A: dead session.ts helpers (#1), stale `system-prompt-mode.test.ts` (#2), stale integration tests (#18) | done (3989e46) | safe |
 | S-B | Wave 1B: tmux/status/subagent-done dead bits: mux wrappers tmux side (#10), `shouldMarkUserTookOver`/`PI_DENY_TOOLS`/double `.exit` read (#11b,c,g), dead `formatStatusLine` branches (#12) | in-progress (simplify-b) | safe |
 | S-C | Wave 1C (index.ts): slug/stamp helpers (#6), stopTimer helper (#9), mux wrappers index side (#10), dead bits (#11a,d,e,f), comments + duplicated tool texts (#19) | in-progress (simplify-c) | after direct-ask, home-paths merge |
 | S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | todo | needs approvals |
 | S-E | Wave 2: drop v1/legacy compat (#13) | todo | needs confirmation no pre-v2 panes open |
 | S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | todo | L |
 | S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
+| S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | todo | found by simplify-a |
 
 ## P1: fewer manual interventions
 
@@ -127,6 +128,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- S-A merged (3989e46): −214 prod, −408 test lines; `readEntries` kept (used by stats). 275/275.
 - Simplification wave 1 started: simplify-a (session.ts + stale tests), simplify-b (tmux/status/child dead bits), simplify-c (index.ts helpers, dead bits, tool texts).
 - L-1 merged (04493fc): classic layout back (lead left, ≤2 panes per column, equal sizes, rebalance on spawn/close only); `layout.ts`, weighting and `@pi-child-attention` removed (+97/−287). 285/285.
 - U-5 merged (f7e47c5): user-audience questions open a dialog in the lead immediately (options/multiSelect, queue, Answer later, reminder reopens once, `PI_FLOCK_ASK_DIALOG=0`), lead model gets display-only record. Orchestrator removed the redundant arrival toast while the dialog shows. Known: pane answers reach the lead only when the child's phase settles; multi-select is repeated selects. 287/287.
