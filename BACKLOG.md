@@ -64,6 +64,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- P0 worktrees and `pi-intent/p0-*` branches removed after their panes closed. The 4 closes still woke this session with repeated summaries because it runs pre-B1 code; `/reload` picks up the fix.
 - P2b kickoff: user keeps all child panes visible, so 25/26 became activity-weighted layout + attention grow; 29 dropped. Children: ui-widget (23, 24), ui-layout (25, 26, 27), ui-child-chrome (28 + child-side animation).
 - B1, B2, B7 merged (8a75983): persistent close posts a quiet 'closed by the user' note (no turn); killed panes read 'pane closed', not provider error; panes closed when launch/resume throws. 178/178 green. P0 complete; live tmux close not yet verified.
 - Added P2b (items 23–29): animation and pane-space optimisation on user request.
