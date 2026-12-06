@@ -2186,8 +2186,8 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const toUser = audience === "user";
     // U-5: the user answers in a dialog; the lead model only gets a display-only record.
     const dialog = toUser && !!id && askDialogOn();
-    // Tell the user where to answer, not only the lead's model; once per question.
-    if (toUser && fresh && latestCtx?.hasUI) {
+    // Tell the user where to answer, not only the lead's model; once per question. The dialog already does that.
+    if (toUser && fresh && !dialog && latestCtx?.hasUI) {
       latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
     }
     const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
