@@ -116,6 +116,10 @@ function createMockExtensionApi() {
       getAllTools() {
         return [];
       },
+      getActiveTools() {
+        return [];
+      },
+      setActiveTools() {},
     } as any,
   };
 }
@@ -2744,7 +2748,7 @@ describe("subagent startup delay", () => {
 });
 describe("subagents widget rendering", () => {
   it("shows the working directory instead of the repo profile name", () => {
-    const lines = subagentsModule.__test__.renderSubagentWidgetLines([{
+    const lines = subagentsModule.__test__.renderFlockPanelLines([{
       id: "repo-1", name: "orders", task: "", agent: "repo", cwd: "/tmp/repos/orders",
       surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true,
       statusState: createStatusState({ source: "pi", startTimeMs: Date.now() }),
@@ -2756,12 +2760,12 @@ describe("subagents widget rendering", () => {
   it("keeps every rendered line within a very narrow width", () => {
     const testApi = (subagentsModule as any).__test__;
     assert.ok(testApi, "expected subagents test helpers to be exported");
-    assert.equal(typeof testApi.renderSubagentWidgetLines, "function");
+    assert.equal(typeof testApi.renderFlockPanelLines, "function");
 
     const originalNow = Date.now;
     Date.now = () => 1_000_000;
     try {
-      const lines = testApi.renderSubagentWidgetLines([
+      const lines = testApi.renderFlockPanelLines([
         {
           id: "a1",
           name: "A",
@@ -2814,7 +2818,7 @@ describe("subagents widget rendering", () => {
     const originalNow = Date.now;
     Date.now = () => now;
     try {
-      const lines = subagentsModule.__test__.renderSubagentWidgetLines([child(1, now, activeTool(now)), child(2, now)], 40);
+      const lines = subagentsModule.__test__.renderFlockPanelLines([child(1, now, activeTool(now)), child(2, now)], 40);
       const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
       assert.match(plain[0], /1 active · 1 starting/);
       assert.match(plain[1], /⠋ 00:30  child-number-1/);
@@ -2831,11 +2835,11 @@ describe("subagents widget rendering", () => {
     Date.now = () => now;
     try {
       for (const width of [24, 60, 200]) {
-        const seven = subagentsModule.__test__.renderSubagentWidgetLines(Array.from({ length: 7 }, (_, i) => child(i, now, activeTool(now))), width);
+        const seven = subagentsModule.__test__.renderFlockPanelLines(Array.from({ length: 7 }, (_, i) => child(i, now, activeTool(now))), width);
         assert.equal(seven.length, 7 + 2);
         const many = Array.from({ length: 30 }, (_, i) => child(i, now, activeTool(now)));
         many[29] = { ...child(29, now), statusState: { ...createStatusState({ source: "pi", startTimeMs: 0 }), firstObservationAtMs: 0 } };
-        const lines = subagentsModule.__test__.renderSubagentWidgetLines(many, width);
+        const lines = subagentsModule.__test__.renderFlockPanelLines(many, width);
         assert.equal(lines.length, 12 + 2);
         assert.ok(lines.every((line: string) => visibleWidth(line) <= width), `width ${width}`);
         const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
@@ -2855,7 +2859,7 @@ describe("subagents widget rendering", () => {
     try {
       const agents = [child(1, now), child(2, now, activeTool(now)), child(3, now), child(4, now), { ...child(5, now), merged: true }];
       const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "review"]]);
-      const at = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderSubagentWidgetLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
+      const at = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderFlockPanelLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
       const plain = at(now);
       assert.match(plain[0], /1 active · 1 asking · 1 review · 2 ready to close/);
       assert.match(plain[1], /child-number-2 .* active · bash 5s/);
@@ -2863,7 +2867,7 @@ describe("subagents widget rendering", () => {
       assert.match(plain[3], /● .*child-number-4 .* review/);
       assert.match(plain[4], /✓ .*child-number-1 .* ready to close │/);
       assert.match(plain[5], /✓ .*child-number-5 .* ready to close · merged │/);
-      const raw = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderSubagentWidgetLines(agents, 80, phases); };
+      const raw = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderFlockPanelLines(agents, 80, phases); };
       assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
       assert.equal(raw(now)[4], raw(now + 500)[4], "ready to close is calm");
     } finally {
@@ -2882,7 +2886,7 @@ describe("subagents widget rendering", () => {
       const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, "accepted"]]) , phase });
       const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "review")];
       const phases = new Map(agents.map((a) => [a.surface, a.phase]));
-      const lines: string[] = subagentsModule.__test__.renderSubagentWidgetLines(agents, 140, phases);
+      const lines: string[] = subagentsModule.__test__.renderFlockPanelLines(agents, 140, phases);
       const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["review", "●", "review"] } as const;
       for (const [i, [phase, glyph, label]] of Object.entries(expect)) {
         const row = lines.find((line) => line.includes(`child-number-${i}`))!;
@@ -2899,20 +2903,24 @@ describe("subagents widget rendering", () => {
     }
   });
 
-  it("shows the latest assistant text as the detail line unless a tool runs", () => {
+  it("shows the latest assistant text inline when it fits, else as the detail line, unless a tool runs", () => {
     const now = 1_200_000;
     const originalNow = Date.now;
     Date.now = () => now;
     try {
       const talking = { ...child(1, now), activity: { toolActive: false, lastText: "Rebasing on main now" } };
       const tooling = { ...child(2, now, activeTool(now)), activity: { toolActive: true, lastText: "hidden while bash runs" } };
-      const plain = (width: number) => subagentsModule.__test__.renderSubagentWidgetLines([talking, tooling], width, new Map())
+      const plain = (width: number) => subagentsModule.__test__.renderFlockPanelLines([talking, tooling], width, new Map())
         .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
-      const wide = plain(80);
-      assert.match(wide[1], /child-number-1 .* starting/);
-      assert.match(wide[2], /↳ Rebasing on main now/);
-      assert.match(wide[3], /child-number-2/);
-      assert.equal(wide.length, 5);
+      const wide = plain(100);
+      assert.match(wide[1], /child-number-1 \(worker\) ↳ Rebasing on main now +starting… │/);
+      assert.match(wide[2], /child-number-2/);
+      assert.doesNotMatch(wide.join("\n"), /hidden while bash runs/);
+      assert.equal(wide.length, 4);
+      const medium = plain(60);
+      assert.match(medium[1], /child-number-1 .* starting/);
+      assert.match(medium[2], /↳ Rebasing on main now/);
+      assert.equal(medium.length, 5);
       const narrow = plain(44);
       assert.match(narrow[2], /↳ starting… Rebasing on m/);
       assert.ok(narrow.every((l: string) => visibleWidth(l) === 44));
@@ -2976,12 +2984,12 @@ describe("subagents widget rendering", () => {
   it("handles ultra-narrow widths without exceeding the width contract", () => {
     const testApi = (subagentsModule as any).__test__;
     assert.ok(testApi, "expected subagents test helpers to be exported");
-    assert.equal(typeof testApi.renderSubagentWidgetLines, "function");
+    assert.equal(typeof testApi.renderFlockPanelLines, "function");
 
     const widths = [0, 1, 2];
     for (const width of widths) {
       const startTime = Date.now() - 5_000;
-      const lines = testApi.renderSubagentWidgetLines([
+      const lines = testApi.renderFlockPanelLines([
         {
           id: "a1",
           name: "A",
@@ -3140,13 +3148,17 @@ describe("subagent display helpers", () => {
       assert.equal(testApi.widgetState(classifyStatus(state, 20), "question"), "asking");
     });
 
-    it("abbreviates header counts to glyphs, then drops the title, before truncating", () => {
+    it("drops the name, abbreviates counts to glyphs, then drops the goal badge, before truncating", () => {
       const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-      const states = ["active", "asking", "waiting", "stalled", "ready"];
-      assert.match(strip(testApi.widgetHeader(states, 90, 0)), /─ Subagents ─+ 1 active · 1 asking · 1 waiting · 1 stalled · 1 ready to close ─╮/);
-      assert.equal(strip(testApi.widgetHeader(states, 31, 0)), "╭─ Subagents  1⠋ 1? 1○ 1✗ 1✓ ─╮");
-      assert.equal(strip(testApi.widgetHeader(states, 20, 0)), "╭─ 1⠋ 1? 1○ 1✗ 1✓ ─╮");
-      for (const width of [12, 3]) assert.equal(visibleWidth(testApi.widgetHeader(states, width, 0)), width);
+      const states = ["waiting", "asking", "waiting", "stalled", "ready"];
+      const panel = { flockOn: true, autoApprove: false, goal: { objective: "x", criteria: [], status: "active" } };
+      const header = (width: number) => strip(testApi.panelHeader(states, width, 0, panel));
+      assert.match(header(120), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1 asking · 2 waiting · 1 stalled · 1 ready to close ─+ mode ● auto ○ ╮$/);
+      assert.match(header(90), /^╭ ◉ IN PROGRESS · 1 asking · 2 waiting · 1 stalled · 1 ready to close ─+ mode ● auto ○ ╮$/);
+      assert.match(header(60), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      assert.match(header(48), /^╭ 🦆 FLOCK · 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      assert.match(header(34), /^╭ 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      for (const width of [120, 90, 60, 48, 34, 24, 12, 3]) assert.equal(visibleWidth(testApi.panelHeader(states, width, 0, panel)), width);
     });
   });
 });
@@ -3257,13 +3269,13 @@ describe("multi-repo orchestration", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("orchestrator mode is on by default at top level, with a duck footer status, and honours a persisted off", () => {
-    const testApi = (subagentsModule as any).__test__;
+  it("orchestrator mode is on by default at top level, shows the flock panel (no footer, card or old widget) and honours a persisted off", () => {
     const boot = (entries: any[], subagentSession?: string) => {
       const { api } = createMockExtensionApi();
       const handlers = new Map<string, Function>();
       let active = ["read"];
       const status: Record<string, string | undefined> = {};
+      const widgets = new Map<string, any>();
       api.on = (event: string, fn: Function) => handlers.set(event, fn);
       api.getActiveTools = () => active;
       api.setActiveTools = (names: string[]) => { active = names; };
@@ -3274,47 +3286,32 @@ describe("multi-repo orchestration", () => {
       try {
         handlers.get("session_start")!({}, {
           hasUI: true,
-          ui: { setStatus: (key: string, text?: string) => { status[key] = text; }, setWidget() {} },
+          ui: { setStatus: (key: string, text?: string) => { status[key] = text; }, setWidget: (key: string, w: any) => widgets.set(key, w) },
           sessionManager: { getBranch: () => entries },
         });
       } finally {
         restoreEnvVar("PI_SUBAGENT_SESSION", saved);
       }
-      return { active, status };
+      const panel = () => widgets.get("flock-panel")?.(null, {}).render(100).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+      return { active, status, widgets, panel };
     };
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    const plainStatus = (text?: string) => text?.replace(/\x1b\[[0-9;]*m/g, "");
-    assert.equal(fresh.status.orchestrator, `🦆 Flock ${paletteModule.paint("done", "●")} · Auto ${paletteModule.paint("ready", "○")}`);
-    // The duck waddles only while a child works, one frame per 400ms, and settles when work stops.
-    testApi.animateFooter(true, 0);
-    assert.equal(plainStatus(fresh.status.orchestrator), "🦆   Flock ● · Auto ○");
-    testApi.animateFooter(true, 400);
-    assert.equal(plainStatus(fresh.status.orchestrator), "🦆·  Flock ● · Auto ○");
-    testApi.animateFooter(true, 800);
-    assert.equal(plainStatus(fresh.status.orchestrator), "🦆·· Flock ● · Auto ○");
-    testApi.animateFooter(false, 1200);
-    assert.equal(plainStatus(fresh.status.orchestrator), "🦆 Flock ● · Auto ○");
-    const savedMotion = process.env.PI_FLOCK_REDUCED_MOTION;
-    process.env.PI_FLOCK_REDUCED_MOTION = "1";
-    try {
-      testApi.animateFooter(true, 400);
-      assert.equal(plainStatus(fresh.status.orchestrator), "🦆 Flock ● · Auto ○", "reduced motion keeps the duck still");
-    } finally {
-      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", savedMotion);
-    }
+    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · mode ● auto ○ · /flock"]);
+    assert.deepEqual([...fresh.widgets.keys()], ["flock-panel"], "no workflow-progress card, no subagent-status box");
+    assert.equal(fresh.status.orchestrator, undefined, "no footer status");
     assert.equal(fresh.status["auto-approve"], undefined);
     assert.equal(fresh.status["orchestrator-goal"], undefined);
 
     const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
     assert.equal(off.active.includes("subagent"), false);
-    assert.equal(plainStatus(off.status.orchestrator), "🦆 Flock ○ · Auto ○");
+    assert.deepEqual(off.panel(), ["🦆 flock off · /flock"]);
 
     const child = boot([], "/tmp/child.jsonl");
     assert.equal(child.active.includes("subagent"), false);
+    assert.equal(child.widgets.get("flock-panel"), undefined, "children keep their own card");
     assert.equal(child.status.orchestrator, undefined);
-    assert.equal(child.status["auto-approve"], undefined);
   });
 
   it("canonicalDir treats a symlinked path and its target as one directory", async () => {
@@ -4579,7 +4576,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
       assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "cancelled", "wo-3": "queued" });
       assert.equal(testApi.openOrdersLabel(child), "+1 queued");
-      assert.match(testApi.renderSubagentWidgetLines([child], 120).join("\n"), /api.*\+1 queued/);
+      assert.match(testApi.renderFlockPanelLines([child], 120).join("\n"), /api.*\+1 queued/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -4736,10 +4733,10 @@ describe("protocol nudges (P-9, P-10)", () => {
       assert.equal(sentMessages[0].message.customType, "subagent_status");
       assert.equal(sentMessages[0].message.content, 'Reminder: "api" has waited 12m for an answer (re wo-7).');
       assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
-      assert.match(testApi.renderSubagentWidgetLines([child], 120, phases).join("\n"), /api\x1b\[0m ⏰/);
+      assert.match(testApi.renderFlockPanelLines([child], 120, phases).join("\n"), /api\x1b\[0m ⏰/);
       testApi.setOrderState(child, "wo-7", "reported");
       testApi.sendDueReminders(api, 14 * MIN, new Map([["%7", "done"]]), config);
-      assert.doesNotMatch(testApi.renderSubagentWidgetLines([child], 120).join("\n"), /⏰/);
+      assert.doesNotMatch(testApi.renderFlockPanelLines([child], 120).join("\n"), /⏰/);
     } finally {
       runningMap.clear();
       rmSync(dir, { recursive: true, force: true });
@@ -4869,31 +4866,53 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
 });
 
 describe("/flock command (flock-command.ts)", async () => {
-  const { flockMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
+  const { childMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
   const children = [
     { name: "api", label: "◆5 api · active · wo-7" },
     { name: "web", label: "◆6 web · waiting" },
   ];
   const profiles = [{ name: "repo", description: "Per-repo agent" }, { name: "scout", description: "Read-only recon" }];
-  const labels = (state: any) => flockMenuItems(state).map((item: any) => item.label);
+  /** Dashboard data for the two children: api works on wo-7 (wo-8 queued), web asks q-2 for the user. */
+  const dashboardData = (over: any = {}) => ({
+    title: "🦆 FLOCK · 1 active · 1 asking", flockOn: true, autoApprove: false,
+    children: [
+      { name: "api", glyph: "⠋", identity: "◆5 api", status: "active · bash 12s", cwd: "/r/api", branch: "pi-intent/api-1", order: "wo-7", queued: ["wo-8"], snippet: "running npm test", questions: [], reminded: false },
+      { name: "web", glyph: "?", identity: "◆6 web", status: "asking 2m · q-2 → YOU", cwd: "/r/web", queued: [], questions: [{ id: "q-2", re: "wo-3", audience: "user", question: "v1 or v2?" }], reminded: true, report: { re: "wo-2", chip: "◐ partial", text: "Status: partial\nChanges: x" } },
+    ],
+    ...over,
+  });
+  const ESC = "\x1b";
+  const DOWN = "\x1b[B";
 
-  /** Fake host + ui: `answers` feeds select/input/editor/confirm in order; every call is recorded. */
-  function harness(state: any = {}, answers: unknown[] = []) {
+  /**
+   * Fake host + ui: `answers` feeds select/input/editor/confirm in order; `keys` holds the keys typed
+   * into each dashboard opening (Esc is pressed after them); every call is recorded.
+   */
+  function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData()) {
     const calls: string[] = [];
     const s = { children: [], flockOn: true, autoApprove: false, ...state };
     const next = (kind: string, title: string, options?: string[]) => {
       calls.push(`${kind}:${title}${options ? ` [${options.join(" | ")}]` : ""}`);
       return answers.shift();
     };
+    const screens: string[][] = [];
     const ctx = { ui: {
       select: async (title: string, options: string[]) => next("select", title, options),
       input: async (title: string) => next("input", title),
       editor: async (title: string) => next("editor", title),
       confirm: async (title: string) => next("confirm", title),
       notify: (text: string) => { calls.push(`notify:${text}`); },
+      custom: (factory: Function, options: any) => new Promise((done) => {
+        calls.push(`dashboard${options?.overlay ? "" : " (not an overlay)"}`);
+        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+        for (const key of keys.shift() ?? []) view.handleInput(key);
+        screens.push(view.render(120));
+        view.handleInput(ESC);
+      }),
     } } as any;
     const host = {
       state: () => s,
+      dashboard: () => data,
       profiles: () => profiles,
       progress: async () => { calls.push("progress"); },
       legend: async () => { calls.push("legend"); },
@@ -4904,21 +4923,16 @@ describe("/flock command (flock-command.ts)", async () => {
       spawn: (_: any, profile: string, task: string) => calls.push(`spawn ${profile}: ${task}`),
       setFlock: (_: any, on: boolean) => calls.push(`flock ${on}`),
       setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
+      message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
       toggleTools: () => calls.push("tools"),
     };
-    return { calls, run: (args: string) => runFlock(args, ctx, host as any) };
+    return { calls, screens, run: (args: string) => runFlock(args, ctx, host as any) };
   }
 
-  it("shows only the items that fit the state, each with its state in the label", () => {
-    assert.deepEqual(labels({ children: [], flockOn: true, autoApprove: false }), [
-      "Progress", "Legend", "Goal: none ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: off → turn on",
-    ]);
-    assert.deepEqual(labels({ children, flockOn: true, autoApprove: true, goal: { status: "active", criteria: [] } }), [
-      "Progress", "Legend", "Focus child (2) ▸", "Peek child (2) ▸", "Close child (2) ▸", "Goal: active ▸", "Spawn agent ▸", "Flock mode: on → turn off", "Auto-approve: on → turn off",
-    ]);
-    assert.deepEqual(labels({ children: [], flockOn: false, autoApprove: false, goal: { status: "paused", criteria: [] } }), ["Progress", "Legend", "Goal: paused ▸", "Flock mode: off → turn on"]);
-    assert.deepEqual(labels({ inChild: { repo: true, toolsShown: true }, children: [], flockOn: false, autoApprove: false }), ["Progress", "Tools list: shown → hide"]);
-    assert.deepEqual(labels({ inChild: { repo: false, toolsShown: false }, children: [], flockOn: false, autoApprove: false }), ["Tools list: hidden → show"]);
+  it("offers only child items inside a child pane", () => {
+    const labels = (inChild: any) => childMenuItems(inChild).map((item: any) => item.label);
+    assert.deepEqual(labels({ repo: true, toolsShown: true }), ["Progress", "Tools list: shown → hide"]);
+    assert.deepEqual(labels({ repo: false, toolsShown: false }), ["Tools list: hidden → show"]);
   });
 
   it("builds the goal submenu from the goal state", () => {
@@ -4960,28 +4974,36 @@ describe("/flock command (flock-command.ts)", async () => {
     await h.run("spawn repo");
     assert.deepEqual(h.calls, ["editor:Task for repo (empty: wait for instructions)", "spawn repo: do it"]);
 
-    h = harness({}, ["Auto-approve: off → turn on"]);
-    await h.run("auto");
-    assert.deepEqual(h.calls, ["select:Auto-approve [Auto-approve: off → turn on]", "auto true"]);
-
     h = harness({}, []);
     await h.run("focus");
     assert.deepEqual(h.calls, ["notify:No open children."]);
 
-    for (const args of ["", "bogus words", "orchestrate on"]) {
-      h = harness({}, [undefined]);
+    // No select menu any more: no args, unknown args and `auto` without on/off open the dashboard overlay.
+    for (const args of ["", "bogus words", "orchestrate on", "auto"]) {
+      h = harness();
       await h.run(args);
-      assert.match(h.calls[0], /^select:🦆 Flock \[Progress \| Legend \| Goal: none ▸/);
-      assert.equal(h.calls.length, 1);
+      assert.deepEqual(h.calls, ["dashboard"]);
     }
   });
 
-  it("Esc goes back one level and closes at the top", async () => {
-    // Main → Goal → Esc → Main → Spawn → profile → Esc in editor → profile list → Esc → Main → Esc.
-    const h = harness({}, ["Goal: none ▸", undefined, "Spawn agent ▸", "repo — Per-repo agent", undefined, undefined, undefined]);
+  it("keeps the child menu inside child panes", async () => {
+    let h = harness({ inChild: { repo: true, toolsShown: false } }, ["Tools list: hidden → show"]);
+    await h.run("");
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Progress | Tools list: hidden → show]", "tools"]);
+    h = harness({ inChild: { repo: true, toolsShown: false } });
+    await h.run("progress");
+    assert.deepEqual(h.calls, ["progress"]);
+    h = harness({ inChild: { repo: false, toolsShown: false } }, [undefined]);
+    await h.run("progress");
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
+  });
+
+  it("returns to the dashboard after each sub-dialog; Esc closes it", async () => {
+    // g → Goal → Esc → dashboard → s → profile → Esc in editor → profile list → Esc → dashboard → Esc.
+    const h = harness({}, [undefined, "repo — Per-repo agent", undefined, undefined], [["g"], ["s"], []]);
     await h.run("");
     assert.deepEqual(h.calls.map((call) => call.replace(/ \[.*\]$/, "")), [
-      "select:🦆 Flock", "select:Goal", "select:🦆 Flock", "select:Spawn agent", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "select:🦆 Flock",
+      "dashboard", "select:Goal", "dashboard", "select:Spawn agent", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "dashboard",
     ]);
   });
 
@@ -4992,30 +5014,114 @@ describe("/flock command (flock-command.ts)", async () => {
     h = harness({ children }, [true]);
     await h.run("close api");
     assert.deepEqual(h.calls, ["confirm:Close api?", "close api"]);
-    h = harness({ children }, ["Close child (2) ▸", "◆6 web · waiting", true]);
+    h = harness({ children }, [true], [[DOWN, "c"]]);
     await h.run("");
-    assert.deepEqual(h.calls.slice(1), ["select:Close child [◆5 api · active · wo-7 | ◆6 web · waiting]", "confirm:Close web?", "close web"]);
+    assert.deepEqual(h.calls, ["dashboard", "confirm:Close web?", "close web", "dashboard"]);
   });
 
-  it("menu items run their actions; child panes offer only child items", async () => {
-    let h = harness({ flockOn: false }, ["Flock mode: off → turn on"]);
-    await h.run("");
-    assert.equal(h.calls.at(-1), "flock true");
-    h = harness({ inChild: { repo: true, toolsShown: false } }, ["Tools list: hidden → show"]);
-    await h.run("");
-    assert.equal(h.calls.at(-1), "tools");
-    h = harness({ inChild: { repo: true, toolsShown: false } });
-    await h.run("progress");
-    assert.deepEqual(h.calls, ["progress"]);
-    h = harness({ inChild: { repo: false, toolsShown: false } }, [undefined]);
-    await h.run("progress");
-    assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
+  it("runs every dashboard key on the selected child and reopens on it", async () => {
+    const run = async (keys: string[], answers: unknown[] = [], state: any = {}, data?: any) => {
+      const h = harness(state, answers, [keys, []], data);
+      await h.run("");
+      return h.calls;
+    };
+    // Enter focuses the pane and leaves the dashboard closed.
+    assert.deepEqual(await run(["\r"]), ["dashboard", "focus api"]);
+    assert.deepEqual(await run([DOWN, "p"]), ["dashboard", "peek web", "dashboard"]);
+    assert.deepEqual(await run(["m"], ["Order — new work for api, one report", "  run the e2e suite\n"]), [
+      "dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "message order api: run the e2e suite", "dashboard",
+    ]);
+    assert.deepEqual((await run(["m"], ["Info — context only, no turn, no report", "fyi"])).at(-2), "message info api: fyi");
+    assert.deepEqual(await run(["m"], [undefined]), ["dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "dashboard"], "Esc in the kind picker sends nothing");
+    assert.deepEqual(await run(["m"], ["Order — new work for api, one report", "  "]), ["dashboard", "select:Message api [Order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "dashboard"], "an empty editor sends nothing");
+    // One open question: no picker, `re` is set.
+    assert.deepEqual(await run([DOWN, "a"], ["v2"]), ["dashboard", "editor:Answer to web re q-2", "message answer web re q-2: v2", "dashboard"]);
+    // Several: pick the q-N; the oldest is first.
+    const two = dashboardData();
+    two.children[1].questions.push({ id: "q-3", audience: "orchestrator", question: "port?" });
+    assert.deepEqual(await run([DOWN, "a"], ["re q-3 · port?", "8080"], {}, two), [
+      "dashboard", "select:Answer web [re q-2 → YOU · v1 or v2? | re q-3 · port?]", "editor:Answer to web re q-3", "message answer web re q-3: 8080", "dashboard",
+    ]);
+    assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel wo-7 for api?", "message cancel api re wo-7: ", "dashboard"]);
+    assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel wo-7 for api?", "dashboard"]);
+    assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
+    assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
+    assert.deepEqual(await run(["u"]), ["dashboard", "auto true", "dashboard"]);
+    assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
+    assert.deepEqual(await run(["s"], ["scout — Read-only recon", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "editor:Task for scout (empty: wait for instructions)", "spawn scout: map auth", "dashboard"]);
   });
 
-  it("opens the Legend from the menu and directly; it lists every palette state, the badge and ⏰", async () => {
-    let h = harness({}, ["Legend"]);
+  it("ignores keys that don't apply to the selection, and unknown keys", async () => {
+    const ignored = async (keys: string[], data = dashboardData()) => {
+      const h = harness({}, [], [keys], data);
+      await h.run("");
+      assert.deepEqual(h.calls, ["dashboard"], keys.join(" "));
+    };
+    await ignored(["a"]); // api has no question
+    await ignored([DOWN, "x"]); // web has no open order
+    await ignored(["z", "1", " ", "\t"]);
+    await ignored(["s", "u"], dashboardData({ flockOn: false })); // spawn and auto need flock mode
+    await ignored(["\r", "p", "m", "a", "x", "c"], dashboardData({ children: [] })); // child keys need a child
+    await ignored([DOWN, DOWN, DOWN, "?", "?"]); // moving past the end and toggling help run nothing
+  });
+
+  it("renders the goal, the list, the selected child's details and a key bar lit for the selection", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const plainText = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+    let data: any = dashboardData({ goal: { objective: "Ship odds-api v2", criteria: ["tests pass", "docs"], status: "active" }, recap: "2m ago · merged api" });
+    let renders = 0;
+    const picks: any[] = [];
+    const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender: () => { renders++; } }, () => data, (pick: any) => picks.push(pick), "web");
+    const raw = view.render(110);
+    const lines = plainText(raw);
+    assert.equal(lines.length, 32, "80% of 40 rows");
+    assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
+    const text = lines.join("\n");
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ mode ● auto ○ ╮$/);
+    assert.match(text, /◎ Ship odds-api v2 · active · checks 2/);
+    assert.match(text, /• tests pass/);
+    assert.match(text, /↳ 2m ago · merged api/);
+    assert.match(text, /│ {3}⠋ ◆5 api +│/);
+    assert.match(text, /│ › \? ◆6 web +│/);
+    assert.match(text, /│ \? ◆6 web  asking 2m · q-2 → YOU  ⏰ reminder sent +│/);
+    assert.match(text, /cwd +\/r\/web/);
+    assert.match(text, /q-2 re wo-3 → YOU  v1 or v2\?/);
+    assert.match(text, /Report on wo-2  ◐ partial/);
+    assert.match(text, / Changes: x/);
+    data.children[1].report.text = "Status: done\n\x1b[2Jcleared\x07";
+    assert.ok(!view.render(110).join("").includes("\x1b[2J"), "control sequences in child text never reach the overlay");
+    // web asks but has no order: `a` lit, `x` dim.
+    const bar = raw.find((line: string) => line.includes("answer"))!;
+    assert.match(bar, /\x1b\[1ma\x1b\[0m answer/);
+    assert.ok(bar.includes(`${paletteModule.PALETTE.ready.ansi}x cancel`), "x is unlit");
+
+    // ↑ selects api: its order, queue, branch and snippet; then `?` shows key help without picking.
+    view.handleInput("\x1b[A");
+    const api = plainText(view.render(110)).join("\n");
+    assert.match(api, /order +wo-7 · queued wo-8/);
+    assert.match(api, /branch +pi-intent\/api-1/);
+    assert.match(api, /latest +↳ running npm test/);
+    view.handleInput("?");
+    assert.match(plainText(view.render(110)).join("\n"), /Keys · unlit keys don't apply/);
+    assert.equal(renders, 2, "selection and help re-render; nothing else");
+    assert.deepEqual(picks, []);
+    view.handleInput("p");
+    assert.deepEqual(picks, [{ action: "peek", name: "api" }]);
+
+    // No children: the right side shows the goal and the spawn hint; narrow widths stay in bounds.
+    view.handleInput("?");
+    data = dashboardData({ children: [], goal: { objective: "Ship it", criteria: [], status: "active" } });
+    const empty = plainText(view.render(60)).join("\n");
+    assert.match(empty, /no children/);
+    assert.match(empty, /◎ Ship it/);
+    assert.match(empty, /Spawn agent \(s\)/);
+    assert.ok(view.render(30).every((line: string) => visibleWidth(line) === 30));
+  });
+
+  it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {
+    let h = harness({}, [], [["l"]]);
     await h.run("");
-    assert.deepEqual(h.calls.at(-1), "legend");
+    assert.deepEqual(h.calls, ["dashboard", "legend", "dashboard"]);
     h = harness();
     await h.run("legend");
     assert.deepEqual(h.calls, ["legend"]);
@@ -5066,4 +5172,175 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("", { ...state, inChild: { repo: true, toolsShown: false } }), ["progress|Goal, children and recap"]);
     assert.equal(complete("", { ...state, inChild: { repo: false, toolsShown: false } }), null);
   });
+});
+
+describe("flock panel and dashboard in the lead (U-3)", () => {
+  const testApi = (subagentsModule as any).__test__;
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  const on = { flockOn: true, autoApprove: false };
+  const goal = { objective: "Ship odds-api v2 contract", criteria: ["provider tests", "consumer tests"], status: "active" };
+  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => ({
+    id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
+    sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
+    statusState: createStatusState({ source: "pi", startTimeMs: 1_000_000 - 1000 }),
+    ...extra,
+  });
+
+  /** Fake tmux, no TMUX_PANE and a fixed clock, so nothing touches real panes. */
+  function withLead(run: (dir: string) => Promise<void> | void) {
+    return async () => {
+      const dir = mkdtempSync(join(tmpdir(), "pi-u3-"));
+      writeFileSync(join(dir, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE, now: Date.now, motion: process.env.PI_FLOCK_REDUCED_MOTION };
+      process.env.PATH = `${dir}:${prev.path}`;
+      delete process.env.TMUX_PANE;
+      delete process.env.PI_FLOCK_REDUCED_MOTION;
+      Date.now = () => 1_000_000;
+      try {
+        await run(dir);
+      } finally {
+        runningMap.clear();
+        Date.now = prev.now;
+        process.env.PATH = prev.path;
+        restoreEnvVar("TMUX_PANE", prev.pane);
+        restoreEnvVar("PI_FLOCK_REDUCED_MOTION", prev.motion);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+  }
+
+  it("is one line with no children and no goal, one dim line with flock mode off", () => {
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), on)), ["🦆 FLOCK · no children · mode ● auto ○ · /flock"]);
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoApprove: true })), ["🦆 FLOCK · no children · mode ● auto ● · /flock"]);
+    const off = testApi.renderFlockPanelLines([makeChild("/tmp", "api", "%1")], 100, new Map(), { flockOn: false, autoApprove: false });
+    assert.deepEqual(strip(off), ["🦆 flock off · /flock"]);
+    assert.ok(off[0].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
+    assert.equal(strip(testApi.renderFlockPanelLines([], 20, new Map(), on))[0], "🦆 FLOCK · no child…");
+  });
+
+  it("shows the goal badge and a goal line with the check count, with or without children", withLead(() => {
+    const lines = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal }));
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ mode ● auto ○ ╮$/);
+    assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · checks 2 +│$/);
+    assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
+    const paused = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
+    assert.match(paused[0], /Ⅱ PAUSED/);
+    // A long objective keeps the count.
+    const long = strip(testApi.renderFlockPanelLines([], 40, new Map(), { ...on, goal: { ...goal, objective: "x".repeat(100) } }));
+    assert.match(long[1], /^│ ◎ x+… · checks 2 │$/);
+  }));
+
+  it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {
+    const working = makeChild(dir, "api", "%5", { orders: new Map([["wo-7", "accepted"]]), activity: { toolActive: false, lastText: "running npm test" } });
+    const asking = makeChild(dir, "web", "%6", { questions: new Map([["q-2", { re: "wo-3", audience: "user", question: "v1?" }]]) });
+    const done = makeChild(dir, "docs", "%7", { merged: true });
+    const phases = new Map([["%5", "working"], ["%6", "question"], ["%7", "done"]]);
+    const panel = (now: number, width = 120) => { Date.now = () => now; return testApi.renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
+    const lines = strip(panel(1_000_000));
+    assert.equal(lines.length, 6);
+    assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ mode ● auto ○ ╮$/);
+    assert.match(lines[1], /◎ Ship odds-api v2 contract · checks 2/);
+    assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
+    assert.match(lines[2], /◆5 api wo-7 \(\/|◆5 api wo-7 /);
+    assert.match(lines[2], /↳ running npm test +working │$/);
+    assert.match(lines[3], /\? .*◆6 web .* asking · q-2 → YOU │$/);
+    assert.match(lines[4], /✓ .*◆7 docs .* ready to close · merged │$/);
+    assert.match(lines[5], /^╰ \/flock to open the dashboard ─+╯$/);
+    // The duck waddles one frame per 400ms while a child works and stays still under reduced motion.
+    const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
+    assert.notEqual(duck(1_000_000), duck(1_000_400));
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    assert.match(strip(panel(1_000_400))[0], /^╭ 🦆 FLOCK ·/);
+    assert.equal(duck(1_000_000), duck(1_000_400));
+    // No one working: the duck sits still.
+    delete process.env.PI_FLOCK_REDUCED_MOTION;
+    assert.match(strip(testApi.renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 FLOCK · 1 ready to close/);
+  }));
+
+  it("stays within narrow widths, falling back to glyph counts", withLead((dir) => {
+    const children = ["a", "b", "c"].map((name, i) => makeChild(dir, name, `%${i + 1}`, { activity: { toolActive: false, lastText: "some text" } }));
+    for (const width of [50, 30, 16, 3]) {
+      const lines = testApi.renderFlockPanelLines(children, width, new Map(), { ...on, goal });
+      assert.ok(lines.every((line: string) => visibleWidth(line) === width), `width ${width}`);
+    }
+    assert.match(strip(testApi.renderFlockPanelLines(children, 30, new Map(), on))[0], /^╭ 3 starting ─+ mode ● auto ○ ╮$/);
+    assert.match(strip(testApi.renderFlockPanelLines(children, 26, new Map(), on))[0], /^╭ 3◌ ─+ mode ● auto ○ ╮$/);
+  }));
+
+  it("sends dashboard messages through the subagent_message path and leaves the lead a quiet note", withLead((dir) => {
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir, "api", "%5", { questions: new Map([["q-1", { re: "wo-1" }], ["q-2", { re: "wo-1" }]]) });
+    runningMap.set(child.id, child);
+    const send = (kind: string, message: string, re?: string) => testApi.sendUserMessage({ name: "api", kind, message, re });
+    send("order", "Run the e2e suite\nthen report");
+    send("info", "heads-up");
+    send("answer", "use v2", "q-1");
+    send("cancel", "", "wo-1");
+    const inbox = readFileSync(`${child.sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(inbox, [
+      { v: 2, id: "wo-1", kind: "order", text: "Run the e2e suite\nthen report" },
+      { v: 2, id: "m-1", kind: "info", text: "heads-up" },
+      { v: 2, id: "m-2", kind: "answer", re: "q-1", text: "use v2" },
+      { v: 2, id: "m-3", kind: "cancel", re: "wo-1", text: "" },
+    ]);
+    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": "queued" });
+    assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+      ["flock_user_message", 'You sent order wo-1 to "api": Run the e2e suite', { triggerTurn: false }],
+      ["flock_user_message", 'You sent info m-1 to "api": heads-up', { triggerTurn: false }],
+      ["flock_user_message", 'You sent answer m-2 re q-1 to "api": use v2', { triggerTurn: false }],
+      ["flock_user_message", 'You sent cancel m-3 re wo-1 to "api"', { triggerTurn: false }],
+    ]);
+    // The answer settled q-1 like the tool does; the cancel then settled the rest.
+    assert.equal(child.questions.size, 0);
+    // A failed send leaves no note.
+    sentMessages.length = 0;
+    const failed = testApi.sendUserMessage({ name: "nobody", kind: "order", message: "x" });
+    assert.ok(failed.details.error);
+    assert.deepEqual(sentMessages, []);
+  }));
+
+  it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
+    const { queueQuestion, queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { api, sentMessages, registeredCommands, registeredMessageRenderers } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir, "api", "%5", { cwd: "/r/api" });
+    runningMap.set(child.id, child);
+    queueQuestion(child.sessionFile, { v: 2, id: "q-4", re: "wo-1", audience: "user", name: "api", agent: "repo", question: "Ship Friday?" });
+    testApi.deliverPendingQuestion(child);
+    queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: partial\nChanges: a", aborted: false, fields: { status: "partial" } } as any);
+    testApi.deliverPendingReport(child);
+    sentMessages.length = 0;
+
+    const answers: unknown[] = ["Order — new work for api, one report", "Bump the version"];
+    const opened: any[] = [];
+    let screen: string[] = [];
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
+      notify() {},
+      select: async () => answers.shift(),
+      editor: async () => answers.shift(),
+      custom: (factory: Function, options: any) => new Promise((done) => {
+        opened.push(options);
+        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+        if (opened.length === 1) screen = strip(view.render(120));
+        view.handleInput(opened.length === 1 ? "m" : "\x1b");
+      }),
+    } };
+    await registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
+    assert.deepEqual(opened[0], { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    assert.equal(opened.length, 2, "the dashboard reopens after the editor");
+    const text = screen.join("\n");
+    assert.match(text, /q-4 re wo-1 → YOU  Ship Friday\?/);
+    assert.match(text, /Report on wo-1  ◐ partial/);
+    assert.match(text, /cwd +\/r\/api/);
+    assert.equal(sentMessages.length, 1);
+    const note = sentMessages[0];
+    assert.equal(note.message.content, 'You sent order wo-1 to "api": Bump the version');
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "flock_user_message");
+    const rendered = renderer(note.message, { expanded: false }, {}).render(80);
+    assert.ok(rendered[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
+  }));
 });

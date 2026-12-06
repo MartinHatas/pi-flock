@@ -29,6 +29,8 @@ export const PALETTE: Record<StatePhase, Swatch> = {
 };
 
 export const RESET = "\x1b[0m";
+/** Frame colour of the lead's flock panel and dashboard. */
+export const ACCENT = "\x1b[38;2;77;163;255m";
 
 /** Paint text in a state's colour (raw ANSI, theme-independent). */
 export function paint(phase: StatePhase, text: string): string {

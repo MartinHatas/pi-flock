@@ -27,10 +27,10 @@ You can type into any child pane yourself. Those turns stay local; only work fro
 │ lead Pi session         │ ◆2 api           │ ◆4 web           │
 │                         │  working         │  working         │
 │                         │                  │                  │
-│ 🦆 FLOCK progress card  ├──────────────────┼──────────────────┤
-│ Subagents widget        │ ✓ READY TO CLOSE │  ● ◆5 schema     │
+│ 🦆 Flock panel          ├──────────────────┼──────────────────┤
+│  (goal, one row/child)  │ ✓ READY TO CLOSE │  ● ◆5 schema     │
 │ > editor                │   ◆3 events      │  asking          │
-│ 🦆 Flock ● · Auto ○     │                  │                  │
+│                         │                  │                  │
 └─────────────────────────┴──────────────────┴──────────────────┘
 ```
 
@@ -60,7 +60,7 @@ If Pi says `Subagents require tmux`, you started Pi outside tmux.
 
 ### Pin a goal
 
-Run `/flock goal set <objective>` in the lead (or pick **Goal ▸ Set goal…** from the `/flock` menu), then add acceptance checks with `/flock goal check <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
+Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
 
 ### Delegate in dependency order
 
@@ -81,11 +81,11 @@ Before it opens a pane, the lead shows a launch preview (see [Launch approval](#
 
 ### Follow up
 
-The lead sends more work to an open child with `subagent_message` and the same name ([delivery rules](#message-delivery)). Messaging a closed child reopens its session under that name (see [Reload, resume and reopen](#reload-resume-and-reopen)).
+The lead sends more work to an open child with `subagent_message` and the same name ([delivery rules](#message-delivery)). Messaging a closed child reopens its session under that name (see [Reload, resume and reopen](#reload-resume-and-reopen)). You can also message an open child yourself from the [Flock dashboard](#flock-dashboard).
 
 ### Answer questions
 
-A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user`: the lead must ask you and relay your answer. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
+A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its pane grows and its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user` (`→ YOU` in the panel): the lead must ask you and relay your answer, or you answer it yourself with `a` in the dashboard. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
 
 ### Review in the child pane
 
@@ -93,13 +93,13 @@ Focus the child (`/flock focus <name>`, or click the pane) and review its work t
 
 ### Close
 
-A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or the widget shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
+A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
 
 ### Reload, resume and reopen
 
 - **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects.
 - **Reopen a closed child.** Send it an order or answer by name. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview. A persistent child resumes as persistent.
-- **Killed panes.** Killing a pane in tmux removes the child from the widget. Unfinished work stays unfinished.
+- **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
 ## Delegation details
 
@@ -132,33 +132,34 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
 
 - A persistent child runs one order at a time and starts the next only after it reports the previous one. Answers, info and cancels go through at once.
-- The child acknowledges each order it starts. Acks update the widget and the progress view without waking the lead.
+- The child acknowledges each order it starts. Acks update the panel and the dashboard without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
 - Pi children read messages from a session inbox file, so multiline text arrives intact. Claude Code profiles (`cli: claude`) get keystrokes instead, and an open selector or a half-typed prompt in that pane can swallow them.
 
 ## What you see
 
-### Footer
+### Flock panel
 
-The lead's footer shows `🦆 Flock ● · Auto ○`. `Flock` is orchestrator mode: `●` on, `○` off. It starts on in top-level sessions and Pi remembers your choice per session. `Auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). Children show no footer status.
+The lead shows one panel above its editor:
 
-### Progress card (lead)
+```
+╭ 🦆·  FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─ mode ● auto ○ ╮
+│ ◎ Ship odds-api v2 contract · checks 3                                               │
+│ ⠸ 12:34  ◆5 api wo-7 +1 queued (v2 · /r/odds-api) ↳ running npm test         working │
+│ ? 12:34  ◆6 web ⏰ wo-3 (/r/web)                                  asking · q-2 → YOU │
+│ ✓ 12:34  ◆7 docs (/r/docs)                                   ready to close · merged │
+╰ /flock to open the dashboard ────────────────────────────────────────────────────────╯
+```
 
-The card above the editor shows:
+- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `mode` is flock (orchestrator) mode: the spawning tools are on. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
+- **Goal line:** the objective and the number of acceptance checks. No goal, no line.
+- **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), `(intent · cwd)` for `repo` children or the profile name for others, and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · mode ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
-- the title: `🦆 FLOCK`, or the goal state `◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`;
-- the goal objective;
-- child counts by state, or `No open children`;
-- the latest recap from the companion Recap extension, or `No recap yet · /recap to write one`.
+Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
-Pick **Progress** from `/flock` (or run `/flock progress`) for the full view: goal, acceptance criteria, each child's badge, name, intent, state, phase, open orders and checkout, and the recap. Scroll with ↑/↓, Page Up/Page Down, Home and End; Esc closes it.
-
-### Subagents widget (lead)
-
-One row per open child: state icon, elapsed time, badge and name, open orders (`wo-7 +2 queued`), `(intent · cwd)` for `repo` children or the profile name for others, and a status label on the right.
-
-| Icon | State | Meaning |
+| Glyph | State | Meaning |
 | --- | --- | --- |
 | braille spinner `⠋` (blue) | working / active / running | Working; the label shows the running tool and its duration when known |
 | `?` (pulsing amber) | asking | Waiting for an answer; label shows how long |
@@ -169,14 +170,35 @@ One row per open child: state icon, elapsed time, badge and name, open orders (`
 | `✗` (red) | stalled / failed | No progress for 60 s, or the turn failed |
 | `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged |
 
-- The header shows counts per state, for example `2 active · 1 asking`. On narrow widths it falls back to glyph counts like `2⠋ 1?`.
-- With up to 6 children, a `↳` line under each row shows the child's latest assistant text (up to 120 characters).
-- With more than 12 children, attention rows come first and the rest collapse into `… +N more`.
-- Ready-to-close rows sort to the bottom.
+### Flock dashboard
+
+`/flock` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live while open.
+
+- **Top:** the goal, its acceptance checks and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
+- **Left:** the children; move with ↑/↓.
+- **Right:** the selected child: state, badge and name, checkout and branch, current order and queued ids, latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
+- **Key bar:** keys that don't apply to the selection are dim and do nothing.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Focus the child's pane (closes the dashboard) |
+| `p` | Peek at the child's screen |
+| `m` | Message the child: pick order or info, then write it in the editor |
+| `a` | Answer the child's question; with several, pick the `q-N` |
+| `x` | Cancel the child's current order (asks first) |
+| `c` | Close the child (asks first) |
+| `g` | Goal: set, add a check, show, pause, resume, complete, clear |
+| `s` | Spawn an agent profile with a task |
+| `l` | Legend |
+| `o` / `u` | Flock mode / auto-approve on or off |
+| `?` | Key help |
+| `Esc` | Close the dashboard |
+
+After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a dim note such as `You sent order wo-9 to "api": <first line>`, without a turn, so it knows on its next turn.
 
 ### Colours
 
-Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The widget row (glyph, label, `wo-7` tag), the header counts, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. Glyphs come from the same place, so the card, widget, Legend and border agree. The widget follows the phase a child publishes; activity data only adds the tool label and flags a stall (red) for a working child or one without a phase. The `◆` badge colour says *which* child, not its state. Pick **Legend** from `/flock` for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
+Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The panel row (glyph, label, `wo-7` tag), the header counts, the dashboard, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. Glyphs come from the same place, so the card, panel, Legend and border agree. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall (red) for a working child or one without a phase. The `◆` badge colour says *which* child, not its state. Press `l` in the dashboard (or run `/flock legend`) for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
 
 ### Child card
 
@@ -196,7 +218,7 @@ The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit chi
 
 ### Pane borders
 
-If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and the progress view. The badge colour tells children apart; the phase after it says what the child is doing, in the state colour:
+If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the panel, the dashboard and the card. The badge colour tells children apart; the phase after it says what the child is doing, in the state colour:
 
 ```
 ── 🦆 lead · pi-flock ──────────────────────────── [⤢ zoom] [⧉ float]
@@ -262,8 +284,8 @@ The spawning tools are active only in orchestrator mode.
 
 | Command | Use |
 | --- | --- |
-| `/flock` | Open the menu. It lists only what fits right now: Progress, Legend, Focus/Peek/Close child ▸, Goal ▸, Spawn agent ▸, and the Flock mode and Auto-approve toggles with their current state. Esc goes back one level. `Ctrl+Alt+F` opens it too. |
-| `/flock progress` | Full goal, child status and recap. |
+| `/flock` | Open the [Flock dashboard](#flock-dashboard). `Ctrl+Alt+F` opens it too. |
+| `/flock progress` | Scrollable text view of the goal, each child's status and the recap. |
 | `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
@@ -275,7 +297,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
 | `/flock auto on\|off` | Skip or restore launch approval. |
 
-Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing or unknown argument opens the matching menu step instead of an error. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (repo children) and **Tools list** (same as `Ctrl+Alt+O`).
+Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (repo children) and **Tools list** (same as `Ctrl+Alt+O`).
 
 ### Profiles
 
@@ -316,7 +338,7 @@ Set these before you start the lead.
 | `PI_SUBAGENT_MIN_PANE_ROWS` | `6` | Height of an idle child's strip. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind the lead once when a child's question waits longer than this. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
-| `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the footer duck; glyphs stay static. |
+| `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the panel duck; glyphs stay static. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
 pi-flock sets other `PI_SUBAGENT_*` variables on children itself, for example `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.
@@ -327,7 +349,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `status.enabled` | `true` | Live status labels in the widget, and stall/recover notes for non-interactive children. With `false`, rows show `starting…` until a phase applies. |
+| `status.enabled` | `true` | Live status labels in the panel, and stall/recover notes for non-interactive children. With `false`, rows show `starting…` until a phase applies. |
 
 ## Protocol at a glance
 
@@ -349,7 +371,7 @@ Every report, question and result starts a turn in the lead; acks don't. When a 
 | Symptom | Fix |
 | --- | --- |
 | New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
-| After a reload, a child is missing from the widget | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
+| After a reload, a child is missing from the panel | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
 | A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
 | `scout`, `researcher` or `worker` fails at once with a provider or model error | You haven't configured OpenRouter. Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |

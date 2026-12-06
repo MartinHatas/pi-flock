@@ -1,0 +1,269 @@
+import { stripVTControlCharacters } from "node:util";
+import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@mariozechner/pi-tui";
+import { ACCENT, PALETTE, RESET } from "./palette.ts";
+
+/**
+ * `/flock` dashboard: a focused overlay with the child list on the left, the
+ * selected child's details on the right, the goal on top and a key bar below.
+ * It only picks an action; flock-command.ts runs it (and its sub-dialogs), then
+ * reopens the dashboard on the same child.
+ */
+
+export type DashboardQuestion = { id: string; re?: string; audience?: string; question?: string };
+export type DashboardChild = {
+  name: string;
+  /** Painted state glyph (live spinner frame). */
+  glyph: string;
+  /** Painted badge and name, e.g. `◆5 api`. */
+  identity: string;
+  /** Painted state label, e.g. `active · bash 12s`. */
+  status: string;
+  cwd?: string;
+  branch?: string;
+  intent?: string;
+  agent?: string;
+  /** Current (accepted) order, and the queued ones. */
+  order?: string;
+  queued: string[];
+  snippet?: string;
+  /** Latest report: painted status chip and its prose. */
+  report?: { re?: string; chip: string; text: string };
+  questions: DashboardQuestion[];
+  reminded: boolean;
+};
+export type DashboardView = {
+  /** Painted title: duck, goal badge, state counts. */
+  title: string;
+  goal?: { objective: string; criteria: string[]; status: string };
+  recap?: string;
+  flockOn: boolean;
+  autoApprove: boolean;
+  children: DashboardChild[];
+};
+
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "goal" | "spawn" | "legend" | "flock" | "auto";
+export type DashboardPick = { action: DashboardAction; name?: string };
+
+type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
+export const DASHBOARD_KEYS: Key[] = [
+  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane" },
+  { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
+  { key: "m", label: "m", action: "message", text: "send an order or info" },
+  { key: "a", label: "a", action: "answer", text: "answer the child's question" },
+  { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
+  { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
+  { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
+  { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
+  { key: "l", label: "l", action: "legend", text: "what the colours mean" },
+  { key: "o", label: "o", action: "flock", text: "flock mode on/off" },
+  { key: "u", label: "u", action: "auto", text: "auto-approve launches on/off" },
+  { key: "?", label: "?", action: "help", text: "this key help" },
+];
+const ACTION_WORDS: Record<Key["action"], string> = {
+  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
+};
+
+const DIM = PALETTE.ready.ansi;
+const BOLD = "\x1b[1m";
+const dim = (text: string) => `${DIM}${text}${RESET}`;
+
+/** The order `x` cancels: the accepted one, else the first queued. */
+export function cancelTarget(child: DashboardChild | undefined): string | undefined {
+  return child?.order ?? child?.queued[0];
+}
+
+/** Whether a key does something for this view and selection; unlit keys are ignored. */
+export function keyEnabled(action: Key["action"], view: DashboardView, child: DashboardChild | undefined): boolean {
+  switch (action) {
+    case "focus": case "peek": case "message": case "close": return !!child;
+    case "answer": return !!child?.questions.length;
+    case "cancel": return !!cancelTarget(child);
+    case "spawn": case "auto": return view.flockOn;
+    default: return true;
+  }
+}
+
+export class FlockDashboard {
+  private selected: string | undefined;
+  private help = false;
+  private readonly tui: { requestRender(): void; terminal: { rows: number } };
+  private readonly view: () => DashboardView;
+  private readonly done: (pick: DashboardPick | undefined) => void;
+
+  constructor(
+    tui: { requestRender(): void; terminal: { rows: number } },
+    view: () => DashboardView,
+    done: (pick: DashboardPick | undefined) => void,
+    selected?: string,
+  ) {
+    this.tui = tui;
+    this.view = view;
+    this.done = done;
+    this.selected = selected;
+  }
+
+  invalidate() {}
+
+  /** The selected child; falls back to the first one when it has gone. */
+  private current(view: DashboardView): DashboardChild | undefined {
+    return view.children.find((child) => child.name === this.selected) ?? view.children[0];
+  }
+
+  handleInput(data: string) {
+    const view = this.view();
+    const child = this.current(view);
+    if (matchesKey(data, "escape")) return this.done(undefined);
+    if (matchesKey(data, "up") || matchesKey(data, "down")) {
+      const index = view.children.indexOf(child!);
+      const next = view.children[Math.max(0, Math.min(view.children.length - 1, index + (matchesKey(data, "up") ? -1 : 1)))];
+      this.selected = next?.name;
+      return this.tui.requestRender();
+    }
+    const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
+    if (!key || !keyEnabled(key.action, view, child)) return;
+    if (key.action === "help") {
+      this.help = !this.help;
+      return this.tui.requestRender();
+    }
+    this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
+  }
+
+  render(width: number): string[] {
+    if (width < 4) return [];
+    const view = this.view();
+    const child = this.current(view);
+    this.selected = child?.name;
+    const inner = width - 2;
+    const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
+    const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
+    const rule = (left: string, mid: string, right: string, split?: number) =>
+      `${ACCENT}${left}${split === undefined ? "─".repeat(inner) : `${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}`}${right}${RESET}`;
+
+    const switches = `mode ${dot(view.flockOn)} auto ${dot(view.autoApprove)}`;
+    const title = ` ${view.title} `;
+    const fill = Math.max(0, inner - visibleWidth(title) - visibleWidth(switches) - 2);
+    const top = `${ACCENT}╭${RESET}${truncateToWidth(title, Math.max(0, inner - visibleWidth(switches) - 2), "…")}${ACCENT}${"─".repeat(fill)}${RESET} ${switches} ${ACCENT}╮${RESET}`;
+
+    const head = this.goalLines(view, inner).map(row);
+    const keys = packKeys(this.keyBar(view, child), inner - 1).map((line) => row(` ${line}`));
+    const leftWidth = Math.max(12, Math.min(32, Math.floor(inner * 0.3)));
+    const rightWidth = inner - leftWidth - 1;
+    const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
+    const left = this.listLines(view, child, leftWidth, bodyHeight);
+    const right = (this.help ? helpLines() : child ? detailLines(child) : emptyLines(view))
+      .flatMap((line) => (line ? wrapTextWithAnsi(line, rightWidth - 1) : [""]))
+      .slice(0, bodyHeight);
+    const body = Array.from({ length: bodyHeight }, (_, i) =>
+      `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
+    const bottomHint = dim(" ↑↓ select · Esc close ");
+    const bottom = `${ACCENT}╰${RESET}${bottomHint}${ACCENT}${"─".repeat(Math.max(0, inner - visibleWidth(bottomHint)))}╯${RESET}`;
+
+    return [
+      top,
+      ...head,
+      rule("├", "┬", "┤", leftWidth),
+      ...body,
+      rule("├", "┴", "┤", leftWidth),
+      ...keys,
+      bottom,
+    ].map((line) => truncateToWidth(line, width));
+  }
+
+  /** Goal, its criteria and the latest recap; the recap lives here, not in the panel. */
+  private goalLines(view: DashboardView, inner: number): string[] {
+    const lines = view.goal
+      ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · checks ${view.goal.criteria.length}`)}`,
+        ...view.goal.criteria.slice(0, 4).map((criterion) => `   • ${oneLine(criterion)}`),
+        ...(view.goal.criteria.length > 4 ? [dim(`   … +${view.goal.criteria.length - 4} more`)] : [])]
+      : [dim(" No goal · g to set one")];
+    lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /recap to write one"));
+    return lines.map((line) => truncateToWidth(line, inner, "…"));
+  }
+
+  private listLines(view: DashboardView, child: DashboardChild | undefined, width: number, height: number): string[] {
+    if (!view.children.length) return [dim(" no children")];
+    const index = Math.max(0, view.children.indexOf(child!));
+    const offset = Math.max(0, Math.min(index - height + 1, view.children.length - height));
+    return view.children.slice(Math.max(0, offset), Math.max(0, offset) + height).map((item) => {
+      const mark = item === child ? `${ACCENT}${BOLD}›${RESET}` : " ";
+      return truncateToWidth(` ${mark} ${item.glyph} ${item.identity}`, width, "…");
+    });
+  }
+
+  private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
+    const items = DASHBOARD_KEYS.map(({ label, action }) => {
+      const word = ACTION_WORDS[action];
+      return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
+    });
+    return [...items, `${ACCENT}${BOLD}Esc${RESET} close`];
+  }
+}
+
+/** Key bar items packed into lines; an item never breaks across lines. */
+function packKeys(items: string[], width: number): string[] {
+  const lines: string[] = [];
+  for (const item of items) {
+    const last = lines.at(-1);
+    if (last !== undefined && visibleWidth(last) + 2 + visibleWidth(item) <= width) lines[lines.length - 1] = `${last}  ${item}`;
+    else lines.push(item);
+  }
+  return lines;
+}
+
+const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET}` : `${DIM}○${RESET}`);
+/** Child and user text on one line, with control sequences removed so they can't break the overlay. */
+const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
+
+function detailLines(child: DashboardChild): string[] {
+  const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+  const lines = [
+    `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
+    "",
+    ...(child.cwd ? [field("cwd", child.cwd)] : []),
+    ...(child.branch ? [field("branch", child.branch)] : []),
+    ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
+    field("order", [child.order ?? "none", child.queued.length ? dim(`· queued ${child.queued.join(", ")}`) : ""].filter(Boolean).join(" ")),
+  ];
+  if (child.snippet) lines.push(field("latest", dim(`↳ ${oneLine(child.snippet)}`)));
+  if (child.questions.length) {
+    lines.push("", `${PALETTE.question.ansi}${BOLD}Questions${RESET}`);
+    for (const q of child.questions) {
+      const to = q.audience === "user" ? ` ${PALETTE.question.ansi}${BOLD}→ YOU${RESET}` : "";
+      lines.push(` ${PALETTE.question.ansi}${q.id}${RESET}${q.re ? dim(` re ${q.re}`) : ""}${to}${q.question ? `  ${oneLine(q.question)}` : ""}`);
+    }
+  }
+  if (child.report) {
+    const prose = child.report.text.split("\n").filter((line) => line.trim());
+    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${child.report.re}`) : ""}  ${child.report.chip}`);
+    lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
+  }
+  return lines;
+}
+
+function emptyLines(view: DashboardView): string[] {
+  return [
+    view.goal ? `◎ ${oneLine(view.goal.objective)}` : dim("No goal yet · g to set one"),
+    "",
+    view.flockOn ? `Spawn agent ${ACCENT}${BOLD}(s)${RESET}` : dim("Flock mode is off · o to turn it on"),
+  ];
+}
+
+function helpLines(): string[] {
+  return [
+    `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
+    "",
+    `${ACCENT}↑ ↓${RESET}      select a child`,
+    ...DASHBOARD_KEYS.map(({ label, text }) => `${ACCENT}${label.padEnd(8)}${RESET} ${text}`),
+    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`,
+  ];
+}
+
+/** Open the dashboard overlay; resolves with the picked action, or undefined on Esc. */
+export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, selected?: string): Promise<DashboardPick | undefined> {
+  return ctx.ui.custom<DashboardPick | undefined>(
+    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, selected),
+    { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } },
+  );
+}

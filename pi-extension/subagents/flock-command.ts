@@ -1,8 +1,9 @@
 import type { AutocompleteItem } from "@mariozechner/pi-tui";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
+import { cancelTarget, showDashboard, type DashboardPick, type DashboardView } from "./flock-dashboard.ts";
 
-/** The single `/flock` command: a state-driven menu, a direct form and Tab completions. */
+/** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
 export const FLOCK_SHORTCUT = "ctrl+alt+f";
 
@@ -16,8 +17,14 @@ export type FlockState = {
   flockOn: boolean;
   autoApprove: boolean;
 };
+/** What the user can send a child from the dashboard; the same kinds as subagent_message. */
+export type UserMessageKind = "order" | "info" | "answer" | "cancel";
 export type FlockHost = {
   state(ctx: ExtensionContext): FlockState;
+  /** Live dashboard data; called on every dashboard render. */
+  dashboard(ctx: ExtensionContext): DashboardView;
+  /** Send through the subagent_message path and leave the lead a note. */
+  message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string): void;
   profiles(): FlockProfile[];
   progress(ctx: ExtensionContext): Promise<void>;
   legend(ctx: ExtensionContext): Promise<void>;
@@ -32,7 +39,7 @@ export type FlockHost = {
 };
 
 type ChildVerb = "focus" | "peek" | "close";
-type MenuAction = "progress" | "legend" | ChildVerb | "goal" | "spawn" | "flock" | "auto" | "tools";
+type MenuAction = "progress" | "tools";
 export type MenuItem = { action: MenuAction; label: string };
 type GoalItem = { command: GoalCommand; label: string };
 
@@ -53,25 +60,12 @@ const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
-const onOff = (on: boolean) => (on ? "on → turn off" : "off → turn on");
 
-export function flockMenuItems(state: FlockState): MenuItem[] {
-  if (state.inChild) {
-    return [
-      ...(state.inChild.repo ? [{ action: "progress" as const, label: "Progress" }] : []),
-      { action: "tools", label: `Tools list: ${state.inChild.toolsShown ? "shown → hide" : "hidden → show"}` },
-    ];
-  }
-  const n = state.children.length;
-  const goal = state.goal ? (state.goal.status === "complete" ? "done" : state.goal.status) : "none";
+/** The `/flock` menu inside a child pane. */
+export function childMenuItems(inChild: NonNullable<FlockState["inChild"]>): MenuItem[] {
   return [
-    { action: "progress", label: "Progress" },
-    { action: "legend", label: "Legend" },
-    ...(n ? (["focus", "peek", "close"] as const).map((action) => ({ action, label: `${VERB_TITLES[action]} (${n}) ▸` })) : []),
-    { action: "goal", label: `Goal: ${goal} ▸` },
-    ...(state.flockOn ? [{ action: "spawn" as const, label: "Spawn agent ▸" }] : []),
-    { action: "flock", label: `Flock mode: ${onOff(state.flockOn)}` },
-    ...(state.flockOn ? [{ action: "auto" as const, label: `Auto-approve: ${onOff(state.autoApprove)}` }] : []),
+    ...(inChild.repo ? [{ action: "progress" as const, label: "Progress" }] : []),
+    { action: "tools", label: `Tools list: ${inChild.toolsShown ? "shown → hide" : "hidden → show"}` },
   ];
 }
 
@@ -112,13 +106,13 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   return null;
 }
 
-/** Runs `/flock [args]`: a direct action when the args name one, else the matching menu step. */
+/** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
 export async function runFlock(args: string, ctx: ExtensionContext, host: FlockHost): Promise<void> {
   const [, action = "", arg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
   const state = host.state(ctx);
   if (state.inChild) {
     if (action === "progress" && state.inChild.repo) return host.progress(ctx);
-    return mainMenu(ctx, host);
+    return childMenu(ctx, host, state.inChild);
   }
   switch (action) {
     case "progress": return host.progress(ctx);
@@ -143,40 +137,65 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "on": case "off": return host.setFlock(ctx, action === "on");
     case "auto":
       if (arg === "on" || arg === "off") return host.setAuto(ctx, arg === "on");
-      return void (await runItem(ctx, host, "auto"));
   }
-  return mainMenu(ctx, host);
+  return dashboard(ctx, host);
 }
 
-async function mainMenu(ctx: ExtensionContext, host: FlockHost): Promise<void> {
+async function childMenu(ctx: ExtensionContext, host: FlockHost, inChild: NonNullable<FlockState["inChild"]>): Promise<void> {
+  const items = childMenuItems(inChild);
+  const choice = await ctx.ui.select("🦆 Flock", items.map((entry) => entry.label));
+  const item = items.find((entry) => entry.label === choice);
+  if (item?.action === "progress") await host.progress(ctx);
+  else if (item?.action === "tools") host.toggleTools?.(ctx);
+}
+
+/** The dashboard loop: each picked action runs its dialogs, then the dashboard reopens on the same child. */
+async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> {
+  let selected: string | undefined;
   for (;;) {
-    const items = flockMenuItems(host.state(ctx));
-    const choice = await ctx.ui.select("🦆 Flock", items.map((item) => item.label));
-    const item = items.find((entry) => entry.label === choice);
-    if (!item) return;
-    if (await runItem(ctx, host, item.action)) return;
+    const pick = await showDashboard(ctx, () => host.dashboard(ctx), selected);
+    if (!pick) return;
+    selected = pick.name ?? selected;
+    // Focus leaves the lead, so the dashboard stays closed.
+    if (pick.action === "focus") return host.focus(ctx, pick.name!);
+    await dashboardAction(ctx, host, pick);
   }
 }
 
-/** Runs one menu item; false means the user backed out and the main menu shows again. */
-async function runItem(ctx: ExtensionContext, host: FlockHost, action: MenuAction): Promise<boolean> {
+async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action, name = "" }: DashboardPick): Promise<void> {
   const state = host.state(ctx);
+  const child = host.dashboard(ctx).children.find((item) => item.name === name);
   switch (action) {
-    case "progress": await host.progress(ctx); return true;
-    case "legend": await host.legend(ctx); return true;
-    case "tools": host.toggleTools?.(ctx); return true;
-    case "flock": host.setFlock(ctx, !state.flockOn); return true;
-    case "auto": {
-      const label = `Auto-approve: ${onOff(state.autoApprove)}`;
-      if ((await ctx.ui.select("Auto-approve", [label])) !== label) return false;
-      host.setAuto(ctx, !state.autoApprove);
-      return true;
+    case "peek": return host.peek(ctx, name);
+    case "close": return void (await childAction(ctx, host, "close", name));
+    case "goal": return void (await goalMenu(ctx, host));
+    case "spawn": return void (await spawnFlow(ctx, host));
+    case "legend": return host.legend(ctx);
+    case "flock": return host.setFlock(ctx, !state.flockOn);
+    case "auto": return host.setAuto(ctx, !state.autoApprove);
+    case "message": {
+      const kinds = [`Order — new work for ${name}, one report`, "Info — context only, no turn, no report"];
+      const kind = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
+      if (kind < 0) return;
+      const text = await ctx.ui.editor(kind === 0 ? `Order for ${name}` : `Info for ${name}`, "");
+      if (text?.trim()) host.message(ctx, name, kind === 0 ? "order" : "info", text.trim());
+      return;
     }
-    case "goal": return goalMenu(ctx, host);
-    case "spawn": return spawnFlow(ctx, host);
-    default: {
-      const name = await pickChild(ctx, host, action);
-      return name ? childAction(ctx, host, action, name) : false;
+    case "answer": {
+      const questions = child?.questions ?? [];
+      // The oldest open question comes first, so Enter answers it.
+      const labels = questions.map((q) => `re ${q.id}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${q.question.replace(/\s+/g, " ").slice(0, 80)}` : ""}`);
+      const index = questions.length === 1 ? 0 : labels.indexOf((await ctx.ui.select(`Answer ${name}`, labels)) ?? "");
+      const question = questions[index];
+      if (!question) return;
+      const text = await ctx.ui.editor(`Answer to ${name} re ${question.id}`, "");
+      if (text?.trim()) host.message(ctx, name, "answer", text.trim(), question.id);
+      return;
+    }
+    case "cancel": {
+      const order = cancelTarget(child);
+      if (order && (await ctx.ui.confirm(`Cancel ${order} for ${name}?`, "The child stops the order and reports it as cancelled."))) host.message(ctx, name, "cancel", "", order);
+      return;
     }
   }
 }

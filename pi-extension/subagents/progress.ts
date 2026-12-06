@@ -46,7 +46,7 @@ export function isCompactPane(rows: number | undefined, width: number): boolean 
 
 const clean = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
-function latestRecap(ctx: ExtensionContext) {
+export function latestRecap(ctx: ExtensionContext) {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === "ac-recap" && typeof item.data?.text === "string");
   if (entry?.type !== "custom") return;
   const timestamp = Date.parse(entry.timestamp);
