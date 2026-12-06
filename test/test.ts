@@ -2275,6 +2275,47 @@ describe("child exit reporting", () => {
     assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, { ...result, exitCode: 1, error: "boom" }), undefined);
   });
 
+  describe("one completion handler for spawn, reopen and reconnect", () => {
+    const testApi = (subagentsModule as any).__test__;
+    const source = readFileSync(new URL("../pi-extension/subagents/index.ts", import.meta.url), "utf8");
+
+    it("routes all three watchers through reportWhenDone", () => {
+      assert.equal(source.match(/\breportWhenDone\(running[,)]/g)?.length, 3);
+      assert.equal(source.match(/\bwatchSubagent\(running[,)]/g)?.length, 1);
+    });
+
+    it("sends the same full result card with details for every path", () => {
+      withTempDir((dir) => {
+        const sessionFile = join(dir, "w.jsonl");
+        const exit = { ...result, name: "w", sessionFile, exitCode: 1, errorMessage: "529 Overloaded", stats: { turns: 2 } };
+        const children = {
+          spawn: { name: "w", agent: "worker", task: "do it", sessionFile },
+          reopen: { name: "w", agent: "worker", task: "again", sessionFile },
+          reconnect: { name: "w", agent: "worker", task: "", sessionFile, persistent: true },
+        };
+        for (const [path, child] of Object.entries(children)) {
+          const final = testApi.completionMessage(child, exit);
+          assert.equal(final.message.customType, "subagent_result", path);
+          assert.deepEqual(final.options, { triggerTurn: true, deliverAs: "steer" }, path);
+          assert.match(final.message.content, /Sub-agent "w" failed/, path);
+          assert.deepEqual(final.message.details, {
+            name: "w", task: child.task, agent: "worker", exitCode: 1, elapsed: 90, sessionFile,
+            sessionId: "s1", errorMessage: "529 Overloaded", stats: { turns: 2 },
+          }, path);
+        }
+      });
+    });
+
+    it("keeps the quiet close note for a persistent child the user closed", () => {
+      withTempDir((dir) => {
+        const child = { name: "repo", agent: "repo", task: "", sessionFile: join(dir, "repo.jsonl"), persistent: true };
+        const final = testApi.completionMessage(child, result);
+        assert.equal(final.message.content, 'Sub-agent "repo" closed by the user');
+        assert.equal(final.options.triggerTurn, false);
+      });
+    });
+  });
+
   it("reports undrained inbox messages once on close and keeps them in an undelivered file", async () => {
     const testApi = (subagentsModule as any).__test__;
     const dir = mkdtempSync(join(tmpdir(), "pi-undelivered-"));

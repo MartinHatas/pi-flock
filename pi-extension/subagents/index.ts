@@ -1608,6 +1608,7 @@ function goalEnvParts(agent: string | undefined, text: string): string[] {
 export const __test__ = {
   goalEnvParts,
   buildChildCommand,
+  completionMessage,
   slug,
   stamp,
   borderLine,
@@ -1748,7 +1749,7 @@ function startWidgetRefresh() {
  * Launch a subagent: creates the multiplexer pane, builds the command, and
  * sends it. Returns a RunningSubagent — does NOT poll.
  *
- * Call watchSubagent() on the returned object to observe completion.
+ * Call reportWhenDone() on the returned object to observe completion.
  */
 function launchSubagent(
   params: typeof SubagentParams.static,
@@ -2199,6 +2200,7 @@ function labelChild(running: RunningSubagent, owner: string): void {
 async function watchSubagent(
   running: RunningSubagent,
   signal: AbortSignal,
+  fromEntry = 0,
 ): Promise<SubagentResult> {
   const { name, task, surface, startTime, sessionFile } = running;
 
@@ -2219,24 +2221,15 @@ async function watchSubagent(
 
     deliverPendingReport(running);
 
-    // Pi subagent result extraction
-    let summary: string;
-    if (existsSync(sessionFile)) {
-      const allEntries = getNewEntries(sessionFile, 0);
-      summary =
-        findLastAssistantMessage(allEntries) ??
-        (result.errorMessage
-          ? `Subagent error: ${result.errorMessage}`
-          : result.exitCode !== 0
-            ? `Sub-agent exited with code ${result.exitCode}`
-            : "Sub-agent exited without output");
-    } else {
-      summary = result.errorMessage
+    // A reopened session reports only what it wrote since the reopen (`fromEntry` > 0).
+    const reopened = fromEntry > 0;
+    const summary =
+      (existsSync(sessionFile) ? findLastAssistantMessage(getNewEntries(sessionFile, fromEntry)) : null) ??
+      (result.errorMessage
         ? `Subagent error: ${result.errorMessage}`
         : result.exitCode !== 0
-          ? `Sub-agent exited with code ${result.exitCode}`
-          : "Sub-agent exited without output";
-    }
+          ? `${reopened ? "Resumed session" : "Sub-agent"} exited with code ${result.exitCode}`
+          : reopened ? "Resumed session exited without new output" : "Sub-agent exited without output");
 
     const stats = existsSync(sessionFile) ? summarizeSessionStats(sessionFile) : null;
     const subagentSessionId = existsSync(sessionFile) ? getSessionId(sessionFile) : null;
@@ -2284,6 +2277,60 @@ async function watchSubagent(
       error: err?.message ?? String(err),
     };
   }
+}
+
+/** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
+function completionMessage(running: RunningSubagent, result: SubagentResult): ParentMessage {
+  return closeNote(running, userClosedNote(running, result) ?? {
+    message: {
+      customType: "subagent_result",
+      content: resolveResultPresentation(result, running.name),
+      display: true,
+      details: {
+        name: running.name,
+        task: running.task,
+        agent: running.agent,
+        exitCode: result.exitCode,
+        elapsed: result.elapsed,
+        sessionFile: result.sessionFile,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+        ...(result.stats ? { stats: result.stats } : {}),
+      },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+  });
+}
+
+/**
+ * Watch a child until it exits and send its completionMessage. Spawn, reopen
+ * and reconnect all go through here.
+ * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
+ */
+function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+  const pi = latestPi!;
+  running.abortController ??= new AbortController();
+  watchSubagent(running, running.abortController.signal, opts.fromEntry)
+    .then((raw) => {
+      // Parent shutdown/reload: this session's pi handle is stale and the
+      // child may live on (persistent panes). Report nothing.
+      if (raw.error === "cancelled") return;
+      updateWidget();
+      const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
+      pi.sendMessage(final.message, final.options);
+    })
+    .catch((err) => {
+      updateWidget();
+      pi.sendMessage(
+        {
+          customType: "subagent_result",
+          content: `Sub-agent "${running.name}" error: ${err?.message ?? String(err)}`,
+          display: true,
+          details: { name: running.name, task: running.task, error: err?.message },
+        },
+        { triggerTurn: true, deliverAs: "steer" },
+      );
+    });
 }
 
 export default function subagentsExtension(pi: ExtensionAPI) {
@@ -2371,19 +2418,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           ...state, task: "", surface, persistent: state.persistent ?? true, interactive: state.interactive ?? true,
           registryDir,
           statusState: createStatusState({ startTimeMs: state.startTime }),
-          abortController: new AbortController(),
         };
         runningSubagents.set(running.id, running);
         labelChild(running, owner);
-        void watchSubagent(running, running.abortController!.signal).then((result) => {
-          if (result.error === "cancelled") return;
-          updateWidget();
-          const final = closeNote(running, userClosedNote(running, result) ?? {
-            message: { customType: "subagent_result", content: resolveResultPresentation(result, running.name), display: true },
-            options: { triggerTurn: true, deliverAs: "steer" },
-          });
-          pi.sendMessage(final.message, final.options);
-        });
+        reportWhenDone(running);
       }
       if (runningSubagents.size) {
         startWidgetRefresh();
@@ -2606,56 +2644,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         running.registryDir = parentArtifactDir;
         setOrderState(running, FIRST_ORDER, "queued");
 
-        // Create a separate AbortController for the watcher
-        // (the tool's signal completes when we return)
-        const watcherAbort = new AbortController();
-        running.abortController = watcherAbort;
-
         // Start widget refresh and status supervision when the first agent launches
         startWidgetRefresh();
         startStatusRefresh(pi);
-
-        // Fire-and-forget: start watching in background
-        watchSubagent(running, watcherAbort.signal)
-          .then((result) => {
-            // Parent shutdown/reload: this session's pi handle is stale and the
-            // child may live on (persistent panes). Report nothing.
-            if (result.error === "cancelled") return;
-            updateWidget();
-            const presentation = resolveResultPresentation(result, running.name);
-            const final = closeNote(running, userClosedNote(running, result) ?? {
-              message: {
-                customType: "subagent_result",
-                content: presentation,
-                display: true,
-                details: {
-                  name: running.name,
-                  task: running.task,
-                  agent: running.agent,
-                  exitCode: result.exitCode,
-                  elapsed: result.elapsed,
-                  sessionFile: result.sessionFile,
-                  ...(result.sessionId ? { sessionId: result.sessionId } : {}),
-                  ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-                  ...(result.stats ? { stats: result.stats } : {}),
-                },
-              },
-              options: { triggerTurn: true, deliverAs: "steer" },
-            });
-            pi.sendMessage(final.message, final.options);
-          })
-          .catch((err) => {
-            updateWidget();
-            pi.sendMessage(
-              {
-                customType: "subagent_result",
-                content: `Sub-agent "${running.name}" error: ${err?.message ?? String(err)}`,
-                display: true,
-                details: { name: running.name, task: running.task, error: err?.message },
-              },
-              { triggerTurn: true, deliverAs: "steer" },
-            );
-          });
+        // Fire-and-forget: its own AbortController, since the tool's signal completes when we return.
+        reportWhenDone(running);
 
         // Return immediately
         return {
@@ -3016,63 +3009,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         startWidgetRefresh();
         startStatusRefresh(pi);
 
-        // Fire-and-forget watcher
-        const watcherAbort = new AbortController();
-        running.abortController = watcherAbort;
-
-        watchSubagent(running, watcherAbort.signal)
-          .then((result) => {
-            if (result.error === "cancelled") return; // parent shutdown/reload — see spawn path
-            updateWidget();
-            const note = userClosedNote(running, { ...result, sessionId: resumedSessionId });
-            if (note) {
-              const final = closeNote(running, note);
-              return pi.sendMessage(final.message, final.options);
-            }
-
-            const allEntries = getNewEntries(sessionPath, entryCountBefore);
-            const summary = findLastAssistantMessage(allEntries) ??
-              (result.errorMessage
-                ? `Subagent error: ${result.errorMessage}`
-                : result.exitCode !== 0
-                  ? `Resumed session exited with code ${result.exitCode}`
-                  : "Resumed session exited without new output");
-            const presentation = resolveResultPresentation(
-              { ...result, summary, sessionFile: sessionPath, sessionId: resumedSessionId },
-              name,
-            );
-
-            const final = closeNote(running, {
-              message: {
-                customType: "subagent_result",
-                content: presentation,
-                display: true,
-                details: {
-                  name,
-                  task: message,
-                  exitCode: result.exitCode,
-                  elapsed: result.elapsed,
-                  sessionFile: sessionPath,
-                  sessionId: resumedSessionId,
-                  ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-                },
-              },
-              options: { triggerTurn: true, deliverAs: "steer" },
-            });
-            pi.sendMessage(final.message, final.options);
-          })
-          .catch((err) => {
-            updateWidget();
-            pi.sendMessage(
-              {
-                customType: "subagent_result",
-                content: `Resume error: ${err?.message ?? String(err)}`,
-                display: true,
-                details: { name, error: err?.message },
-              },
-              { triggerTurn: true, deliverAs: "steer" },
-            );
-          });
+        reportWhenDone(running, { fromEntry: entryCountBefore, sessionId: resumedSessionId });
 
         return {
           content: [{ type: "text", text: `Order ${orderId} queued for "${name}"; its session reopens in a new pane. Expect exactly one report on ${orderId}.` }],
