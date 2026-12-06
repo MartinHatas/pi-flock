@@ -277,13 +277,15 @@ export type ChildPhase = "working" | "question" | "review" | "done" | "interrupt
 const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
 const NONE_VALUES = new Set(["none", "n/a", "na"]);
 // Words around a branch/commit value that are neither.
-const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a"]);
+const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a", "na", "read-only"]);
 
 /** Value without markdown wrapping; undefined for empty, "none" or "n/a". */
 function fieldValue(raw: string | undefined): string | undefined {
   const value = (raw ?? "").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
   const bare = value.replace(/^[`"']+|[`"'.]+$/g, "").toLowerCase();
-  return value && !NONE_VALUES.has(bare) ? value : undefined;
+  // "none. If you want…" or "n/a (read-only)" still mean none.
+  const lead = bare.match(/^(none|n\/a|na)(?=$|[\s.,;:(—-])/)?.[1];
+  return value && !NONE_VALUES.has(bare) && !lead ? value : undefined;
 }
 
 /** Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`. */

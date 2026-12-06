@@ -4488,6 +4488,12 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       "Branch/commit: pi-intent/proto-qr-b87a2e76 @ 1a2b3c4d",
       "Open questions: n/a",
     ].join("\n")), { status: "done", branch: "pi-intent/proto-qr-b87a2e76", commit: "1a2b3c4d" });
+    // "none." or "n/a (…)" followed by more words still means none (live smoke test).
+    assert.deepEqual(parseReportFields([
+      "Status: done",
+      "Branch/commit: n/a (read-only)",
+      "Open questions: none. If you want an actual summary, send a valid name.",
+    ].join("\n")), { status: "done" });
     // Bold labels, bullets, multi-line values up to the next label.
     assert.deepEqual(parseReportFields([
       "Summary first.",
