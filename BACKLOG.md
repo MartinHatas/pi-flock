@@ -27,14 +27,14 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-1 | Envelope `{v,id,kind,re,text}` on inbox; kinds order/answer/info/cancel; child renders `[orchestrator order wo-7]` etc. | todo | F1, F2, F7 |
 | P-2 | Order lifecycle queued → accepted (ack) → report with `re`; parent tracks open orders per child, widget shows them | todo | F1, F3 |
 | P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | todo | F2 |
-| P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | todo | F4, F5 |
-| P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | todo | F6 |
+| P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | in-progress (proto-no-loss) | F4, F5 |
+| P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | in-progress (proto-no-redirect) | F6 |
 | P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
 | P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | todo | F9; feeds 12, 16, 30 |
 | P-8 | One order per turn; answers/info may batch | todo | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | todo | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | todo | F12 |
-| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | todo | name pending user choice |
+| R-1 | Rename extension (package, repo, README, env/option prefixes kept compatible) | in-progress (rename-flock) | name: **pi-flock** (npm free). In-repo rebrand first; GitHub repo rename + settings.json switch after merge, with user |
 
 ## P1: fewer manual interventions
 
@@ -83,6 +83,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- User approved protocol v2 P-1…P-10 and name pi-flock. Plan: wave 1 = P-4, P-5, R-1 (parallel, low overlap); wave 2 = P-1+P-2+P-3+P-8 (one child, envelope both ends); wave 3 = P-6, P-7, P-9, P-10.
 - Protocol review written to PROTOCOL.md (12 findings, v2 proposal); P-1…P-10 and R-1 (rename) added. Not started: v2 needs user approval.
 - 24b merged (13fa1e4): child writes `lastText` snippet (≤120 chars, 1/s) to activity file, shown as `↳` line; header falls back to glyph counts; merged worktree is ready-to-close only when phase ≠ working. P2b complete. 205/205.
 - Item 30 complete (23fdf3b): children publish `@pi-child-phase`; border shows green `✓ READY TO CLOSE`, `● ` only for question/review; done panes shrink; widget rows `✓ ready to close` (+ `· merged` for merged worktree branches); phase survives pane restart. All-idle columns use min height. 201/201. Found B10 (batched follow-ups dropped).
