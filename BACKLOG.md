@@ -30,7 +30,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | done (460fb6c) | F4, F5 |
 | P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | done (3dbd310) | F6 |
 | P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
-| P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | in-progress (proto-qr) | F9; feeds 12, 16, 30 |
+| P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | done (b2bbdc1) | F9; feeds 12, 16, 30 |
 | P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | done (29c6bf7) | F11 |
 | P-10 | Human takeover during an open order → display-only info upstream | done (29c6bf7) | F12 |
@@ -52,7 +52,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| 13 | `subagent_report` renderer with status chip and collapsed sections | in-progress (proto-qr) | |
+| 13 | `subagent_report` renderer with status chip and collapsed sections | done (b2bbdc1) | |
 | 14 | `/orchestrate close <name>` | todo | |
 | 15 | `Alt+1..9` focus child by badge | todo | |
 | 16 | `/progress` per-child table: last report status, branch/commit, open questions | todo | |
@@ -84,6 +84,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Wave 3 complete (b2bbdc1): questions `q-N` with `re` order and `audience` (user → orchestrator must ask the user); answers clear by id; reports carry `fields` (status, contract changes, branch/commit, open questions) and a header chip; `subagent_report` renderer. Protocol v2 P-1…P-10 all merged. Known gaps: question reminders keyed by order, not `q-N` (phase change re-arms, acceptable); pending-question set not persisted across child restart. 238/238.
 - P-9, P-10 merged (29c6bf7): `reminders.ts` (question 10m / idle open order 15m via `PI_FLOCK_*_REMIND_MS`, once per condition, `⏰` in widget, checked every 10s); `subagent_takeover` display-only note once per order. Order reminder skips `question` phase and children without a phase. 231/231.
 - D-1 merged (0099a59): README rewrite (3.6k words, 12 sections, personal-workflow framing, every claim checked against code). Orchestrator fixed the 5 code/doc mismatches it found (name is a handle, worker example, /subagent [task], cancel without message, answer/info headers).
 - Wave 3 started: proto-qr (P-6, P-7, item 13 report renderer), proto-nudges (P-9, P-10). readme told to align with merged v2.
