@@ -1,5 +1,5 @@
 import "./hermetic-env.ts";
-import { describe, it, before, after, beforeEach } from "node:test";
+import { describe, it, before, after, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -2950,7 +2950,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(formatInboxBatch(["a", "b"]), "[orchestrator] a\n\n[orchestrator] b");
   });
 
-  async function bootChild(agent?: string) {
+  async function bootChild(agent?: string, opts: { autoExit?: boolean } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "pi-report-"));
     const sessionFile = join(dir, "child.jsonl");
     const saved = {
@@ -2962,16 +2962,18 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     };
     process.env.PI_SUBAGENT_SESSION = sessionFile;
     process.env.PI_SUBAGENT_NAME = "svc-a";
-    delete process.env.PI_SUBAGENT_AUTO_EXIT;
+    if (opts.autoExit) process.env.PI_SUBAGENT_AUTO_EXIT = "1";
+    else delete process.env.PI_SUBAGENT_AUTO_EXIT;
     delete process.env.PI_SUBAGENT_GOAL;
     if (agent) process.env.PI_SUBAGENT_AGENT = agent;
     else delete process.env.PI_SUBAGENT_AGENT;
     const handlers = new Map<string, Function[]>();
     const tools = new Map<string, any>();
+    const shortcuts = new Map<string, any>();
     const mod = await import("../pi-extension/subagents/subagent-done.ts");
     mod.default({
       on: (event: string, fn: Function) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
-      registerShortcut() {},
+      registerShortcut: (key: string, shortcut: any) => shortcuts.set(key, shortcut),
       registerCommand() {},
       registerTool: (tool: any) => tools.set(tool.name, tool),
       getAllTools: () => [],
@@ -2987,7 +2989,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       isIdle: () => true,
       sessionManager: { getBranch: () => [] },
       ui: { setWidget: (key: string, w: any) => widgets.set(key, w), setStatus() {} },
-      shutdown() { throw new Error("must not exit"); },
+      shutdown() { if (!opts.autoExit) throw new Error("must not exit"); fire("session_shutdown"); },
     };
     // Handlers read PI_SUBAGENT_SESSION at call time. session_start runs
     // without it so no inbox poll timer keeps the test process alive.
@@ -3001,10 +3003,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
     };
-    const progressLines = () => {
-      const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t };
-      return widgets.get("workflow-progress")?.(null, theme).render(200).map((l: string) => l.trim()) ?? [];
-    };
+    const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, inverse: (t: string) => t };
+    const progressLines = (width = 200, tui: any = null) =>
+      widgets.get("workflow-progress")?.(tui, theme).render(width).map((l: string) => l.trim()) ?? [];
     const turn = (input: string, reply: string, source = "interactive") => {
       fire("input", { text: input, source });
       fire("agent_start");
@@ -3025,7 +3026,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
     };
-    return { fire, ask, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
+    return { fire, ask, ctx, widgets, shortcuts, progressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
   }
 
   it("still reports a work order when the human answers its pending question in the pane", async () => {
@@ -3077,6 +3078,73 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.turn("[orchestrator] adopt new field", "Status: partial", "extension");
     const report = child.takeReport();
     assert.equal(report?.report, "Status: partial");
+  });
+
+  it("collapses child chrome to one line in small panes and keeps the tools list on demand", async () => {
+    const { isCompactPane } = await import("../pi-extension/subagents/progress.ts");
+    assert.equal(isCompactPane(40, 120), false);
+    assert.equal(isCompactPane(19, 120), true);
+    assert.equal(isCompactPane(40, 69), true);
+    assert.equal(isCompactPane(undefined, 120), false);
+
+    const child = await bootChild("repo");
+    child.fire("session_start");
+    child.turn("[orchestrator] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
+    assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 3);
+    for (const [rows, width] of [[14, 120], [40, 60], [12, 20], [12, 3]]) {
+      const lines = child.progressLines(width, { terminal: { rows } });
+      assert.equal(lines.length, 1, `${rows}x${width}`);
+      assert.ok(visibleWidth(lines[0]) <= width, `${rows}x${width}: ${lines[0]}`);
+    }
+    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^◆ svc-a Make child panes/);
+    assert.equal(child.widgets.get("subagent-tools"), undefined);
+    child.shortcuts.get("ctrl+alt+o").handler(child.ctx);
+    assert.ok(child.widgets.get("subagent-tools"));
+
+    // Short-lived children show the one-line card everywhere instead of the tools box.
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    assert.equal(scout.progressLines(200, { terminal: { rows: 60 } }).length, 1);
+    assert.equal(scout.widgets.get("subagent-tools"), undefined);
+  });
+
+  it("spins the card only while working and clears the timer on shutdown", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    try {
+      const child = await bootChild("repo");
+      let renders = 0;
+      const tui = { terminal: { rows: 14 }, requestRender: () => renders++ };
+      child.fire("session_start");
+      mock.timers.tick(1000);
+      assert.equal(renders, 0);
+
+      child.fire("agent_start");
+      const first = child.progressLines(100, tui)[0];
+      mock.timers.tick(360);
+      assert.equal(renders, 3);
+      assert.notEqual(child.progressLines(100, tui)[0], first);
+
+      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }] });
+      mock.timers.tick(1000);
+      assert.equal(renders, 3);
+
+      child.fire("agent_start");
+      child.progressLines(100, tui);
+      child.fire("session_shutdown");
+      mock.timers.tick(1000);
+      assert.equal(renders, 3);
+
+      // Headless sessions never start the spinner.
+      const headless = await bootChild("repo");
+      headless.ctx.hasUI = false;
+      headless.fire("session_start");
+      headless.fire("agent_start");
+      mock.timers.tick(1000);
+      assert.equal(renders, 3);
+      assert.equal(headless.widgets.has("workflow-progress"), false);
+    } finally {
+      mock.timers.reset();
+    }
   });
 });
 
