@@ -14,7 +14,6 @@ import {
   writeFileSync,
   existsSync,
   mkdirSync,
-  copyFileSync,
   unlinkSync,
   appendFileSync,
   realpathSync,
@@ -39,7 +38,6 @@ import {
   pollForExit,
   closeSurface,
   shellEscape,
-  readScreen,
   focusSurface,
   markChildPane,
   markLeadPane,
@@ -162,7 +160,6 @@ interface AgentDefaults {
   systemPromptMode?: "append" | "replace";
   sessionMode?: SubagentSessionMode;
   cwd?: string;
-  cli?: string;
   body?: string;
   disableModelInvocation?: boolean;
 }
@@ -329,7 +326,6 @@ function parseAgentDefinition(content: string, fallbackName: string): AgentDefin
     interactive: parseOptionalBoolean(getFrontmatterValue(frontmatter, "interactive")),
     sessionMode: parseSessionMode(getFrontmatterValue(frontmatter, "session-mode")),
     cwd: getFrontmatterValue(frontmatter, "cwd"),
-    cli: getFrontmatterValue(frontmatter, "cli"),
     body: body || undefined,
     disableModelInvocation:
       getFrontmatterValue(frontmatter, "disable-model-invocation")?.toLowerCase() === "true",
@@ -514,18 +510,18 @@ const BOLD_INVERSE = "\x1b[1;7m";
  * pane option ("asking", "review", "ready" to close, "interrupted", "failed") or a merged worktree.
  */
 type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "review" | "ready" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "working", "asking", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
 const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
 /** Palette colour of each widget state; the child card and tmux border use the same phases. */
 const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", running: "working", working: "working", asking: "question", review: "review",
+  active: "working", working: "working", asking: "question", review: "review",
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
 };
 /** Rows that need the human: listed first when the widget overflows. */
 const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled", "failed"]);
 /** Rows that pulse; failed rows stay steady red. */
 const PULSE_STATES = new Set<WidgetState>(["asking", "review"]);
-const ANIMATED_STATES = new Set<WidgetState>(["active", "running", "working", ...PULSE_STATES]);
+const ANIMATED_STATES = new Set<WidgetState>(["active", "working", ...PULSE_STATES]);
 const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
 const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
@@ -542,7 +538,7 @@ function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean)
   if (phase === "interrupted" || phase === "failed") return phase;
   if (phase === "ready") return "idle";
   // A published `working` phase wins; the activity file only refines it (tool label) or flags a stall.
-  if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "running" || snapshot.kind === "stalled" ? snapshot.kind : "working";
+  if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "stalled" ? snapshot.kind : "working";
   // Older children publish no phase; fall back to the activity file's last event.
   return phase === undefined && snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
 }
@@ -667,7 +663,6 @@ const statusConfig = loadStatusConfig();
 
 function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
   if (snapshot.kind === "starting") return " starting… ";
-  if (snapshot.kind === "running") return ` running ${snapshot.elapsedText} `;
   if (snapshot.kind === "active") {
     const label = snapshot.activityLabel ?? snapshot.activeScope;
     const duration = snapshot.activeDurationText ? ` ${snapshot.activeDurationText}` : "";
@@ -733,7 +728,6 @@ interface SubagentResult {
   sessionFile?: string;
   /** Canonical session header id, used for follow-ups via subagent_message. */
   sessionId?: string;
-  claudeSessionId?: string;
   exitCode: number;
   elapsed: number;
   error?: string;
@@ -763,8 +757,6 @@ interface RunningSubagent {
     error?: string;
   };
   abortController?: AbortController;
-  cli?: string;
-  sentinelFile?: string;
   statusState: SubagentStatusState;
   /**
    * When true, status transitions (stalled/recovered) do not wake the parent
@@ -987,9 +979,7 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
   const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
   const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
-    : agent.cli === "claude"
-      ? " running… "
-      : " starting… ";
+    : " starting… ";
   const questions = state === "asking" ? questionTag(agent) : "";
   return questions ? `${label.trimEnd()} · ${questions} ` : label;
 }
@@ -1283,8 +1273,6 @@ function activityLabel(activity: SubagentActivityState): string | undefined {
 }
 
 function observeRunningSubagent(running: RunningSubagent, observedAt = Date.now()) {
-  if (running.cli === "claude") return;
-
   const activityFile = running.activityFile;
   const read: ActivityReadResult = activityFile
     ? readSubagentActivityFile(activityFile, running.id)
@@ -1376,8 +1364,8 @@ function resolveRunningByName(name: string):
  * Deliver a follow-up message to a running subagent. Pi children get it via
  * their `${sessionFile}.inbox` (submitted by subagent-done.ts as a follow-up
  * turn) so it survives whatever the pane UI is doing — open selectors, half
- * typed input, scrolled views. Claude CLI children (no inbox) and callers that
- * inject `send` fall back to typing into the pane, newlines collapsed because
+ * typed input, scrolled views. Callers that inject `send` type into the pane
+ * instead, newlines collapsed because
  * each newline submits a turn in the child's TUI editor.
  */
 function steerSubagent(
@@ -1388,7 +1376,7 @@ function steerSubagent(
 ): { ok: true } | { error: string } {
   const text = message.trim();
   try {
-    if (send || running.cli === "claude") {
+    if (send) {
       (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
     } else {
       const { id, kind, re } = envelope;
@@ -1905,72 +1893,6 @@ async function launchInPane(
   const fullTask = inheritsConversationContext
     ? task
     : `${roleBlock}\n\n${modeHint}\n\n${task}\n\n${summaryInstruction}`;
-  // ── Claude Code CLI path ──
-  if (agentDefs?.cli === "claude") {
-    const sentinelFile = `/tmp/pi-claude-${id}-done`;
-    const pluginDir = join(SUBAGENTS_DIR, "plugin");
-
-    const cmdParts: string[] = [];
-    cmdParts.push(`PI_CLAUDE_SENTINEL=${shellEscape(sentinelFile)}`);
-    cmdParts.push("claude");
-    cmdParts.push("--dangerously-skip-permissions");
-
-    if (existsSync(pluginDir)) {
-      cmdParts.push("--plugin-dir", shellEscape(pluginDir));
-    }
-
-    if (effectiveModel) {
-      cmdParts.push("--model", shellEscape(effectiveModel));
-    }
-
-    const sp = agentDefs.body;
-    if (sp) {
-      cmdParts.push("--append-system-prompt", shellEscape(sp));
-    }
-
-    // Always pass the task as the prompt — even for resumed sessions,
-    // the caller's task is the follow-up instruction.
-    cmdParts.push(shellEscape(params.task));
-
-    const cdPrefix = effectiveCwd ? `cd ${shellEscape(effectiveCwd)} && ` : "";
-    const command = `${cdPrefix}${cmdParts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
-
-    const launchScriptName = `${slug(params.name, "subagent")}-${id}.sh`;
-    const launchScriptFile = join(artifactDir, "subagent-scripts", launchScriptName);
-
-    sendLongCommand(surface, command, {
-      scriptPath: launchScriptFile,
-      scriptPreamble: [
-        `# Claude Code subagent launch script for ${params.name}`,
-        `# Generated: ${new Date().toISOString()}`,
-        `# Surface: ${surface}`,
-      ].join("\n"),
-    });
-
-    const running: RunningSubagent = {
-      id,
-      name: params.name,
-      task: params.task,
-      agent: params.agent,
-      surface,
-      startTime,
-      sessionFile: subagentSessionFile,
-      launchScriptFile,
-      cli: "claude",
-      sentinelFile,
-      interactive: effectiveInteractive,
-      statusState: createStatusState({
-        source: "claude",
-        startTimeMs: startTime,
-      }),
-    };
-
-    runningSubagents.set(id, running);
-    return running;
-  }
-
-  // ── Pi CLI path ──
-
   // Build pi command
   const parts: string[] = ["pi"];
   parts.push("--session", shellEscape(subagentSessionFile));
@@ -2097,35 +2019,11 @@ async function launchInPane(
     cwd: targetCwdForSession,
     sourceCwd: options?.sourceCwd,
     intent: params.intent,
-    statusState: createStatusState({
-      source: "pi",
-      startTimeMs: startTime,
-    }),
+    statusState: createStatusState({ startTimeMs: startTime }),
   };
 
   runningSubagents.set(id, running);
   return running;
-}
-
-const CLAUDE_SESSIONS_DIR = join(
-  process.env.HOME ?? "/tmp",
-  ".pi", "agent", "sessions", "claude-code",
-);
-
-function copyClaudeSession(sentinelFile: string): string | null {
-  try {
-    const transcriptFile = sentinelFile + ".transcript";
-    if (!existsSync(transcriptFile)) return null;
-    const transcriptPath = readFileSync(transcriptFile, "utf-8").trim();
-    if (!transcriptPath || !existsSync(transcriptPath)) return null;
-    mkdirSync(CLAUDE_SESSIONS_DIR, { recursive: true });
-    const filename = transcriptPath.split("/").pop() ?? `claude-${Date.now()}.jsonl`;
-    const dest = join(CLAUDE_SESSIONS_DIR, filename);
-    copyFileSync(transcriptPath, dest);
-    return filename;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -2337,9 +2235,9 @@ function childPaneLabel({ name, agent, cwd, intent }: RunningSubagent): string {
 }
 
 function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive, cli, sentinelFile } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive, cli, sentinelFile }), childPaneLabel(running));
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive }), childPaneLabel(running));
   } catch {
     latestCtx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }
@@ -2361,7 +2259,6 @@ async function watchSubagent(
     const result = await pollForExit(surface, watchSignal, {
       interval: 1000,
       sessionFile,
-      sentinelFile: running.sentinelFile,
       onTick() {
         observeRunningSubagent(running);
         deliverPendingQuestion(running);
@@ -2371,42 +2268,6 @@ async function watchSubagent(
 
     watchSignal.throwIfAborted();
     const elapsed = Math.floor((Date.now() - startTime) / 1000);
-
-    if (running.cli === "claude") {
-      // Claude Code result extraction
-      let summary = "";
-
-      if (running.sentinelFile) {
-        try {
-          summary = readFileSync(running.sentinelFile, "utf-8").trim();
-        } catch {}
-      }
-
-      if (!summary && result.errorMessage !== PANE_CLOSED) {
-        summary = readScreen(surface, 200)
-          .replace(/__SUBAGENT_DONE_\d+__/, "")
-          .trimEnd();
-      }
-
-      if (!summary) {
-        summary = result.exitCode !== 0
-          ? `Claude Code exited with code ${result.exitCode}`
-          : "Claude Code exited without output";
-      }
-
-      // Copy Claude session transcript
-      let sessionId: string | null = null;
-      if (running.sentinelFile) {
-        sessionId = copyClaudeSession(running.sentinelFile);
-        try { unlinkSync(running.sentinelFile); } catch {}
-        try { unlinkSync(running.sentinelFile + ".transcript"); } catch {}
-      }
-
-      if (result.errorMessage !== PANE_CLOSED) closeSurface(surface);
-      runningSubagents.delete(running.id);
-
-      return { name, task, summary, exitCode: result.exitCode, elapsed, ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}), ...(sessionId ? { claudeSessionId: sessionId } : {}) };
-    }
 
     deliverPendingReport(running);
 
@@ -2490,7 +2351,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
     return {
       title: badge.label, color: badge.color, objective: goal?.objective,
-      spinning: snapshots.some(({ kind }) => kind === "active" || kind === "running"),
+      spinning: snapshots.some(({ kind }) => kind === "active"),
       summary: counts || "No open children",
       details: [
         ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
@@ -2561,7 +2422,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const running: RunningSubagent = {
           ...state, task: "", surface, persistent: state.persistent ?? true, interactive: state.interactive ?? true,
           registryDir,
-          statusState: createStatusState({ source: state.cli === "claude" ? "claude" : "pi", startTimeMs: state.startTime }),
+          statusState: createStatusState({ startTimeMs: state.startTime }),
           abortController: new AbortController(),
         };
         runningSubagents.set(running.id, running);
@@ -2687,7 +2548,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }
 
         const spawnDefs = loadAgentDefaults(params.agent);
-        const cwd = spawnDefs && !spawnDefs.autoExit && spawnDefs.cli !== "claude"
+        const cwd = spawnDefs && !spawnDefs.autoExit
           ? canonicalDir(resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd) : undefined;
         params.intent = params.intent?.trim();
         if ((params.intent || params.worktree) && (params.agent !== "repo" || !cwd)) {
@@ -2830,7 +2691,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
                   sessionFile: result.sessionFile,
                   ...(result.sessionId ? { sessionId: result.sessionId } : {}),
                   ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-                  ...(result.claudeSessionId ? { claudeSessionId: result.claudeSessionId } : {}),
                   ...(result.stats ? { stats: result.stats } : {}),
                 },
               },
@@ -3285,10 +3145,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           sourceCwd: loadout.sourceCwd,
           intent: loadout.intent,
           registryDir: parentArtifactDir,
-          statusState: createStatusState({
-            source: "pi",
-            startTimeMs: startTime,
-          }),
+          statusState: createStatusState({ startTimeMs: startTime }),
         };
         setOrderState(running, orderId, "queued");
         runningSubagents.set(id, running);

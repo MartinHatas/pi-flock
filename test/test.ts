@@ -646,7 +646,7 @@ describe("status.ts", () => {
   });
 
   it("keeps a missing snapshot as starting until the fixed watchdog threshold", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, { snapshot: "missing" }, 1_000);
 
     assert.equal(classifyStatus(state, 60_999).kind, "starting");
@@ -656,7 +656,7 @@ describe("status.ts", () => {
   });
 
   it("classifies active snapshots without aging into stalled", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 5_000,
@@ -676,7 +676,7 @@ describe("status.ts", () => {
   });
 
   it("classifies waiting snapshots as healthy idle without becoming stalled", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 10_000,
@@ -691,16 +691,8 @@ describe("status.ts", () => {
     assert.equal(snapshot.waitingDurationText, "3m");
   });
 
-  it("uses elapsed-only fallback for claude-backed subagents", () => {
-    const state = createStatusState({ source: "claude", startTimeMs: 0 });
-    const snapshot = classifyStatus(state, 125_000);
-
-    assert.equal(snapshot.kind, "running");
-    assert.equal(snapshot.elapsedText, "2m");
-  });
-
   it("detects stalled transitions and recovery", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, { snapshot: "missing" }, 1_000);
 
     let advanced = advanceStatusState(state, 95_000);
@@ -721,7 +713,7 @@ describe("status.ts", () => {
   });
 
   it("keeps the last healthy kind during transient snapshot loss", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 5_000,
@@ -741,7 +733,7 @@ describe("status.ts", () => {
 
   it("forces an active state to waiting after interrupt", () => {
     const now = 20_000;
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 5_000,
@@ -765,7 +757,7 @@ describe("status.ts", () => {
   });
 
   it("orders same-millisecond snapshots by sequence", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 10_000,
@@ -792,7 +784,7 @@ describe("status.ts", () => {
   });
 
   it("recovers from a transient snapshot read failure with the same valid snapshot", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 5_000,
@@ -823,7 +815,7 @@ describe("status.ts", () => {
   });
 
   it("ignores stale and exact old snapshots after interrupt and accepts newer snapshots", () => {
-    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    let state = createStatusState({ startTimeMs: 0 });
     state = observeStatus(state, {
       snapshot: "present",
       updatedAt: 5_000,
@@ -882,12 +874,12 @@ describe("status.ts", () => {
   it("normalizes and truncates long newline-heavy names", () => {
     const longName = `Worker\n\n${"very-long-name-".repeat(12)}`;
     const stalledState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
+      createStatusState({ startTimeMs: 0 }),
       { snapshot: "missing" },
       1_000,
     );
     const activeState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
+      createStatusState({ startTimeMs: 0 }),
       {
         snapshot: "present",
         updatedAt: 299_000,
@@ -911,7 +903,7 @@ describe("status.ts", () => {
 
   it("caps visible status lines and reports overflow consistently", () => {
     const activeState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
+      createStatusState({ startTimeMs: 0 }),
       {
         snapshot: "present",
         updatedAt: 419_000,
@@ -1104,6 +1096,15 @@ describe("subagent discovery", () => {
       const loaded = testApi.loadAgentDefaults("invalid-mode-test-agent");
       assert.ok(loaded, "expected agent to load");
       assert.equal(loaded.sessionMode, undefined);
+    });
+  });
+
+  it("loads a profile that still sets the removed cli field, ignoring it", async () => {
+    await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
+      writeAgentFile(projectAgentsDir, "legacy-cli-agent", ["name: legacy-cli-agent", "cli: claude"].join("\n"));
+      const loaded = testApi.loadAgentDefaults("legacy-cli-agent");
+      assert.ok(loaded, "expected agent to load");
+      assert.equal(loaded.cli, undefined);
     });
   });
 
@@ -2042,7 +2043,7 @@ describe("subagent interruption", () => {
       startTime: 0,
       sessionFile: "worker.jsonl",
       interactive: false,
-      statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+      statusState: createStatusState({ startTimeMs: 0 }),
       ...overrides,
     };
   }
@@ -2229,7 +2230,7 @@ describe("subagent interruption", () => {
     runningMap.clear();
 
     const activeState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
+      createStatusState({ startTimeMs: 0 }),
       {
         snapshot: "present",
         updatedAt: 5_000,
@@ -2284,7 +2285,7 @@ describe("subagent interruption", () => {
     runningMap.clear();
 
     const activeState = observeStatus(
-      createStatusState({ source: "pi", startTimeMs: 0 }),
+      createStatusState({ startTimeMs: 0 }),
       {
         snapshot: "present",
         updatedAt: 5_000,
@@ -2586,7 +2587,7 @@ describe("subagents widget rendering", () => {
     const lines = subagentsModule.__test__.renderFlockPanelLines([{
       id: "repo-1", name: "orders", task: "", agent: "repo", cwd: "/tmp/repos/orders",
       surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true,
-      statusState: createStatusState({ source: "pi", startTimeMs: Date.now() }),
+      statusState: createStatusState({ startTimeMs: Date.now() }),
     }], 120);
     assert.match(lines[1], /\(\/tmp\/repos\/orders\)/);
     assert.doesNotMatch(lines[1], /\(repo\)/);
@@ -2608,7 +2609,7 @@ describe("subagents widget rendering", () => {
           surface: "s1",
           startTime: 1_000_000 - 13_000,
           sessionFile: "sess1",
-          statusState: createStatusState({ source: "pi", startTimeMs: 1_000_000 - 13_000 }),
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 13_000 }),
         },
         {
           id: "a2",
@@ -2617,7 +2618,7 @@ describe("subagents widget rendering", () => {
           surface: "s2",
           startTime: 1_000_000 - 21_000,
           sessionFile: "sess2",
-          statusState: createStatusState({ source: "pi", startTimeMs: 1_000_000 - 21_000 }),
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 21_000 }),
         },
         {
           id: "a3",
@@ -2626,7 +2627,7 @@ describe("subagents widget rendering", () => {
           surface: "s3",
           startTime: 1_000_000 - 27_000,
           sessionFile: "sess3",
-          statusState: createStatusState({ source: "pi", startTimeMs: 1_000_000 - 27_000 }),
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 27_000 }),
         },
       ], 16);
 
@@ -2639,7 +2640,7 @@ describe("subagents widget rendering", () => {
   });
 
   const child = (i: number, now: number, observe?: Parameters<typeof observeStatus>[1]) => {
-    const base = createStatusState({ source: "pi", startTimeMs: now - 30_000 });
+    const base = createStatusState({ startTimeMs: now - 30_000 });
     return {
       id: `c${i}`, name: `child-number-${i}`, task: "", agent: "worker", surface: `s${i}`,
       startTime: now - 30_000, sessionFile: `sess${i}`, interactive: false,
@@ -2673,7 +2674,7 @@ describe("subagents widget rendering", () => {
         const seven = subagentsModule.__test__.renderFlockPanelLines(Array.from({ length: 7 }, (_, i) => child(i, now, activeTool(now))), width);
         assert.equal(seven.length, 7 + 2);
         const many = Array.from({ length: 30 }, (_, i) => child(i, now, activeTool(now)));
-        many[29] = { ...child(29, now), statusState: { ...createStatusState({ source: "pi", startTimeMs: 0 }), firstObservationAtMs: 0 } };
+        many[29] = { ...child(29, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
         const lines = subagentsModule.__test__.renderFlockPanelLines(many, width);
         assert.equal(lines.length, 12 + 2);
         assert.ok(lines.every((line: string) => visibleWidth(line) <= width), `width ${width}`);
@@ -2775,7 +2776,7 @@ describe("subagents widget rendering", () => {
     assert.deepEqual(sortWidgetRows(rows, false).map((r: any) => r.state), ["active", "stalled", "waiting", "ready"]);
     assert.deepEqual(sortWidgetRows(rows, true).map((r: any) => r.state), ["stalled", "active", "waiting", "ready"]);
     assert.equal(subagentsModule.__test__.widgetTickMs(["ready", "waiting"]), 1000);
-    const snapshot = classifyStatus(createStatusState({ source: "pi", startTimeMs: 0 }), 1);
+    const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
     assert.equal(subagentsModule.__test__.widgetState(snapshot, "working", true), "working", "merged but still working is not ready");
     assert.equal(subagentsModule.__test__.widgetState(snapshot, "ready", true), "ready");
     assert.equal(subagentsModule.__test__.widgetState(snapshot, undefined, true), "ready");
@@ -2837,7 +2838,7 @@ describe("subagents widget rendering", () => {
           surface: "s1",
           startTime,
           sessionFile: "sess1",
-          statusState: createStatusState({ source: "pi", startTimeMs: startTime }),
+          statusState: createStatusState({ startTimeMs: startTime }),
         },
       ], width);
 
@@ -2917,10 +2918,10 @@ describe("subagent display helpers", () => {
   describe("widgetIcon", () => {
     const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
-    it("spins a braille frame chosen by time for active/running children", () => {
+    it("spins a braille frame chosen by time for active and working children", () => {
       assert.equal(strip(testApi.widgetIcon("active", 0)), "⠋");
       assert.equal(strip(testApi.widgetIcon("active", 120)), "⠙");
-      assert.equal(strip(testApi.widgetIcon("running", 239)), "⠙");
+      assert.equal(strip(testApi.widgetIcon("working", 239)), "⠙");
       assert.equal(strip(testApi.widgetIcon("active", 1200)), "⠋"); // 10 frames wrap
     });
 
@@ -2945,7 +2946,7 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", running: "working", working: "working", asking: "question", review: "review", waiting: "ready",
+        active: "working", working: "working", asking: "question", review: "review", waiting: "ready",
         idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
       };
       assert.deepEqual(testApi.WIDGET_PHASE, expected);
@@ -2978,7 +2979,7 @@ describe("subagent display helpers", () => {
     });
 
     it("treats a waiting child whose last event is ask_question as asking", () => {
-      const state = createStatusState({ source: "pi", startTimeMs: 0 });
+      const state = createStatusState({ startTimeMs: 0 });
       const asking = observeStatus(state, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "ask_question" }, 10);
       const snapshot = classifyStatus(asking, 20);
       assert.equal(testApi.widgetState(snapshot), "asking");
@@ -3063,7 +3064,7 @@ describe("multi-repo orchestration", () => {
     const running = {
       id: "p1", name: "svc-a", task: "", surface: "pane-9", startTime: 0,
       sessionFile: join(dir, "a.jsonl"), interactive: true, persistent: true,
-      statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+      statusState: createStatusState({ startTimeMs: 0 }),
     };
     assert.deepEqual(testApi.steerSubagent(running, "Goal: x\nScope: y"), { ok: true });
     assert.deepEqual(testApi.steerSubagent(running, "second"), { ok: true });
@@ -3953,7 +3954,7 @@ it("paints the child card in the same palette colour as the lead widget for ever
   const { PALETTE } = paletteModule;
   const testApi = (subagentsModule as any).__test__;
   const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
-  const snapshot = classifyStatus(createStatusState({ source: "pi", startTimeMs: 0 }), 1);
+  const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
   for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
     const { api } = createMockExtensionApi();
     const handlers = new Map<string, Function>();
@@ -3972,7 +3973,7 @@ it("paints the child card in the same palette colour as the lead widget for ever
 
 it("prefers the published phase over activity data; activity only flags a stall", () => {
   const testApi = (subagentsModule as any).__test__;
-  const start = createStatusState({ source: "pi", startTimeMs: 0 });
+  const start = createStatusState({ startTimeMs: 0 });
   const waiting = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "agent_end" }, 10), 20);
   const active = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: 5, latestEvent: "tool_execution_start", activityLabel: "bash" }, 10), 20);
   const stalled = classifyStatus(start, 61_000); // no activity snapshot for over a minute
@@ -4425,7 +4426,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
   const makeChild = (dir: string, overrides: Record<string, unknown> = {}) => ({
     id: "c1", name: "api", task: "", surface: "pane-7", startTime: 0, interactive: true, persistent: true,
     sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
-    statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+    statusState: createStatusState({ startTimeMs: 0 }),
     ...overrides,
   });
 
@@ -4546,7 +4547,7 @@ describe("protocol nudges (P-9, P-10)", () => {
   const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
   const makeChild = (dir: string) => ({
     id: "c1", name: "api", task: "", surface: "%7", startTime: 0, interactive: true, persistent: true,
-    sessionFile: join(dir, "api.jsonl"), statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+    sessionFile: join(dir, "api.jsonl"), statusState: createStatusState({ startTimeMs: 0 }),
   });
 
   it("reads reminder thresholds from env with 10/15 min defaults", async () => {
@@ -4690,7 +4691,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
   const makeChild = (dir: string) => ({
     id: "c1", name: "api", agent: "repo", task: "", surface: "%pi-test-qr", startTime: Date.now(), interactive: true, persistent: true,
     sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
-    statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+    statusState: createStatusState({ startTimeMs: 0 }),
   });
 
   /** Fake tmux and no TMUX_PANE, so attention flags never touch the developer's real panes. */
@@ -5194,7 +5195,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => ({
     id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
     sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
-    statusState: createStatusState({ source: "pi", startTimeMs: 1_000_000 - 1000 }),
+    statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
     ...extra,
   });
 
@@ -5427,7 +5428,7 @@ describe("home-relative display paths (U-6)", () => {
   const child = { id: "repo-1", name: "orders", task: "", agent: "repo", cwd: repo, intent: "fix", surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true };
 
   it("panel row, dashboard and border label show ~/…", async () => {
-    const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ source: "pi", startTimeMs: Date.now() }) }], 120));
+    const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120));
     assert.match(lines[1], /\(fix · ~\/workspace\/pi-flock\)/);
     assert.ok(!lines.join("\n").includes(home));
 
@@ -5447,7 +5448,7 @@ describe("home-relative display paths (U-6)", () => {
     const { api, sentMessages } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     try {
-      const running = { ...child, sessionFile: join(dir, "orders.jsonl"), persistent: true, statusState: createStatusState({ source: "pi", startTimeMs: 0 }) };
+      const running = { ...child, sessionFile: join(dir, "orders.jsonl"), persistent: true, statusState: createStatusState({ startTimeMs: 0 }) };
       queueReport(running.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false } as any);
       testApi.deliverPendingReport(running);
       assert.equal(sentMessages.at(-1).message.content, `Sub-agent "orders" (fix) [${repo}] reports on wo-1:\n\nStatus: done`);
@@ -5552,7 +5553,7 @@ describe("ask dialog for user questions in the lead (U-5)", () => {
     const makeChild = (dir: string, name = "api", surface = "%pi-test-u5") => ({
       id: name, name, agent: "repo", task: "", surface, startTime: Date.now(), interactive: true, persistent: true,
       sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
-      statusState: createStatusState({ source: "pi", startTimeMs: 0 }),
+      statusState: createStatusState({ startTimeMs: 0 }),
     });
 
     function withLead(run: (env: { dir: string; api: any; sentMessages: any[]; ui: ReturnType<typeof fakeUi>; handlers: Map<string, Function> }) => Promise<void>, hasUI = true) {

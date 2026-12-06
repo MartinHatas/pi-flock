@@ -135,7 +135,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 - The child acknowledges each order it starts. Acks update the panel and the dashboard without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
-- Pi children read messages from a session inbox file, so multiline text arrives intact. Claude Code profiles (`cli: claude`) get keystrokes instead, and an open selector or a half-typed prompt in that pane can swallow them.
+- Children read messages from a session inbox file, so multiline text arrives intact.
 
 ## What you see
 
@@ -332,7 +332,6 @@ Add your own profiles in `.pi/agents/` (one project) or `~/.pi/agent/agents/` (a
 | `auto-exit` | `true` exits when done; `false` keeps the pane open and reports each work order. |
 | `interactive` | Whether the child is user-driven. Non-interactive children wake the lead when they stall or recover. Defaults to the opposite of `auto-exit`. |
 | `disable-model-invocation` | `true` hides the profile from `subagents_list`. |
-| `cli` | `claude` runs the profile through Claude Code. |
 
 A profile with `tools` runs Pi with `--no-extensions` and `--tools`, plus the extensions that provide its allowed tools. That limits what Pi exposes to the model. It is not an OS sandbox. Other extensions can register their tool's path with `globalThis.__pi_interactive_subagents.registerToolExtension(name, path)`.
 
