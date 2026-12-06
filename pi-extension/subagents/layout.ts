@@ -6,6 +6,7 @@
  * space; idle panes shrink to MIN_PANE_ROWS so every child stays visible.
  */
 import type { SubagentStatusKind } from "./status.ts";
+import type { ChildPhase } from "./subagent-done.ts";
 
 export type PaneWeight = "busy" | "idle";
 
@@ -34,6 +35,26 @@ export function minPaneRows(env: NodeJS.ProcessEnv = process.env): number {
 /** Waiting/stalled children shrink; everything else may be producing output the user wants to see. */
 export function paneWeightForKind(kind: SubagentStatusKind): PaneWeight {
   return kind === "waiting" || kind === "stalled" ? "idle" : "busy";
+}
+
+/**
+ * Weight from the phase a child publishes as `@pi-child-phase`: question and
+ * review need the human (attention), working is busy, done/ready/interrupted
+ * shrink. Unset or other phases (older children, `failed`) use `fallback`.
+ */
+export function paneWeightForPhase(phase: ChildPhase | string | undefined, fallback: PaneWeight): PaneWeight {
+  switch (phase) {
+    case "question":
+    case "review":
+    case "working":
+      return "busy";
+    case "done":
+    case "ready":
+    case "interrupted":
+      return "idle";
+    default:
+      return fallback;
+  }
 }
 
 /**
