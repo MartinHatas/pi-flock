@@ -527,7 +527,8 @@ const MAX_DETAILED_WIDGET_ROWS = 6;
 const MAX_WIDGET_ROWS = 12;
 
 function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
-  if (phase === "done" || merged) return "ready";
+  // A merged worktree is only closable once the child has stopped working.
+  if (phase === "done" || (merged && phase !== "working")) return "ready";
   if (phase === "question") return "asking";
   if (phase === "review") return "review";
   // Older children publish no phase; fall back to the activity file's last event.

@@ -2790,6 +2790,10 @@ describe("subagents widget rendering", () => {
     assert.deepEqual(sortWidgetRows(rows, false).map((r: any) => r.state), ["active", "stalled", "waiting", "ready"]);
     assert.deepEqual(sortWidgetRows(rows, true).map((r: any) => r.state), ["stalled", "active", "waiting", "ready"]);
     assert.equal(subagentsModule.__test__.widgetTickMs(["ready", "waiting"]), 1000);
+    const snapshot = classifyStatus(createStatusState({ source: "pi", startTimeMs: 0 }), 1);
+    assert.equal(subagentsModule.__test__.widgetState(snapshot, "working", true), "starting", "merged but still working is not ready");
+    assert.equal(subagentsModule.__test__.widgetState(snapshot, "ready", true), "ready");
+    assert.equal(subagentsModule.__test__.widgetState(snapshot, undefined, true), "ready");
   });
 
   describe("isWorktreeMerged", () => {
