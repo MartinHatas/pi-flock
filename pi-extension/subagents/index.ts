@@ -19,10 +19,11 @@ import {
   appendFileSync,
   realpathSync,
 } from "node:fs";
-import { PULSE_INTERVAL_MS, registerProgress, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
-import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
-import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
+import { ACCENT, paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
+import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
+import type { DashboardView } from "./flock-dashboard.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
 import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
@@ -786,8 +787,13 @@ interface RunningSubagent {
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
   reminders?: ReminderClocks;
-  /** P-6 questions delivered to the orchestrator and not answered yet: id → order. */
-  questions?: Map<string, string | undefined>;
+  /** P-6 questions delivered to the orchestrator and not answered yet, by id. */
+  questions?: Map<string, { re?: string; audience?: string; question?: string }>;
+  /** Latest terminal report, for the dashboard. */
+  lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
+  /** Current git branch of `cwd` (best-effort, refreshed every 10s). */
+  branch?: string;
+  branchCheckedAt?: number;
 }
 
 type OrderState = "queued" | "accepted" | "reported" | "cancelled";
@@ -856,9 +862,6 @@ const RUNNING_CHILDREN_COUNT_KEY = Symbol.for("pi-subagents/running-children-cou
 // ── Widget management ──
 
 /** Latest ExtensionContext from session_start, used for widget updates. */
-let refreshProgress = () => {};
-/** Footer duck: waddles while any child works; driven by the widget tick, so it adds no timer of its own. */
-let animateFooter = (_working: boolean, _now: number) => {};
 let latestCtx: ExtensionContext | null = null;
 /** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
 let latestPi: ExtensionAPI | null = null;
@@ -879,7 +882,6 @@ function formatElapsedMMSS(startTime: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-const ACCENT = "\x1b[38;2;77;163;255m";
 const RST = "\x1b[0m";
 
 /**
@@ -909,56 +911,105 @@ function borderLine(left: string, right: string, width: number): string {
   return `${ACCENT}│${RST}${truncLeft}${" ".repeat(pad)}${right}${ACCENT}│${RST}`;
 }
 
-/**
- * Build the bordered top line: ╭─ Title ──── info ─╮
- * All chars are accounted for within `width`.
- */
-function borderTop(title: string, info: string, width: number): string {
+// ── Flock panel (lead) ──
+
+/** Widget key of the lead's single flock surface. */
+const FLOCK_PANEL = "flock-panel";
+const PANEL_HINT = "/flock to open the dashboard";
+/** Narrowest snippet worth showing inline after a row's identity. */
+const MIN_INLINE_SNIPPET = 16;
+/** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the two switches. */
+type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean };
+const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
+
+/** `●` green when on, `○` dim when off. */
+const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
+const panelSwitches = (panel: PanelState) => `mode ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)}`;
+
+/** The duck waddles while a child works; still otherwise and under reduced motion. */
+function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
+  const working = !still && states.some((state) => WIDGET_PHASE[state] === "working");
+  return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
+}
+
+/** Header title: duck + FLOCK, the goal badge and the state counts (glyph counts when `short`). */
+function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean } = {}): string {
+  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
+  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadges[panel.goal.status].label) : "";
+  return [opts.name !== false ? `${BOLD}${panelDuck(states, now)} FLOCK${RST}` : "", badge, counts].filter(Boolean).join(" · ");
+}
+
+/** A top or bottom border with text on the left and, if it fits, on the right: ╭ left ──── right ╮ */
+function panelBorder(left: string, right: string, width: number, corners: "╭╮" | "╰╯"): string {
+  const [open, close] = corners;
   if (width <= 0) return "";
-  if (width === 1) return `${ACCENT}╭${RST}`;
-
-  // ╭─ Title ───...─── info ─╮
-  // overhead: ╭─ (2) + space around title (2) + space around info (2) + ─╮ (2) = but we simplify
-  const inner = Math.max(0, width - 2); // inside ╭ and ╮
-  const titlePart = title ? `─ ${title} ` : "─";
-  const infoPart = ` ${info} ─`;
-  const fillLen = Math.max(0, inner - titlePart.length - infoPart.length);
-  const fill = "─".repeat(fillLen);
-  const content = `${titlePart}${fill}${infoPart}`.slice(0, inner).padEnd(inner, "─");
-  return `${ACCENT}╭${content}╮${RST}`;
+  if (width === 1) return `${ACCENT}${open}${RST}`;
+  const inner = width - 2;
+  const r = right && visibleWidth(right) + 2 <= inner ? ` ${right} ` : "";
+  const room = inner - visibleWidth(r);
+  const l = left && room >= 3 ? truncateToWidth(` ${left} `, room, "…") : "";
+  const fill = "─".repeat(Math.max(0, room - visibleWidth(l)));
+  return `${ACCENT}${open}${RST}${l}${ACCENT}${fill}${RST}${r}${ACCENT}${close}${RST}`;
 }
 
-/**
- * Build the bordered bottom line: ╰──────────────────╯
- */
-function borderBottom(width: number): string {
-  if (width <= 0) return "";
-  if (width === 1) return `${ACCENT}╰${RST}`;
-
-  const inner = Math.max(0, width - 2);
-  return `${ACCENT}╰${"─".repeat(inner)}╯${RST}`;
+/** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then truncate. */
+function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
+  const right = panelSwitches(panel);
+  const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
+  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }]
+    .map((opts) => panelTitle(states, now, panel, opts));
+  return panelBorder(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
 }
 
-/** Top border; when counts don't fit, abbreviate them to glyphs, then drop the title, then truncate. */
-function widgetHeader(states: WidgetState[], width: number, now: number): string {
-  const full = formatStateCounts(states);
-  const short = formatStateCounts(states, { now });
-  // borderTop overhead: corners (2) + "─ title " (title + 3) + " info ─" (info + 3).
-  const fits = (title: string, info: string) => (title ? title.length + 3 : 1) + info.length + 3 + 2 <= width;
-  const [title, info, isShort] = ([["Subagents", full, false], ["Subagents", short, true], ["", short, true]] as const).find(([t, i]) => fits(t, i)) ?? ["", short, true];
-  const line = borderTop(title, info, width);
-  // Colour each count once the plain text has been laid out; a truncated header stays plain.
-  const painted = formatStateCounts(states, isShort ? { now } : undefined, ACCENT);
-  return line.includes(` ${info} `) ? line.replace(` ${info} `, ` ${painted} `) : line;
+/** Bold badge-coloured `◆5 api`; the same identity in every surface. */
+function childIdentity(agent: Pick<RunningSubagent, "surface" | "name">): string {
+  const badge = paneBadge(agent.surface);
+  return `${BOLD}${badge ? `${badge.ansi}${badge.label} ` : ""}${agent.name}${RST}`;
 }
 
-function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, phases = childPhases): string[] {
-  const now = Date.now();
-  const rows = agents.map((agent) => {
+/** Unanswered question ids, with `→ YOU` when any of them is for the user. */
+function questionTag(agent: Pick<RunningSubagent, "questions">): string {
+  const questions = [...(agent.questions ?? [])];
+  if (!questions.length) return "";
+  return `${questions.map(([id]) => id).join(" ")}${questions.some(([, q]) => q.audience === "user") ? " → YOU" : ""}`;
+}
+
+/** Status text of a child: the state, its running tool or wait time, and open question ids. */
+function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: StatusSnapshot, now: number): string {
+  // A running tool shows its own elapsed time rather than the whole active phase.
+  const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
+  const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
+    ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
+    : agent.cli === "claude"
+      ? " running… "
+      : " starting… ";
+  const questions = state === "asking" ? questionTag(agent) : "";
+  return questions ? `${label.trimEnd()} · ${questions} ` : label;
+}
+
+function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
+  return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
     return { agent, snapshot, state: widgetState(snapshot, phases.get(agent.surface), agent.merged) };
   });
-  const lines: string[] = [widgetHeader(rows.map((row) => row.state), width, now)];
+}
+
+/** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
+function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = childPhases, panel: PanelState = { flockOn: true, autoApprove: false }): string[] {
+  if (width <= 0) return [];
+  if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
+  const now = Date.now();
+  if (!agents.length && !panel.goal) {
+    return [truncateToWidth(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, width, "…")];
+  }
+  const rows = childRows(agents, phases, now);
+  const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
+  if (panel.goal) {
+    // Goal criteria carry no accepted state yet, so the line counts them.
+    const checks = `${ICON_DIM} · checks ${panel.goal.criteria.length}${RST} `;
+    const objective = ` ◎ ${panel.goal.objective.replace(/\s+/g, " ")}`;
+    lines.push(borderLine(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
+  }
 
   // Many children: one line each, attention rows first, the rest summarised.
   const overflow = rows.length > MAX_WIDGET_ROWS;
@@ -971,25 +1022,17 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
     const elapsed = formatElapsedMMSS(agent.startTime);
     const location = agent.agent === "repo" ? [agent.intent, agent.cwd].filter(Boolean).join(" · ") || agent.agent : agent.agent;
     const agentTag = location ? ` (${location})` : "";
-    const icon = widgetIcon(state, now);
-    const badge = paneBadge(agent.surface);
-    const identity = `${BOLD}${badge ? `${badge.ansi}${badge.label} ` : ""}${agent.name}${RST}`;
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-    const left = ` ${icon} ${elapsed}  ${identity}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-    // A running tool shows its own elapsed time rather than the whole active phase.
-    const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-    const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
-      ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
-      : agent.cli === "claude"
-        ? " running… "
-        : " starting… ";
-    const right = paintState(state, label, now);
+    const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
+    const right = paintState(state, childStatusLabel(agent, state, snapshot, now), now);
 
-    // Latest assistant text, unless a tool is running (the tool label says more).
-    const snippet = detailed && !agent.activity?.toolActive && agent.activity?.lastText
-      ? `${ICON_DIM}${agent.activity.lastText}${RST}` : "";
-    if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
+    // Latest assistant text, unless a tool is running (the tool label says more): inline when it fits, else its own line.
+    const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
+    const snippet = text ? `${ICON_DIM}${text}${RST}` : "";
+    if (snippet && width - 2 - visibleWidth(left) - visibleWidth(right) >= MIN_INLINE_SNIPPET) {
+      lines.push(borderLine(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width));
+    } else if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
       lines.push(borderLine(left, "", width), borderLine(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
     } else {
       lines.push(borderLine(left, right, width));
@@ -1000,31 +1043,72 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, pha
     lines.push(borderLine(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
   }
 
-  lines.push(borderBottom(width));
+  lines.push(panelBorder(`${ICON_DIM}${PANEL_HINT}${RST}`, "", width, "╰╯"));
   return lines;
 }
+
+/** Dashboard data: the same rows, colours and labels as the panel, plus each child's details. */
+function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = childPhases): DashboardView {
+  const now = Date.now();
+  const rows = sortWidgetRows(childRows(agents, phases, now), false);
+  return {
+    title: panelTitle(rows.map((row) => row.state), now, panel),
+    goal: panel.goal,
+    recap: panel.recap,
+    flockOn: panel.flockOn,
+    autoApprove: panel.autoApprove,
+    children: rows.map(({ agent, snapshot, state }) => {
+      const { accepted, queued } = openOrders(agent);
+      const report = agent.lastReport;
+      const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
+      return {
+        name: agent.name,
+        glyph: widgetIcon(state, now),
+        identity: childIdentity(agent),
+        status: paintState(state, childStatusLabel(agent, state, snapshot, now).trim(), now),
+        cwd: agent.cwd,
+        branch: agent.branch,
+        intent: agent.intent,
+        agent: agent.agent,
+        order: accepted.at(-1),
+        queued,
+        snippet: agent.activity?.lastText,
+        report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
+        questions: [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q })),
+        reminded: hasActiveReminder(agent.reminders),
+      };
+    }),
+  };
+}
+
+/** Panel state cached once per slow tick and on goal or mode changes; frames in between only re-render. */
+let panelState: PanelState = { flockOn: false, autoApprove: false };
+let panelStateAt = 0;
+let readPanelState: () => PanelState = () => panelState;
 
 function updateWidget() {
   if (!latestCtx?.hasUI) return;
 
-  refreshProgress();
-  if (runningSubagents.size === 0) {
-    latestCtx.ui.setWidget("subagent-status", undefined);
+  if (runningSubagents.size === 0 && widgetInterval) {
+    clearInterval(widgetInterval);
+    widgetInterval = null;
+    (globalThis as any)[WIDGET_INTERVAL_KEY] = null;
+  }
+  // A child keeps its own card; it shows the panel only while it runs children of its own.
+  if (process.env.PI_SUBAGENT_SESSION && runningSubagents.size === 0) {
+    latestCtx.ui.setWidget(FLOCK_PANEL, undefined);
     widgetTui = null;
-    if (widgetInterval) {
-      clearInterval(widgetInterval);
-      widgetInterval = null;
-      (globalThis as any)[WIDGET_INTERVAL_KEY] = null;
-    }
     return;
   }
 
-  latestCtx.ui.setWidget("subagent-status", (tui) => {
+  const panel = (panelState = readPanelState());
+  panelStateAt = Date.now();
+  latestCtx.ui.setWidget(FLOCK_PANEL, (tui) => {
     widgetTui = tui;
     return {
       invalidate() {},
       render(width: number) {
-        return renderSubagentWidgetLines([...runningSubagents.values()], width);
+        return renderFlockPanelLines([...runningSubagents.values()], width, childPhases, panel);
       },
     };
   }, { placement: "aboveEditor" });
@@ -1347,6 +1431,25 @@ function handleSubagentSteer(
 }
 
 /**
+ * The user messages a child from the `/flock` dashboard: the exact subagent_message
+ * path (ids, envelope, orders.json, inbox, question tracking), then a display-only
+ * note so the lead's model sees it on its next turn.
+ */
+function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string }, send?: (surface: string, command: string) => void) {
+  const result = handleSubagentSteer(params, send);
+  const details = result.details as { error?: string; name?: string; messageId?: string };
+  if (details.error) return result;
+  const firstLine = params.message.trim().split("\n")[0];
+  latestPi?.sendMessage({
+    customType: "flock_user_message",
+    content: `You sent ${params.kind} ${details.messageId}${params.re ? ` re ${params.re}` : ""} to "${details.name}"${firstLine ? `: ${firstLine}` : ""}`,
+    display: true,
+    details: { name: details.name, kind: params.kind, id: details.messageId, ...(params.re ? { re: params.re } : {}) },
+  }, { triggerTurn: false });
+  return result;
+}
+
+/**
  * Spawn into a cwd/intent already held by a running child: reuse it only when
  * the caller named it or gave no name; a different name is an error so the
  * work order never lands in a child the caller did not ask for.
@@ -1451,7 +1554,7 @@ function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, str
     const phase = phases.get(running.surface);
     // Settled phases mean the child got its answers (e.g. the human answered in the pane).
     if (phase && phase !== "question" && phase !== "working") running.questions?.clear();
-    const questions = [...(running.questions ?? [])].map(([id, re]) => ({ id, re }));
+    const questions = [...(running.questions ?? [])].map(([id, { re }]) => ({ id, re }));
     lines.push(...dueReminders(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config));
   }
   if (!lines.length) return;
@@ -1496,7 +1599,10 @@ export const __test__ = {
   goalEnvParts,
   borderLine,
   getShellReadyDelayMs,
-  renderSubagentWidgetLines,
+  renderFlockPanelLines,
+  dashboardView,
+  sendUserMessage,
+  FLOCK_PANEL,
   loadAgentDefaults,
   discoverAgentDefinitions,
   resolveEffectiveSessionMode,
@@ -1543,13 +1649,12 @@ export const __test__ = {
   widgetTickMs,
   formatStateCounts,
   sortWidgetRows,
-  widgetHeader,
+  panelHeader,
   widgetRowLabel,
   isWorktreeMerged,
   legendLines,
   paintState,
   widgetGlyph,
-  animateFooter: (working: boolean, now: number) => animateFooter(working, now),
   WIDGET_PHASE,
 };
 
@@ -1598,6 +1703,11 @@ function refreshMergedChecks(now: number) {
     agent.mergedCheckedAt = now;
     void isWorktreeMerged(agent.cwd, agent.sourceCwd).then((merged) => { agent.merged = merged; });
   }
+  for (const agent of runningSubagents.values()) {
+    if (!agent.cwd || now - (agent.branchCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
+    agent.branchCheckedAt = now;
+    void runGit(agent.cwd, ["branch", "--show-current"]).then((out) => { agent.branch = out.trim() || undefined; }, () => {});
+  }
 }
 
 function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
@@ -1615,10 +1725,10 @@ function widgetTick() {
     }
     updateWidget();
   } else {
+    // One render pass repaints the panel and an open dashboard overlay.
     widgetTui?.requestRender();
   }
   const states = [...runningSubagents.values()].map((agent) => childWidgetState(agent, now));
-  animateFooter(states.some((state) => WIDGET_PHASE[state] === "working"), now);
   const ms = widgetTickMs(states);
   widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
   (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
@@ -1999,7 +2109,7 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience } = payload;
-    if (id) (running.questions ??= new Map()).set(id, re);
+    if (id) (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
     const toUser = audience === "user";
     const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
@@ -2047,6 +2157,7 @@ function deliverPendingReport(running: RunningSubagent): void {
     // With fields the chip already carries the status.
     const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
     const chip = fields ? ` [${formatReportChip(fields)}]` : "";
+    running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
     latestPi!.sendMessage({
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,
@@ -2318,9 +2429,6 @@ async function watchSubagent(
 export default function subagentsExtension(pi: ExtensionAPI) {
   latestPi = pi;
   registerGoal(pi);
-  if (!process.env.PI_SUBAGENT_SESSION) {
-    refreshProgress = registerProgress(pi, progressState);
-  }
   function progressState(ctx: ExtensionContext): ProgressState {
     const goal = readGoal(ctx);
     const children = [...runningSubagents.values()];
@@ -2347,27 +2455,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   let autoApprove = false;
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
-  // Waddle frame while a child works (padded to one width so the footer doesn't jitter); null when still.
-  let duckFrame: number | null = null;
-  const updateOrchestratorFooter = (ctx: Pick<ExtensionContext, "hasUI" | "ui">, on: boolean) => {
-    if (!ctx.hasUI || process.env.PI_SUBAGENT_SESSION) return;
-    const dot = (lit: boolean) => (lit ? paint("done", "●") : paint("ready", "○"));
-    const duck = on && duckFrame !== null ? DUCK_FRAMES[duckFrame] : "🦆";
-    ctx.ui.setStatus("orchestrator", `${duck} Flock ${dot(on)} · Auto ${dot(autoApprove)}`);
+  readPanelState = () => {
+    const recap = latestCtx ? latestRecap(latestCtx) : undefined;
+    return {
+      goal: latestCtx ? readGoal(latestCtx) : undefined,
+      recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
+      flockOn: isOrchestrating(),
+      autoApprove,
+    };
   };
-  animateFooter = (working, now) => {
-    const ctx = latestCtx;
-    const frame = working && !reducedMotion() ? Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length : null;
-    if (frame === duckFrame || !ctx?.hasUI || !isOrchestrating()) return;
-    duckFrame = frame;
-    updateOrchestratorFooter(ctx, true);
-  };
-  const setOrchestrating = (on: boolean, ctx?: Pick<ExtensionContext, "hasUI" | "ui">) => {
+  // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
+  pi.events?.on(PROGRESS_CHANGED, () => updateWidget());
+  pi.on("session_tree", () => updateWidget());
+  const setOrchestrating = (on: boolean, refresh?: boolean) => {
     const active = new Set(pi.getActiveTools());
     for (const tool of SPAWNING_TOOLS) on ? active.add(tool) : active.delete(tool);
     pi.setActiveTools([...active]);
     if (!on) autoApprove = false;
-    if (ctx) updateOrchestratorFooter(ctx, on);
+    if (refresh) updateWidget();
   };
 
   // Capture the UI context for widget updates
@@ -2386,8 +2491,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     }
     // Default: on for top-level sessions. Subagents (PI_SUBAGENT_SESSION) keep
-    // whatever their --tools allowlist grants and show no footer status.
-    if (!process.env.PI_SUBAGENT_SESSION) setOrchestrating(orchestrate ?? true, ctx);
+    // whatever their --tools allowlist grants and show no flock panel.
+    if (!process.env.PI_SUBAGENT_SESSION) setOrchestrating(orchestrate ?? true, true);
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
     else if (orchestrate !== undefined) setOrchestrating(orchestrate);
     // pi runs multiple sessions in one process. A prior session's shutdown
@@ -2435,6 +2540,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
+    widgetTui = null;
     if (widgetInterval) {
       clearInterval(widgetInterval);
       widgetInterval = null;
@@ -3295,6 +3401,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       try { closeSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
+    dashboard: () => {
+      if (Date.now() - panelStateAt >= SLOW_WIDGET_TICK_MS) updateWidget();
+      return dashboardView();
+    },
+    message: (ctx, name, kind, text, re) => {
+      const result = sendUserMessage({ name, kind, message: text, re });
+      if ("error" in result.details) ctx.ui.notify(result.content[0].text, "warning");
+    },
     spawn: (ctx, agentName, task) => {
       if (!loadAgentDefaults(agentName)) {
         ctx.ui.notify(`Agent "${agentName}" not found in ~/.pi/agent/agents/ or .pi/agents/`, "error");
@@ -3305,7 +3419,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.sendUserMessage(`Use subagent with agent: "${agentName}", name: "${displayName}", task: ${JSON.stringify(taskText)}`);
     },
     setFlock: (ctx, on) => {
-      setOrchestrating(on, ctx);
+      setOrchestrating(on, true);
       pi.appendEntry(ORCHESTRATE_ENTRY, { on });
       ctx.ui.notify(`Flock mode ${on ? "on" : "off"}`, "info");
     },
@@ -3315,17 +3429,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return;
       }
       autoApprove = on;
-      updateOrchestratorFooter(ctx, true);
+      updateWidget();
       ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
     },
   };
   if (!process.env.PI_SUBAGENT_SESSION) {
     pi.registerCommand("flock", {
-      description: "Flock menu: progress, legend, children, goal, spawn, modes",
+      description: "Flock dashboard: children, messages, goal, spawn, modes",
       getArgumentCompletions: (prefix) => latestCtx ? flockCompletions(prefix, flockHost.state(latestCtx), flockHost.profiles) : null,
       handler: (args, ctx) => runFlock(args, ctx, flockHost),
     });
-    pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the /flock menu", handler: (ctx) => runFlock("", ctx, flockHost) });
+    pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the flock dashboard", handler: (ctx) => runFlock("", ctx, flockHost) });
   }
 
   // ── subagent_result message renderer ──
@@ -3476,6 +3590,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     render(width: number): string[] {
       const text = typeof message.content === "string" ? message.content : "";
       return ["", stateFg("ready", truncateToWidth(`  ↪ ${text}`, width))];
+    },
+  }));
+
+  // ── flock_user_message renderer (display-only note of a dashboard send) ──
+  pi.registerMessageRenderer("flock_user_message", (message) => ({
+    invalidate() {},
+    render(width: number): string[] {
+      const text = typeof message.content === "string" ? message.content : "";
+      return ["", stateFg("ready", truncateToWidth(`  ✉ ${text}`, width))];
     },
   }));
 
