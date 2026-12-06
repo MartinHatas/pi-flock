@@ -45,6 +45,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | in-progress (direct-ask) | user request |
+| U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
+| L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | in-progress (layout-classic) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
 
@@ -125,6 +127,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-6 merged (98c3b06). User approved all simplification decisions (#3 Claude CLI, #4 fork/lineage, #5+#7, #13 v1 compat, #19 tool texts). User wants the old layout back (L-1).
 - Simplification audit merged into backlog as S-A…S-G. Approvals pending: remove Claude CLI (#3), fork/lineage modes (#4), resume env + unified completion (#5, #7), v1 compat (#13), tool-text wording (#19).
 - UX audit merged into backlog as UX-1…UX-11 (main finding: every next-step hint lives in the lead pane; nothing signals the lead needs you while you're in a child). Fixed stale statuses P-6, 10; deprioritised 12, 15, 16, 17.
 - Live: bughunt closed mid-order → close note listed wo-1; resend reopened it as wo-2; then a stale `reports on wo-1 (aborted)` arrived and triggered a lead turn → B11.
