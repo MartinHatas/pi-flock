@@ -17,6 +17,8 @@ export type ProgressState = {
   spinning?: boolean;
   /** The pane needs the human: render the state inverted so it stands out. */
   attention?: boolean;
+  /** What the human should do now, in the state colour: `full` on the card, `short` in compact mode. */
+  next?: { full: string; short: string };
 };
 
 export type ProgressOptions = {
@@ -102,10 +104,13 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         };
         if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
           const head = paint(` ${[glyph, clean(state.summary ?? state.title)].filter(Boolean).join(" ")} `);
-          return [truncateToWidth(head + (state.objective ? theme.fg("muted", clean(state.objective)) : ""), width, "…")];
+          // The next step beats the objective for the one line.
+          const tail = state.next ? stateColor(theme, state, ` ${state.next.short}`) : state.objective ? theme.fg("muted", clean(state.objective)) : "";
+          return [truncateToWidth(head + tail, width, "…")];
         }
         const lines = [
           paint(glyph ? `${glyph} ${state.title}` : state.title) + (state.summary ? theme.fg("muted", ` · ${clean(state.summary)}`) : ""),
+          ...(state.next ? [stateColor(theme, state, `↪ ${state.next.full}`)] : []),
           ...(state.objective ? [`◎ ${clean(state.objective)}`] : []),
           recap ? `↳ ${recap.age ? `${recap.age} · ` : ""}${recap.text}` : "↳ No recap yet · /recap to write one",
         ];

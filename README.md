@@ -148,13 +148,15 @@ The lead shows one panel above its editor:
 │ ◎ Ship odds-api v2 contract · checks 3                                               │
 │ ⠸ 12:34  ◆5 api wo-7 +1 queued (v2 · /r/odds-api) ↳ running npm test         working │
 │ ? 12:34  ◆6 web ⏰ wo-3 (/r/web)                                  asking · q-2 → YOU │
-│ ✓ 12:34  ◆7 docs (/r/docs)                                   ready to close · merged │
-╰ /flock to open the dashboard ────────────────────────────────────────────────────────╯
+│   ↳ asks YOU: "Ship v1 or v2 of the odds endpoint?" · /flock → a to answer           │
+│ ✓ 12:34  ◆7 docs (/r/docs)             ready to close · merged · /flock → c to close │
+╰ ? web needs your answer · /flock then a ─────────────────────────────────────────────╯
 ```
 
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `mode` is flock (orchestrator) mode: the spawning tools are on. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and the number of acceptance checks. No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), `(intent · cwd)` for `repo` children or the profile name for others, and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
+- **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU: "<question>" · /flock → a to answer` line (`↳ asks the lead: "<question>"` when the lead answers it), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a child to close, else `/flock to open the dashboard`. A question for you also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - With no children and no goal the panel is one line: `🦆 FLOCK · no children · mode ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
@@ -176,23 +178,35 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 
 - **Top:** the goal, its acceptance checks and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓.
-- **Right:** the selected child: state, badge and name, checkout and branch, current order and queued ids, latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
-- **Key bar:** keys that don't apply to the selection are dim and do nothing.
+- **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a child to close; else the first child.
+- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and `Press a to answer`. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
+- **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter` or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick order or info, then write it in the editor |
-| `a` | Answer the child's question; with several, pick the `q-N` |
+| `m` | Message the child: pick answer (offered first while a question is open), new order or info, then write it in the editor |
+| `a` | Answer the child's question; with several, pick the `q-N`. The editor title shows the question |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
 | `g` | Goal: set, add a check, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile with a task |
 | `l` | Legend |
 | `o` / `u` | Flock mode / auto-approve on or off |
-| `?` | Key help |
+| `?` | What to do in each state, and the key help |
 | `Esc` | Close the dashboard |
+
+What to do when a child…
+
+| Child | Next step |
+| --- | --- |
+| `?` asks YOU | `a`, write the answer; or type it in the child's pane |
+| `?` asks the lead | Nothing: the lead answers. `a` answers it yourself |
+| `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
+| `✓` ready to close | `c` closes it |
+| `✗` failed or stalled | `Enter` or `p`, look at its pane |
+| `◉` working | Nothing; `p` peeks, `x` cancels the order |
 
 After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a dim note such as `You sent order wo-9 to "api": <first line>`, without a turn, so it knows on its next turn.
 
@@ -208,7 +222,7 @@ Each child shows its own card above its editor: a phase badge, its scoped goal (
 | --- | --- |
 | `○ READY` | Idle, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
-| `? WAITING FOR ANSWER` | Asked a question |
+| `? WAITING FOR ANSWER` | Asked a question; the card adds `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
 | `● REPORTED · REVIEW` | Reported anything other than `Status: done` |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued |
 | `Ⅱ INTERRUPTED` | Turn aborted |

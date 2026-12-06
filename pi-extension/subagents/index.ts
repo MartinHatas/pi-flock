@@ -7,7 +7,7 @@ import { Box, Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import {
   readdirSync,
   readFileSync,
@@ -23,7 +23,7 @@ import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, showProgress, showScr
 import { ACCENT, paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
-import type { DashboardView } from "./flock-dashboard.ts";
+import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus } from "./reports.ts";
 import { dueReminders, hasActiveReminder, loadReminderConfig, type ReminderClocks } from "./reminders.ts";
@@ -987,6 +987,39 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
   return questions ? `${label.trimEnd()} · ${questions} ` : label;
 }
 
+/** The next step a row state asks of the user. */
+const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", review: "review", ready: "done" };
+
+const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
+/** Child text on one line, with control sequences removed so it can't break the panel. */
+const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
+
+/** Second row line: what the child wants and where the user acts on it. */
+function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
+  if (state === "review") return paint("review", `   ↳ reported${agent.lastReport?.re ? ` on ${agent.lastReport.re}` : ""} · /flock → Enter to review its pane `);
+  const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
+  if (!q) return;
+  const head = `   ↳ ${q.audience === "user" ? "asks YOU" : "asks the lead"}`;
+  const tail = q.audience === "user" ? " · /flock → a to answer" : "";
+  // Cut the question, not the instruction after it.
+  const room = Math.max(8, width - 2 - visibleWidth(head) - visibleWidth(tail) - 5);
+  const text = q.question ? `: "${truncateToWidth(oneLine(q.question), room, "…")}"` : "";
+  return paint("question", `${head}${text}${tail} `);
+}
+
+/** Bottom hint: the single most urgent next step, bold in its state colour, else the generic hint. */
+function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>): string {
+  const urgent = mostUrgent(rows.map((row) => ({ ...row, attention: ROW_ATTENTION[row.state], questions: rowQuestions(row.agent) })));
+  if (!urgent?.attention) return `${ICON_DIM}${PANEL_HINT}${RST}`;
+  const { name, lastReport } = urgent.agent;
+  const text = {
+    question: `${name} needs your answer · /flock then a`,
+    review: `${name} reported${lastReport?.re ? ` on ${lastReport.re}` : ""} · /flock then Enter`,
+    done: `${name} is ready to close · /flock then c`,
+  }[urgent.attention];
+  return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;
+}
+
 function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
@@ -1025,7 +1058,15 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
     const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-    const right = paintState(state, childStatusLabel(agent, state, snapshot, now), now);
+    const label = childStatusLabel(agent, state, snapshot, now);
+    const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
+
+    // A question always gets its guide line; a report's only while rows have room for two lines.
+    const guide = state === "asking" || detailed ? rowGuide(agent, state, width) : undefined;
+    if (guide) {
+      lines.push(borderLine(left, right, width), borderLine(guide, "", width));
+      continue;
+    }
 
     // Latest assistant text, unless a tool is running (the tool label says more): inline when it fits, else its own line.
     const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
@@ -1043,7 +1084,7 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
     lines.push(borderLine(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
   }
 
-  lines.push(panelBorder(`${ICON_DIM}${PANEL_HINT}${RST}`, "", width, "╰╯"));
+  lines.push(panelBorder(panelHint(ordered), "", width, "╰╯"));
   return lines;
 }
 
@@ -1074,8 +1115,9 @@ function dashboardView(agents = [...runningSubagents.values()], panel = panelSta
         queued,
         snippet: agent.activity?.lastText,
         report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
-        questions: [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q })),
+        questions: rowQuestions(agent),
         reminded: hasActiveReminder(agent.reminders),
+        attention: ROW_ATTENTION[state],
       };
     }),
   };
@@ -2109,8 +2151,13 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience } = payload;
+    const fresh = !id || !running.questions?.has(id);
     if (id) (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
     const toUser = audience === "user";
+    // Tell the user where to answer, not only the lead's model; once per question.
+    if (toUser && fresh && latestCtx?.hasUI) {
+      latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
+    }
     const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
     const userHint = toUser

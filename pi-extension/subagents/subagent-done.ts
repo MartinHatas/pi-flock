@@ -443,6 +443,8 @@ export default function (pi: ExtensionAPI) {
     if (goalState === "working" && !reducedMotion()) borderSpinner.start(pane);
     else borderSpinner.stop();
   };
+  /** Where the human answers a pending question: here, or from the lead's dashboard. */
+  const QUESTION_NEXT_STEP = { full: "Waiting for an answer · type it here, or /flock → a in the lead", short: "answer here, or /flock → a in lead" };
   const goalBadges = {
     ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
     working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
@@ -489,6 +491,7 @@ export default function (pi: ExtensionAPI) {
       objective: scopedGoal,
       summary: subagentName || subagentAgent,
       details: [`Checkout: ${process.cwd()}`],
+      ...(goalState === "question" ? { next: QUESTION_NEXT_STEP } : {}),
     };
   };
   const refreshProgress = registerProgress(pi, progressState, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });

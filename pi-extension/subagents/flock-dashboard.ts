@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@mariozechner/pi-tui";
-import { ACCENT, PALETTE, RESET } from "./palette.ts";
+import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -31,6 +31,8 @@ export type DashboardChild = {
   report?: { re?: string; chip: string; text: string };
   questions: DashboardQuestion[];
   reminded: boolean;
+  /** Set when the child needs the user: asking, reported for review, or ready to close. */
+  attention?: Attention;
 };
 export type DashboardView = {
   /** Painted title: duck, goal badge, state counts. */
@@ -65,8 +67,46 @@ const ACTION_WORDS: Record<Key["action"], string> = {
   goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
 };
 
+export type Attention = "question" | "review" | "done";
+
+/** How urgently a child needs the user: a question for them, then a report to review, then a close. 0 = nothing to do. */
+export function urgency(child: { attention?: Attention; questions: DashboardQuestion[] }): number {
+  if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 3;
+  return child.attention === "review" ? 2 : child.attention === "done" ? 1 : 0;
+}
+
+/** The child that most needs the user (first one on ties), if any. */
+export function mostUrgent<T extends { attention?: Attention; questions: DashboardQuestion[] }>(children: T[]): T | undefined {
+  let best: T | undefined;
+  for (const child of children) if (urgency(child) > (best ? urgency(best) : 0)) best = child;
+  return best;
+}
+
+/** The oldest open question for the user, else the oldest one. */
+export function firstQuestion<T extends { audience?: string }>(questions: T[]): T | undefined {
+  return questions.find((q) => q.audience === "user") ?? questions[0];
+}
+
+/** The key that is this child's next step, and the state colour it lights up in. */
+export function recommendedKey(child: DashboardChild | undefined): { action: DashboardAction; phase: StatePhase } | undefined {
+  if (child?.questions.length) return { action: "answer", phase: "question" };
+  if (child?.attention === "review") return { action: "focus", phase: "review" };
+  if (child?.attention === "done") return { action: "close", phase: "done" };
+}
+
+/** What to do for each state; the dashboard's `?` help and the README table say the same. */
+export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }> = [
+  { phase: "question", when: "asks YOU", todo: "a → write the answer (or type it in the child's pane)" },
+  { phase: "question", when: "asks the lead", todo: "nothing: the lead answers; a answers it yourself" },
+  { phase: "review", when: "reported", todo: "Enter → read the report in its pane; m sends the next order" },
+  { phase: "done", when: "ready to close", todo: "c → close it" },
+  { phase: "failed", when: "failed/stalled", todo: "Enter or p → look at its pane" },
+  { phase: "working", when: "working", todo: "nothing; p to peek, x to cancel the order" },
+];
+
 const DIM = PALETTE.ready.ansi;
 const BOLD = "\x1b[1m";
+const INVERSE = "\x1b[1;7m";
 const dim = (text: string) => `${DIM}${text}${RESET}`;
 
 /** The order `x` cancels: the accepted one, else the first queued. */
@@ -106,9 +146,9 @@ export class FlockDashboard {
 
   invalidate() {}
 
-  /** The selected child; falls back to the first one when it has gone. */
+  /** The selected child; on open (or when it has gone) the one that most needs the user, else the first. */
   private current(view: DashboardView): DashboardChild | undefined {
-    return view.children.find((child) => child.name === this.selected) ?? view.children[0];
+    return view.children.find((child) => child.name === this.selected) ?? mostUrgent(view.children) ?? view.children[0];
   }
 
   handleInput(data: string) {
@@ -152,7 +192,7 @@ export class FlockDashboard {
     const rightWidth = inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
-    const right = (this.help ? helpLines() : child ? detailLines(child) : emptyLines(view))
+    const right = (this.help ? helpLines() : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
       .flatMap((line) => (line ? wrapTextWithAnsi(line, rightWidth - 1) : [""]))
       .slice(0, bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) =>
@@ -193,8 +233,11 @@ export class FlockDashboard {
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
+    const next = recommendedKey(child);
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
       const word = ACTION_WORDS[action];
+      // The next step stands out: inverse in its state colour.
+      if (action === next?.action) return `${PALETTE[next.phase].ansi}${INVERSE} ${label} ${word} ${RESET}`;
       return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
     });
     return [...items, `${ACCENT}${BOLD}Esc${RESET} close`];
@@ -216,9 +259,25 @@ const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET}` : `${DIM}�
 /** Child and user text on one line, with control sequences removed so they can't break the overlay. */
 const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
-function detailLines(child: DashboardChild): string[] {
+/** Boxed amber banner for an open question: who it is for, the full question, and the key to answer it. */
+export function questionBanner(q: DashboardQuestion, width: number): string[] {
+  const amber = PALETTE.question.ansi;
+  const w = Math.max(16, width);
+  const title = ` QUESTION ${q.audience === "user" ? "FOR YOU" : "FOR THE LEAD"} · ${q.id} `;
+  const row = (text: string) => `${amber}│${RESET} ${text}${" ".repeat(Math.max(0, w - 4 - visibleWidth(text)))} ${amber}│${RESET}`;
+  return [
+    `${amber}╭─${BOLD}${truncateToWidth(title, w - 3)}${RESET}${amber}${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}╮${RESET}`,
+    ...wrapTextWithAnsi(oneLine(q.question ?? "") || "(no question text)", w - 4).map(row),
+    row(`${amber}${BOLD}Press a to answer${RESET}`),
+    `${amber}╰${"─".repeat(w - 2)}╯${RESET}`,
+  ];
+}
+
+function detailLines(child: DashboardChild, width: number): string[] {
   const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+  const asked = firstQuestion(child.questions);
   const lines = [
+    ...(asked ? [...questionBanner(asked, width), ""] : []),
     `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
     "",
     ...(child.cwd ? [field("cwd", child.cwd)] : []),
@@ -227,7 +286,8 @@ function detailLines(child: DashboardChild): string[] {
     field("order", [child.order ?? "none", child.queued.length ? dim(`· queued ${child.queued.join(", ")}`) : ""].filter(Boolean).join(" ")),
   ];
   if (child.snippet) lines.push(field("latest", dim(`↳ ${oneLine(child.snippet)}`)));
-  if (child.questions.length) {
+  // One question is in the banner; several are also listed.
+  if (child.questions.length > 1) {
     lines.push("", `${PALETTE.question.ansi}${BOLD}Questions${RESET}`);
     for (const q of child.questions) {
       const to = q.audience === "user" ? ` ${PALETTE.question.ansi}${BOLD}→ YOU${RESET}` : "";
@@ -252,6 +312,10 @@ function emptyLines(view: DashboardView): string[] {
 
 function helpLines(): string[] {
   return [
+    `${BOLD}What to do when a child…${RESET}`,
+    ...NEXT_STEPS.map(({ phase, when, todo }) => `${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${when.padEnd(15)}${RESET} ${todo}`),
+    dim("The highlighted key is the selected child's next step."),
+    "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
     "",
     `${ACCENT}↑ ↓${RESET}      select a child`,
