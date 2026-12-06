@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { keyHint } from "@mariozechner/pi-coding-agent";
 import { Type, type Static } from "@sinclair/typebox";
 import { Box, Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -38,6 +38,7 @@ import {
   readScreen,
   focusSurface,
   markChildPane,
+  markLeadPane,
   paneBadge,
   readChildPanes,
   readChildPhases,
@@ -2350,6 +2351,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // Default: on for top-level sessions. Subagents (PI_SUBAGENT_SESSION) keep
     // whatever their --tools allowlist grants and show no footer status.
     if (!process.env.PI_SUBAGENT_SESSION) setOrchestrating(orchestrate ?? true, ctx);
+    if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
     else if (orchestrate !== undefined) setOrchestrating(orchestrate);
     // pi runs multiple sessions in one process. A prior session's shutdown
     // aborts the shared module poll-abort controller; install a fresh one so

@@ -16,6 +16,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { paneWeightForPhase, panesPerColumn, planLayout, type PaneWeight } from "./layout.ts";
+import { PALETTE, type StatePhase } from "./palette.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -524,42 +525,102 @@ export function focusSurface(surface: string): void {
   execFileSync("tmux", ["select-pane", "-t", surface]);
 }
 
+/** User options are data; format expressions are fixed and never interpolate names. */
+function safeLabel(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#[", "＃[");
+}
+
 export function markChildPane(surface: string, metadata: string, name: string): void {
   const badge = paneBadge(surface);
   if (!badge) return;
-  // User options are data; format expressions are fixed and never interpolate names.
   execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-state", metadata]);
-  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", `${badge.label} ${name.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#[", "＃[")}`]);
+  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", `${badge.label} ${safeLabel(name)}`]);
   execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-color", badge.color]);
-  // Respect an existing custom border setup.
-  const format = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-format"], { encoding: "utf8" }).trim();
-  const status = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-status"], { encoding: "utf8" }).trim();
-  if (status === "off" && !format.includes("@pi-child-label")) {
-    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format)]);
-    execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-status", "top"]);
-  } else {
-    // Our older format from an earlier run in this window: upgrade it.
-    const legacy = LEGACY_BORDER_PREFIXES.find((prefix) => format.startsWith(prefix));
-    if (legacy) execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format.slice(legacy.length, -1))]);
+  installBorderFormat(surface, true);
+}
+
+/**
+ * Label the lead pi's pane `🦆 lead · <name>` in our border format. Only
+ * upgrades a format we wrote earlier; the first child installs it, so a lone
+ * pi never grows a border.
+ */
+export function markLeadPane(surface: string, name: string): void {
+  if (!/^%\d+$/.test(surface) || !isTmuxAvailable()) return;
+  try {
+    execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead", "1"]);
+    execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead-name", safeLabel(name)]);
+    installBorderFormat(surface, false);
+  } catch {
+    // Cosmetic: the pane may be gone.
   }
 }
 
+/** Install our format when borders are off (`install`), or upgrade one we wrote before. A custom format is left alone. */
+function installBorderFormat(surface: string, install: boolean): void {
+  const format = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-format"], { encoding: "utf8" }).trim();
+  const fallback = ourBorderFallback(format);
+  if (fallback !== undefined) {
+    const upgraded = childBorderFormat(fallback);
+    if (upgraded !== format) execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", upgraded]);
+    return;
+  }
+  if (!install || format.includes("@pi-child-label")) return;
+  const status = execFileSync("tmux", ["show-options", "-Awv", "-t", surface, "pane-border-status"], { encoding: "utf8" }).trim();
+  if (status !== "off") return;
+  execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-format", childBorderFormat(format)]);
+  execFileSync("tmux", ["set-option", "-w", "-t", surface, "pane-border-status", "top"]);
+}
+
+/** Formats earlier pi-flock versions wrote: `<prefix><user's format>}`. */
 const LEGACY_BORDER_PREFIXES = [
   "#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],",
   "#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],",
+  "#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],",
 ];
 
+/** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
+export function ourBorderFallback(format: string): string | undefined {
+  const [head, tail] = childBorderFormat("\0").split("\0");
+  if (format.startsWith(head) && format.endsWith(tail)) return format.slice(head.length, format.length - tail.length);
+  const legacy = LEGACY_BORDER_PREFIXES.find((prefix) => format.startsWith(prefix) && format.endsWith("}"));
+  return legacy === undefined ? undefined : format.slice(legacy.length, -1);
+}
+
+/** Phase word after the badge, in the state colour; the spinner only shows while working. */
+const PHASE_WORDS: Array<[StatePhase, string]> = [
+  ["working", "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],
+  ["question", "question"],
+  ["review", "review"],
+  ["done", "✓ READY TO CLOSE"],
+  ["interrupted", "interrupted"],
+  ["failed", "failed"],
+  ["ready", "idle"],
+];
+
+/** tmux 3.8 mouse buttons (Control7 float/dock, Control8 zoom, Control9 close), labelled and dimmed. */
+function borderButtons(close: boolean): string {
+  const zoom = "#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange]";
+  const float = "#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]";
+  const kill = close ? " #[range=control|9][✕ close]#[norange]" : "";
+  return `#{?#{mouse},#[align=right]#[fg=colour244]${zoom} ${float}${kill}#[default],}`;
+}
+
 /**
- * Child panes show their badge label, prefixed live from the child's
- * `@pi-child-phase`: done → green ` ✓ READY TO CLOSE`; question/review →
- * reversed ` ● `. Children without a phase use our `@pi-child-attention`
- * flag instead. Non-child panes keep `fallback`.
+ * Child panes: badge label, then ` · <phase>` coloured by state from the
+ * child's `@pi-child-phase`; question/review (or our `@pi-child-attention`
+ * for children without a phase) reverse the label. The lead pane (`@pi-lead`)
+ * reads `🦆 lead · <name>` without a close button. Other panes keep `fallback`.
  */
 export function childBorderFormat(fallback: string): string {
   const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
-  const ready = `#{?${phaseIs("done")},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}`;
   const attention = `#{?#{@pi-child-phase},#{?#{||:${phaseIs("question")},${phaseIs("review")}},1,},#{@pi-child-attention}}`;
-  return `#{?@pi-child-label,#[fg=#{@pi-child-color}]${ready}#{?${attention},#[reverse] ● , }#{@pi-child-label} #[default],${fallback}}`;
+  const word = PHASE_WORDS.reduceRight(
+    (rest, [phase, text]) => `#{?${phaseIs(phase)},#[fg=${PALETTE[phase].tmux}]${text},${rest}}`,
+    "#{@pi-child-phase}",
+  );
+  const child = `#[fg=#{@pi-child-color}]#{?${attention},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]${borderButtons(true)}`;
+  const lead = `#[bold] 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
+  return `#{?@pi-child-label,${child},#{?@pi-lead,${lead},${fallback}}}`;
 }
 
 // ── Peek ──
