@@ -25,19 +25,25 @@ export type ReminderClocks = Map<string, { since: number; fired: boolean }>;
  * once it stops holding its clock is dropped, so the next occurrence re-arms.
  * `order` is the child's latest accepted, unreported order.
  */
-export function dueReminders(
+export function dueReminders(...args: Parameters<typeof dueReminderItems>): string[] {
+  return dueReminderItems(...args).map(({ line }) => line);
+}
+
+/** Like `dueReminders`, plus the `q-N` a question reminder is about. */
+export function dueReminderItems(
   clocks: ReminderClocks,
   child: { name: string; phase?: string; order?: string; questions?: Array<{ id: string; re?: string }> },
   now: number,
   config: ReminderConfig,
-): string[] {
+): Array<{ line: string; question?: string }> {
   const { name, phase, order, questions = [] } = child;
-  const active = new Map<string, { after: number; line: (waitedMs: number) => string }>();
+  const active = new Map<string, { after: number; question?: string; line: (waitedMs: number) => string }>();
   // v2 children: one reminder per unanswered `q-N`; v1 children: one per order.
   if (phase === "question" && questions.length) {
     for (const { id, re } of questions) {
       active.set(`question:${id}`, {
         after: config.questionMs,
+        question: id,
         line: (waited) => `Reminder: "${name}" has waited ${Math.floor(waited / 60_000)}m for an answer to ${id}${re ? ` (re ${re})` : ""}.`,
       });
     }
@@ -55,16 +61,16 @@ export function dueReminders(
     });
   }
   for (const key of clocks.keys()) if (!active.has(key)) clocks.delete(key);
-  const lines: string[] = [];
-  for (const [key, { after, line }] of active) {
+  const due: Array<{ line: string; question?: string }> = [];
+  for (const [key, { after, question, line }] of active) {
     let clock = clocks.get(key);
     if (!clock) clocks.set(key, (clock = { since: now, fired: false }));
     if (!clock.fired && now - clock.since >= after) {
       clock.fired = true;
-      lines.push(line(now - clock.since));
+      due.push({ line: line(now - clock.since), ...(question ? { question } : {}) });
     }
   }
-  return lines;
+  return due;
 }
 
 /** True while a reminded condition still holds (widget `⏰`). */

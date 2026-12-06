@@ -5,7 +5,7 @@ import { join } from "node:path";
 /** Who should answer a child's question: the orchestrator itself, or the user via the orchestrator. */
 export type QuestionAudience = "orchestrator" | "user";
 
-/** `ask_question` payload in `.ask.d/`. v2 adds `id` (`q-N`), `re` (the open order) and `audience`; v1 has only name/agent/question. */
+/** `ask_question` payload in `.ask.d/`. v2 adds `id` (`q-N`), `re` (the open order), `audience` and optional choices; v1 has only name/agent/question. */
 export type QueuedQuestion = {
   v?: 2;
   id?: string;
@@ -14,6 +14,9 @@ export type QueuedQuestion = {
   name: string;
   agent: string;
   question: string;
+  /** Choices for the answer (max 6); the user may still type their own. */
+  options?: { label: string; description?: string }[];
+  multiSelect?: boolean;
 };
 
 /** Protocol v2 message kinds sent from the orchestrator to a child's inbox. */
