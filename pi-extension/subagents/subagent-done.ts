@@ -32,6 +32,7 @@ import {
   type ReportStatus,
 } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
+import { PALETTE, reducedMotion } from "./palette.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
 export function shouldMarkUserTookOver(agentStarted: boolean): boolean {
@@ -374,6 +375,51 @@ export function childPhase(turn: {
   return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "review";
 }
 
+const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+/**
+ * Cycles `@pi-child-spin` on the pane border while working. One async tmux
+ * call per frame; a frame is skipped while the previous call is in flight,
+ * and stop() unsets the option once nothing is in flight.
+ */
+export function createBorderSpinner(intervalMs = 250) {
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let pane = "";
+  let busy = false;
+  let shown = false;
+  let frame = 0;
+  const tmux = (args: string[]) => {
+    busy = true;
+    execFile("tmux", args, { timeout: 2000 }, () => {
+      busy = false;
+      if (!timer && shown) clear();
+    });
+  };
+  const clear = () => {
+    if (busy) return;
+    shown = false;
+    tmux(["set-option", "-p", "-u", "-t", pane, "@pi-child-spin"]);
+  };
+  return {
+    start(target: string) {
+      if (timer) return;
+      pane = target;
+      timer = setInterval(() => {
+        if (busy) return;
+        shown = true;
+        tmux(["set-option", "-p", "-t", pane, "@pi-child-spin", [...SPINNER_FRAMES][frame++ % 10]]);
+      }, intervalMs);
+      timer.unref?.();
+    },
+    stop() {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = null;
+      if (shown) clear();
+    },
+  };
+}
+
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
   let denied: string[] = [];
@@ -381,17 +427,21 @@ export default function (pi: ExtensionAPI) {
 
   // Read subagent identity from env vars (set by parent orchestrator)
   let goalState: ChildPhase = "ready";
+  const borderSpinner = createBorderSpinner();
   let publishedPhase = "";
   // Lets the parent's layout and widget see at a glance which panes need the human or can close.
+  // The pane border line takes the state colour too (pane-border-style is per pane since tmux 3.x).
   const publishPhase = () => {
     const pane = process.env.TMUX_PANE;
     if (!pane || publishedPhase === goalState) return;
     publishedPhase = goalState;
     try {
-      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState], { stdio: "ignore", timeout: 2000 });
+      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState, ";", "set-option", "-p", "-t", pane, "pane-border-style", `fg=${PALETTE[goalState].tmux}`], { stdio: "ignore", timeout: 2000 });
     } catch {
       // Best effort: the pane may be gone or tmux unavailable.
     }
+    if (goalState === "working" && !reducedMotion()) borderSpinner.start(pane);
+    else borderSpinner.stop();
   };
   const goalBadges = {
     ready: { glyph: "○", label: "READY", color: "dim" },
@@ -820,6 +870,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (event) => {
     if (inboxTimer) clearInterval(inboxTimer);
     inboxTimer = null;
+    borderSpinner.stop();
     recorder.sessionShutdown((event as any).reason);
   });
 

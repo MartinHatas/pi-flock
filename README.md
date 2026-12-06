@@ -191,10 +191,37 @@ The card shrinks to one line in panes under 70 columns or 20 rows. Auto-exit chi
 
 ### Pane borders
 
-If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and the progress view. If you already use your own border format, pi-flock leaves it alone.
+If your window has pane border status off, pi-flock turns on top borders and labels each child pane with a coloured badge `◆<pane id> <name>`. The same badge appears in the widget, the card and the progress view. The badge colour tells children apart; the phase after it says what the child is doing, in the state colour:
 
-- A child asking a question or waiting for review gets a reversed ` ● ` before its label until you focus it.
-- A child ready to close shows a green `✓ READY TO CLOSE`.
+```
+── 🦆 lead · pi-flock ──────────────────────────── [⤢ zoom] [⧉ float]
+── ◆2 api · ⠹ working ─────────────────── [⤢ zoom] [⧉ float] [✕ close]
+── ● ◆4 web · question ─────────────────── [⤢ zoom] [⧉ float] [✕ close]
+── ◆3 events · ✓ READY TO CLOSE ────────── [⤢ zoom] [⧉ float] [✕ close]
+```
+
+| Phase | Colour |
+| --- | --- |
+| `working` (with a spinner) | blue |
+| `question` | orange |
+| `review` | purple |
+| `✓ READY TO CLOSE` | green |
+| `interrupted` | dark orange |
+| `failed` | red |
+| `idle` | grey |
+
+- The border line of a child pane takes the same colour while the pane is not focused.
+- A child asking a question or waiting for review also gets a reversed ` ● ` before its label.
+- The lead pane reads `🦆 lead · <session name or directory>`. Other panes in the window keep their usual tmux label.
+- Set `PI_FLOCK_REDUCED_MOTION=1` to stop the spinner.
+
+With tmux mouse support on, the right side of each border has buttons (tmux 3.8 shows them as `[f] [z] [x]`; pi-flock labels them):
+
+- `[⤢ zoom]` / `[⤡ unzoom]` zooms the pane to the whole window and back.
+- `[⧉ float]` / `[⧉ dock]` turns the pane into a floating pane and back (tmux 3.8+).
+- `[✕ close]` asks to kill the child pane. The lead gets the usual "closed" note. The lead pane has no close button.
+
+If you already use your own border format, pi-flock leaves it alone. Formats written by earlier pi-flock versions are upgraded in place.
 
 ### Layout
 

@@ -8,6 +8,8 @@ const savedCwd = process.cwd();
 const root = mkdtempSync(join(tmpdir(), "subagents-hermetic-"));
 
 for (const key of Object.keys(savedEnv)) delete process.env[key];
+// Never mark the developer's real tmux pane (e.g. the lead label on session_start).
+delete process.env.TMUX_PANE;
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 process.chdir(root);
 

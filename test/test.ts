@@ -3348,19 +3348,100 @@ describe("weighted pane layout (layout.ts)", () => {
     assert.equal(minPaneRows({ PI_SUBAGENT_MIN_PANE_ROWS: "x" }), 6);
   });
 
-  it("peek popup needs tmux 3.2 and attention keeps a custom fallback", async () => {
+  it("peek popup needs tmux 3.2 and non-flock panes keep a custom fallback", async () => {
     const { supportsPopup, childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
     assert.deepEqual(["tmux 3.1c", "tmux 3.2a", "tmux 3.8", "tmux next-3.4", "tmux master", "tmux 2.9"].map(supportsPopup), [false, true, true, true, true, false]);
-    assert.ok(childBorderFormat("#{pane_title}").endsWith(",#{pane_title}}"));
+    assert.ok(childBorderFormat("#{pane_title}").endsWith(",#{pane_title}}}"));
   });
 
-  it("border format marks done panes ready to close and phase-driven attention", async () => {
+  /**
+   * Minimal tmux format evaluator for the constructs our border uses:
+   * #{?cond,a,b}, #{==:a,b}, #{||:a,b}, #{name}, `@option` conditions.
+   */
+  function renderBorder(format: string, vars: Record<string, string>): string {
+    let i = 0;
+    const value = (name: string) => vars[name] ?? "";
+    function parseUntil(stops: string[]): string {
+      let out = "";
+      let depth = 0;
+      while (i < format.length) {
+        if (format.startsWith("#{", i)) { out += expr(); continue; }
+        const ch = format[i];
+        if (ch === "[" && format[i - 1] === "#") depth++;
+        if (ch === "]" && depth) depth--;
+        if (!depth && stops.includes(ch)) return out;
+        out += ch;
+        i++;
+      }
+      return out;
+    }
+    function expr(): string {
+      i += 2;
+      if (format[i] === "?") {
+        i++;
+        const cond = format.startsWith("#{", i) ? expr() : value(parseUntil([","]));
+        i++;
+        const yes = parseUntil([","]);
+        i++;
+        const no = parseUntil(["}"]);
+        i++;
+        return cond && cond !== "0" ? yes : no;
+      }
+      for (const op of ["==:", "||:"]) {
+        if (format.startsWith(op, i)) {
+          i += op.length;
+          const left = parseUntil([","]);
+          i++;
+          const right = parseUntil(["}"]);
+          i++;
+          if (op === "==:") return left === right ? "1" : "0";
+          return (left && left !== "0") || (right && right !== "0") ? "1" : "0";
+        }
+      }
+      const name = parseUntil(["}"]);
+      i++;
+      return value(name);
+    }
+    return parseUntil([]);
+  }
+  const plain = (text: string) => text.replace(/#\[[^\]]*\]/g, "");
+
+  it("border format labels phases, buttons, the lead pane and other panes", async () => {
     const { childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
-    const format = childBorderFormat("#{pane_title}");
-    assert.ok(format.includes("#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}"));
-    assert.ok(format.includes("#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}}"));
-    // Without a phase (older children) our own attention flag decides.
-    assert.ok(format.includes("#{?#{@pi-child-phase},") && format.includes(",#{@pi-child-attention}}"));
+    const { PALETTE } = await import("../pi-extension/subagents/palette.ts");
+    const fallback = '#{pane_index} "#{pane_title}"';
+    const format = childBorderFormat(fallback);
+    const child = { "@pi-child-label": "◆5 api", "@pi-child-color": "colour81", mouse: "1" };
+    const expected: Record<string, string> = {
+      working: "◆5 api · ⠹ working",
+      question: "● ◆5 api · question",
+      review: "● ◆5 api · review",
+      done: "◆5 api · ✓ READY TO CLOSE",
+      failed: "◆5 api · failed",
+      ready: "◆5 api · idle",
+      interrupted: "◆5 api · interrupted",
+    };
+    for (const [phase, label] of Object.entries(expected)) {
+      const out = renderBorder(format, { ...child, "@pi-child-phase": phase, "@pi-child-spin": phase === "working" ? "⠹" : "" });
+      assert.equal(plain(out).trim(), `${label} [⤢ zoom] [⧉ float] [✕ close]`, phase);
+      assert.ok(out.includes(`#[fg=${PALETTE[phase as keyof typeof PALETTE].tmux}]`), phase);
+    }
+    // No spinner yet: no stray space before the word.
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", mouse: "" })).trim(), "◆5 api · working");
+    // Older children without a phase: our attention flag, no phase word.
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-attention": "1", mouse: "" })).trim(), "● ◆5 api");
+    // Toggled buttons, dimmed, same control ranges as tmux's defaults.
+    const toggled = renderBorder(format, { ...child, "@pi-child-phase": "ready", window_zoomed_flag: "1", pane_floating_flag: "1" });
+    assert.ok(plain(toggled).endsWith("[⤡ unzoom] [⧉ dock] [✕ close]"));
+    assert.ok(toggled.includes("#[fg=colour244]#[range=control|8]") && toggled.includes("#[range=control|7]") && toggled.includes("#[range=control|9]"));
+
+    // Lead pane: labelled, buttons but no close.
+    const lead = renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "pi-flock", mouse: "1", pane_index: "0", pane_title: "host" });
+    assert.equal(plain(lead).trim(), "🦆 lead · pi-flock [⤢ zoom] [⧉ float]");
+    assert.equal(plain(renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x" })).trim(), "🦆 lead · x");
+    // Any other pane keeps the user's format untouched.
+    assert.equal(renderBorder(format, { mouse: "1", pane_index: "2", pane_title: "vim" }), '2 "vim"');
+
     // Balanced braces, so tmux parses the nested conditionals.
     let depth = 0;
     for (const ch of format.replaceAll("#{", "{")) {
@@ -3369,6 +3450,20 @@ describe("weighted pane layout (layout.ts)", () => {
       assert.ok(depth >= 0);
     }
     assert.equal(depth, 0);
+  });
+
+  it("upgrades every earlier pi-flock border format and leaves custom ones alone", async () => {
+    const { childBorderFormat, ourBorderFallback } = await import("../pi-extension/subagents/tmux.ts");
+    const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
+    const earlier = [
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?@pi-child-attention,#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
+      childBorderFormat(user),
+    ];
+    for (const format of earlier) assert.equal(ourBorderFallback(format), user);
+    assert.equal(ourBorderFallback(user), undefined);
+    assert.equal(ourBorderFallback("#{?@pi-child-label,mine,#{pane_title}}"), undefined);
   });
 
   it("maps published child phases to pane weights", async () => {
@@ -3592,9 +3687,11 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.turn("[orchestrator] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
-      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option")).map((line) => line.split(" ").at(-1)),
+      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
         ["ready", "working", "done", "working", "review", "working", "review", "ready"]);
-      assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready$/m);
+      // Phase and border line colour in one tmux call.
+      assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready ; set-option -p -t %42 pane-border-style fg=colour244$/m);
+      assert.match(readFileSync(log, "utf8"), /@pi-child-phase done ; set-option -p -t %42 pane-border-style fg=colour42$/m);
 
       // A resumed pane keeps its published outcome until a new turn runs.
       writeFileSync(join(bin, "tmux"), `#!/bin/sh\ncase "$1" in show-options) echo done ;; *) echo "$*" >> ${shellEscape(log)} ;; esac\n`, { mode: 0o755 });
@@ -3604,7 +3701,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.ok(resumed.progressLines()[0].startsWith("✓ READY TO CLOSE"));
       assert.equal(readFileSync(log, "utf8"), "");
       resumed.fire("agent_start");
-      assert.match(readFileSync(log, "utf8"), /@pi-child-phase working$/m);
+      assert.match(readFileSync(log, "utf8"), /@pi-child-phase working ; /m);
+      // Stop its border spinner before PATH points back at the real tmux.
+      resumed.fire("session_shutdown");
 
       // A work order already waiting in the inbox means the pane is not closable yet.
       const waiting = await bootChild("repo", { pane: "%43" });
@@ -3614,6 +3713,59 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.ok(waiting.progressLines()[0].startsWith("◆ REPORTED"));
     } finally {
       process.env.PATH = prevPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("spins the pane border only while working, one tmux call at a time, honouring reduced motion", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
+    const log = join(bin, "calls.log");
+    // Each call takes 400ms, longer than a 250ms frame.
+    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "start $*" >> ${shellEscape(log)}\nsleep 0.4\necho end >> ${shellEscape(log)}\n`, { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevMotion = process.env.PI_FLOCK_REDUCED_MOTION;
+    process.env.PATH = `${bin}:${prevPath}`;
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+    const spins = () => lines().filter((line) => line.includes("@pi-child-spin"));
+    try {
+      const child = await bootChild("repo", { pane: "%42" });
+      child.fire("session_start");
+      await sleep(600);
+      assert.deepEqual(spins(), [], "idle: no spinner");
+
+      child.fire("agent_start");
+      const started = Date.now();
+      await sleep(1400);
+      const during = spins();
+      // Rate limit: a frame is skipped while the previous call runs, so ≤ 1 call per 400ms.
+      assert.ok(during.length >= 2 && during.length <= Math.ceil((Date.now() - started) / 400), during.join("\n"));
+      assert.match(during[0], /^start set-option -p -t %42 @pi-child-spin ⠋$/);
+      assert.match(during[1], /@pi-child-spin ⠙$/);
+
+      child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
+      await sleep(1200);
+      const after = spins();
+      assert.match(after.at(-1)!, /^start set-option -p -u -t %42 @pi-child-spin$/, "cleared after work");
+      await sleep(600);
+      assert.equal(spins().length, after.length, "stopped");
+      // Never two tmux spinner calls in flight at once.
+      let open = 0;
+      for (const line of lines()) {
+        if (line.startsWith("start") && line.includes("@pi-child-spin")) assert.equal(open++, 0, line);
+        else if (line === "end" && open) open--;
+      }
+
+      writeFileSync(log, "");
+      process.env.PI_FLOCK_REDUCED_MOTION = "1";
+      const calm = await bootChild("repo", { pane: "%43" });
+      calm.fire("agent_start");
+      await sleep(700);
+      calm.fire("session_shutdown");
+      assert.deepEqual(spins(), [], "reduced motion: no spinner");
+    } finally {
+      process.env.PATH = prevPath;
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", prevMotion);
       rmSync(bin, { recursive: true, force: true });
     }
   });
