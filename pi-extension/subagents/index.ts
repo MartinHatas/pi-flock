@@ -768,6 +768,8 @@ interface RunningSubagent {
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
   reminders?: ReminderClocks;
+  /** P-6 questions delivered to the orchestrator and not answered yet: id → order. */
+  questions?: Map<string, string | undefined>;
 }
 
 type OrderState = "queued" | "accepted" | "reported" | "cancelled";
@@ -1308,6 +1310,11 @@ function handleSubagentSteer(
     };
   }
   if (kind === "order") setOrderState(running, messageId, "queued");
+  // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
+  if (kind !== "info") {
+    if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
+    else running.questions?.clear();
+  }
 
   running.statusState = forceStatusAfterInterrupt(running.statusState, now);
   updateWidget();
@@ -1420,7 +1427,11 @@ function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, str
   const lines: string[] = [];
   for (const running of runningSubagents.values()) {
     const order = openOrders(running).accepted.at(-1);
-    lines.push(...dueReminders(running.reminders ??= new Map(), { name: running.name, phase: phases.get(running.surface), order }, now, config));
+    const phase = phases.get(running.surface);
+    // Settled phases mean the child got its answers (e.g. the human answered in the pane).
+    if (phase && phase !== "question" && phase !== "working") running.questions?.clear();
+    const questions = [...(running.questions ?? [])].map(([id, re]) => ({ id, re }));
+    lines.push(...dueReminders(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config));
   }
   if (!lines.length) return;
   pi.sendMessage(
@@ -1960,6 +1971,7 @@ function deliverPendingQuestion(running: RunningSubagent): void {
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience } = payload;
+    if (id) (running.questions ??= new Map()).set(id, re);
     const toUser = audience === "user";
     const reply = `subagent_message({ name: "${name}", kind: "answer"${id ? `, re: "${id}"` : ""}, message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;

@@ -4330,6 +4330,55 @@ describe("protocol nudges (P-9, P-10)", () => {
     assert.deepEqual(dueReminders(clocks, asking, 42 * MIN, config), ['Reminder: "api" has waited 10m for an answer (re wo-7).']);
   });
 
+  it("reminds once per unanswered q-N and drops answered questions (P-6, P-9)", async () => {
+    const { dueReminders } = await import("../pi-extension/subagents/reminders.ts");
+    const clocks = new Map();
+    const asking = { name: "api", phase: "question", order: "wo-7", questions: [{ id: "q-1", re: "wo-7" }] };
+    dueReminders(clocks, asking, 0, config);
+    const both = { ...asking, questions: [...asking.questions, { id: "q-2", re: "wo-7" }] };
+    assert.deepEqual(dueReminders(clocks, both, 5 * MIN, config), []);
+    assert.deepEqual(dueReminders(clocks, both, 10 * MIN, config), ['Reminder: "api" has waited 10m for an answer to q-1 (re wo-7).']);
+    assert.deepEqual(dueReminders(clocks, both, 15 * MIN, config), ['Reminder: "api" has waited 10m for an answer to q-2 (re wo-7).']);
+    assert.deepEqual(dueReminders(clocks, { ...asking, questions: [{ id: "q-2", re: "wo-7" }] }, 16 * MIN, config), []);
+    assert.deepEqual([...clocks.keys()], ["question:q-2"], "the answered question's clock is dropped");
+  });
+
+  it("tracks delivered question ids per child and settles them with answers (P-6, P-9)", async () => {
+    const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-nudge-q-"));
+    const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
+    writeFileSync(join(bin, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE };
+    process.env.PATH = `${bin}:${prev.path}`;
+    delete process.env.TMUX_PANE;
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const child = { ...makeChild(dir), surface: "%pi-test-nudge-q", registryDir: join(dir, "artifacts") };
+      runningMap.clear();
+      runningMap.set("c1", child);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "a?" });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "b?" });
+      testApi.deliverPendingQuestion(child);
+      assert.deepEqual([...child.questions.keys()], ["q-1", "q-2"]);
+      testApi.handleSubagentSteer({ name: "api", message: "a", kind: "answer", re: "q-1" });
+      assert.deepEqual([...child.questions.keys()], ["q-2"]);
+      sentMessages.length = 0;
+      const phases = new Map([["%pi-test-nudge-q", "question"]]);
+      testApi.sendDueReminders(api, 0, phases, config);
+      testApi.sendDueReminders(api, 10 * MIN, phases, config);
+      assert.deepEqual(sentMessages.map(({ message }) => message.content), ['Reminder: "api" has waited 10m for an answer to q-2 (re wo-7).']);
+      testApi.handleSubagentSteer({ name: "api", message: "all", kind: "answer" });
+      assert.equal(child.questions.size, 0, "an answer without re settles every question");
+    } finally {
+      runningMap.clear();
+      process.env.PATH = prev.path;
+      restoreEnvVar("TMUX_PANE", prev.pane);
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it("reminds once about an open order only while the child is idle", async () => {
     const { dueReminders } = await import("../pi-extension/subagents/reminders.ts");
     const clocks = new Map();

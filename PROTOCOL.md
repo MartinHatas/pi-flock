@@ -15,7 +15,7 @@ Status: **v2 implemented**: envelope and kinds (P-1), order lifecycle (P-2), `in
 
 Report `fields` (P-7): `{status:"done"|"blocked"|"partial"|"cancelled"|"failed"|"unknown", contractChanges?, branch?, commit?, openQuestions?}`, parsed child-side from the `repo` report labels (`Status:`, `Contract changes:`, `Branch/commit:`, `Open questions:`; bold, bullets and multi-line values tolerated; `none`/`n/a` dropped). The child's `done` phase follows `fields.status`.
 
-Questions (P-6): answers tagged `re q-N` clear only that question; the child stays `question` until all pending questions are answered, or an answer without `re` (or with an unknown `re`), any other orchestrator message, or human input arrives.
+Questions (P-6): answers tagged `re q-N` clear only that question; the child stays `question` until all pending questions are answered, or an answer without `re` (or with an unknown `re`), any other orchestrator message, or human input arrives. The parent tracks delivered `q-N` ids per child the same way, and the question reminder (P-9) fires once per unanswered id (v1 children: once per order).
 
 Child rendering: order `[orchestrator order wo-7]\n<text>` (a turn, one report); answer `[orchestrator answer re wo-7]\n<text>` (a turn when idle, a steer when running; continues the current order); info `pi.sendMessage({customType:"orchestrator_info"}, {deliverAs:"nextTurn"})` (no turn, no report). Cancel: running order → `ctx.abort()` and a `cancelled` report; order parked on a question → `cancelled` report at once; queued order → dropped with a `cancelled` report; else `unknown-order`.
 

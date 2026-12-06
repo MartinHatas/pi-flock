@@ -27,13 +27,21 @@ export type ReminderClocks = Map<string, { since: number; fired: boolean }>;
  */
 export function dueReminders(
   clocks: ReminderClocks,
-  child: { name: string; phase?: string; order?: string },
+  child: { name: string; phase?: string; order?: string; questions?: Array<{ id: string; re?: string }> },
   now: number,
   config: ReminderConfig,
 ): string[] {
-  const { name, phase, order } = child;
+  const { name, phase, order, questions = [] } = child;
   const active = new Map<string, { after: number; line: (waitedMs: number) => string }>();
-  if (phase === "question") {
+  // v2 children: one reminder per unanswered `q-N`; v1 children: one per order.
+  if (phase === "question" && questions.length) {
+    for (const { id, re } of questions) {
+      active.set(`question:${id}`, {
+        after: config.questionMs,
+        line: (waited) => `Reminder: "${name}" has waited ${Math.floor(waited / 60_000)}m for an answer to ${id}${re ? ` (re ${re})` : ""}.`,
+      });
+    }
+  } else if (phase === "question") {
     active.set(`question:${order ?? ""}`, {
       after: config.questionMs,
       line: (waited) => `Reminder: "${name}" has waited ${Math.floor(waited / 60_000)}m for an answer${order ? ` (re ${order})` : ""}.`,
