@@ -2709,6 +2709,68 @@ describe("subagents widget rendering", () => {
     }
   });
 
+  it("maps child phases to rows: done is a calm ready-to-close row sorted last, question/review pulse", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const agents = [child(1, now), child(2, now, activeTool(now)), child(3, now), child(4, now), { ...child(5, now), merged: true }];
+      const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "review"]]);
+      const at = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderSubagentWidgetLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
+      const plain = at(now);
+      assert.match(plain[0], /1 active · 1 asking · 1 review · 2 ready to close/);
+      assert.match(plain[1], /child-number-2 .* active · bash 5s/);
+      assert.match(plain[2], /\? .*child-number-3 .* asking/);
+      assert.match(plain[3], /● .*child-number-4 .* review/);
+      assert.match(plain[4], /✓ .*child-number-1 .* ready to close │/);
+      assert.match(plain[5], /✓ .*child-number-5 .* ready to close · merged │/);
+      const raw = (t: number) => { Date.now = () => t; return subagentsModule.__test__.renderSubagentWidgetLines(agents, 80, phases); };
+      assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
+      assert.equal(raw(now)[4], raw(now + 500)[4], "ready to close is calm");
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("keeps ready rows last and leads with attention rows only when overflowing", () => {
+    const { sortWidgetRows } = subagentsModule.__test__;
+    const rows = ["ready", "active", "stalled", "waiting"].map((state) => ({ state }));
+    assert.deepEqual(sortWidgetRows(rows, false).map((r: any) => r.state), ["active", "stalled", "waiting", "ready"]);
+    assert.deepEqual(sortWidgetRows(rows, true).map((r: any) => r.state), ["stalled", "active", "waiting", "ready"]);
+    assert.equal(subagentsModule.__test__.widgetTickMs(["ready", "waiting"]), 1000);
+  });
+
+  describe("isWorktreeMerged", () => {
+    const fakeGit = (o: { status?: string; head?: string; reflog?: string; ancestor?: boolean }) => {
+      const calls: string[] = [];
+      const git = async (cwd: string, args: string[]) => {
+        calls.push(`${cwd} ${args.join(" ")}`);
+        if (args[0] === "status") return o.status ?? "";
+        if (args[0] === "rev-parse") return `${o.head ?? "h2"}\n`;
+        if (args[0] === "reflog") return o.reflog ?? "h2\nh1\n";
+        if (args[0] === "merge-base") { if (o.ancestor === false) throw new Error("exit 1"); return ""; }
+        throw new Error(`unexpected ${args}`);
+      };
+      return { git, calls };
+    };
+    const merged = (o: Parameters<typeof fakeGit>[0]) => subagentsModule.__test__.isWorktreeMerged("/wt", "/src", fakeGit(o).git);
+
+    it("is merged when new commits are in the source HEAD and only a node_modules symlink is untracked", async () => {
+      const { git, calls } = fakeGit({ status: "?? node_modules\n" });
+      assert.equal(await subagentsModule.__test__.isWorktreeMerged("/wt", "/src", git), true);
+      assert.ok(calls.includes("/src merge-base --is-ancestor h2 HEAD"));
+    });
+
+    it("is not merged when dirty, unmerged, without new commits, or on git errors", async () => {
+      assert.equal(await merged({ status: " M a.ts\n" }), false);
+      assert.equal(await merged({ status: "?? node_modules/\n" }), false);
+      assert.equal(await merged({ ancestor: false }), false);
+      assert.equal(await merged({ reflog: "h2\n" }), false);
+      assert.equal(await merged({ reflog: "" }), false);
+      assert.equal(await subagentsModule.__test__.isWorktreeMerged("/wt", "/src", async () => { throw new Error("no git"); }), false);
+    });
+  });
+
   it("truncates the right-hand status instead of overflowing when it alone is too wide", () => {
     const testApi = (subagentsModule as any).__test__;
     assert.ok(testApi, "expected subagents test helpers to be exported");

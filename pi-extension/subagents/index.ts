@@ -6,6 +6,8 @@ import { Type, type Static } from "@sinclair/typebox";
 import { Box, Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   readdirSync,
   readFileSync,
@@ -508,10 +510,14 @@ const ICON_YELLOW = "\x1b[38;2;214;181;94m";
 const ICON_RED = "\x1b[38;2;224;108;117m";
 const ICON_DIM = "\x1b[38;2;128;128;128m";
 
-/** Widget-level state: a status kind, or "asking" for a child parked on ask_question. */
-type WidgetState = StatusSnapshot["kind"] | "asking";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "waiting", "starting", "stalled"];
-const ATTENTION_STATES = new Set<WidgetState>(["asking", "stalled"]);
+/**
+ * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
+ * pane option ("asking", "review", "ready" to close) or a merged worktree.
+ */
+type WidgetState = StatusSnapshot["kind"] | "asking" | "review" | "ready";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "running", "asking", "review", "waiting", "starting", "stalled", "ready"];
+const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
+const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled"]);
 const ANIMATED_STATES = new Set<WidgetState>(["active", "running", ...ATTENTION_STATES]);
 const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
@@ -519,8 +525,25 @@ const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_IN
 const MAX_DETAILED_WIDGET_ROWS = 6;
 const MAX_WIDGET_ROWS = 12;
 
-function widgetState(snapshot: StatusSnapshot): WidgetState {
+function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
+  if (phase === "done" || merged) return "ready";
+  if (phase === "question") return "asking";
+  if (phase === "review") return "review";
   return snapshot.kind === "waiting" && snapshot.latestEvent === "ask_question" ? "asking" : snapshot.kind;
+}
+
+/** Status-column text for a row; phase-driven states override the activity label. */
+function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
+  if (state === "ready") return ` ready to close${merged ? " · merged" : ""} `;
+  if (state === "review") return " review ";
+  if (state === "asking") return ` asking${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
+  return formatWidgetRightLabel(snapshot);
+}
+
+/** Display order: ready-to-close rows sink below the rest; when overflowing, attention rows lead. */
+function sortWidgetRows<T extends { state: WidgetState }>(rows: T[], overflow: boolean): T[] {
+  const rank = (state: WidgetState) => state === "ready" ? 2 : overflow && ATTENTION_STATES.has(state) ? 0 : 1;
+  return [...rows].sort((a, b) => rank(a.state) - rank(b.state));
 }
 
 /** Header/summary text, e.g. "2 active · 1 waiting". */
@@ -528,7 +551,7 @@ function formatStateCounts(states: WidgetState[]): string {
   return WIDGET_STATE_ORDER
     .map((state) => [state, states.filter((s) => s === state).length] as const)
     .filter(([, n]) => n > 0)
-    .map(([state, n]) => `${n} ${state}`)
+    .map(([state, n]) => `${n} ${WIDGET_STATE_NAMES[state] ?? state}`)
     .join(" · ");
 }
 
@@ -551,8 +574,12 @@ function widgetIcon(state: WidgetState, now = Date.now()): string {
       return `${ICON_GREEN}${spinnerFrame(now)}${RST}`;
     case "asking":
       return `${pulseColor(ICON_YELLOW, now)}?${RST}`;
+    case "review":
+      return `${pulseColor(ICON_YELLOW, now)}●${RST}`;
     case "stalled":
       return `${pulseColor(ICON_RED, now)}✗${RST}`;
+    case "ready":
+      return `${ICON_GREEN}✓${RST}`;
     case "starting":
       return `${ICON_DIM}◌${RST}`;
     case "waiting":
@@ -716,6 +743,9 @@ interface RunningSubagent {
   cwd?: string;
   sourceCwd?: string;
   intent?: string;
+  /** Worktree branch is merged into the source checkout (best-effort, refreshed every 10s). */
+  merged?: boolean;
+  mergedCheckedAt?: number;
 }
 
 /** All currently running subagents, keyed by id. */
@@ -814,22 +844,19 @@ function borderBottom(width: number): string {
   return `${ACCENT}╰${"─".repeat(inner)}╯${RST}`;
 }
 
-function renderSubagentWidgetLines(agents: RunningSubagent[], width: number): string[] {
+function renderSubagentWidgetLines(agents: RunningSubagent[], width: number, phases = childPhases): string[] {
   const now = Date.now();
   const rows = agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
-    return { agent, snapshot, state: widgetState(snapshot) };
+    return { agent, snapshot, state: widgetState(snapshot, phases.get(agent.surface), agent.merged) };
   });
   const lines: string[] = [borderTop("Subagents", formatStateCounts(rows.map((row) => row.state)), width)];
 
   // Many children: one line each, attention rows first, the rest summarised.
-  let shown = rows;
-  let hidden: typeof rows = [];
-  if (rows.length > MAX_WIDGET_ROWS) {
-    const ordered = [...rows].sort((a, b) => Number(ATTENTION_STATES.has(b.state)) - Number(ATTENTION_STATES.has(a.state)));
-    shown = ordered.slice(0, MAX_WIDGET_ROWS - 1);
-    hidden = ordered.slice(MAX_WIDGET_ROWS - 1);
-  }
+  const overflow = rows.length > MAX_WIDGET_ROWS;
+  const ordered = sortWidgetRows(rows, overflow);
+  const shown = overflow ? ordered.slice(0, MAX_WIDGET_ROWS - 1) : ordered;
+  const hidden = overflow ? ordered.slice(MAX_WIDGET_ROWS - 1) : [];
   const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
 
   for (const { agent, snapshot, state } of shown) {
@@ -842,12 +869,14 @@ function renderSubagentWidgetLines(agents: RunningSubagent[], width: number): st
     const left = ` ${icon} ${elapsed}  ${identity}${agentTag} `;
     // A running tool shows its own elapsed time rather than the whole active phase.
     const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-    const label = statusConfig.enabled
-      ? formatWidgetRightLabel(toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot)
+    const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
+      ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
       : agent.cli === "claude"
         ? " running… "
         : " starting… ";
-    const right = ATTENTION_STATES.has(state) ? `${pulseColor(state === "stalled" ? ICON_RED : ICON_YELLOW, now)}${label}${RST}` : label;
+    const right = ATTENTION_STATES.has(state)
+      ? `${pulseColor(state === "stalled" ? ICON_RED : ICON_YELLOW, now)}${label}${RST}`
+      : state === "ready" ? `${ICON_GREEN}${label}${RST}` : label;
 
     if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
       lines.push(borderLine(left, "", width), borderLine(`   ↳${right}`, "", width));
@@ -1292,18 +1321,84 @@ export const __test__ = {
   widgetState,
   widgetTickMs,
   formatStateCounts,
+  sortWidgetRows,
+  widgetRowLabel,
+  isWorktreeMerged,
 };
+
+/** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
+let childPhases = new Map<string, string>();
+
+/**
+ * Read every pane's `@pi-child-phase` in one tmux call. Unset/older children
+ * are simply absent.
+ * shortcut: local copy until tmux.ts `readChildPhases()` (ui-layout) merges; swap then.
+ */
+function readChildPhases(): Map<string, string> {
+  try {
+    const out = execFileSync("tmux", ["list-panes", "-a", "-F", "#{pane_id} #{@pi-child-phase}"], { encoding: "utf8" });
+    return new Map(out.split("\n").flatMap((line) => {
+      const [pane, phase] = line.trim().split(" ");
+      return pane && phase ? [[pane, phase] as [string, string]] : [];
+    }));
+  } catch {
+    return new Map();
+  }
+}
+
+const execFileAsync = promisify(execFile);
+type GitRunner = (cwd: string, args: string[]) => Promise<string>;
+const runGit: GitRunner = async (cwd, args) => (await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout;
+const MERGED_CHECK_INTERVAL_MS = 10_000;
+
+/**
+ * True when the worktree's branch has commits, all of them are in the source
+ * checkout's HEAD, and nothing is left uncommitted except an untracked
+ * `node_modules` symlink. Any git error means "not merged".
+ */
+async function isWorktreeMerged(cwd: string, sourceCwd: string, git: GitRunner = runGit): Promise<boolean> {
+  try {
+    const dirty = (await git(cwd, ["status", "--porcelain"])).split("\n").filter((line) => line && line !== "?? node_modules");
+    if (dirty.length) return false;
+    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    // The oldest HEAD reflog entry is the commit the worktree was created at; no new commits → nothing merged.
+    const base = (await git(cwd, ["reflog", "show", "--format=%H", "HEAD"])).trim().split("\n").at(-1);
+    if (!base || base === head) return false;
+    await git(sourceCwd, ["merge-base", "--is-ancestor", head, "HEAD"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Kick off best-effort, non-blocking merged checks for worktree children, at most every 10s each. */
+function refreshMergedChecks(now: number) {
+  for (const agent of runningSubagents.values()) {
+    if (!agent.cwd || !agent.sourceCwd || agent.cwd === agent.sourceCwd) continue;
+    if (now - (agent.mergedCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
+    agent.mergedCheckedAt = now;
+    void isWorktreeMerged(agent.cwd, agent.sourceCwd).then((merged) => { agent.merged = merged; });
+  }
+}
+
+function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
+  return widgetState(classifyStatus(agent.statusState, now), childPhases.get(agent.surface), agent.merged);
+}
 
 function widgetTick() {
   const now = Date.now();
   // Full refresh (widget + progress card) once a second; animation frames only re-render.
   if (now - lastWidgetUpdate >= SLOW_WIDGET_TICK_MS) {
     lastWidgetUpdate = now;
+    if (runningSubagents.size) {
+      childPhases = readChildPhases();
+      refreshMergedChecks(now);
+    }
     updateWidget();
   } else {
     widgetTui?.requestRender();
   }
-  const ms = widgetTickMs([...runningSubagents.values()].map((agent) => widgetState(classifyStatus(agent.statusState, now))));
+  const ms = widgetTickMs([...runningSubagents.values()].map((agent) => childWidgetState(agent, now)));
   widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
   (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
 }
@@ -1907,8 +2002,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     refreshProgress = registerProgress(pi, (ctx) => {
       const goal = readGoal(ctx);
       const children = [...runningSubagents.values()];
-      const snapshots = children.map((child) => classifyStatus(child.statusState, Date.now()));
-      const counts = formatStateCounts(snapshots.map(widgetState));
+      const now = Date.now();
+      const snapshots = children.map((child) => classifyStatus(child.statusState, now));
+      const states = children.map((child) => childWidgetState(child, now));
+      const counts = formatStateCounts(states);
       const badge = goal ? goalBadges[goal.status] : { label: "◆ ORCHESTRATOR", color: "accent" } as const;
       return {
         title: badge.label, color: badge.color, objective: goal?.objective,
@@ -1916,7 +2013,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         summary: counts || "No open children",
         details: [
           ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
-          ...children.map((child, i) => `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${formatWidgetRightLabel(snapshots[i]).trim()}${child.cwd ? ` · ${child.cwd}` : ""}`),
+          ...children.map((child, i) => {
+            const phase = childPhases.get(child.surface);
+            return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${child.cwd ? ` · ${child.cwd}` : ""}`;
+          }),
         ],
       };
     });
