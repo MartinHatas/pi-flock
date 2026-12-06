@@ -3086,13 +3086,13 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.equal(fresh.status.orchestrator, "🦆 Orch ● · Auto ○");
+    assert.equal(fresh.status.orchestrator, "🦆 Flock ● · Auto ○");
     assert.equal(fresh.status["auto-approve"], undefined);
     assert.equal(fresh.status["orchestrator-goal"], undefined);
 
     const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
     assert.equal(off.active.includes("subagent"), false);
-    assert.equal(off.status.orchestrator, "🦆 Orch ○ · Auto ○");
+    assert.equal(off.status.orchestrator, "🦆 Flock ○ · Auto ○");
 
     const child = boot([], "/tmp/child.jsonl");
     assert.equal(child.active.includes("subagent"), false);

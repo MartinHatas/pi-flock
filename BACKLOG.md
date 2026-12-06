@@ -1,6 +1,6 @@
-# Orchestrator extension backlog
+# pi-flock backlog
 
-Live tracker for `pi-interactive-subagents` improvements. The orchestrator session updates this file when it delegates, merges, or re-scopes a task.
+Live tracker for `pi-flock` improvements. The orchestrator session updates this file when it delegates, merges, or re-scopes a task.
 
 Status: `todo` · `in-progress (<child>)` · `review` · `done (<commit>)` · `dropped`
 

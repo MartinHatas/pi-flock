@@ -1,5 +1,5 @@
 /**
- * Integration test harness for pi-interactive-subagents.
+ * Integration test harness for pi-flock.
  *
  * Provides utilities to:
  * - Detect whether tmux is available

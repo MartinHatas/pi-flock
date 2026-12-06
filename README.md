@@ -1,4 +1,6 @@
-# Pi Interactive Subagents
+# pi-flock 🦆
+
+One lead Pi session, a flock of persistent per-repo agents in tmux panes.
 
 Run Pi agents in separate tmux panes. Use a persistent `repo` agent for each repository in a cross-service change, or delegate a short task to an agent that exits when it finishes.
 
@@ -7,17 +9,28 @@ Run Pi agents in separate tmux panes. Use a persistent `repo` agent for each rep
 You need [Pi](https://pi.dev/) and tmux. Install this fork, then start Pi inside tmux:
 
 ```sh
-pi install git:github.com/MartinHatas/pi-interactive-subagents
+pi install git:github.com/MartinHatas/pi-flock
 tmux new -A -s pi 'pi'
 ```
 
 If you already installed the Amos Blomqvist package, remove that source before installing this fork so Pi loads only one copy of the extension.
 
+### Renamed from pi-interactive-subagents
+
+This package was called `pi-interactive-subagents`. To migrate, remove the old source and install the new one:
+
+```sh
+pi remove git:github.com/MartinHatas/pi-interactive-subagents
+pi install git:github.com/MartinHatas/pi-flock
+```
+
+Only the brand changed. These identifiers are unchanged, so running sessions and saved state keep working: the `PI_SUBAGENT_*` environment variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys, tool names (`subagent`, `subagent_message`, `subagents_list`, `ask_question`), and commands (`/orchestrate`, `/subagent`, `/goal`, `/progress`).
+
 In the parent Pi session, try:
 
 > Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and identify the test command without editing files.
 
-The footer groups both switches: `🦆 Orch ● · Auto ○` (`●` on, `○` off). Orchestrator mode starts on in top-level sessions. Use `/orchestrate off` to hide the delegation tools, `/orchestrate on` to restore them, or `/orchestrate` to toggle. Pi remembers the setting for that session.
+The footer groups both switches: `🦆 Flock ● · Auto ○` (`●` on, `○` off). Orchestrator mode starts on in top-level sessions. Use `/orchestrate off` to hide the delegation tools, `/orchestrate on` to restore them, or `/orchestrate` to toggle. Pi remembers the setting for that session.
 
 ## Pin a goal
 
