@@ -16,7 +16,7 @@ import { registerProgress } from "./progress.ts";
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { queueQuestion, queueReport } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
@@ -248,6 +248,20 @@ export default function (pi: ExtensionAPI) {
     activityFile: process.env.PI_SUBAGENT_ACTIVITY_FILE,
   });
 
+  // Focus of this pane, refreshed in the background at most every 2s so the pulse never blocks rendering.
+  let focused = false;
+  let focusCheckedAt = 0;
+  function paneFocused(): boolean {
+    const pane = process.env.TMUX_PANE;
+    if (pane && Date.now() - focusCheckedAt >= 2000) {
+      focusCheckedAt = Date.now();
+      execFile("tmux", ["display-message", "-p", "-t", pane, "#{pane_active}#{window_active}"], { timeout: 2000 }, (error, stdout) => {
+        focused = !error && String(stdout).trim() === "11";
+      });
+    }
+    return focused;
+  }
+
   // Repo children get the full card in roomy panes; short-lived children only ever need one line.
   const refreshProgress = registerProgress(pi, () => {
     const badge = goalBadges[goalState];
@@ -261,7 +275,7 @@ export default function (pi: ExtensionAPI) {
       summary: subagentName || subagentAgent,
       details: [`Checkout: ${process.cwd()}`],
     };
-  }, { compact: subagentAgent === "repo" ? "auto" : "always" });
+  }, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();

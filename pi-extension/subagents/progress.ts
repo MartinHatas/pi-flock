@@ -19,10 +19,15 @@ export type ProgressState = {
 export type ProgressOptions = {
   /** "auto": one line in small panes; "always": one line everywhere. Default: full card. */
   compact?: "auto" | "always";
+  /** Dim hint right-aligned on the full card's recap line. */
+  hint?: string;
+  /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
+  focused?: () => boolean;
 };
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export const SPINNER_INTERVAL_MS = 120;
+export const PULSE_INTERVAL_MS = 700;
 
 /** Small tmux panes get one line of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {
@@ -41,22 +46,39 @@ function latestRecap(ctx: ExtensionContext) {
 
 export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionContext) => ProgressState, options: ProgressOptions = {}) {
   let context: ExtensionContext | undefined;
-  let spinner: ReturnType<typeof setInterval> | undefined;
+  // One animation timer: the spinner while working, a slow pulse while the pane needs the human.
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let timerKind: "spin" | "pulse" | undefined;
   let frame = 0;
+  let pulseOn = true;
   let liveTui: { requestRender(): void } | undefined;
-  const stopSpinner = () => {
-    if (spinner) clearInterval(spinner);
-    spinner = undefined;
+  const stopTimer = () => {
+    if (timer) clearInterval(timer);
+    timer = timerKind = undefined;
+    pulseOn = true;
+  };
+  const tick = {
+    spin: () => { frame = (frame + 1) % SPINNER_FRAMES.length; liveTui?.requestRender(); },
+    pulse: () => {
+      const next = options.focused?.() ? true : !pulseOn;
+      if (next === pulseOn) return;
+      pulseOn = next;
+      liveTui?.requestRender();
+    },
   };
   const refresh = () => {
     const ctx = context;
-    if (!ctx?.hasUI) return stopSpinner();
+    if (!ctx?.hasUI) return stopTimer();
     const recap = latestRecap(ctx);
     const state = stateFor(ctx);
-    if (!state.spinning) stopSpinner();
-    else if (!spinner) {
-      spinner = setInterval(() => { frame = (frame + 1) % SPINNER_FRAMES.length; liveTui?.requestRender(); }, SPINNER_INTERVAL_MS);
-      spinner.unref?.();
+    const kind = state.spinning ? "spin" : state.attention ? "pulse" : undefined;
+    if (kind !== timerKind) {
+      stopTimer();
+      if (kind) {
+        timerKind = kind;
+        timer = setInterval(tick[kind], kind === "spin" ? SPINNER_INTERVAL_MS : PULSE_INTERVAL_MS);
+        timer.unref?.();
+      }
     }
     ctx.ui.setWidget("workflow-progress", (tui, theme) => ({
       invalidate() {},
@@ -66,7 +88,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         const glyph = state.spinning ? SPINNER_FRAMES[frame] : state.glyph;
         const paint = (text: string) => {
           const styled = theme.bold(theme.fg(state.color, text));
-          return state.attention ? theme.inverse(styled) : styled;
+          return state.attention && pulseOn ? theme.inverse(styled) : styled;
         };
         if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
           const head = paint(` ${[glyph, clean(state.summary ?? state.title)].filter(Boolean).join(" ")} `);
@@ -77,9 +99,13 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
           ...(state.objective ? [`◎ ${clean(state.objective)}`] : []),
           recap ? `↳ ${recap.age ? `${recap.age} · ` : ""}${recap.text}` : "↳ No recap yet · /recap to write one",
         ];
-        return lines.map((line) => {
-          const clipped = truncateToWidth(` ${line}`, width, "…");
-          return theme.bg("toolPendingBg", clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped))));
+        const hint = options.hint ? ` ${options.hint} ` : "";
+        return lines.map((line, i) => {
+          // Right-align the hint on the last (recap) line when the card is wide enough to spare it.
+          const withHint = i === lines.length - 1 && hint && width >= visibleWidth(hint) + 30;
+          const clipped = truncateToWidth(` ${line}`, withHint ? width - visibleWidth(hint) - 1 : width, "…");
+          const pad = " ".repeat(Math.max(0, width - visibleWidth(clipped) - (withHint ? visibleWidth(hint) : 0)));
+          return theme.bg("toolPendingBg", clipped + pad + (withHint ? theme.fg("dim", hint) : ""));
         });
       },
     }), { placement: "aboveEditor" });
@@ -87,7 +113,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
 
   pi.on("session_start", (_event, ctx) => { context = ctx; refresh(); });
   pi.on("session_tree", () => refresh());
-  pi.on("session_shutdown", () => { context = undefined; liveTui = undefined; stopSpinner(); });
+  pi.on("session_shutdown", () => { context = undefined; liveTui = undefined; stopTimer(); });
   pi.events?.on(PROGRESS_CHANGED, refresh);
   pi.registerCommand("progress", {
     description: "Read the full goal, live status, and saved recap",
