@@ -120,9 +120,16 @@ export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
 
 export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
   for (const file of queuedFiles(`${sessionFile}.reports`)) {
-    const payload = JSON.parse(readFileSync(file, "utf8"));
+    let payload: any;
+    try {
+      payload = JSON.parse(readFileSync(file, "utf8"));
+    } catch {}
     const ack = payload?.state === "accepted" && typeof payload.re === "string";
-    if (payload?.v !== 2 || (!ack && typeof payload.report !== "string")) continue;
+    if (payload?.v !== 2 || (!ack && typeof payload.report !== "string")) {
+      // Keep it for inspection, but out of the queue: re-reading it every tick would stall later reports.
+      try { renameSync(file, `${file}.rejected`); } catch {}
+      continue;
+    }
     deliver(payload);
     unlinkSync(file);
   }

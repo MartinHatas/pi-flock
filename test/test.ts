@@ -4073,6 +4073,24 @@ it("auto-approves only when opted in and refuses aborted requests", async () => 
 });
 
 describe("protocol v2 envelope (P-1)", () => {
+  it("moves malformed and non-v2 report files aside so later reports still arrive", async () => {
+    const { deliverReports, queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "flock-rejected-"));
+    try {
+      const sessionFile = join(dir, "s.jsonl");
+      mkdirSync(`${sessionFile}.reports`, { recursive: true });
+      writeFileSync(join(`${sessionFile}.reports`, "0-a.json"), "{not json");
+      writeFileSync(join(`${sessionFile}.reports`, "0-b.json"), JSON.stringify({ report: "v1", aborted: false }));
+      queueReport(sessionFile, { v: 2, re: "wo-1", state: "report", report: "ok", aborted: false });
+      const out: any[] = [];
+      deliverReports(sessionFile, (payload) => out.push(payload));
+      assert.deepEqual(out.map((p) => p.report), ["ok"]);
+      assert.deepEqual(readdirSync(`${sessionFile}.reports`).sort(), ["0-a.json.rejected", "0-b.json.rejected"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses v2 lines and ignores v1 lines (no `v`)", async () => {
     const { parseInboxLine, parseInbox } = await import("../pi-extension/subagents/reports.ts");
     assert.deepEqual(parseInboxLine('{"v":2,"id":"wo-7","kind":"order","text":"do x"}'), { v: 2, id: "wo-7", kind: "order", text: "do x" });
