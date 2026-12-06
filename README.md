@@ -54,7 +54,7 @@ Use `/orchestrate focus` to choose a child, or `/orchestrate focus <name>` to ju
 | Command or tool | Use |
 | --- | --- |
 | `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | Launch a named profile asynchronously. Use `cwd` for the target directory and `model` to override the profile's model. |
-| `subagent_message({ name, message })` | Send follow-up work to an open child or resume a closed one under the same name. |
+| `subagent_message({ name, message, kind?, re? })` | Send an `order` (default), `answer`, `info`, or `cancel` (with `re`: the order id) to an open child; an order or answer to a closed child reopens it under the same name. |
 | `subagents_list()` | Discover agent profiles available to this session. |
 | `ask_question({ question })` | In a child, ask the parent for a decision and keep the pane open. The parent answers with `subagent_message`. |
 | `/subagent <agent> <task>` | Ask the parent to delegate to a named profile from the editor. For a specific directory, give the parent the path and have it use `cwd`. |
@@ -63,7 +63,17 @@ A second persistent spawn targeting an already open directory sends the task to 
 
 Before opening or reopening a pane, Pi shows a scrollable launch preview with the directory, worktree details where applicable, and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order and return to the preview, Enter to approve, or Esc to cancel. Follow-ups to a pane that's already open don't need approval. Use `/orchestrate auto on` to skip approval for new child launches (including worktree creation), and `/orchestrate auto off` to restore it. `Auto` in the parent footer shows `○` off or `●` on. Reloading, switching sessions, or turning the orchestrator off resets auto-approval. Reopening closed children still requires approval.
 
-Pi children read multiline work orders from a session inbox instead of receiving keystrokes. Persistent children take inbox work after the current turn ends. Orders queued together may share one turn and one report. Claude Code CLI profiles still receive keystrokes, so an open selector or partially typed prompt can interfere.
+Pi children read multiline messages from a session inbox instead of receiving keystrokes. Claude Code CLI profiles still receive keystrokes, so an open selector or partially typed prompt can interfere.
+
+### Message protocol (v2)
+
+Every message has a kind and an id; see [PROTOCOL.md](PROTOCOL.md).
+
+- `order` gets id `wo-N` (the spawn task is `wo-1`, a reopen message the next one). A persistent child runs one order per turn, the next only after the previous one's report, and sends exactly one report per order: `Sub-agent "api" reports on wo-7`.
+- `answer` replies to `ask_question` and continues the child's current order; `info` reaches the child on its next turn without starting one and gets no report. Both get id `m-N`.
+- `cancel` with `re: "wo-7"` aborts that order if it runs, drops it if it is still queued, and is answered by a report with status `cancelled` (or `unknown-order`).
+- The child acknowledges each order it starts; acks update the widget (`wo-7 +2 queued`) and `/progress` without waking the parent. Id counters live in the parent's name registry, order states in `<child session>.orders.json`, so both survive reload and reopen.
+- When a child closes, the parent posts one message. If inbox messages were never delivered or a persistent child accepted an order it never reported, that message lists them and wakes the parent; otherwise it is the usual result or quiet "closed by the user" note. An auto-exit child's final result answers all its orders.
 
 ### Reload, close, and resume
 
