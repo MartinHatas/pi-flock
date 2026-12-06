@@ -44,7 +44,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
 | U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
-| U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | in-progress (direct-ask) | user request |
+| U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | done (f7e47c5) | user request |
 | U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | in-progress (layout-classic) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
@@ -127,6 +127,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-5 merged (f7e47c5): user-audience questions open a dialog in the lead immediately (options/multiSelect, queue, Answer later, reminder reopens once, `PI_FLOCK_ASK_DIALOG=0`), lead model gets display-only record. Orchestrator removed the redundant arrival toast while the dialog shows. Known: pane answers reach the lead only when the child's phase settles; multi-select is repeated selects. 287/287.
 - U-6 merged (98c3b06). User approved all simplification decisions (#3 Claude CLI, #4 fork/lineage, #5+#7, #13 v1 compat, #19 tool texts). User wants the old layout back (L-1).
 - Simplification audit merged into backlog as S-A…S-G. Approvals pending: remove Claude CLI (#3), fork/lineage modes (#4), resume env + unified completion (#5, #7), v1 compat (#13), tool-text wording (#19).
 - UX audit merged into backlog as UX-1…UX-11 (main finding: every next-step hint lives in the lead pane; nothing signals the lead needs you while you're in a child). Fixed stale statuses P-6, 10; deprioritised 12, 15, 16, 17.
