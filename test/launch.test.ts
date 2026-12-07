@@ -416,6 +416,9 @@ describe("child exit reporting", () => {
     writeFileSync(join(inbox, "0-a.json.taken"), JSON.stringify({ v: 2, id: "wo-4", kind: "order", text: "taken" }));
     writeFileSync(join(inbox, "0-b.json.rejected"), "{not json");
     mkdirSync(join(inbox, "0-bad.json"));
+    // A pre-upgrade archive: listed once as not run, kept on disk.
+    mkdirSync(join(inbox, "legacy-123"));
+    writeFileSync(join(inbox, "legacy-123", "repo.jsonl.inbox"), `${JSON.stringify({ v: 2, id: "wo-9", kind: "order", text: "old" })}\n`);
     const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
     const note = testApi.closeNote({ name: "repo", agent: "repo", sessionFile, persistent: true }, quiet, 42);
     assert.equal(note.message.customType, "subagent_undelivered");
@@ -424,9 +427,10 @@ describe("child exit reporting", () => {
     assert.doesNotMatch(note.message.content, /x{501}/);
     assert.match(note.message.content, /1 message\(s\) taken but not finished when it stopped; they may have been delivered already:\n\n1\. \[orchestrator order wo-4\] taken\n/);
     assert.match(note.message.content, /Part of its inbox could not be read: \S*0-bad\.json: EISDIR\./);
+    assert.match(note.message.content, /Pre-upgrade messages, not run \(archived\):\n- \S*legacy-123\.listed: 1 message\(s\) \(wo-9\)\n/);
     assert.match(note.message.content, /subagent_message/);
     assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.d", "repo.jsonl.inbox.undelivered-42"]);
-    assert.deepEqual(readdirSync(inbox), ["0-bad.json"]);
+    assert.deepEqual(readdirSync(inbox), ["0-bad.json", "legacy-123.listed"]);
     assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 4);
 
     const { api, registeredMessageRenderers } = createMockExtensionApi();
@@ -434,7 +438,7 @@ describe("child exit reporting", () => {
     const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_undelivered");
     (await import("@earendil-works/pi-coding-agent")).initTheme();
     const collapsed = renderer(note.message, { expanded: false }, theme).render(100).join("\n");
-    assert.match(collapsed, /closed with 3 undelivered message\(s\), 1 maybe delivered/);
+    assert.match(collapsed, /closed with 3 undelivered message\(s\), 1 maybe delivered, pre-upgrade not run/);
     assert.match(collapsed, /\{not json/);
 
     // Moved away: once the unreadable entry is gone, a second watcher end reports only the quiet note.
@@ -597,26 +601,6 @@ describe("multi-repo orchestration", () => {
     assert.deepEqual(texts(drainInbox(sessionFile, (messages) => { sent.push(texts(messages)); })), ["one", "two", "three"]);
     assert.deepEqual(sent, [["one", "two", "three"]]);
     assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox.d"]);
-    assert.deepEqual(readdirSync(`${sessionFile}.inbox.d`), []);
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("on start, drains an old-format inbox and its taken files once, in front of newer messages, and deletes them", async () => {
-    const { drainInbox, openInbox, queueInboxMessage } = await import("../pi-extension/subagents/subagent-done.ts");
-    const dir = createTestDir("pi-inbox-");
-    const sessionFile = join(dir, "a.jsonl");
-    const inbox = `${sessionFile}.inbox`;
-    queueInboxMessage(sessionFile, { v: 2, kind: "order", text: "e" });
-    writeFileSync(`${inbox}.taken.1.20`, '{"v":2,"text":"b"}\n');
-    writeFileSync(`${inbox}.taken.1.3`, '{"v":2,"text":"a"}\n');
-    writeFileSync(inbox, '{"v":2,"text":"c"}\n{"v":2,"text":"d"}\n');
-    const surfaced: unknown[] = [];
-    openInbox(sessionFile, (messages) => surfaced.push(messages));
-    assert.deepEqual(surfaced, []);
-    assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox.d"], "old files deleted after the drain");
-    openInbox(sessionFile);
-    const texts = (messages: any[]) => messages.map((message) => message.text);
-    assert.deepEqual(texts(drainInbox(sessionFile, () => {})), ["a", "b", "c", "d", "e"], "drained once, oldest first");
     assert.deepEqual(readdirSync(`${sessionFile}.inbox.d`), []);
     rmSync(dir, { recursive: true, force: true });
   });

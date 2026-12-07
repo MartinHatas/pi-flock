@@ -67,11 +67,12 @@ export function userQuestionLine(note: UserQuestionNote): string {
   return `${what} ${note.id}${note.re ? ` (re ${note.re})` : ""}: ${note.question}`;
 }
 /**
- * Inbox messages a restarted child found taken but not deleted: handed to its model
- * before the restart or not, it can't tell. They are not re-run; `report` lists them.
+ * Inbox messages a starting child will not run, for the child and the lead: taken
+ * but not deleted by a previous run (`maybe-delivered`: it can't tell whether they
+ * reached the model), or left by a pre-upgrade version (`pre-upgrade`: archived).
  */
-export type MaybeDelivered = { v: 2; state: "maybe-delivered"; ids: string[]; report: string };
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | MaybeDelivered;
+export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: string[]; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -172,8 +173,9 @@ export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
   return (payload as OrderTakeover).state === "takeover";
 }
 
-export function isMaybeDelivered(payload: ReportPayload): payload is MaybeDelivered {
-  return (payload as MaybeDelivered).state === "maybe-delivered";
+export function isInboxNote(payload: ReportPayload): payload is InboxNote {
+  const { state } = payload as InboxNote;
+  return state === "maybe-delivered" || state === "pre-upgrade";
 }
 
 export function isUserQuestionNote(payload: ReportPayload): payload is UserQuestionNote {

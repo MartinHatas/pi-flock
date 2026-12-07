@@ -220,22 +220,12 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
-      // An old-format inbox is drained once. Messages a previous run took but
-      // never deleted may have run already: both sides are told, none re-run.
+      // Inbox messages that will not run (pre-upgrade, or taken by a run that
+      // stopped mid-handoff): the child and the lead each get one note.
       try {
-        openInbox(sessionFile, (messages) => {
-          const list = messages.map((message, i) => `${i + 1}. ${formatInboxMessage(message).replace("]\n", "] ")}`).join("\n\n");
-          queueReport(sessionFile, {
-            v: 2,
-            state: "maybe-delivered",
-            ids: messages.map((message) => message.id).filter((id): id is string => !!id),
-            report: `${messages.length} message(s) were taken before a restart and may have been delivered already; not re-run:\n\n${list}`,
-          });
-          pi.sendMessage({
-            customType: "orchestrator_info",
-            content: `[orchestrator info]\nThese messages reached you before a restart and may have been delivered already. They are not re-run: check this session's history before acting on them.\n\n${list}`,
-            display: true,
-          }, { deliverAs: "nextTurn" });
+        openInbox(sessionFile, (note) => {
+          queueReport(sessionFile, note);
+          pi.sendMessage({ customType: "orchestrator_info", content: `[orchestrator info]\n${note.report}`, display: true }, { deliverAs: "nextTurn" });
         });
       } catch {
         // No inbox dir: each send recreates it, and the tick reads what lands there.
@@ -304,7 +294,8 @@ export default function (pi: ExtensionAPI) {
     // previous order's report so each persistent work order gets its own.
     const canStartOrder = autoExit || (initialTurnEnded && idle && !reportPending);
     if (!inboxHasWork(sessionFile, canStartOrder)) return;
-    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages) => pickInbox(messages, canStartOrder));
+    // A scan cut short by a read error may hide the cancel of an order: start none this tick.
+    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages, complete) => pickInbox(messages, canStartOrder && complete));
   }
 
   // P-10: orders the human already took over; the orchestrator hears once per order.

@@ -138,7 +138,7 @@ Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and
 
 ### Upgrading
 
-After updating pi-flock, `/reload` the lead, then restart or reopen its children. The inbox format changed from one appended `<session>.inbox` file to one file per message in `<session>.inbox.d/`. A child that still runs the old version gets nothing from an updated lead until you restart it. Messages queued in the old format are drained once when the child starts.
+After updating pi-flock, `/reload` the lead, then restart or reopen its children. The inbox format changed from one appended `<session>.inbox` file to one file per message in `<session>.inbox.d/`. A child that still runs the old version gets nothing from an updated lead until you restart it. Messages queued in the old format are never run: at start the child moves them to `<session>.inbox.d/legacy-<timestamp>/` and tells you and the lead which ones it found, so you can resend what still matters.
 
 ## Delegation details
 
@@ -178,7 +178,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 - The child acknowledges each order it starts. Acks update the panel and the dashboard without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
-- Children read messages from a session inbox, one file per message, so multiline text arrives intact and a message sent while the child reads is never lost.
+- The lead writes each message to the child's inbox as its own file, so multiline text arrives intact and a send that succeeded is on disk even while the child reads. A child that restarts mid-handoff tells you and the lead which messages may have reached it instead of running them again.
 
 ## What you see
 
