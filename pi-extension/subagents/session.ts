@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { ReportStatus } from "./reports.ts";
 
 export interface SessionEntry {
   type: string;
@@ -110,6 +111,8 @@ export interface NameRegistryEntry {
   /** Last protocol v2 ids handed out to this child: `wo-<lastOrder>`, `m-<lastMessage>`. */
   lastOrder?: number;
   lastMessage?: number;
+  /** Latest report's status chip, so the dashboard still shows it once the child is closed. */
+  lastReport?: { re?: string; status: ReportStatus; chip: string };
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;
@@ -178,6 +181,27 @@ export function resolveNameInRegistry(
 ): NameRegistryEntry | null {
   const entry = readNameRegistry(artifactDir)[name];
   return entry && typeof entry.sessionFile === "string" ? entry : null;
+}
+
+/** Keep child `name`'s latest report chip in its registry entry; no-op for an unregistered name. */
+export function recordLastReport(artifactDir: string, name: string, lastReport: NonNullable<NameRegistryEntry["lastReport"]>): void {
+  const entry = resolveNameInRegistry(artifactDir, name);
+  if (entry) registerName(artifactDir, name, { ...entry, lastReport });
+}
+
+export type ClosedChild = { name: string; agent?: string; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"] };
+
+/**
+ * Children of this spawner session that are not running and can be reopened:
+ * registered, with their session file and loadout still on disk. Registry order (spawn order).
+ */
+export function closedChildren(artifactDir: string, running: ReadonlySet<string>): ClosedChild[] {
+  return Object.entries(readNameRegistry(artifactDir)).flatMap(([name, entry]) => {
+    if (running.has(name) || typeof entry?.sessionFile !== "string" || !existsSync(entry.sessionFile)) return [];
+    const loadout = readSubagentLoadout(entry.sessionFile);
+    if (!loadout) return [];
+    return [{ name, agent: loadout.agent ?? undefined, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport }];
+  });
 }
 
 function readEntries(sessionFile: string): SessionEntry[] {

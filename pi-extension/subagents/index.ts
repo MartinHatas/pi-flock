@@ -11,7 +11,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
 import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath } from "./display.ts";
-import { MESSAGE_KINDS } from "./reports.ts";
+import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
 import {
   isTmuxAvailable,
   TMUX_SETUP_HINT,
@@ -30,6 +30,7 @@ import {
 } from "./tmux.ts";
 
 import {
+  closedChildren,
   getSessionId,
   readNameRegistry,
   readSubagentLoadout,
@@ -747,6 +748,44 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
     });
 
+  /** subagent_message: steer a running child by name, or reopen a closed one; the /flock dashboard reopens through it too. */
+  async function messageChild(ctx: ExtensionContext, params: { name: string; message: string; kind?: MessageKind; re?: string }, _signal: AbortSignal | undefined) {
+    const requestedName = params.name?.trim();
+    if (!requestedName) {
+      const err = "Provide the subagent's `name` to steer (if running) or resume (if finished).";
+      return { content: [{ type: "text" as const, text: err }], details: { error: err } };
+    }
+
+    if (!isTmuxAvailable()) {
+      return muxUnavailableResult();
+    }
+
+    // A spawn of this name may still be launching (parallel tool batch):
+    // wait until it registers instead of reporting an unknown name.
+    for (let waited = 0; reservedNames.has(requestedName) && waited < 15_000; waited += 100) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    // ── Steer a running subagent ──
+    // A name that matches a currently-running subagent always steers it.
+    const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
+    // LD-5: every order lists the lead's notes under "Read these first:".
+    const notes = goalNotes(ctx);
+    if (runningMatch) {
+      const message = (params.kind ?? "order") === "order" && params.message?.trim() ? withReadFirst(params.message, notes) : params.message;
+      return handleSubagentSteer({ name: requestedName, message, kind: params.kind, re: params.re });
+    }
+    const kind = params.kind ?? "order";
+    const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
+    if (invalidKind) return { content: [{ type: "text" as const, text: invalidKind }], details: { error: invalidKind } };
+    if (kind === "info" || kind === "cancel") {
+      const err = `"${requestedName}" is not running, so the ${kind} was not delivered. Send an order to reopen it.`;
+      return { content: [{ type: "text" as const, text: err }], details: { error: err } };
+    }
+
+    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes }, _signal);
+  }
+
   // ── subagent_message tool ──
   pi.registerTool({
       name: "subagent_message",
@@ -834,42 +873,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return new Text(theme.fg("dim", text), 0, 0);
       },
 
-      async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        const requestedName = params.name?.trim();
-        if (!requestedName) {
-          const err = "Provide the subagent's `name` to steer (if running) or resume (if finished).";
-          return { content: [{ type: "text" as const, text: err }], details: { error: err } };
-        }
-
-        if (!isTmuxAvailable()) {
-          return muxUnavailableResult();
-        }
-
-        // A spawn of this name may still be launching (parallel tool batch):
-        // wait until it registers instead of reporting an unknown name.
-        for (let waited = 0; reservedNames.has(requestedName) && waited < 15_000; waited += 100) {
-          await new Promise((r) => setTimeout(r, 100));
-        }
-
-        // ── Steer a running subagent ──
-        // A name that matches a currently-running subagent always steers it.
-        const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
-        // LD-5: every order lists the lead's notes under "Read these first:".
-        const notes = goalNotes(ctx);
-        if (runningMatch) {
-          const message = (params.kind ?? "order") === "order" && params.message?.trim() ? withReadFirst(params.message, notes) : params.message;
-          return handleSubagentSteer({ name: requestedName, message, kind: params.kind, re: params.re });
-        }
-        const kind = params.kind ?? "order";
-        const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
-        if (invalidKind) return { content: [{ type: "text" as const, text: invalidKind }], details: { error: invalidKind } };
-        if (kind === "info" || kind === "cancel") {
-          const err = `"${requestedName}" is not running, so the ${kind} was not delivered. Send an order to reopen it.`;
-          return { content: [{ type: "text" as const, text: err }], details: { error: err } };
-        }
-
-        return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes }, _signal);
-      },
+      execute: (_toolCallId, params, signal, _onUpdate, ctx) => messageChild(ctx, params, signal),
     });
 
   // /flock — the single user command (menu, direct form, completions); children register their own.
@@ -941,13 +945,31 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
-    dashboard: () => {
+    dashboard: (ctx) => {
       if (Date.now() - panelStateAt() >= SLOW_WIDGET_TICK_MS) updateWidget();
-      return dashboardView();
+      // shortcut: reads the registry and loadouts on every dashboard frame; cache per slow tick if it ever shows in a profile.
+      const sessionDir = ctx.sessionManager.getSessionDir?.();
+      const sessionId = ctx.sessionManager.getSessionId?.();
+      const open = new Set([...runningSubagents.values()].map((child) => child.name));
+      return dashboardView(undefined, undefined, undefined, sessionDir && sessionId ? closedChildren(getArtifactDir(sessionDir, sessionId), open) : []);
     },
     message: (ctx, name, kind, text, re) => {
       const result = sendUserMessage({ name, kind, message: text, re });
       if ("error" in result.details) ctx.ui.notify(result.content[0].text, "warning");
+    },
+    // The subagent_message path: same approval, ids and report tracking as the lead's own reopen.
+    reopen: async (ctx, name, order) => {
+      const result = await messageChild(ctx, { name, message: order }, undefined);
+      const details = result.details as { error?: string; messageId?: string; status?: string };
+      if (details.error) return ctx.ui.notify(result.content[0].text, "warning");
+      // Reopened since the dashboard opened: the order was steered to the live child instead.
+      const reopened = details.status === "started";
+      pi.sendMessage({
+        customType: "flock_user_message",
+        content: `${reopened ? `You reopened "${name}" with order ${details.messageId}` : `You sent order ${details.messageId} to "${name}"`}: ${order.split("\n")[0]}`,
+        display: true,
+        details: { name, kind: "order", id: details.messageId, reopened },
+      }, { triggerTurn: false });
     },
     spawn: (ctx, agentName, task) => {
       if (!loadAgentDefaults(agentName)) {
