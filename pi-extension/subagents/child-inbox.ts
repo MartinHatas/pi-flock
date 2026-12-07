@@ -1,16 +1,14 @@
 /**
  * Child side of the inbox. The parent publishes each order, answer, info or
  * cancel as its own file in `${session}.inbox.d/` (temp file, then rename);
- * the child takes them in name order, hands them to its model and deletes
- * them. Nothing is ever appended to a file the reader moves.
+ * the child claims the ones it acts on (`.taken`), hands them to its model
+ * and deletes them. Nothing is ever appended to a file the reader moves.
  *
- * Legacy: a child started before the inbox dir existed reads only the single
- * appended `${session}.inbox` file. The parent keeps appending to that file
- * until the child creates `.inbox.d/` (the marker, see openInbox). This child
- * never moves or truncates it: it reads complete lines in place past a byte
- * cursor and copies them into the dir.
+ * Upgrading: the single appended `${session}.inbox` file of older versions is
+ * drained once at child start (openInbox). The lead must be reloaded first,
+ * so no old writer is left.
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, unlinkSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { enqueue, parseInbox, queuedFiles, writeAtomic, type InboxMessage } from "./reports.ts";
 
@@ -30,117 +28,39 @@ export function isOrderText(text: string): boolean {
 }
 
 export const inboxDir = (sessionFile: string) => `${sessionFile}.inbox.d`;
-const legacyCursorFile = (sessionFile: string) => join(inboxDir(sessionFile), "legacy.cursor");
-const errorText = (error: any) => String(error?.code ?? error?.message ?? error);
 
-/**
- * Parent side: publish one message. One file per message in the inbox dir;
- * the legacy append only while the child has not created the dir (it predates it).
- */
+/** Parent side: publish one message as its own file. */
 export function queueInboxMessage(sessionFile: string, message: InboxMessage): void {
-  const dir = inboxDir(sessionFile);
-  if (existsSync(dir)) enqueue(dir, message);
-  else appendFileSync(`${sessionFile}.inbox`, JSON.stringify(message) + "\n");
+  enqueue(inboxDir(sessionFile), message);
 }
 
-/** Legacy `${inbox}.taken.<pid>.<ts>` files (oldest first), left by a child that predates the inbox dir. */
-export function listTakenFiles(inbox: string): string[] {
-  const prefix = `${basename(inbox)}.taken.`;
-  let names: string[] = [];
-  try {
-    names = readdirSync(dirname(inbox)).filter((name) => name.startsWith(prefix));
-  } catch {
-    return [];
-  }
-  const ts = (name: string) => Number(name.split(".").pop()) || 0;
-  return names.sort((a, b) => ts(a) - ts(b)).map((name) => join(dirname(inbox), name));
-}
-
-/** Which legacy file (inode + birth time: a lead's close replaces it) and how far it was copied. */
-type LegacyCursor = { ino: number; birth: number; offset: number };
-
-/**
- * Complete lines of the legacy file past the cursor, each with its byte offset.
- * A trailing line without `\n` is still being written: not read until it ends,
- * except by `close` (no writer left). Undefined when there is no legacy file.
- */
-function readLegacy(sessionFile: string, close = false): { lines: Array<{ offset: number; text: string }>; cursor: LegacyCursor } | undefined {
-  let fd: number;
-  try {
-    fd = openSync(`${sessionFile}.inbox`, "r");
-  } catch (error: any) {
-    if (error?.code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    const stat = fstatSync(fd);
-    let saved: LegacyCursor | undefined;
-    try {
-      saved = JSON.parse(readFileSync(legacyCursorFile(sessionFile), "utf8"));
-    } catch {}
-    const start = saved && saved.ino === stat.ino && saved.birth === stat.birthtimeMs && saved.offset <= stat.size ? saved.offset : 0;
-    const buffer = Buffer.alloc(stat.size - start);
-    const read = buffer.length ? readSync(fd, buffer, 0, buffer.length, start) : 0;
-    const end = close ? read : buffer.subarray(0, read).lastIndexOf(0x0a) + 1;
-    const lines: Array<{ offset: number; text: string }> = [];
-    for (let pos = 0; pos < end;) {
-      const newline = buffer.indexOf(0x0a, pos);
-      const stop = newline === -1 || newline >= end ? end : newline;
-      const text = buffer.toString("utf8", pos, stop);
-      if (text.trim()) lines.push({ offset: start + pos, text });
-      pos = stop + 1;
-    }
-    return { lines, cursor: { ino: stat.ino, birth: stat.birthtimeMs, offset: start + end } };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
- * Copy new complete lines of the legacy file into the dir, one message file
- * each. The file itself is never moved or truncated: an old lead may still
- * hold it open. Copies are staged as `.import` (not queued), the cursor is
- * saved, and only then are they queued: a line is never queued without a
- * durable cursor past it, and a crash before the cursor rewrites the same
- * staged names (they derive from the file and offset). `0-` sorts them before
- * every dir message (they were written before the dir existed).
- */
-function importLegacyInbox(sessionFile: string): void {
-  const dir = inboxDir(sessionFile);
-  try {
-    const legacy = readLegacy(sessionFile);
-    if (!legacy) return;
-    const { ino, birth } = legacy.cursor;
-    for (const { offset, text } of legacy.lines) {
-      writeAtomic(join(dir, `0-${String(Math.floor(birth)).padStart(13, "0")}-${ino}-${String(offset).padStart(15, "0")}.json${IMPORT}`), text);
-    }
-    const staged = readdirSync(dir).filter((name) => name.endsWith(`.json${IMPORT}`));
-    if (!staged.length) return;
-    writeAtomic(legacyCursorFile(sessionFile), JSON.stringify(legacy.cursor));
-    for (const name of staged) renameSync(join(dir, name), join(dir, name.slice(0, -IMPORT.length)));
-  } catch {} // Unreadable or no space: retried next tick; dir messages flow meanwhile.
-}
-
-const IMPORT = ".import";
 const TAKEN = ".taken";
 const REJECTED = ".rejected";
 /** Taken files of this process whose last step failed: `unlink` after a handoff, `requeue` when not handed off. */
 const retries = new Map<string, "unlink" | "requeue">();
 
-function retryPending(dir: string): void {
-  for (const [file, action] of retries) {
-    if (!file.startsWith(`${dir}/`)) continue;
-    try {
-      if (action === "unlink") unlinkSync(file);
-      else renameSync(file, file.slice(0, -TAKEN.length));
-      retries.delete(file);
-    } catch (error: any) {
-      if (error?.code === "ENOENT") retries.delete(file);
-    }
+function settle(file: string, action: "unlink" | "requeue"): void {
+  try {
+    if (action === "unlink") unlinkSync(file);
+    else renameSync(file, file.slice(0, -TAKEN.length));
+    retries.delete(file);
+  } catch (error: any) {
+    if (error?.code === "ENOENT") retries.delete(file);
+    else retries.set(file, action);
   }
 }
 
-/** Queued message files with their messages, in queue order. Bad files are renamed `.rejected` and skipped. */
+/** Each tick: finish the deletes and rename-backs that failed earlier; never re-sends. */
+export function retryInbox(sessionFile: string): void {
+  for (const [file, action] of retries) if (file.startsWith(`${inboxDir(sessionFile)}/`)) settle(file, action);
+}
+
+/**
+ * Queued message files with their messages, in queue order. Content that was
+ * read and holds no valid message is renamed `.rejected`. A file that can't be
+ * read right now (EIO, EMFILE, …) ends the list: it is retried next tick, and
+ * nothing queued after it may overtake it.
+ */
 function readQueue(sessionFile: string): Array<{ file: string; messages: InboxMessage[] }> {
   const queue: Array<{ file: string; messages: InboxMessage[] }> = [];
   let files: string[] = [];
@@ -148,10 +68,15 @@ function readQueue(sessionFile: string): Array<{ file: string; messages: InboxMe
     files = queuedFiles(inboxDir(sessionFile));
   } catch {}
   for (const file of files) {
-    let messages: InboxMessage[] = [];
+    let raw: string;
     try {
-      messages = parseInbox(readFileSync(file, "utf8"));
-    } catch {}
+      raw = readFileSync(file, "utf8");
+    } catch (error: any) {
+      // Gone, or a directory: not a message. The close scan names the directory.
+      if (error?.code === "ENOENT" || error?.code === "EISDIR") continue;
+      break;
+    }
+    const messages = parseInbox(raw);
     if (messages.length) queue.push({ file, messages });
     else {
       try {
@@ -162,68 +87,114 @@ function readQueue(sessionFile: string): Array<{ file: string; messages: InboxMe
   return queue;
 }
 
-/** Each tick: finish the deletes and rename-backs that failed earlier, and copy new legacy lines. */
-export function syncInbox(sessionFile: string): void {
-  retryPending(inboxDir(sessionFile));
-  importLegacyInbox(sessionFile);
+/**
+ * The messages a child acts on this tick: every answer, info and cancel, the
+ * queued orders those cancels drop, and the first other order when it may
+ * start one and no answer is pending. Other orders stay queued, untouched.
+ */
+export function pickInbox(messages: InboxMessage[], canStartOrder: boolean): InboxMessage[] {
+  const cancelled = new Set(messages.filter((message) => message.kind === "cancel").map((message) => message.re));
+  const waiting = messages.filter((message) => message.kind === "order" && !(message.id && cancelled.has(message.id)));
+  const start = canStartOrder && !messages.some((message) => message.kind === "answer") ? waiting.slice(0, 1) : [];
+  return messages.filter((message) => !waiting.includes(message) || start.includes(message));
 }
 
 /**
- * Hand every queued message to `send`, oldest first. Each file is first taken
- * (renamed `.taken`), so a crash after the handoff can never replay it: on
- * restart openInbox reports it as maybe delivered. After `send` returns, the
- * taken files are deleted; messages `send` returns (queued orders) and a batch
+ * Hand the queued messages `pick` selects to `send`, oldest first. Their files
+ * are claimed first (renamed `.taken`), so a crash after the handoff never
+ * replays them: on restart openInbox reports them as maybe delivered. If one
+ * can't be claimed, the whole batch waits for the next call (no overtaking).
+ * After `send` the taken files are deleted; messages `send` returns and a batch
  * whose `send` threw go back to their place. A failed delete or rename back is
  * retried on later calls, never re-sent. Returns the consumed messages.
  */
-export function drainInbox(sessionFile: string, send: (messages: InboxMessage[]) => InboxMessage[] | void): InboxMessage[] {
-  const dir = inboxDir(sessionFile);
-  retryPending(dir);
-  const queue: Array<{ file: string; messages: InboxMessage[] }> = [];
-  for (const entry of readQueue(sessionFile)) {
+export function drainInbox(
+  sessionFile: string,
+  send: (messages: InboxMessage[]) => InboxMessage[] | void,
+  pick: (messages: InboxMessage[]) => InboxMessage[] = (messages) => messages,
+): InboxMessage[] {
+  retryInbox(sessionFile);
+  const queue = readQueue(sessionFile);
+  const picked = pick(queue.flatMap((entry) => entry.messages));
+  const taken: Array<{ file: string; messages: InboxMessage[] }> = [];
+  for (const entry of queue.filter((entry) => entry.messages.some((message) => picked.includes(message)))) {
     try {
       renameSync(entry.file, `${entry.file}${TAKEN}`);
-      queue.push({ file: `${entry.file}${TAKEN}`, messages: entry.messages });
-    } catch {} // Not taken, not sent: tried again next call.
+      taken.push({ file: `${entry.file}${TAKEN}`, messages: entry.messages });
+    } catch {
+      for (const claimed of taken) settle(claimed.file, "requeue");
+      return [];
+    }
   }
-  if (!queue.length) return [];
-  const messages = queue.flatMap((entry) => entry.messages);
-  let keep: InboxMessage[] = messages;
+  if (!taken.length) return [];
+  let keep: InboxMessage[] = picked;
   try {
-    const out = send(messages);
+    const out = send(picked);
     keep = Array.isArray(out) ? out : [];
   } catch {}
-  const settle = (file: string, action: "unlink" | "requeue") => {
-    try {
-      if (action === "unlink") unlinkSync(file);
-      else renameSync(file, file.slice(0, -TAKEN.length));
-    } catch {
-      retries.set(file, action);
-    }
-  };
-  for (const { file, messages: held } of queue) settle(file, held.some((message) => keep.includes(message)) ? "requeue" : "unlink");
-  return messages.filter((message) => !keep.includes(message));
+  for (const { file, messages } of taken) settle(file, messages.some((message) => keep.includes(message)) ? "requeue" : "unlink");
+  return picked.filter((message) => !keep.includes(message));
+}
+
+/** Old-format files of `${session}.inbox`, oldest first, each with the name prefix its queued copies get. */
+function oldInboxFiles(sessionFile: string): Array<{ file: string; key: string }> {
+  const inbox = `${sessionFile}.inbox`;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dirname(inbox));
+  } catch {}
+  const taken = names.flatMap((name) => {
+    const match = name.startsWith(`${basename(inbox)}.taken.`) && /\.taken\.(\d+)\.(\d+)(\.requeue)?$/.exec(name);
+    return match ? [{ file: join(dirname(inbox), name), key: `${match[2].padStart(13, "0")}-${match[1]}${match[3] ? "-r" : ""}` }] : [];
+  });
+  return [...taken.sort((a, b) => a.key.localeCompare(b.key)), ...(existsSync(inbox) ? [{ file: inbox, key: "9999999999999-inbox" }] : [])];
 }
 
 /**
- * Child start: create the inbox dir (from now on the parent publishes there),
- * copy the legacy file's new lines, and hand `surface` the messages a previous
- * run took but never deleted (dir `.taken` files, legacy `${inbox}.taken.*`):
- * they may have reached the model already, so they are reported, not re-run.
- * Their files are deleted once `surface` returned.
+ * Queue each line of the old single inbox file (and its `.taken.*` files) as
+ * its own message, in front of every newer message (`0-` sorts first), then
+ * delete the old file. Copy names derive from the file, so a crash before the
+ * delete rewrites the same copies; a failed delete removes them again.
+ */
+function drainOldInbox(sessionFile: string): void {
+  const dir = inboxDir(sessionFile);
+  for (const { file, key } of oldInboxFiles(sessionFile)) {
+    const copies: string[] = [];
+    try {
+      readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).forEach((line, i) => {
+        const copy = join(dir, `0-${key}-${String(i).padStart(6, "0")}.json`);
+        writeAtomic(copy, line);
+        copies.push(copy);
+      });
+      unlinkSync(file);
+    } catch {
+      // Left for the next start, without copies that would run twice.
+      for (const copy of copies) {
+        try {
+          unlinkSync(copy);
+        } catch {}
+      }
+    }
+  }
+}
+
+/**
+ * Child start: create the inbox dir, drain an old-format inbox once, and hand
+ * `surface` the messages a previous run took but never deleted: they may have
+ * reached the model already, so they are reported, not re-run. Their files are
+ * deleted once `surface` returned.
  */
 export function openInbox(sessionFile: string, surface: (messages: InboxMessage[]) => void = () => {}): void {
   const dir = inboxDir(sessionFile);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  importLegacyInbox(sessionFile);
+  drainOldInbox(sessionFile);
   let names: string[] = [];
   try {
     names = readdirSync(dir).filter((name) => name.endsWith(`.json${TAKEN}`)).sort();
   } catch {}
-  const files = [...listTakenFiles(`${sessionFile}.inbox`), ...names.map((name) => join(dir, name))];
   const messages: InboxMessage[] = [];
   const read: string[] = [];
-  for (const file of files) {
+  for (const file of names.map((name) => join(dir, name))) {
     try {
       messages.push(...parseInbox(readFileSync(file, "utf8")));
       read.push(file);
@@ -240,13 +211,13 @@ export function openInbox(sessionFile: string, surface: (messages: InboxMessage[
 
 /** Peek without taking: does the inbox hold anything the child can act on now? */
 export function inboxHasWork(sessionFile: string, canStartOrder: boolean): boolean {
-  return readQueue(sessionFile).some(({ messages }) => messages.some((message) => canStartOrder || message.kind !== "order"));
+  return pickInbox(readQueue(sessionFile).flatMap((entry) => entry.messages), canStartOrder).length > 0;
 }
 
-/** Is anything still queued for the child, in either format? */
+/** Is anything still queued for the child? */
 export function inboxPending(sessionFile: string): boolean {
   try {
-    return queuedFiles(inboxDir(sessionFile)).length > 0 || !!readLegacy(sessionFile)?.lines.length;
+    return queuedFiles(inboxDir(sessionFile)).length > 0;
   } catch {
     return true;
   }
@@ -254,43 +225,29 @@ export function inboxPending(sessionFile: string): boolean {
 
 /**
  * Parent close scan of a closed child's inbox. Every file is read on its own:
- * `undelivered` lines (queued, rejected, legacy lines past the cursor),
- * `maybeDelivered` lines (taken but not deleted), `files` to remove after
- * keeping the lines, and one `errors` entry per file that could not be read.
+ * `undelivered` lines (queued or rejected), `maybeDelivered` lines (taken but
+ * not deleted), `files` to remove after keeping the lines, and one `errors`
+ * entry per file that could not be read.
  */
 export function scanInbox(sessionFile: string): { undelivered: string[]; maybeDelivered: string[]; files: string[]; errors: string[] } {
   const out = { undelivered: [] as string[], maybeDelivered: [] as string[], files: [] as string[], errors: [] as string[] };
-  const add = (file: string, into: string[]) => {
-    try {
-      into.push(...readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
-      out.files.push(file);
-    } catch (error) {
-      out.errors.push(`${file}: ${errorText(error)}`);
-    }
-  };
-  const inbox = `${sessionFile}.inbox`;
-  for (const file of listTakenFiles(inbox)) add(file, out.maybeDelivered);
-  try {
-    const legacy = readLegacy(sessionFile, true);
-    if (legacy) {
-      out.undelivered.push(...legacy.lines.map((line) => line.text));
-      out.files.push(inbox, legacyCursorFile(sessionFile));
-    }
-  } catch (error) {
-    out.errors.push(`${inbox}: ${errorText(error)}`);
-  }
   const dir = inboxDir(sessionFile);
   let names: string[] = [];
   try {
     names = readdirSync(dir).sort();
   } catch (error: any) {
-    if (error?.code !== "ENOENT") out.errors.push(`${dir}: ${errorText(error)}`);
+    if (error?.code !== "ENOENT") out.errors.push(`${dir}: ${error?.code ?? error}`);
   }
   for (const name of names) {
-    if (name.endsWith(".json") || name.endsWith(`.json${REJECTED}`)) add(join(dir, name), out.undelivered);
-    else if (name.endsWith(`.json${TAKEN}`)) add(join(dir, name), out.maybeDelivered);
-    // Staged legacy copies: the legacy file is authoritative, so they are only removed.
-    else if (name.endsWith(`.json${IMPORT}`)) out.files.push(join(dir, name));
+    const into = name.endsWith(".json") || name.endsWith(`.json${REJECTED}`) ? out.undelivered : name.endsWith(`.json${TAKEN}`) ? out.maybeDelivered : undefined;
+    if (!into) continue;
+    const file = join(dir, name);
+    try {
+      into.push(...readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+      out.files.push(file);
+    } catch (error: any) {
+      out.errors.push(`${file}: ${error?.code ?? error?.message ?? error}`);
+    }
   }
   return out;
 }

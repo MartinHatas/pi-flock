@@ -136,6 +136,10 @@ Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and
 - **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none in auto mode). A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
+### Upgrading
+
+After updating pi-flock, `/reload` the lead, then restart or reopen its children. The inbox format changed from one appended `<session>.inbox` file to one file per message in `<session>.inbox.d/`. A child that still runs the old version gets nothing from an updated lead until you restart it. Messages queued in the old format are drained once when the child starts.
+
 ## Delegation details
 
 ### Launch approval
@@ -449,7 +453,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | Direction | Channel | Carries |
 | --- | --- | --- |
 | lead → child | Launch prompt file | First work order |
-| lead → child | `<session>.inbox.d/` (one JSON file per message; `<session>.inbox` JSONL for children started before it) | `subagent_message` envelopes `{v, id, kind, re, text}` |
+| lead → child | `<session>.inbox.d/` (one JSON file per message) | `subagent_message` envelopes `{v, id, kind, re, text}` |
 | lead → child | Resume in a new pane | Message to a closed child |
 | child → lead | `<session>.reports/` | Order acks, one report per order with `re`, and display-only notes (takeover, a question asked in the child's pane and whether it was answered or cancelled) |
 | lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |

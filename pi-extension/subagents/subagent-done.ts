@@ -35,7 +35,7 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, syncInbox } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
@@ -220,8 +220,8 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
-      // The inbox dir tells the parent to publish there. Messages a previous run
-      // took but never deleted may have run already: both sides are told, none re-run.
+      // An old-format inbox is drained once. Messages a previous run took but
+      // never deleted may have run already: both sides are told, none re-run.
       try {
         openInbox(sessionFile, (messages) => {
           const list = messages.map((message, i) => `${i + 1}. ${formatInboxMessage(message).replace("]\n", "] ")}`).join("\n\n");
@@ -238,7 +238,7 @@ export default function (pi: ExtensionAPI) {
           }, { deliverAs: "nextTurn" });
         });
       } catch {
-        // The parent keeps appending the legacy file; each tick imports it.
+        // No inbox dir: each send recreates it, and the tick reads what lands there.
       }
       inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
     }
@@ -247,7 +247,7 @@ export default function (pi: ExtensionAPI) {
   const closeOrder = (sessionFile: string, re: string, status: NonNullable<OrderReport["status"]>, report: string) =>
     queueReport(sessionFile, { v: 2, re, state: "report", status, report, aborted: false });
 
-  /** Act on a drained inbox batch; returns the orders that must wait for a later turn. */
+  /** Act on the inbox messages pickInbox chose; returns the orders that must wait for a later turn. */
   function deliverInbox(sessionFile: string, messages: InboxMessage[], ctx: any, idle: boolean, canStartOrder: boolean): InboxMessage[] {
     let orders = messages.filter((message) => message.kind === "order");
     for (const cancel of messages.filter((message) => message.kind === "cancel")) {
@@ -295,7 +295,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function inboxTick(sessionFile: string, ctx: any) {
-    syncInbox(sessionFile);
+    retryInbox(sessionFile);
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;
@@ -304,7 +304,7 @@ export default function (pi: ExtensionAPI) {
     // previous order's report so each persistent work order gets its own.
     const canStartOrder = autoExit || (initialTurnEnded && idle && !reportPending);
     if (!inboxHasWork(sessionFile, canStartOrder)) return;
-    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder));
+    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages) => pickInbox(messages, canStartOrder));
   }
 
   // P-10: orders the human already took over; the orchestrator hears once per order.
