@@ -154,7 +154,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-7 | P1 | Child `/reload` while idle: inbox gate closed, next local turn reported against old order (A1-08) | todo | M |
 | A2-8 | P1 | Order id reused when the registry write fails: fail the send instead (A1-10) | todo | S |
 | A2-9 | P1 | Exit detected from `__SUBAGENT_DONE_n__` anywhere in pane text: use a per-launch exit sidecar (A1-11) | todo | M |
-| A2-10 | P1 | Names: `API`/`api` share launch artifacts (A1-04); explicit names overwrite a closed child's registry entry, dashboard `s` reuses names (UX2-04); clone race reuses a checkout with another origin (A1-09) | todo | S |
+| A2-10 | P1 | Names: `API`/`api` share launch artifacts (A1-04); explicit names overwrite a closed child's registry entry, dashboard `s` reuses names (UX2-04); clone race reuses a checkout with another origin (A1-09) | done (76ae734) | S |
 | A2-11 | P1 | Dashboard: `m` orders skip goal notes (S2-01); crash at width 12–14 (S2-02); progress vs dashboard status drift, hidden accepted orders (S2-03) | todo | M |
 | A2-12 | P1 | States: merged/done beats live asking/approval, `Status: done` alone shows green close on unmerged worktree (UX2-02); pruned child still offers `m reopen` (UX2-03) | todo | M |
 | A2-13 | P1 | Flock off still injects goal delegation text and `/flock spawn` still starts a turn (UX2-05) | todo | S |
@@ -167,6 +167,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- A2-10 merged (76ae734): launch id in every prompt/identity/script filename; names unique case-insensitively across live, launching and closed (registry) children, error says how to reach the existing one; `s` asks for a name (default `repo-2`); clone origin rechecked in ensureClone. Behaviour change: reusing a closed child's name now errors. 361/361.
 - A2-3b merged (2af5477): unmatched cancels held on incomplete scans and claimed last; `.announced` marker after the pre-upgrade note (retried on start, real paths for unmoved files); archive read errors propagate, unreadable archive stays listable. 358/358.
 - A2-3 merged (a7b9787) after 4 reviews (user: merge, fix rest as A2-3b): inbox is `<session>.inbox.d/*.json`, one file per message via `writeAtomic`; claim (`.taken`) only what a tick acts on, surface taken-not-unlinked on restart (never replay), `.rejected` only for invalid content, no new claims while a rename-back is pending, no order start on a partial scan. Upgrade cutover: reload the lead first, then restart children; old-format messages are archived (`legacy-<ts>/`) and listed, never run. Documented gap: in-memory handoff after `.taken` delete (A2-4). 353/353.
 - Lead slip: pushed ec86063 after a run with 1 failure (merge script didn't gate on `# fail 0`). Failure is the pre-existing UX-1 flake under load 18 (A2-19), not A2-2; 3 + 5 re-runs green. Merge script now gates on fail 0.
