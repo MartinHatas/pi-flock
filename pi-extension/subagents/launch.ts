@@ -202,9 +202,9 @@ export function resolveResumeLaunchBehavior(
 /** Id of the spawn task: every new child name starts its order counter here. */
 export const FIRST_ORDER = "wo-1";
 
-/** Repo children show the work order's Goal line; pass it on launch and resume. */
-export function goalEnvParts(agent: string | undefined, text: string): string[] {
-  const goal = agent === "repo" ? workOrderGoal(text) : "";
+/** Persistent children show the work order's Goal line; pass it on launch and resume. */
+export function goalEnvParts(persistent: boolean, text: string): string[] {
+  const goal = persistent ? workOrderGoal(text) : "";
   return goal ? [`PI_SUBAGENT_GOAL=${shellEscape(goal)}`] : [];
 }
 
@@ -288,7 +288,7 @@ export function buildChildCommand(c: {
     ...(loadout.spawnable?.length ? [`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`] : []),
     `PI_SUBAGENT_NAME=${shellEscape(name)}`,
     `PI_SUBAGENT_ORDER=${c.order}`,
-    ...goalEnvParts(loadout.agent ?? undefined, c.task),
+    ...goalEnvParts(!c.autoExit, c.task),
     ...(loadout.agent ? [`PI_SUBAGENT_AGENT=${shellEscape(loadout.agent)}`] : []),
     ...(c.autoExit ? ["PI_SUBAGENT_AUTO_EXIT=1"] : []),
     `PI_SUBAGENT_SESSION=${shellEscape(sessionFile)}`,
@@ -439,10 +439,10 @@ async function launchInPane(
   return running;
 }
 
-/** tmux border label: `name · intent (~/repo)` for repo children, else the name. */
-export function childPaneLabel({ name, agent, intent }: RunningSubagent): string {
+/** tmux border label: `name · intent` for persistent children with an intent, else the name. */
+export function childPaneLabel({ name, persistent, intent }: RunningSubagent): string {
   // No path here: it would push tmux's border buttons off the edge; the child card shows the checkout.
-  return agent === "repo" && intent ? `${name} · ${intent}` : name;
+  return persistent && intent ? `${name} · ${intent}` : name;
 }
 
 export function labelChild(running: RunningSubagent, owner: string): void {

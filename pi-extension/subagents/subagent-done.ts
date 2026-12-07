@@ -507,7 +507,7 @@ export default function (pi: ExtensionAPI) {
       ...(goalState === "question" ? { next: dialogsOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP } : {}),
     };
   };
-  const refreshProgress = registerProgress(pi, progressState, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });
+  const refreshProgress = registerProgress(pi, progressState, { compact: autoExit ? "always" : "auto", hint: "Ctrl+Alt+O tools", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
@@ -574,7 +574,7 @@ export default function (pi: ExtensionAPI) {
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
 
-    if (!scopedGoal && subagentAgent === "repo") {
+    if (!scopedGoal && !autoExit) {
       const first = ctx.sessionManager?.getBranch?.().find((entry) => entry.type === "message" && entry.message.role === "user");
       if (first?.type === "message" && first.message.role === "user") {
         const content = first.message.content;
@@ -699,7 +699,7 @@ export default function (pi: ExtensionAPI) {
         // An answer continues the open order; only an order opens a report.
         if (isOrderText(text)) {
           reportPending = true;
-          const goal = subagentAgent === "repo" ? workOrderGoal(text.replace(/^\[orchestrator[^\]]*\]\s?/, "")) : "";
+          const goal = workOrderGoal(text.replace(/^\[orchestrator[^\]]*\]\s?/, ""));
           if (goal) scopedGoal = goal;
         }
       }
@@ -883,7 +883,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerShortcut("ctrl+alt+o", { description: "Toggle subagent tools widget", handler: toggleTools });
 
   // /flock in a child pane: an `inChild` state makes runFlock use only these three host methods.
-  const childState = () => ({ inChild: { repo: subagentAgent === "repo", toolsShown: expanded }, children: [], flockOn: false, autoApprove: false });
+  const childState = () => ({ inChild: { persistent: !autoExit, toolsShown: expanded }, children: [], flockOn: false, autoApprove: false });
   const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools"> = {
     state: childState,
     progress: (ctx) => showProgress(ctx, progressState()),

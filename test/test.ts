@@ -995,7 +995,7 @@ describe("subagent discovery", () => {
   });
 
   it("bundled profiles other than worker are not granted spawning tools", () => {
-    for (const name of ["delegate", "evidence-auditor", "oracle", "repo", "researcher", "reviewer", "scout"]) {
+    for (const name of ["delegate", "evidence-auditor", "ops", "oracle", "repo", "researcher", "reviewer", "scout"]) {
       const defs = testApi.loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(defs.subagentAgents, undefined, `${name} should not declare subagent_agents`);
@@ -1008,6 +1008,7 @@ describe("subagent discovery", () => {
     ]);
     const expected: Record<string, { model?: string; thinking?: string; tools?: string; autoExit: boolean }> = {
       repo: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
+      ops: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
       worker: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       delegate: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       scout: { model: "github-copilot/claude-haiku-4.5", thinking: "low", tools: "read, grep, find, ls, safe_bash", autoExit: true },
@@ -1019,6 +1020,7 @@ describe("subagent discovery", () => {
     await withIsolatedAgentEnv(() => {
       const listed = testApi.discoverAgentDefinitions();
       assert.deepEqual(listed.map((a: any) => a.name).sort(), Object.keys(expected).sort());
+      assert.equal(listed.length, 9);
       for (const agent of listed) {
         const want = expected[agent.name];
         assert.equal(agent.source, "package", `${agent.name} source`);
@@ -1032,7 +1034,11 @@ describe("subagent discovery", () => {
         for (const tool of (agent.tools ?? "").split(",").map((t: string) => t.trim()).filter(Boolean)) {
           assert.ok(allowedTools.has(tool), `${agent.name} lists unknown tool ${tool}`);
         }
-        if (agent.name !== "repo") {
+        if (agent.name === "ops") {
+          for (const rule of [/Never print secret material/, /set -x/, /MFA\/SSO push/, /Draft MR\/PR/, /explicitly says so/, /dry-run, plan or diff/, /## Reporting/]) {
+            assert.match(agent.body, rule, `ops rule ${rule}`);
+          }
+        } else if (agent.name !== "repo") {
           assert.match(agent.body, /pi-subagents.*MIT.*https:\/\/github\.com\/nicobailon\/pi-subagents/, `${agent.name} credit`);
           assert.doesNotMatch(agent.body, /contact_supervisor|intercom|watchdog_diff|progress\.md|context\.md|plan\.md|acceptanceRole|defaultContext/, `${agent.name} leftover pi-subagents mechanics`);
         }
@@ -3161,11 +3167,11 @@ describe("multi-repo orchestration", () => {
     }
   });
 
-  it("passes the work order goal to repo children on launch and resume", () => {
+  it("passes the work order goal to persistent children on launch and resume", () => {
     const { goalEnvParts } = (subagentsModule as any).__test__;
-    assert.deepEqual(goalEnvParts("repo", "Intent: x\nGoal: Ship it\n"), [`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`]);
-    assert.deepEqual(goalEnvParts("repo", "no header"), []);
-    assert.deepEqual(goalEnvParts("worker", "Goal: Ship it"), []);
+    assert.deepEqual(goalEnvParts(true, "Intent: x\nGoal: Ship it\n"), [`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`]);
+    assert.deepEqual(goalEnvParts(true, "no header"), []);
+    assert.deepEqual(goalEnvParts(false, "Goal: Ship it"), []);
   });
 
   describe("buildChildCommand", () => {
@@ -3551,6 +3557,15 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.turn("Goal: human idea", "ok");
     child.turn("[orchestrator order] follow up", "ok", "extension");
     assert.ok(child.progressLines().includes("◎ Second task"), child.progressLines().join("\n"));
+  });
+
+  it("gives a persistent non-repo profile (ops) the full card and the work order goal", async () => {
+    const child = await bootChild("ops");
+    child.fire("session_start");
+    child.turn("[orchestrator order] Goal: Rotate the staging certificate\nScope: infra", "Status: done", "extension");
+    const lines = child.progressLines(120, { terminal: { rows: 40 } });
+    assert.equal(lines.length, 4, lines.join("\n"));
+    assert.ok(lines.includes("◎ Rotate the staging certificate"), lines.join("\n"));
   });
 
   it("queues both reports when the parent has not read the first", async () => {
@@ -4909,8 +4924,8 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("offers only child items inside a child pane", () => {
     const labels = (inChild: any) => childMenuItems(inChild).map((item: any) => item.label);
-    assert.deepEqual(labels({ repo: true, toolsShown: true }), ["Progress", "Tools list: shown → hide"]);
-    assert.deepEqual(labels({ repo: false, toolsShown: false }), ["Tools list: hidden → show"]);
+    assert.deepEqual(labels({ persistent: true, toolsShown: true }), ["Progress", "Tools list: shown → hide"]);
+    assert.deepEqual(labels({ persistent: false, toolsShown: false }), ["Tools list: hidden → show"]);
   });
 
   it("builds the goal submenu from the goal state", () => {
@@ -4969,13 +4984,13 @@ describe("/flock command (flock-command.ts)", async () => {
   });
 
   it("keeps the child menu inside child panes", async () => {
-    let h = harness({ inChild: { repo: true, toolsShown: false } }, ["Tools list: hidden → show"]);
+    let h = harness({ inChild: { persistent: true, toolsShown: false } }, ["Tools list: hidden → show"]);
     await h.run("");
     assert.deepEqual(h.calls, ["select:🦆 Flock [Progress | Tools list: hidden → show]", "tools"]);
-    h = harness({ inChild: { repo: true, toolsShown: false } });
+    h = harness({ inChild: { persistent: true, toolsShown: false } });
     await h.run("progress");
     assert.deepEqual(h.calls, ["progress"]);
-    h = harness({ inChild: { repo: false, toolsShown: false } }, [undefined]);
+    h = harness({ inChild: { persistent: false, toolsShown: false } }, [undefined]);
     await h.run("progress");
     assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
   });
@@ -5259,8 +5274,8 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
     assert.equal(complete("on "), null);
-    assert.deepEqual(complete("", { ...state, inChild: { repo: true, toolsShown: false } }), ["progress|Goal, children and recap"]);
-    assert.equal(complete("", { ...state, inChild: { repo: false, toolsShown: false } }), null);
+    assert.deepEqual(complete("", { ...state, inChild: { persistent: true, toolsShown: false } }), ["progress|Goal, children and recap"]);
+    assert.equal(complete("", { ...state, inChild: { persistent: false, toolsShown: false } }), null);
   });
 });
 
@@ -5503,7 +5518,7 @@ describe("home-relative display paths (U-6)", () => {
     assert.equal(displayPath(repo), "~/workspace/pi-flock", "defaults to os.homedir()");
   });
 
-  const child = { id: "repo-1", name: "orders", task: "", agent: "repo", cwd: repo, intent: "fix", surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true };
+  const child = { id: "repo-1", name: "orders", task: "", agent: "repo", cwd: repo, intent: "fix", surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true, persistent: true };
 
   it("panel row, dashboard and border label show ~/…", async () => {
     const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120));
@@ -5517,7 +5532,16 @@ describe("home-relative display paths (U-6)", () => {
     assert.ok(!text.includes(home));
 
     assert.equal(testApi.childPaneLabel(child), "orders · fix");
-    assert.equal(testApi.childPaneLabel({ ...child, agent: "scout" }), "orders");
+    assert.equal(testApi.childPaneLabel({ ...child, agent: "ops" }), "orders · fix");
+    assert.equal(testApi.childPaneLabel({ ...child, agent: "scout", persistent: false }), "orders");
+  });
+
+  it("panel tag shows a persistent profile's intent, else its name unless it is repo", () => {
+    const row = (extra: object) => plain(testApi.renderFlockPanelLines([{ ...child, ...extra, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120))[1];
+    assert.match(row({ agent: "ops", intent: undefined }), /orders \(ops\)/);
+    assert.match(row({ agent: "ops" }), /\(fix\)/);
+    assert.doesNotMatch(row({ agent: "repo", intent: undefined }), /\(repo\)/);
+    assert.match(row({ agent: "scout", intent: undefined, persistent: false }), /\(scout\)/);
   });
 
   it("lead message content and tool result text keep the absolute path", async () => {
@@ -6395,6 +6419,22 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const { result, previews } = await runTool("subagent", { agent: "repo", name: "other", task: "Goal: more", cwd: repo, ...extra });
       assert.deepEqual(result.details, { error: "occupied", existing: "first" }, JSON.stringify(extra));
       assert.equal(previews.length, 0);
+    }
+  });
+
+  it("accepts intent and worktree for any persistent profile (ops) and rejects them for auto-exit ones", async () => {
+    const repo = join(root, "infra");
+    mkdirSync(repo);
+    await git(repo, "init", "-q");
+    const rejected = await runTool("subagent", { agent: "scout", name: "look", task: "x", cwd: repo, intent: "deploy" });
+    assert.equal(rejected.result.details.error, "invalid intent profile");
+    assert.equal(rejected.result.content[0].text, "Intent and worktree options require a persistent profile (e.g. repo, ops).");
+    assert.equal(rejected.previews.length, 0);
+    if (!hasTmux()) return;
+    for (const extra of [{ intent: "deploy" }, { worktree: true }]) {
+      const { result, previews } = await runTool("subagent", { agent: "ops", name: "infra", task: "Goal: plan", cwd: repo, ...extra });
+      assert.equal(result.details.error, "approval required", JSON.stringify(extra));
+      assert.match(previews[0], /^Profile: ops$/m);
     }
   });
 

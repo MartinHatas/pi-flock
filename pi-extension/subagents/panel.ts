@@ -290,7 +290,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   for (const { agent, snapshot, state } of shown) {
     const elapsed = formatElapsedMMSS(agent.startTime);
     // The checkout lives on the child's own card; the row stays one line.
-    const tag = agent.agent === "repo" ? agent.intent : agent.agent;
+    // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
+    const tag = agent.intent || (agent.agent !== "repo" ? agent.agent : undefined);
     const agentTag = tag ? ` (${tag})` : "";
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
