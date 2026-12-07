@@ -1,5 +1,5 @@
-import type { AutocompleteItem } from "@mariozechner/pi-tui";
-import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 

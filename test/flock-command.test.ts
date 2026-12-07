@@ -2,7 +2,7 @@
 import { testApi, createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { visibleWidth } from "@mariozechner/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 

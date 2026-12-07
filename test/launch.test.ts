@@ -425,7 +425,7 @@ describe("child exit reporting", () => {
     const { api, registeredMessageRenderers } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_undelivered");
-    (await import("@mariozechner/pi-coding-agent")).initTheme();
+    (await import("@earendil-works/pi-coding-agent")).initTheme();
     const collapsed = renderer(note.message, { expanded: false }, theme).render(100).join("\n");
     assert.match(collapsed, /closed with 2 undelivered message\(s\)/);
     assert.match(collapsed, /first/);

@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { closeSurface, pollForExit } from "./tmux.ts";
 import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSessionStats } from "./session.ts";

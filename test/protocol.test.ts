@@ -633,7 +633,7 @@ describe("protocol nudges (P-9, P-10)", () => {
 
 describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
   // The report renderers draw key hints with pi's theme.
-  before(async () => (await import("@mariozechner/pi-coding-agent")).initTheme());
+  before(async () => (await import("@earendil-works/pi-coding-agent")).initTheme());
   const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
   const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
   const makeChild = (dir: string) => ({

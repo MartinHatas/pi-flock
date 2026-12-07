@@ -1,5 +1,5 @@
 import { PROGRESS_CHANGED } from "./progress.ts";
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkContextFiles } from "./checkout.ts";
 
 export const goalBadges = {

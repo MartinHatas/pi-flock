@@ -1,5 +1,5 @@
 /** Activity events the child only forwards to its recorder; the stateful handlers stay in subagent-done.ts. */
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentActivityRecorder } from "./activity.ts";
 
 export function forwardActivityEvents(pi: ExtensionAPI, recorder: SubagentActivityRecorder): void {

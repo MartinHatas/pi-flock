@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { Editor, matchesKey, wrapTextWithAnsi, type EditorTheme } from "@mariozechner/pi-tui";
+import { Editor, matchesKey, wrapTextWithAnsi, type EditorTheme } from "@earendil-works/pi-tui";
 import { frameBox, type FrameLine } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
 

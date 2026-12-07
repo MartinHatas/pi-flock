@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Imports and devDependencies moved from `@mariozechner/pi-*` and `@sinclair/typebox` to `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` (1.8.0) and `typebox` (1.3.27), the names Pi 1.8 provides; the old names worked only through Pi's legacy aliases.
 - Batch launch approval: launches the lead starts together (parallel `subagent` calls, a codemode `Promise.allSettled` batch) share one dialog, `◆ APPROVE · 3 launches`, with `Enter approve all · R one by one · Esc cancel all`; `R` opens each in the usual preview to edit or skip it. Auto mode still skips the dialog.
 - Nested launches follow the lead's current `/flock auto` mode, published as `@pi-lead-auto` on the lead pane and found via `PI_SUBAGENT_LEAD_PANE`. In manual mode the child asks in its own pane: new `approval` phase (`@pi-child-phase`), card `◆ WAITING FOR APPROVAL`, one bell; the lead's row reads `waiting · approval`.
 - Child card: `INTERRUPTED` gets a next step (`Interrupted · type here to continue, or /flock → Back to lead`; one-line card `type to continue · /flock → lead`), and a card with no next step shows `/flock → Tools list` once in its footer instead of `/flock ─── /flock → Tools list`.

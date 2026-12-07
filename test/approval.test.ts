@@ -2,7 +2,7 @@
 import { settle, createMockExtensionApi, tmuxIdle, fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { visibleWidth } from "@mariozechner/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
