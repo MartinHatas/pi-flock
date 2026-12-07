@@ -5,10 +5,11 @@ import { Text, truncateToWidth } from "@mariozechner/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
 import { frameRow } from "./frame.ts";
-import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { goalBadges, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree } from "./worktree.ts";
+import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath } from "./display.ts";
 import { MESSAGE_KINDS } from "./reports.ts";
 import {
@@ -441,6 +442,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           };
         }
 
+        const fail = (text: string, error: string) => ({ content: [{ type: "text" as const, text }], details: { error } });
+        // LD-4: `repo` picks (and after approval clones or fetches) the checkout; LD-5: context files and lead notes.
+        let clone: ReturnType<typeof planClone> | undefined;
+        if (params.repo) {
+          try { clone = planClone(params.repo.trim(), params.cwd); }
+          catch (error) { return fail((error as Error).message, "invalid repo"); }
+          params.cwd = clone.cwd;
+        }
+        const contextFiles = checkContextFiles(params.context_files ?? []);
+        if (contextFiles.error) return fail(contextFiles.error, "invalid context_files");
+        params.context_files = contextFiles.files;
+        const readFirst = [...contextFiles.files, ...goalNotes(ctx)];
+
         const spawnDefs = loadAgentDefaults(params.agent);
         const cwd = spawnDefs && !spawnDefs.autoExit
           ? canonicalDir(resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd) : undefined;
@@ -448,20 +462,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         if ((params.intent || params.worktree) && (params.agent !== "repo" || !cwd)) {
           return { content: [{ type: "text", text: "Intent and worktree options require a persistent repo profile." }], details: { error: "invalid intent profile" } };
         }
+        // An empty repo has no commit to branch a worktree from: the child works in the checkout itself.
+        const empty = !!cwd && (clone && !clone.exists ? await remoteIsEmpty(params.repo!.trim()) : hasNoCommits(cwd));
+        params.task = withReadFirst(empty ? `${params.task.trimEnd()}\n\n${EMPTY_REPO_ORDER}` : params.task, readFirst);
         const children = [...runningSubagents.values()].filter((r) => r.persistent);
         const occupied = cwd && children.find((r) => r.cwd && canonicalDir(r.cwd) === cwd);
         const existing = params.intent && cwd
           ? children.find((r) => r.intent === params.intent && (r.sourceCwd === cwd || (r.cwd && canonicalDir(r.cwd) === cwd)))
           : occupied;
+        if (empty && (existing || occupied)) return handleOccupiedSpawn(params, (existing || occupied)!, cwd!);
         if (existing && !params.worktree) return handleOccupiedSpawn(params, existing, cwd!);
         if (existing && params.intent) {
           return { content: [{ type: "text", text: `Intent already runs as ${existing.name}. Use a distinct intent for a new worktree or message the existing child.` }], details: { error: "intent already running" } };
         }
         const intentKey = cwd && params.intent ? JSON.stringify([cwd, params.intent]) : undefined;
-        if ((intentKey && launchingIntents.has(intentKey)) || (cwd && !params.intent && !params.worktree && launchingDirectories.has(cwd))) {
+        if ((intentKey && launchingIntents.has(intentKey)) || (cwd && (empty || (!params.intent && !params.worktree)) && launchingDirectories.has(cwd))) {
           return { content: [{ type: "text", text: `A matching child is already launching in ${cwd}. Send a follow-up after launch.` }], details: { error: "directory launch in progress" } };
         }
-        const isolate = Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
+        let isolate = !empty && Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
 
         // Validate prerequisites (need mux + a session file to derive the
         // artifact dir that hosts this session's name registry).
@@ -519,16 +537,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         let running;
         let worktree: ReturnType<typeof createIntentWorktree> | undefined;
         try {
-          const approvedTask = await approvePane(ctx, _signal, `Launch ${params.name}`, [
-            `Profile: ${params.agent}`,
-            `Directory: ${displayPath(cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd)}`,
-            ...(params.intent ? [`Intent: ${params.intent}`] : []),
-            ...(isolate ? ["Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD."] : []),
-          ], params.task, autoApprove && isOrchestrating());
+          const approvedTask = await approvePane(ctx, _signal, `Launch ${params.name}`, launchPreviewLines({
+            agent: params.agent,
+            directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
+            intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
+          }), params.task, autoApprove && isOrchestrating());
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
           params.task = approvedTask;
+          if (clone) {
+            try { await ensureClone(params.repo!.trim(), clone.path); }
+            catch (error) { return fail(`${(error as Error).message}\nNo pane created.`, "clone failed"); }
+            // The clone is the truth: an empty remote we couldn't see before approval still gets no worktree.
+            if (isolate && hasNoCommits(clone.path)) isolate = false;
+          }
           if (isolate && cwd) {
             worktree = createIntentWorktree(cwd, params.name);
             params.cwd = worktree.cwd;
@@ -805,8 +828,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // ── Steer a running subagent ──
         // A name that matches a currently-running subagent always steers it.
         const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
+        // LD-5: every order lists the lead's notes under "Read these first:".
+        const notes = goalNotes(ctx);
         if (runningMatch) {
-          return handleSubagentSteer({ name: requestedName, message: params.message, kind: params.kind, re: params.re });
+          const message = (params.kind ?? "order") === "order" && params.message?.trim() ? withReadFirst(params.message, notes) : params.message;
+          return handleSubagentSteer({ name: requestedName, message, kind: params.kind, re: params.re });
         }
         const kind = params.kind ?? "order";
         const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
@@ -816,7 +842,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text" as const, text: err }], details: { error: err } };
         }
 
-        return resumeSubagent(pi, ctx, requestedName, params, _signal);
+        return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes }, _signal);
       },
     });
 

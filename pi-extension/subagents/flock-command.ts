@@ -56,7 +56,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "auto", description: "Auto-approve launches on|off", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
-  set: "Set a new objective", check: "Add an acceptance check", "lead-may": "What the lead may also do itself (comma list, or none)", show: "Show the goal",
+  set: "Set a new objective", check: "Add an acceptance check", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };

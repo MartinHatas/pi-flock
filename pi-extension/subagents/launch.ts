@@ -1,6 +1,7 @@
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { approvePane } from "./approval.ts";
 import { displayPath } from "./display.ts";
+import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./subagent-done.ts";
@@ -421,6 +422,7 @@ async function launchInPane(
     cwd: effectiveCwd ?? null,
     sourceCwd: options?.sourceCwd,
     intent: params.intent,
+    ...(params.context_files?.length ? { contextFiles: params.context_files } : {}),
     agentDir: resolvedAgentDir,
   };
   writeSubagentLoadout(subagentSessionFile, loadout);
@@ -457,7 +459,7 @@ export async function resumeSubagent(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   requestedName: string,
-  params: { message: string },
+  params: { message: string; readFirst?: readonly string[] },
   _signal: AbortSignal | undefined,
 ): Promise<AgentToolResult<unknown>> {
   // ── Resume a finished session by name ──
@@ -503,6 +505,8 @@ export async function resumeSubagent(
     return { content: [{ type: "text" as const, text: err }], details: { error: err } };
   }
 
+  // The reopen is a new first message: list the spawn's context files (and lead notes) again.
+  message = withReadFirst(message, [...(loadout.contextFiles ?? []), ...(params.readFirst ?? [])]);
   const { autoExit, interactive } = resolveResumeLaunchBehavior(loadout);
   const resumedSessionId = entry.sessionId ?? getSessionId(sessionPath) ?? requestedName;
 

@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSyn
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { visibleWidth } from "@mariozechner/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
@@ -1678,7 +1679,7 @@ describe("tool registration", () => {
     assert.match(result.content[0].text, /not a known agent/i);
   });
 
-  it("exposes a debloated schema: agent+task required, name/model/cwd/intent/worktree optional, no override knobs", () => {
+  it("exposes a debloated schema: agent+task required, name/model/cwd/intent/worktree/repo/context_files optional, no override knobs", () => {
     const { api, registeredTools } = createMockExtensionApi();
     (subagentsModule as any).default(api);
 
@@ -1688,8 +1689,8 @@ describe("tool registration", () => {
     const props = subagentTool.parameters.properties;
     assert.deepEqual(
       Object.keys(props).sort(),
-      ["agent", "cwd", "intent", "model", "name", "task", "worktree"],
-      "only agent/task/name/model/cwd/intent/worktree should remain",
+      ["agent", "context_files", "cwd", "intent", "model", "name", "repo", "task", "worktree"],
+      "only agent/task/name/model/cwd/intent/worktree/repo/context_files should remain",
     );
     assert.deepEqual(
       [...(subagentTool.parameters.required ?? [])].sort(),
@@ -5251,7 +5252,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
-    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
     assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
@@ -6223,5 +6224,294 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     assert.deepEqual(entries.at(-1).data.leadMay, []);
     await runGoal(api, ctx, "clear");
     assert.equal(entries.at(-1).data, null);
+  });
+});
+
+describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)", () => {
+  const checkout = () => import("../pi-extension/subagents/checkout.ts");
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  let root = "";
+  let savedWorkspace: string | undefined;
+  let savedTmux: string | undefined;
+  const git = async (cwd: string, ...args: string[]) => {
+    const { execFileSync } = await import("node:child_process");
+    return execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  };
+  /** A bare repo standing in for the remote; `seed` pushes one commit to `main`. */
+  const bareRemote = async (name: string, seed: boolean) => {
+    const bare = join(root, "remotes", `${name}.git`);
+    mkdirSync(bare, { recursive: true });
+    await git(bare, "init", "-q", "--bare", "-b", "main");
+    if (seed) {
+      const work = join(root, "seed", name);
+      mkdirSync(work, { recursive: true });
+      await git(work, "init", "-q", "-b", "main");
+      writeFileSync(join(work, "README.md"), "seed\n");
+      await git(work, "add", "README.md");
+      await git(work, "commit", "-qm", "seed");
+      await git(work, "push", "-q", bare, "main");
+    }
+    return `file://${bare}`;
+  };
+  const testApi = (subagentsModule as any).__test__;
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  // The tool paths check for tmux before approval; without it those cases are skipped.
+  const tmuxInstalled = spawnSync("sh", ["-c", "command -v tmux"]).status === 0;
+  const hasTmux = () => tmuxInstalled;
+
+  beforeEach(() => {
+    root = testApi.canonicalDir(mkdtempSync(join(tmpdir(), "pi-lead-spawn-")));
+    savedWorkspace = process.env.PI_FLOCK_WORKSPACE;
+    savedTmux = process.env.TMUX;
+    process.env.PI_FLOCK_WORKSPACE = join(root, "workspace");
+    // A socket that doesn't exist: the tool passes its tmux check, but no test can reach a real tmux server.
+    process.env.TMUX = join(root, "no-tmux-socket") + ",0,0";
+    runningMap.clear();
+  });
+  afterEach(() => {
+    restoreEnvVar("PI_FLOCK_WORKSPACE", savedWorkspace);
+    restoreEnvVar("TMUX", savedTmux);
+    runningMap.clear();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Drive the `subagent` or `subagent_message` tool up to the approval preview, then approve or cancel. */
+  async function runTool(toolName: string, params: Record<string, unknown>, opts: { approve?: boolean; goal?: object; cwd?: string } = {}) {
+    const { api, registeredTools } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    (subagentsModule as any).default(api);
+    const tool = registeredTools.find((t) => t.name === toolName);
+    const sessionDir = join(root, "lead-sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    const previews: string[] = [];
+    const branch = opts.goal ? [{ type: "custom", customType: "pi-orchestrator-goal", data: opts.goal }] : [];
+    const ctx = {
+      cwd: opts.cwd ?? root, hasUI: true,
+      sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead", getBranch: () => branch },
+      ui: {
+        notify() {}, setStatus() {}, setWidget() {},
+        custom: (factory: Function) => new Promise((done) => {
+          const component = factory({ terminal: { rows: 400 }, requestRender() {} }, {}, {}, done);
+          // The frame body only: drop the title and hint rows and the side borders.
+          previews.push(component.render(400).slice(1, -1).map((line: string) => strip(line).replace(/^│ ?| *│$/g, "").trimEnd()).join("\n"));
+          component.handleInput(opts.approve ? "\r" : "\x1b");
+          component.dispose();
+        }),
+      },
+    };
+    const result = await tool.execute("call", params, undefined, undefined, ctx);
+    return { result, previews, sessionDir };
+  }
+
+  it("names the clone after the repo for https, ssh and file URLs, and rejects anything else", async () => {
+    const { repoName } = await checkout();
+    assert.equal(repoName("https://example.com/group/new-service.git"), "new-service");
+    assert.equal(repoName("git@example.com:group/sub/new-service.git"), "new-service");
+    assert.equal(repoName("ssh://git@example.com/group/new-service"), "new-service");
+    assert.equal(repoName("file:///tmp/remotes/svc.git"), "svc");
+    for (const bad of ["new-service", "/tmp/svc.git", "https://example.com/", "https://example.com/a b.git", "https://example.com/.."]) {
+      assert.equal(repoName(bad), undefined, bad);
+    }
+  });
+
+  it("clones into the workspace root, reuses a clone with the same origin by fetching, and refuses a different origin", async () => {
+    const { planClone, ensureClone } = await checkout();
+    const url = await bareRemote("svc", true);
+    const plan = planClone(url);
+    assert.deepEqual(plan, { path: join(root, "workspace", "svc"), cwd: join(root, "workspace", "svc"), exists: false });
+    assert.equal(await ensureClone(url, plan.path), "cloned");
+    assert.equal(readFileSync(join(plan.path, "README.md"), "utf8"), "seed\n");
+    // The same origin, with or without `.git`, is reused and fetched, never re-cloned.
+    assert.equal(planClone(url.replace(/\.git$/, "")).exists, true);
+    writeFileSync(join(plan.path, "local.txt"), "kept");
+    assert.equal(await ensureClone(url, plan.path), "fetched");
+    assert.equal(readFileSync(join(plan.path, "local.txt"), "utf8"), "kept");
+    // cwd wins when it is the clone or inside it; outside it is an error.
+    assert.equal(planClone(url, join(plan.path, "pkg")).cwd, join(plan.path, "pkg"));
+    assert.throws(() => planClone(url, join(root, "elsewhere")), /must be .*svc or lie inside it/);
+    // A different repo with the same name: error, nothing touched.
+    const other = await bareRemote(join("other", "svc"), true);
+    assert.throws(() => planClone(other), new RegExp(`is a clone of ${url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}, not `));
+    mkdirSync(join(root, "workspace", "plain"));
+    assert.throws(() => planClone("https://example.com/g/plain.git"), /not a Git clone with an origin/);
+    assert.throws(() => planClone("not a url"), /git URL/);
+  });
+
+  it("defaults the workspace root to ~/workspace", async () => {
+    const { workspaceRoot } = await checkout();
+    delete process.env.PI_FLOCK_WORKSPACE;
+    assert.equal(workspaceRoot(), testApi.canonicalDir(join(homedir(), "workspace")));
+  });
+
+  it("returns a clone failure as a tool error after approval and never creates a pane", async () => {
+    if (!hasTmux()) return;
+    const url = `file://${join(root, "remotes", "missing.git")}`;
+    const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: build it", repo: url }, { approve: true });
+    assert.equal(previews.length, 1);
+    assert.match(previews[0], new RegExp(`Clone: ${url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} → `));
+    assert.equal(result.details.error, "clone failed");
+    assert.match(result.content[0].text, /^Could not clone .*missing\.git into .*workspace\/missing: [\s\S]+\nNo pane created\.$/);
+    assert.equal(runningMap.size, 0);
+    assert.equal(existsSync(join(root, "workspace", "missing")), false);
+  });
+
+  it("detects repos without commits: fresh git init, empty remote, and not after the first commit", async () => {
+    const { hasNoCommits, remoteIsEmpty, ensureClone } = await checkout();
+    const local = join(root, "local");
+    mkdirSync(local);
+    assert.equal(hasNoCommits(local), false, "not a Git checkout");
+    await git(local, "init", "-q");
+    assert.equal(hasNoCommits(local), true);
+    writeFileSync(join(local, "a.txt"), "a");
+    await git(local, "add", "a.txt");
+    await git(local, "commit", "-qm", "first");
+    assert.equal(hasNoCommits(local), false);
+    const empty = await bareRemote("empty", false);
+    assert.equal(await remoteIsEmpty(empty), true);
+    assert.equal(await remoteIsEmpty(await bareRemote("seeded", true)), false);
+    assert.equal(await remoteIsEmpty(`file://${join(root, "nowhere.git")}`), false, "unreachable is not empty; the clone reports it");
+    const clone = join(root, "workspace", "empty");
+    assert.equal(await ensureClone(empty, clone), "cloned");
+    assert.equal(hasNoCommits(clone), true);
+  });
+
+  it("launches into an empty checkout without a worktree, also with worktree: true", async () => {
+    if (!hasTmux()) return;
+    const { EMPTY_REPO_ORDER, EMPTY_REPO_PREVIEW } = await checkout();
+    const repo = join(root, "fresh");
+    mkdirSync(repo);
+    await git(repo, "init", "-q");
+    for (const extra of [{}, { worktree: true }, { intent: "first" }]) {
+      const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", cwd: repo, ...extra });
+      assert.equal(result.details.error, "approval required", JSON.stringify(extra));
+      assert.match(previews[0], new RegExp(`^${EMPTY_REPO_PREVIEW}$`, "m"));
+      assert.doesNotMatch(previews[0], /Git worktree/);
+      assert.ok(previews[0].replace(/\n/g, " ").includes(EMPTY_REPO_ORDER.slice(0, 60)));
+    }
+    assert.equal(existsSync(join(repo, ".worktrees")), false);
+    // A second spawn before anything is committed: the existing "occupied" error, worktree or not.
+    runningMap.set("e1", { id: "e1", name: "first", persistent: true, cwd: repo, sessionFile: join(root, "e1.jsonl"), statusState: createStatusState({ startTimeMs: 0 }) });
+    for (const extra of [{}, { worktree: true }, { intent: "second" }]) {
+      const { result, previews } = await runTool("subagent", { agent: "repo", name: "other", task: "Goal: more", cwd: repo, ...extra });
+      assert.deepEqual(result.details, { error: "occupied", existing: "first" }, JSON.stringify(extra));
+      assert.equal(previews.length, 0);
+    }
+  });
+
+  it("previews a not-yet-cloned empty remote as a clone with no worktree", async () => {
+    if (!hasTmux()) return;
+    const { EMPTY_REPO_PREVIEW } = await checkout();
+    const url = await bareRemote("brand-new", false);
+    const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", repo: url, worktree: true });
+    assert.equal(result.details.error, "approval required");
+    const lines = previews[0].split("\n");
+    assert.deepEqual(lines.slice(0, 4), ["Profile: repo", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
+    assert.equal(existsSync(join(root, "workspace", "brand-new")), false, "nothing is cloned before approval");
+  });
+
+  it("builds the preview lines with a home-relative clone path, worktree note and read-first list", async () => {
+    const { launchPreviewLines, EMPTY_REPO_PREVIEW } = await checkout();
+    const clonePath = join(homedir(), "workspace", "svc");
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: clonePath, clone: "git@example.com:g/svc.git", clonePath, empty: true, isolate: false, readFirst: ["/notes/handoff.md", "/notes/handoff.md"] }), [
+      "Profile: repo",
+      "Clone: git@example.com:g/svc.git → ~/workspace/svc",
+      "Directory: ~/workspace/svc",
+      EMPTY_REPO_PREVIEW,
+      "Read first:",
+      "  /notes/handoff.md",
+    ]);
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: "/r", intent: "api", empty: false, isolate: true, readFirst: [] }), [
+      "Profile: repo", "Directory: /r", "Intent: api", "Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD.",
+    ]);
+  });
+
+  it("validates context_files and lists them, not their contents, under Read these first", async () => {
+    const { checkContextFiles, expandHome, withReadFirst } = await checkout();
+    const handoff = join(root, "HANDOFF.md");
+    writeFileSync(handoff, "secret context");
+    assert.deepEqual(checkContextFiles([handoff]), { files: [handoff] });
+    assert.equal(expandHome("~/x/y.md"), join(homedir(), "x", "y.md"));
+    const missing = join(root, "missing.md");
+    assert.match(checkContextFiles([handoff, missing, "relative.md"]).error!, new RegExp(`Not found or not readable: ${missing.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}, relative\\.md$`));
+    assert.equal(withReadFirst("Goal: x\n", [handoff, handoff]), `Goal: x\n\nRead these first:\n- ${handoff}`);
+    assert.equal(withReadFirst("Goal: x", []), "Goal: x");
+    if (!hasTmux()) return;
+    const bad = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [missing] });
+    assert.equal(bad.result.details.error, "invalid context_files");
+    assert.match(bad.result.content[0].text, /missing\.md/);
+    assert.equal(bad.previews.length, 0);
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "house rules");
+    const { previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] }, { goal: { objective: "o", criteria: [], status: "active", notes } });
+    assert.ok(previews[0].includes(`Read first:\n  ${handoff}\n  ${notes}`), previews[0]);
+    assert.ok(previews[0].includes(`Goal: x\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
+    assert.ok(!previews[0].includes("secret context"));
+  });
+
+  it("stores context_files in the loadout and lists them again, with lead notes, when the child reopens", async () => {
+    const { launchSubagent } = await import("../pi-extension/subagents/launch.ts");
+    const handoff = join(root, "HANDOFF.md");
+    writeFileSync(handoff, "h");
+    const sessionDir = join(root, "lead-sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    const ctx = { cwd: root, sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead" } };
+    delete process.env.TMUX; // The loadout is written before the pane command; sending it then fails without tmux.
+    await assert.rejects(launchSubagent({ agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] } as any, ctx, { surface: "%none" }), /tmux is required/);
+    const childSessions = join(process.env.PI_CODING_AGENT_DIR!, "sessions", `--${root.replace(/^\//, "").replace(/[/\\:]/g, "-")}--`);
+    const [sidecar] = readdirSync(childSessions).filter((file) => file.endsWith(".loadout.json"));
+    const childSession = join(childSessions, sidecar.replace(/\.loadout\.json$/, ""));
+    assert.deepEqual(readSubagentLoadout(childSession)?.contextFiles, [handoff]);
+    rmSync(childSessions, { recursive: true, force: true });
+
+    if (!hasTmux()) return;
+    process.env.TMUX = join(root, "no-tmux-socket") + ",0,0";
+    // Reopen through subagent_message: the first message lists the stored files and the goal's notes.
+    const session = join(root, "svc.jsonl");
+    writeFileSync(session, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+    writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, contextFiles: [handoff], agentDir: null });
+    registerName(join(sessionDir, "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" }, { goal: { objective: "o", criteria: [], status: "active", notes } });
+    assert.match(result.content[0].text, /not approved/);
+    assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
+  });
+
+  it("adds the goal's lead notes to orders sent to a running child, not to info or answers", async () => {
+    if (!hasTmux()) return;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const sessionFile = join(root, "run.jsonl");
+    runningMap.set("r1", { id: "r1", name: "svc", persistent: true, cwd: root, surface: "%none", sessionFile, statusState: createStatusState({ startTimeMs: 0 }) });
+    const goal = { objective: "o", criteria: [], status: "active", notes };
+    await runTool("subagent_message", { name: "svc", message: "Goal: next" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "fyi", kind: "info" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "yes", kind: "answer", re: "q-1" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "Goal: paused goal" }, { goal: { ...goal, status: "paused" } });
+    const texts = readFileSync(`${sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line).text);
+    assert.deepEqual(texts, [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi", "yes", "Goal: paused goal"]);
+  });
+
+  it("/flock goal notes stores a readable notes file on the goal", async () => {
+    const { runGoal, goalNotes } = await import("../pi-extension/subagents/goal.ts");
+    const { api } = createMockExtensionApi();
+    const entries: unknown[] = [];
+    api.appendEntry = (customType: string, data: unknown) => entries.push({ type: "custom", customType, data });
+    const notices: string[] = [];
+    const ctx = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notices.push(text) } } as any;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    await runGoal(api, ctx, "notes", notes);
+    assert.match(notices.at(-1)!, /No goal/);
+    await runGoal(api, ctx, "set", "ship it");
+    await runGoal(api, ctx, "notes", join(root, "missing.md"));
+    assert.match(notices.at(-1)!, /Usage: \/flock goal notes/);
+    await runGoal(api, ctx, "notes", notes);
+    assert.deepEqual((entries.at(-1) as any).data, { objective: "ship it", criteria: [], status: "active", notes });
+    assert.deepEqual(goalNotes(ctx), [notes]);
+    await runGoal(api, ctx, "show");
+    assert.match(notices.at(-1)!, new RegExp(`Notes: ${notes.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`));
+    await runGoal(api, ctx, "pause");
+    assert.deepEqual(goalNotes(ctx), [], "only an active goal adds notes");
   });
 });

@@ -1,5 +1,6 @@
 import { PROGRESS_CHANGED } from "./progress.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { checkContextFiles } from "./checkout.ts";
 
 export const goalBadges = {
   active: { label: "◉ IN PROGRESS", color: "accent" },
@@ -8,30 +9,36 @@ export const goalBadges = {
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
-/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). */
-export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[] };
+/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). `notes`: the lead's notes file, listed under "Read these first:" in every new work order. */
+export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[]; notes?: string };
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
   return entry?.type === "custom" ? (entry.data as Goal | null | undefined) ?? undefined : undefined;
 }
 
-export type GoalCommand = "set" | "check" | "lead-may" | "show" | "pause" | "resume" | "complete" | "clear";
-export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "lead-may", "show", "pause", "resume", "complete", "clear"];
+export type GoalCommand = "set" | "check" | "lead-may" | "notes" | "show" | "pause" | "resume" | "complete" | "clear";
+export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "lead-may", "notes", "show", "pause", "resume", "complete", "clear"];
 
 /** `Lead may also: a, b` for the goal show and dashboard, or undefined. */
 export const leadMayLine = (goal?: Pick<Goal, "leadMay">) => (goal?.leadMay?.length ? `Lead may also: ${goal.leadMay.join(", ")}` : undefined);
+
+/** The active goal's notes file, as a `Read these first:` entry for work orders. */
+export function goalNotes(ctx: ExtensionContext): string[] {
+  const goal = readGoal(ctx);
+  return goal?.status === "active" && goal.notes ? [goal.notes] : [];
+}
 
 const refresh = (pi: ExtensionAPI, ctx: ExtensionContext) => {
   if (ctx.hasUI) pi.events?.emit(PROGRESS_CHANGED, {});
 };
 
-/** One goal action; `text` is the objective for `set`, the acceptance check for `check` and a comma list (or `none`) for `lead-may`. */
+/** One goal action; `text` is the objective for `set`, the acceptance check for `check`, a comma list (or `none`) for `lead-may` and a file path for `notes`. */
 export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: GoalCommand, text = ""): Promise<void> {
   const current = readGoal(ctx);
   if (command === "show") {
     const leadMay = leadMayLine(current);
-    ctx.ui.notify(current ? `Goal (${current.status}): ${current.objective}${current.criteria.map((criterion) => `\n• ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
+    ctx.ui.notify(current ? `Goal (${current.status}): ${current.objective}${current.criteria.map((criterion) => `\n• ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;
@@ -49,6 +56,10 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
     const items = text.trim() === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean);
     if (!text.trim() || items.length > 12 || items.some((item) => item.length > 100)) return ctx.ui.notify("Lead may: up to 12 comma-separated items of 1–100 characters, or none.", "warning");
     next = { ...current, leadMay: items };
+  } else if (command === "notes") {
+    const { files: [notes], error } = checkContextFiles([text]);
+    if (!text || error) return ctx.ui.notify("Usage: /flock goal notes <absolute or ~/ path of a readable file>.", "warning");
+    next = { ...current, notes };
   } else {
     if (command === "clear" && !(await ctx.ui.confirm("Clear goal?", current.objective))) return;
     if (command === "complete" && !(await ctx.ui.confirm("Complete goal?", "Confirm the acceptance criteria and required reviews are done."))) return;

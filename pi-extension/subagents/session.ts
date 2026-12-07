@@ -59,6 +59,8 @@ export interface SubagentLoadout {
   cwd: string | null;
   sourceCwd?: string;
   intent?: string;
+  /** `context_files` of the spawn; a reopen lists them again under "Read these first:". */
+  contextFiles?: string[];
   /** PI_CODING_AGENT_DIR the subagent resolved config/extensions from, or null. */
   agentDir: string | null;
 }
