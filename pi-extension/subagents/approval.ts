@@ -3,6 +3,7 @@ import { matchesKey, wrapTextWithAnsi } from "@mariozechner/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
+import { setLeadAttention } from "./tmux.ts";
 
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 type Action = "approve" | "edit" | "cancel";
@@ -74,12 +75,17 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
     if (!ctx.hasUI || signal?.aborted) return;
     if (autoApprove) return initialTask.trim() ? initialTask : undefined;
     let task = initialTask;
-    while (!signal?.aborted) {
-      const action = await preview(ctx, signal, title, details, task);
-      if (signal?.aborted || action === "cancel" || !action) return;
-      if (action === "approve") return task.trim() ? task : undefined;
-      const edited = await ctx.ui.editor("Edit work order", task);
-      if (edited?.trim()) task = edited;
+    setLeadAttention(true, title);
+    try {
+      while (!signal?.aborted) {
+        const action = await preview(ctx, signal, title, details, task);
+        if (signal?.aborted || action === "cancel" || !action) return;
+        if (action === "approve") return task.trim() ? task : undefined;
+        const edited = await ctx.ui.editor("Edit work order", task);
+        if (edited?.trim()) task = edited;
+      }
+    } finally {
+      setLeadAttention(false, title);
     }
   });
   approvalQueue = approval.catch(() => {});

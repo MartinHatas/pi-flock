@@ -471,6 +471,8 @@ export function markLeadPane(surface: string, name: string): void {
   try {
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead", "1"]);
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead-name", safeLabel(name)]);
+    // A dialog that was open when pi reloaded or crashed no longer waits.
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-attention"]);
     installBorderFormat(surface, false);
   } catch {
     // Cosmetic: the pane may be gone.
@@ -483,7 +485,29 @@ export function unmarkLeadPane(surface: string): void {
   try {
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead"]);
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-name"]);
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-attention"]);
   } catch {}
+}
+
+/** Dialogs open in the lead pane that wait on the user; overlapping ones clear the mark when the last closes. */
+let leadDialogsWaiting = 0;
+
+/**
+ * UX-1: while a lead dialog waits on the user, the lead border reads `● NEEDS YOU`
+ * (`@pi-lead-attention`); turning it on also rings the bell and flashes `reason` once.
+ * Call once per prompt with `on`, and once with `!on` when it closes. No-op outside tmux and in child panes.
+ */
+export function setLeadAttention(on: boolean, reason: string): void {
+  const pane = process.env.TMUX_PANE;
+  if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
+  const before = leadDialogsWaiting;
+  leadDialogsWaiting = Math.max(0, leadDialogsWaiting + (on ? 1 : -1));
+  if ((before === 0) !== (leadDialogsWaiting === 0)) {
+    try {
+      execFileSync("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-attention", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-attention"], { stdio: "ignore", timeout: 2000 });
+    } catch {} // Cosmetic: the pane may be gone.
+  }
+  if (on) ringBell(`🦆 lead needs you: ${reason}`, pane);
 }
 
 /** Install our format when borders are off (`install`), or upgrade one we wrote before. A custom format is left alone. */
@@ -511,10 +535,10 @@ const LEGACY_BORDER_PREFIXES = [
 
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
-  // Current layout, then the right-aligned-zoom layout, each also with the older `@pi-child-attention` reverse.
+  // Current layout, then the right-aligned-zoom layout, each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
   for (const zoomLeft of [true, false]) {
     const [head, tail] = childBorderFormat("\0", zoomLeft).split("\0");
-    for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)]) {
+    for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
       if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
     }
   }
@@ -548,11 +572,13 @@ const LEFT_ZOOM = "#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoo
 const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
 const ATTENTION = `#{||:${phaseIs("question")},${phaseIs("review")}}`;
 const LEGACY_ATTENTION = `#{?#{@pi-child-phase},#{?${ATTENTION},1,},#{@pi-child-attention}}`;
+/** Lead pane waits on the user (setLeadAttention): an amber `● NEEDS YOU` before the lead label. */
+const LEAD_ATTENTION = `#{?@pi-lead-attention,#[fg=${PALETTE.question.tmux}]#[reverse] ● NEEDS YOU #[noreverse],}`;
 
 /**
  * Child panes: badge label, then ` · <phase>` coloured by state from the
  * child's `@pi-child-phase`; question/review reverse the label. The lead pane (`@pi-lead`)
- * reads `🦆 lead · <name>` without a close button. Other panes keep `fallback`.
+ * reads `🦆 lead · <name>` without a close button, led by `● NEEDS YOU` while a dialog waits. Other panes keep `fallback`.
  */
 export function childBorderFormat(fallback: string, zoomLeft = true): string {
   const word = PHASE_WORDS.reduceRight(
@@ -561,7 +587,7 @@ export function childBorderFormat(fallback: string, zoomLeft = true): string {
   );
   const label = `#[fg=#{@pi-child-color}]#{?${ATTENTION},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]`;
   const child = zoomLeft ? `${LEFT_ZOOM}${label}${borderButtons(true, false)}` : `${label}${borderButtons(true)}`;
-  const lead = `#[bold] 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
+  const lead = `#[bold]${LEAD_ATTENTION} 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
   return `#{?@pi-child-label,${child},#{?@pi-lead,${lead},${fallback}}}`;
 }
 

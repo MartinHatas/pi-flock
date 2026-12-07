@@ -3404,6 +3404,10 @@ describe("tmux pane chrome", () => {
     const lead = renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "pi-flock", mouse: "1", pane_index: "0", pane_title: "host" });
     assert.equal(plain(lead).trim(), "🦆 lead · pi-flock [⤢ zoom] [⧉ float]");
     assert.equal(plain(renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x" })).trim(), "🦆 lead · x");
+    // UX-1: a lead dialog waiting on the user leads the label with NEEDS YOU in the attention colour.
+    const needsYou = renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x", "@pi-lead-attention": "1" });
+    assert.equal(plain(needsYou).trim(), "● NEEDS YOU  🦆 lead · x");
+    assert.ok(needsYou.includes(`#[fg=${PALETTE.question.tmux}]#[reverse] ● NEEDS YOU`));
     // Any other pane keeps the user's format untouched.
     assert.equal(renderBorder(format, { mouse: "1", pane_index: "2", pane_title: "vim" }), '2 "vim"');
 
@@ -3424,8 +3428,11 @@ describe("tmux pane chrome", () => {
       `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold] 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
+      // Before the lead's NEEDS YOU (UX-1).
+      childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
       childBorderFormat(user),
     ];
+    assert.notEqual(earlier.at(-2), earlier.at(-1));
     for (const format of earlier) assert.equal(ourBorderFallback(format), user);
     assert.equal(ourBorderFallback(user), undefined);
     assert.equal(ourBorderFallback("#{?@pi-child-label,mine,#{pane_title}}"), undefined);
@@ -3949,6 +3956,92 @@ it("serializes pane approval and refuses cancelled or headless launches", async 
   assert.equal(await second, undefined);
   assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
   assert.equal(shown, 1);
+});
+
+describe("lead needs you (UX-1)", () => {
+  /** Fake tmux on PATH for lead pane %98; `attention()` and `messages()` read the logged calls. */
+  function withFakeLeadTmux(run: (tmux: { attention: () => string[]; messages: () => Promise<string[]> }) => Promise<void>) {
+    return async () => {
+      const dir = mkdtempSync(join(tmpdir(), "pi-ux1-"));
+      const log = join(dir, "log");
+      writeFileSync(join(dir, "tmux"), `#!/bin/sh\necho "$@" >> ${log}\n`, { mode: 0o755 });
+      const prev = { path: process.env.PATH, pane: process.env.TMUX_PANE, tmux: process.env.TMUX };
+      process.env.PATH = `${dir}:${prev.path}`;
+      process.env.TMUX_PANE = "%98";
+      process.env.TMUX = "/tmp/fake,1,0";
+      const calls = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").filter(Boolean);
+      try {
+        await run({
+          attention: () => calls().filter((line) => line.includes("@pi-lead-attention")),
+          // display-message runs async: give in-flight calls time to land. `-p` focus queries are not messages.
+          messages: async () => { await new Promise((resolve) => setTimeout(resolve, 200)); return calls().filter((line) => line.startsWith("display-message -t")); },
+        });
+      } finally {
+        process.env.PATH = prev.path;
+        restoreEnvVar("TMUX_PANE", prev.pane);
+        restoreEnvVar("TMUX", prev.tmux);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+  }
+  const SET = "set-option -p -t %98 @pi-lead-attention 1";
+  const UNSET = "set-option -p -u -t %98 @pi-lead-attention";
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+  it("marks the border while an approval waits, clears it on approve, cancel and abort, and rings once per prompt", withFakeLeadTmux(async ({ attention, messages }) => {
+    const opened: any[] = [];
+    const ctx = { hasUI: true, ui: { custom: (factory: Function) => new Promise((done) => {
+      opened.push(factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done));
+    }) } } as Parameters<typeof approvePane>[0];
+
+    const approved = approvePane(ctx, undefined, "Launch api", [], "task");
+    await settle();
+    assert.deepEqual(attention(), [SET]);
+    // Redraws and scrolling never ring again.
+    for (let i = 0; i < 5; i++) opened[0].render(80);
+    opened[0].handleInput("\x1b[B");
+    opened[0].handleInput("\r");
+    assert.equal(await approved, "task");
+    assert.deepEqual(attention(), [SET, UNSET]);
+    assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Launch api"]);
+
+    const cancelled = approvePane(ctx, undefined, "Reopen api", [], "task");
+    await settle();
+    assert.deepEqual(attention(), [SET, UNSET, SET]);
+    opened[1].handleInput("\x1b");
+    assert.equal(await cancelled, undefined);
+    assert.deepEqual(attention(), [SET, UNSET, SET, UNSET]);
+
+    const controller = new AbortController();
+    const aborted = approvePane(ctx, controller.signal, "Launch web", [], "task");
+    await settle();
+    controller.abort();
+    assert.equal(await aborted, undefined);
+    assert.deepEqual(attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);
+    assert.deepEqual((await messages()).map((line) => line.split(": ")[1]), ["Launch api", "Reopen api", "Launch web"]);
+
+    // Auto-approval and headless launches never wait on the user.
+    assert.equal(await approvePane(ctx, undefined, "auto", [], "task", true), "task");
+    assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
+    assert.equal(attention().length, 6);
+  }));
+
+  it("marks the border while the lead's ask_user_question dialog is open", withFakeLeadTmux(async ({ attention, messages }) => {
+    const { api } = createMockExtensionApi();
+    const handlers = new Map<string, Function[]>();
+    api.on = (event: string, fn: Function) => handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+    (subagentsModule as any).default(api);
+    const fire = (event: string, payload: object) => { for (const fn of handlers.get(event) ?? []) fn({ type: event, ...payload }, {}); };
+    fire("tool_execution_start", { toolCallId: "t1", toolName: "bash", args: {} });
+    assert.deepEqual(attention(), []);
+    fire("tool_execution_start", { toolCallId: "t2", toolName: "ask_user_question", args: { question: "Ship v1 or v2?\nmore" } });
+    assert.deepEqual(attention(), [SET]);
+    fire("tool_execution_end", { toolCallId: "t1", toolName: "bash", result: {}, isError: false });
+    assert.deepEqual(attention(), [SET]);
+    fire("tool_execution_end", { toolCallId: "t2", toolName: "ask_user_question", result: {}, isError: true });
+    assert.deepEqual(attention(), [SET, UNSET]);
+    assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Ship v1 or v2?"]);
+  }));
 });
 
 it("detaches both auto-exit and persistent pane watchers on reload", () => {
