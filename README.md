@@ -219,13 +219,13 @@ Every surface uses one colour per state, from `palette.ts`: blue working, amber 
 Each child shows its own card above its editor, in the same frame as the lead's panel:
 
 ```
-╭ ◆5 api · ⠋ WORKING · wo-7 ──────────────────────────────────────────── ~/workspace/api ╮
+╭ ◆5 api · ⠋ WORKING · wo-7 ────────────────────────────────────────────────────────────╮
 │ ◎ Ship odds-api v2 contract                                                            │
 │ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
 ╰ /flock ────────────────────────────────────────────────────────────── Ctrl+Alt+O tools ╯
 ```
 
-The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, else `/flock`.
+The header holds the badge and name, the phase badge in its state colour, and the current order (the checkout is on the tmux pane border). Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, else `/flock`.
 
 | Badge | Phase |
 | --- | --- |
