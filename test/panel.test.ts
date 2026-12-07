@@ -730,7 +730,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       { v: 2, id: "m-2", kind: "answer", re: "q-1", text: "use v2" },
       { v: 2, id: "m-3", kind: "cancel", re: "wo-1", text: "" },
     ]);
-    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": "queued" });
+    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": { state: "queued", text: "Run the e2e suite" } });
     assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
       ["flock_user_message", 'You sent order wo-1 to "api": Run the e2e suite', { triggerTurn: false }],
       ["flock_user_message", 'You sent info m-1 to "api": heads-up', { triggerTurn: false }],
@@ -1113,7 +1113,11 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     testApi.setOrderState(first, "wo-3", "queued", "no goal line");
     testApi.setOrderState(first, "wo-3", "accepted");
     const saved = JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8"));
-    assert.deepEqual(saved, { "wo-1": { state: "reported", goal: "Find the test command" }, "wo-2": { state: "accepted", goal: "Ship the frame" }, "wo-3": "accepted" });
+    assert.deepEqual(saved, {
+      "wo-1": { state: "reported", goal: "Find the test command", text: "Goal: Find the test command" },
+      "wo-2": { state: "accepted", goal: "Ship the frame", text: "[orchestrator order wo-2]" },
+      "wo-3": { state: "accepted", text: "no goal line" },
+    });
 
     // Reload: a fresh RunningSubagent restores orders and goals from orders.json.
     const reloaded: any = make();
@@ -1141,6 +1145,32 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     writeFileSync(`${sessionFile}.orders.json`, JSON.stringify({ "wo-1": "reported", "wo-2": "accepted", "wo-3": "bogus" }));
     const running: any = { sessionFile };
     assert.deepEqual([...testApi.childOrders(running)], [["wo-1", "reported"], ["wo-2", "accepted"]]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("stores each order's first line in orders.json and shows open orders with it; older files without it still work (UX-7)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const dir = createTestDir("orders-text-");
+    const sessionFile = join(dir, "api.jsonl");
+    // Written before `text` existed: a bare state and a `{ state, goal }`.
+    writeFileSync(`${sessionFile}.orders.json`, JSON.stringify({ "wo-1": "reported", "wo-2": { state: "accepted", goal: "Ship v1" } }));
+    const now = Date.now();
+    const child: any = { id: "c1", name: "api", task: "", agent: "repo", surface: "%5", cwd: "/tmp/api", startTime: now, sessionFile, interactive: true, statusState: createStatusState({ startTimeMs: now }) };
+    testApi.setOrderState(child, "wo-3", "queued", `\n  Add the \x1b[31mretry\x1b[0m test\nScope: x`);
+    testApi.setOrderState(child, "wo-4", "queued", "y".repeat(200));
+    assert.deepEqual(JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8")), {
+      "wo-1": "reported",
+      "wo-2": { state: "accepted", goal: "Ship v1" },
+      "wo-3": { state: "queued", text: "Add the retry test" },
+      "wo-4": { state: "queued", text: `${"y".repeat(119)}…` },
+    });
+    const view = testApi.dashboardView([child], { flockOn: true, autoApprove: false }, new Map());
+    assert.deepEqual(view.children[0].orderTexts, { "wo-3": "Add the retry test", "wo-4": `${"y".repeat(119)}…` });
+    const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(120).map(strip);
+    assert.ok(lines.some((line) => /orders +2 · working +│/.test(line)), lines.join("\n"));
+    assert.ok(lines.some((line) => /│ +3 · queued · Add the retry test +│/.test(line)), lines.join("\n"));
+    assert.ok(lines.some((line) => /│ +4 · queued · y+… *│/.test(line)), lines.join("\n"));
+    assert.ok(!lines.some((line) => /order +order/.test(line)), "the label word is not repeated");
     rmSync(dir, { recursive: true, force: true });
   });
 });

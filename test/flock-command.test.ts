@@ -200,8 +200,18 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run([DOWN, "a"], ["question 3 · port?", "8080"], {}, two), [
       "dashboard", "select:Answer web [question 2 → YOU · v1 or v2? | question 3 · port?]", 'editor:Answer question 3 from web: "port?"', "message answer web re q-3: 8080", "dashboard",
     ]);
-    assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel order 7 for api?", "message cancel api re wo-7: ", "dashboard"]);
-    assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel order 7 for api?", "dashboard"]);
+    // Two open orders: pick one, the running one first; the confirm shows its first line when stored.
+    const picker = "select:Cancel which order of api? [7 · working · Run the e2e suite | 8 · queued]";
+    const texts = dashboardData();
+    texts.children[0].orderTexts = { "wo-7": "Run the e2e suite" };
+    assert.deepEqual(await run(["x"], ["7 · working · Run the e2e suite", true], {}, texts), ["dashboard", picker, "confirm:Cancel order 7 for api? — Run the e2e suite", "message cancel api re wo-7: ", "dashboard"]);
+    assert.deepEqual(await run(["x"], ["8 · queued", true], {}, texts), ["dashboard", picker, "confirm:Cancel order 8 for api?", "message cancel api re wo-8: ", "dashboard"], "an order without a stored first line");
+    assert.deepEqual(await run(["x"], [undefined], {}, texts), ["dashboard", picker, "dashboard"], "Esc in the picker cancels nothing");
+    // One open order: no picker.
+    const one = dashboardData();
+    one.children[0].queued = [];
+    assert.deepEqual(await run(["x"], [true], {}, one), ["dashboard", "confirm:Cancel order 7 for api?", "message cancel api re wo-7: ", "dashboard"]);
+    assert.deepEqual(await run(["x"], [false], {}, one), ["dashboard", "confirm:Cancel order 7 for api?", "dashboard"]);
     assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
     assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
@@ -334,7 +344,8 @@ describe("/flock command (flock-command.ts)", async () => {
     // ↑ selects api: its order, queue, branch and snippet; then `?` shows key help without picking.
     view.handleInput("\x1b[A");
     const api = plainText(view.render(110)).join("\n");
-    assert.match(api, /order +order 7 · queued order 8/);
+    assert.match(api, /orders +7 · working\b/);
+    assert.match(api, /│ +8 · queued +│/);
     assert.match(api, /branch +pi-intent\/api-1/);
     assert.match(api, /latest +↳ running npm test/);
     view.handleInput("?");
@@ -395,6 +406,15 @@ describe("/flock command (flock-command.ts)", async () => {
     const both = open([kid("x", "question", [leadQ.questions[0], userQ.questions[0]])]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     assert.match(both, /QUESTION 1 FOR YOU/);
     assert.match(both, /Questions[\s\S]*question 5[\s\S]*question 1 → YOU/);
+
+    // Item 16: the details list each open question (id, first line) and each open order (id, state, first line).
+    const busy = { ...kid("x", "question", [{ id: "q-7", re: "wo-3", question: "Which port?\nWe use 8080 today." }, { id: "q-8", question: "Rename it?" }]), order: "wo-3", queued: ["wo-4"], orderTexts: { "wo-3": "Add the port flag", "wo-4": "Update the docs" } };
+    const status = open([busy]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    assert.match(status, /orders +3 · working · Add the port flag/);
+    assert.match(status, /│ +4 · queued · Update the docs/);
+    assert.match(status, /question 7 on order 3  Which port\? +│/);
+    assert.match(status, /question 8  Rename it\?/);
+    assert.doesNotMatch(status.split("Questions")[1], /8080/, "only the first line of a listed question");
   });
 
   it("a question in the child's pane highlights Enter; a stays for questions to the lead (U-8)", async () => {

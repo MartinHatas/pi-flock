@@ -105,6 +105,8 @@ export interface RunningSubagent {
   orders?: Map<string, OrderState>;
   /** `Goal:` line of each order that had one, stored with the orders. */
   orderGoals?: Map<string, string>;
+  /** First line of each order as sent (orders.json `text`), for the dashboard's order list and cancel confirm. */
+  orderTexts?: Map<string, string>;
   /** In-memory id counters, used only when the child has no registry entry. */
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */

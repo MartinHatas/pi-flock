@@ -22,34 +22,50 @@ import {
 const ORDER_STATES = new Set<string>(["queued", "accepted", "reported", "cancelled"]);
 
 /** Orders of a child, restored from `${sessionFile}.orders.json` (written by the parent) on first use. */
-export function childOrders(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): Map<string, OrderState> {
+type OrderTracking = Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals" | "orderTexts">;
+
+export function childOrders(running: OrderTracking): Map<string, OrderState> {
   if (running.orders) return running.orders;
   running.orders = new Map();
   running.orderGoals = new Map();
+  running.orderTexts = new Map();
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
     for (const [id, value] of Object.entries(saved ?? {})) {
-      // `"accepted"` (older files) or `{ state, goal }`.
-      const { state, goal } = typeof value === "string" ? { state: value, goal: undefined } : (value as { state?: unknown; goal?: unknown }) ?? {};
+      // `"accepted"` (older files) or `{ state, goal?, text? }`.
+      const { state, goal, text } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown }) ?? {};
       if (!ORDER_STATES.has(state as string)) continue;
       running.orders.set(id, state as OrderState);
       if (typeof goal === "string" && goal) running.orderGoals.set(id, goal);
+      if (typeof text === "string" && text) running.orderTexts.set(id, text);
     }
   } catch {}
   return running.orders;
 }
 
-/** Record an order's state; `text` (the order as sent) stores its `Goal:` line for the dashboard. */
-export function setOrderState(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">, id: string, state: OrderState, text?: string): void {
+/** An order's first non-blank line on one line, cut to 120 characters: what the dashboard shows for it. */
+export function orderFirstLine(text: string): string {
+  const line = oneLine(text.split("\n").find((part) => part.trim()) ?? "");
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+
+/** Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard. */
+export function setOrderState(running: OrderTracking, id: string, state: OrderState, text?: string): void {
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
   const current = orders.get(id);
   if ((current === "reported" || current === "cancelled") && (state === "queued" || state === "accepted")) return;
   orders.set(id, state);
+  const goals = (running.orderGoals ??= new Map());
+  const texts = (running.orderTexts ??= new Map());
   const goal = text === undefined ? "" : workOrderGoal(text);
-  if (goal) running.orderGoals!.set(id, goal);
+  if (goal) goals.set(id, goal);
+  const first = text === undefined ? "" : orderFirstLine(text);
+  if (first) texts.set(id, first);
   try {
-    const saved = Object.fromEntries([...orders].map(([order, value]) => [order, running.orderGoals!.has(order) ? { state: value, goal: running.orderGoals!.get(order) } : value]));
+    const saved = Object.fromEntries([...orders].map(([order, value]) => [order, goals.has(order) || texts.has(order)
+      ? { state: value, ...(goals.has(order) ? { goal: goals.get(order) } : {}), ...(texts.has(order) ? { text: texts.get(order) } : {}) }
+      : value]));
     writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
 }
