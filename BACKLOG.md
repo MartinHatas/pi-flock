@@ -63,7 +63,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | done (1f8f469) | S |
 | UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | done (8 merged 66e54aa; 9 won't do) | M |
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
-| UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
+| UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | done (a4f2235) | S–M |
 | UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | done (fdb9089) | S |
 | UX-10 | Closed children in dashboard with reopen (= U-3c) | done (f34420d) | M |
 | UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX-8 merged (a4f2235): palette `word` per state is the single source (working, asking, needs approval, reported, ready to close, interrupted, failed, stalled, idle; card badges upper-case, READY→IDLE); UI shows `order N` / `question N`, never `m-N` (test); model-facing text keeps wo/q/m ids; switch `flock ●/○` (user's choice in-pane). Nits left: dashboard detail `order    order 7`; reply hint keeps literal `re: "q-3"`. 338/338. Close-note cleanup command used for contract-relay worktree: works.
 - Item 12 merged (8013cc0): report with real `Contract changes:` → amber `⇄ Contract changes · relay verbatim to …` block on the card; ≤3-line model note listing candidate consumers (other repos, live + closed); dashboard `m` offers a pre-filled relay order (normal approval). Limits: persistent children only, path-based repo identity, relay from live providers only. 336/336.
 - Reopen follows auto mode (b6c6c91, user decision): `resumeSubagent` gets `launchAutoApprove()` (lead: auto && flock on; child: lead pane's `@pi-lead-auto`); manual still asks. 334/334.
 - U-3c/UX-10 merged (f34420d): dashboard lists this session's closed children (`○ name closed`, last report chip persisted in the registry), `m` → order editor → reopen via the same `messageChild()` path as `subagent_message`. Includes finished auto-exit children. Reopen still always asks for approval (open question to user). 333/333.
