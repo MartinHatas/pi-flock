@@ -75,7 +75,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "l", label: "l", action: "legend", text: "what the colours mean" },
   { key: "o", label: "o", action: "flock", text: "flock mode on/off: on, the lead delegates to children; off, a plain pi session" },
   { key: "u", label: "u", action: "auto", text: "auto-approve launches on/off" },
-  { key: "d", label: "d", action: "autoclose", text: "auto-close on/off: a child closes once it reports done and its worktree is merged" },
+  { key: "d", label: "d", action: "autoclose", text: "auto-close on/off: a child closes once it reports done" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {

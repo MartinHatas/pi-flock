@@ -1233,7 +1233,7 @@ describe("/flock autoclose", () => {
       assert.deepEqual(killed(), [], "off by default");
 
       await flock.handler("autoclose on", ctx);
-      assert.equal(notes.at(-1), "Auto-close on: a child closes once it reports done and its worktree is merged.");
+      assert.equal(notes.at(-1), "Auto-close on: a child closes once it reports done.");
       assert.match(header(), /flock ● auto ○ close ● ╮$/);
       const unmerged = child({ merged: false });
       const plain = child({ cwd: join(dir, "plain"), sourceCwd: join(dir, "plain"), merged: undefined });
@@ -1247,16 +1247,16 @@ describe("/flock autoclose", () => {
       const phases = Object.fromEntries([...runningMap.values()].map((agent) => [agent.surface, agent === working ? "working" : "done"]));
       tick(phases);
       tick(phases);
-      assert.deepEqual(killed(), [finished.surface, plain.surface], "once each; unmerged, asking, ordered, working, unread and not-done children stay");
-      assert.deepEqual([unmerged, asking, ordered, working, unread, reviewed].map((agent) => agent.autoClosed), Array(6).fill(undefined));
+      assert.deepEqual(killed(), [finished.surface, unmerged.surface, plain.surface], "once each, merged or not; asking, ordered, working, unread and not-done children stay");
+      assert.deepEqual([asking, ordered, working, unread, reviewed].map((agent) => agent.autoClosed), Array(5).fill(undefined));
 
       // The close note says why, and stays display-only like a user close.
       const result = { name: "", task: "", summary: "", exitCode: 0, elapsed: 5, errorMessage: "tmux pane closed" };
       const note = testApi.completionMessage(finished, { ...result, name: finished.name, sessionFile: finished.sessionFile });
-      assert.equal(note.message.content, `Auto-closed "${finished.name}": done and merged.`);
-      assert.equal(note.message.details.autoClosed, "done and merged");
+      assert.equal(note.message.content, `Auto-closed "${finished.name}": reported done.`);
+      assert.equal(note.message.details.autoClosed, "reported done");
       assert.equal(note.options.triggerTurn, false);
-      assert.equal(testApi.completionMessage(plain, { ...result, name: plain.name, sessionFile: plain.sessionFile }).message.content, `Auto-closed "${plain.name}": done.`);
+      assert.equal(testApi.completionMessage(plain, { ...result, name: plain.name, sessionFile: plain.sessionFile }).message.content, `Auto-closed "${plain.name}": reported done.`);
 
       // A new session starts with auto-close off.
       runningMap.clear();
@@ -1264,7 +1264,7 @@ describe("/flock autoclose", () => {
       assert.equal(header().endsWith("flock ● auto ○ close ○ · /flock"), true, header());
       const later = child();
       tick({ [later.surface]: "done" });
-      assert.deepEqual(killed(), [finished.surface, plain.surface]);
+      assert.deepEqual(killed(), [finished.surface, unmerged.surface, plain.surface]);
     } finally {
       runningMap.clear();
       live.ctx = savedCtx;

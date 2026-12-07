@@ -1016,7 +1016,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     setAutoClose: (ctx, on) => {
       autoClose = on;
       updateWidget();
-      ctx.ui.notify(on ? "Auto-close on: a child closes once it reports done and its worktree is merged." : "Auto-close off: finished children stay open until you close them.", "info");
+      ctx.ui.notify(on ? "Auto-close on: a child closes once it reports done." : "Auto-close off: finished children stay open until you close them.", "info");
     },
   };
   // Auto-close goes through dashboard `c`'s close, so the close note is the same.

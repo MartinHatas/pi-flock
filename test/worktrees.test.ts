@@ -155,10 +155,10 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     assert.ok(card.includes(cleanUp));
 
     // `/flock autoclose` keeps the same left-behind lines under its own first line.
-    const auto = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd, autoClosed: true, merged: true }, result);
-    assert.equal(auto.message.content, ['Auto-closed "api": done and merged.', "", ...final.message.details.leftBehind].join("\n"));
+    const auto = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd, autoClosed: true }, result);
+    assert.equal(auto.message.content, ['Auto-closed "api": reported done.', "", ...final.message.details.leftBehind].join("\n"));
     const autoCard = renderer(auto.message, { expanded: false }, theme).render(1000).join("\n");
-    assert.match(autoCard, /api \(repo\) — auto-closed: done and merged · 1m 30s/);
+    assert.match(autoCard, /api \(repo\) — auto-closed: reported done · 1m 30s/);
     assert.ok(autoCard.includes(cleanUp));
 
     // A child outside a flock worktree gets no lines.

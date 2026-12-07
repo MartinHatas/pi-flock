@@ -53,7 +53,7 @@ export type FlockHost = {
   spawn(ctx: ExtensionContext, profile: string, task: string, name?: string): void;
   setFlock(ctx: ExtensionContext, on: boolean): void;
   setAuto(ctx: ExtensionContext, on: boolean): void;
-  /** Close finished children (done report, merged worktree) by themselves. */
+  /** Close finished children (last report done, nothing open) by themselves. */
   setAutoClose(ctx: ExtensionContext, on: boolean): void;
   toggleTools?(ctx: ExtensionContext): void;
   /** Child panes: focus the lead's pane. */
@@ -134,7 +134,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "goal") return sub(GOAL_COMMANDS.map((name) => ({ name, description: GOAL_DESCRIPTIONS[name] })));
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (action === "auto") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
-  if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done and its worktree is merged" }, { name: "off", description: "Finished children stay open" }]);
+  if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
   return null;
 }
 

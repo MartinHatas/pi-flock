@@ -241,7 +241,7 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
 /** A child `/flock autoclose` closed: the same quiet note, saying why. */
 function autoClosedNote(running: RunningSubagent, note: ParentMessage | undefined): ParentMessage | undefined {
   if (!note || !running.autoClosed) return note;
-  const reason = running.merged ? "done and merged" : "done";
+  const reason = "reported done";
   return { ...note, message: { ...note.message, content: `Auto-closed "${running.name}": ${reason}.`, details: { ...note.message.details, autoClosed: reason } } };
 }
 
