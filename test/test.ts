@@ -967,8 +967,8 @@ describe("subagent discovery", () => {
     );
   });
 
-  it("bundled scout/researcher/worker all resolve as non-interactive (auto-exit)", () => {
-    for (const name of ["scout", "researcher", "worker"]) {
+  it("bundled helper profiles all resolve as non-interactive (auto-exit)", () => {
+    for (const name of ["delegate", "evidence-auditor", "oracle", "researcher", "reviewer", "scout", "worker"]) {
       const defs = testApi.loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(
@@ -993,12 +993,50 @@ describe("subagent discovery", () => {
     assert.ok(tools.has("bash"), "expected worker to keep bash");
   });
 
-  it("scout and researcher are not granted spawning tools", () => {
-    for (const name of ["scout", "researcher"]) {
+  it("bundled profiles other than worker are not granted spawning tools", () => {
+    for (const name of ["delegate", "evidence-auditor", "oracle", "repo", "researcher", "reviewer", "scout"]) {
       const defs = testApi.loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(defs.subagentAgents, undefined, `${name} should not declare subagent_agents`);
     }
+  });
+
+  it("every bundled profile parses with a description, its model and only allowed tools", async () => {
+    const allowedTools = new Set([
+      "read", "write", "edit", "bash", "grep", "find", "ls", "safe_bash", "web_search", "web_fetch",
+    ]);
+    const expected: Record<string, { model?: string; thinking?: string; tools?: string; autoExit: boolean }> = {
+      repo: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
+      worker: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
+      delegate: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
+      scout: { model: "github-copilot/claude-haiku-4.5", thinking: "low", tools: "read, grep, find, ls, safe_bash", autoExit: true },
+      researcher: { model: "github-copilot/claude-sonnet-5.5", thinking: "medium", tools: "read, web_search, web_fetch", autoExit: true },
+      "evidence-auditor": { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, web_search, web_fetch", autoExit: true },
+      reviewer: { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
+      oracle: { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
+    };
+    await withIsolatedAgentEnv(() => {
+      const listed = testApi.discoverAgentDefinitions();
+      assert.deepEqual(listed.map((a: any) => a.name).sort(), Object.keys(expected).sort());
+      for (const agent of listed) {
+        const want = expected[agent.name];
+        assert.equal(agent.source, "package", `${agent.name} source`);
+        assert.ok(agent.description?.trim(), `${agent.name} needs a description`);
+        assert.equal(agent.model, want.model, `${agent.name} model`);
+        assert.equal(agent.thinking, want.thinking, `${agent.name} thinking`);
+        assert.equal(agent.tools, want.tools, `${agent.name} tools`);
+        assert.equal(agent.autoExit, want.autoExit, `${agent.name} auto-exit`);
+        assert.equal(agent.systemPromptMode, "append", `${agent.name} system-prompt`);
+        assert.ok(agent.body?.trim(), `${agent.name} needs a body`);
+        for (const tool of (agent.tools ?? "").split(",").map((t: string) => t.trim()).filter(Boolean)) {
+          assert.ok(allowedTools.has(tool), `${agent.name} lists unknown tool ${tool}`);
+        }
+        if (agent.name !== "repo") {
+          assert.match(agent.body, /pi-subagents.*MIT.*https:\/\/github\.com\/nicobailon\/pi-subagents/, `${agent.name} credit`);
+          assert.doesNotMatch(agent.body, /contact_supervisor|intercom|watchdog_diff|progress\.md|context\.md|plan\.md|acceptanceRole|defaultContext/, `${agent.name} leftover pi-subagents mechanics`);
+        }
+      }
+    });
   });
 
   it("getToolExtensionPath maps custom tools and skips built-ins", async () => {

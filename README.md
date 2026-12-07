@@ -16,7 +16,7 @@ Look elsewhere if you don't use tmux, want headless or CI fan-out, or want a gen
 
 ## How it works in 60 seconds
 
-You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` profile stays open after each task. The helper profiles (`scout`, `researcher`, `worker`) exit when they finish.
+You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` profile stays open after each task. The helper profiles (`worker`, `delegate`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
 
 The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`. The lead or you answer it. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
 
@@ -295,7 +295,7 @@ The spawning tools are active only in orchestrator mode.
 | `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
 | `subagents_list()` | lead | List the profiles this session can spawn. |
 | `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask the lead (`audience: "orchestrator"`, default) or, through the lead, the user (`"user"`) for a decision and keep the pane open. Optional `options` (max 6, `{ label, description? }`) offer choices; `multiSelect` answers join them with `, `. Returns the question id `q-N`. |
-| `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `researcher` uses it. |
+| `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `scout`, `reviewer` and `oracle` use it. |
 
 ### Commands
 
@@ -320,10 +320,18 @@ Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A
 
 | Profile | Role | Lifecycle | Model |
 | --- | --- | --- | --- |
-| `repo` | Implement and review changes in one repository with your normal Pi setup | Persistent | Your default |
-| `scout` | Read-only codebase recon | Auto-exit | `openrouter/z-ai/glm-5.3` |
-| `researcher` | Web research and a sourced brief | Auto-exit | `openrouter/z-ai/glm-5.3` |
-| `worker` | Implement changes; may spawn `scout` and `researcher` | Auto-exit | `openrouter/z-ai/glm-5.3` |
+| `repo` | Implement and review changes in one repository with your normal Pi setup | Persistent | `github-copilot/claude-opus-5.5` |
+| `worker` | Implement a task or approved plan with narrow, verified edits; may spawn `scout` and `researcher` | Auto-exit | `openai-codex/gpt-6.2-sol` |
+| `delegate` | Lightweight helper for a self-contained task (read, edit, bash) | Auto-exit | Your default |
+| `scout` | Read-only codebase recon; returns files, line ranges and key code | Auto-exit | `github-copilot/claude-haiku-4.5` |
+| `researcher` | Web research and a sourced brief | Auto-exit | `github-copilot/claude-sonnet-5.5` |
+| `evidence-auditor` | Read-only check that a brief's key claims match their sources | Auto-exit | `openai-codex/gpt-6.2-astra` |
+| `reviewer` | Read-only review of a diff, plan or codebase; P0/P1/P2 findings and a merge verdict | Auto-exit | `openai-codex/gpt-6.2-astra` |
+| `oracle` | Read-only decision advisor; checks a plan against the decisions you pass in the task | Auto-exit | `openai-codex/gpt-6.2-astra` |
+
+Models are defaults. Override one with your own `~/.pi/agent/agents/<name>.md` or the spawn's `model` param.
+
+The helper profiles are adapted from [pi-subagents](https://github.com/nicobailon/pi-subagents/tree/main/agents). Its external-CLI profiles (`claude-code`, `codex-exec`, `cursor-agent` and their `-writer` variants) are left out because pi-flock runs only Pi children and has no CLI runners.
 
 An auto-exit child stays open while it has an unanswered question or running children of its own.
 
@@ -388,7 +396,7 @@ Every report, question and result starts a turn in the lead; acks don't. When a 
 | New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
 | After a reload, a child is missing from the panel | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
 | A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
-| `scout`, `researcher` or `worker` fails at once with a provider or model error | You haven't configured OpenRouter. Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
+| A bundled profile fails at once with a provider or model error | You haven't configured its provider (`github-copilot` or `openai-codex`). Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
 
 ## Development
@@ -421,6 +429,6 @@ The commands moved under one `/flock` command: `/orchestrate [on|off|auto on|off
 
 ## Credits and license
 
-This fork builds on [Amos Blomqvist's tmux fork](https://github.com/amosblomqvist/pi-interactive-subagents) of [HazAT/pi-interactive-subagents](https://github.com/HazAT/pi-interactive-subagents). The upstream status supervision drew inspiration from [RepoPrompt](https://repoprompt.com/).
+This fork builds on [Amos Blomqvist's tmux fork](https://github.com/amosblomqvist/pi-interactive-subagents) of [HazAT/pi-interactive-subagents](https://github.com/HazAT/pi-interactive-subagents). The upstream status supervision drew inspiration from [RepoPrompt](https://repoprompt.com/). The bundled helper profiles are adapted from [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents) (MIT).
 
 [MIT](LICENSE)
