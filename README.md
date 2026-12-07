@@ -125,7 +125,7 @@ An unmerged branch or uncommitted changes add `Git refuses this until the branch
 ### Reload, resume and reopen
 
 - **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects.
-- **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview. A persistent child resumes as persistent.
+- **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none in auto mode). A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
 ## Delegation details
@@ -134,7 +134,7 @@ An unmerged branch or uncommitted changes add `Git refuses this until the branch
 
 Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order, Enter to approve, Esc to cancel.
 
-`/flock auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
+`/flock auto on` skips the preview for new launches, including worktree creation, and for reopening a closed child (by `subagent_message` or the dashboard's `m`). Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
 
 **Several launches at once.** When the lead starts several children together (parallel `subagent` calls in one turn, or one codemode `Promise.allSettled` batch), you get one dialog for all of them: `╭ ◆ APPROVE · 3 launches ╮`, each launch numbered with its details and work order, and `Enter approve all · R one by one · Esc cancel all`. `R` walks through the launches in the usual single preview, where `E` edits one work order and Esc skips just that launch. A launch that clones a repository (`repo`) checks the remote first and can arrive too late for the shared dialog; it then gets its own.
 
@@ -217,7 +217,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode) |
 | `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |

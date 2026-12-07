@@ -462,7 +462,8 @@ export async function resumeSubagent(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   requestedName: string,
-  params: { message: string; readFirst?: readonly string[] },
+  /** `autoApprove`: the launch auto mode (as for a new launch); true skips the preview. */
+  params: { message: string; readFirst?: readonly string[]; autoApprove?: boolean },
   _signal: AbortSignal | undefined,
 ): Promise<AgentToolResult<unknown>> {
   // ── Resume a finished session by name ──
@@ -532,7 +533,7 @@ export async function resumeSubagent(
   try {
     const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
       `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
-    ], message, false, pi.events);
+    ], message, !!params.autoApprove, pi.events);
     if (approvedTask === undefined) {
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
     }
