@@ -17,22 +17,15 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
  */
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
-import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
+import { existsSync, writeFileSync } from "node:fs";
 import {
-  parseInbox,
   queueQuestion,
   queueReport,
-  REPORT_STATUSES,
   type InboxMessage,
   type OrderReport,
-  type QuestionAudience,
   type QueuedQuestion,
   type UserQuestionNote,
-  type ReportFields,
   type ReportStatus,
 } from "./reports.ts";
 import { paneBadge, ringBell } from "./tmux.ts";
@@ -40,386 +33,17 @@ import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
+import { forwardActivityEvents } from "./child-activity.ts";
+import { drainInbox, formatInboxMessage, inboxHasWork, isOrderText, listTakenFiles, ORCHESTRATOR_MARKER, requeueInFront } from "./child-inbox.ts";
+import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
+import { childPhase, createBorderSpinner, DIALOG_NEXT_STEP, goalBadges, QUESTION_NEXT_STEP, type ChildPhase } from "./child-phase.ts";
+import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
 
-/**
- * Number of child subagents this session itself still has in flight.
- *
- * When this extension is loaded inside a subagent that can spawn its own
- * children (e.g. a worker delegating to scout/researcher), `index.ts` runs in
- * the same process and publishes a live count through a shared process-global
- * symbol. A subagent that spawns children and then writes a "waiting for
- * results" message would otherwise auto-exit the instant that turn ends —
- * killing the session before its children report back. Reading this count lets
- * `agent_end` keep the session open until every child has finished and its
- * result has been delivered.
- *
- * Returns 0 when the spawning tools aren't loaded (scout/researcher, or a
- * standalone session), so those agents auto-exit exactly as before.
- */
-export function runningChildrenCount(): number {
-  const fn = (globalThis as any)[Symbol.for("pi-subagents/running-children-count")];
-  if (typeof fn !== "function") return 0;
-  try {
-    const n = fn();
-    return typeof n === "number" && n > 0 ? n : 0;
-  } catch {
-    return 0;
-  }
-}
-
-export function shouldAutoExitOnAgentEnd(messages: any[] | undefined): boolean {
-  // Manual input should not strand an auto-exit subagent. If the latest agent
-  // turn completed normally, close the session. Escape/abort still leaves it
-  // open for inspection or another prompt.
-  //
-  // stopReason: "error" (e.g. exhausted retries on a provider overload) also
-  // returns true — we want to shut down so the parent is woken up — but we
-  // pair this with findLatestAssistantError() so the parent learns it was an
-  // error, not a clean completion.
-  if (messages) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg?.role === "assistant") {
-        return msg.stopReason !== "aborted";
-      }
-    }
-  }
-
-  return true;
-}
-
-export interface SubagentErrorInfo {
-  errorMessage: string;
-  stopReason: "error";
-}
-
-/**
- * If the last assistant message in the turn ended with `stopReason: "error"`
- * (typically auto-retry exhausted on an overload / rate limit / server error),
- * return its error info so the parent orchestrator can surface a clear
- * failure instead of silently treating the run as completed.
- *
- * Returns `null` when the latest assistant turn completed normally or was
- * aborted by the user (handled separately by shouldAutoExitOnAgentEnd).
- */
-export function findLatestAssistantError(
-  messages: any[] | undefined,
-): SubagentErrorInfo | null {
-  if (!messages) return null;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg?.role !== "assistant") continue;
-    if (msg.stopReason !== "error") return null;
-    const raw = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "";
-    return {
-      errorMessage: raw || "Subagent agent loop ended with stopReason=error (no errorMessage field).",
-      stopReason: "error",
-    };
-  }
-  return null;
-}
-
-/** Prefix of every orchestrator message the child submits (`[orchestrator order wo-7]`, `[orchestrator answer]`, …). */
-export const ORCHESTRATOR_MARKER = "[orchestrator";
-
-/** The text the child's model sees for one inbox message. */
-export function formatInboxMessage(message: InboxMessage): string {
-  if (message.kind === "answer") return `[orchestrator answer${message.re ? ` re ${message.re}` : ""}]\n${message.text}`;
-  if (message.kind === "info") return `[orchestrator info${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
-  return `[orchestrator order${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
-}
-
-/** Text on one line, control sequences removed (bell and tmux messages, lead notes). */
-const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
-
-/** True for a submitted work order (`[orchestrator order …]`). */
-export function isOrderText(text: string): boolean {
-  return text.startsWith("[orchestrator order");
-}
-
-let lastTakenTs = 0;
-/** `${inbox}.taken.<pid>.<ts>`; ts stays unique and increasing so taken files sort in queue order. */
-function takenPath(inbox: string): string {
-  lastTakenTs = Math.max(Date.now(), lastTakenTs + 1);
-  return `${inbox}.taken.${process.pid}.${lastTakenTs}`;
-}
-
-/** Taken files left beside `inbox` (oldest first), e.g. by a child that crashed mid-send. */
-export function listTakenFiles(inbox: string): string[] {
-  const prefix = `${basename(inbox)}.taken.`;
-  let names: string[] = [];
-  try {
-    names = readdirSync(dirname(inbox)).filter((name) => name.startsWith(prefix));
-  } catch {
-    return [];
-  }
-  const ts = (name: string) => Number(name.split(".").pop()) || 0;
-  return names.sort((a, b) => ts(a) - ts(b)).map((name) => join(dirname(inbox), name));
-}
-
-/**
- * Put the lines of `files` back in front of whatever is queued in `inbox` now,
- * then delete them. The new inbox is hard-linked into place so a concurrent
- * append from the parent is never overwritten; it gets picked up and queued last.
- */
-export function requeueInFront(inbox: string, files: string[]): void {
-  const sources = [...files];
-  let content = sources.map((file) => readFileSync(file, "utf8")).filter(Boolean).map((raw) => raw.endsWith("\n") ? raw : `${raw}\n`).join("");
-  const staged = `${takenPath(inbox)}.requeue`;
-  for (;;) {
-    if (existsSync(inbox)) {
-      const taken = takenPath(inbox);
-      renameSync(inbox, taken);
-      sources.push(taken);
-      content += readFileSync(taken, "utf8");
-    }
-    writeFileSync(staged, content);
-    try {
-      linkSync(staged, inbox);
-      break;
-    } catch (error: any) {
-      if (error?.code !== "EEXIST") throw error;
-    }
-  }
-  for (const file of [staged, ...sources]) {
-    try {
-      unlinkSync(file);
-    } catch {}
-  }
-}
-
-/**
- * Hand every message queued in `${sessionFile}.inbox` (JSONL, appended by the
- * parent's subagent_message) to `send`. Rename first so a concurrent append
- * lands in a fresh inbox; delete the taken file only after `send` returned, and
- * on a throw put its lines back in front of the inbox for the next tick.
- * Messages `send` returns are not consumed yet: they go back in front of the
- * inbox, so queued orders stay on disk (and count as undelivered on close).
- * Returns the consumed messages.
- */
-export function drainInbox(sessionFile: string, send: (messages: InboxMessage[]) => InboxMessage[] | void): InboxMessage[] {
-  const inbox = `${sessionFile}.inbox`;
-  if (!existsSync(inbox)) return [];
-  const taken = takenPath(inbox);
-  try {
-    renameSync(inbox, taken);
-  } catch {
-    return [];
-  }
-  const messages = parseInbox(readFileSync(taken, "utf8"));
-  let keep: InboxMessage[] = [];
-  try {
-    const out = messages.length ? send(messages) : undefined;
-    if (Array.isArray(out)) keep = out;
-  } catch {
-    try {
-      requeueInFront(inbox, [taken]);
-    } catch {
-      // The taken file stays: re-queued on the next start or reported by the parent on close.
-    }
-    return [];
-  }
-  try {
-    if (keep.length) {
-      writeFileSync(taken, keep.map((message) => JSON.stringify(message)).join("\n") + "\n");
-      requeueInFront(inbox, [taken]);
-    } else {
-      unlinkSync(taken);
-    }
-  } catch {}
-  return messages.filter((message) => !keep.includes(message));
-}
-
-/** Peek without taking: does the inbox hold anything the child can act on now? */
-export function inboxHasWork(sessionFile: string, canStartOrder: boolean): boolean {
-  try {
-    return parseInbox(readFileSync(`${sessionFile}.inbox`, "utf8")).some((message) => canStartOrder || message.kind !== "order");
-  } catch {
-    return false;
-  }
-}
-
-/** Text of the latest assistant message in an agent_end `messages` array. */
-export function lastAssistantText(messages: any[] | undefined): string {
-  if (!messages) return "";
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg?.role !== "assistant") continue;
-    const content = msg.content;
-    if (typeof content === "string") return content.trim();
-    if (Array.isArray(content)) {
-      return content
-        .filter((part: any) => part?.type === "text" && typeof part.text === "string")
-        .map((part: any) => part.text)
-        .join("\n")
-        .trim();
-    }
-    return "";
-  }
-  return "";
-}
-
-/** Read the scoped objective from a work order, not the parent's overall goal. */
-export function workOrderGoal(text: string): string {
-  const match = text.match(/^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?Goal(?::(?:\*\*)?|\*\*:)[ \t]*([^\r\n]+)/im);
-  return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
-}
-
-/** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
-export type ChildPhase = "working" | "question" | "review" | "done" | "interrupted" | "failed" | "ready";
-
-// Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
-const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
-const NONE_VALUES = new Set(["none", "n/a", "na"]);
-// Words around a branch/commit value that are neither.
-const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a", "na", "read-only"]);
-
-/** Value without markdown wrapping; undefined for empty, "none" or "n/a". */
-function fieldValue(raw: string | undefined): string | undefined {
-  const value = (raw ?? "").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
-  const bare = value.replace(/^[`"']+|[`"'.]+$/g, "").toLowerCase();
-  // "none. If you want…" or "n/a (read-only)" still mean none.
-  const lead = bare.match(/^(none|n\/a|na)(?=$|[\s.,;:(—-])/)?.[1];
-  return value && !NONE_VALUES.has(bare) && !lead ? value : undefined;
-}
-
-/** Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`. */
-function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "commit"> {
-  const tokens = (value ?? "").split(/[\s,;@()`*]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
-  const commit = tokens.find((token) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token));
-  const branch = tokens.find((token) => token !== commit && !REF_FILLER.has(token.toLowerCase()) && /^[\w./-]+$/.test(token));
-  return { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
-}
-
-/**
- * Structured fields from a report in the `repo` format (`Status:`, `Contract changes:`,
- * `Branch/commit:`, `Open questions:`). Tolerates bold labels, bullets and quotes; a value
- * continues on following lines until the next known label, a code fence, a heading, or a
- * blank line after content. The first occurrence of a label wins.
- */
-export function parseReportFields(report: string): ReportFields {
-  const values = new Map<string, string[]>();
-  let current: string[] | undefined;
-  for (const line of report.split(/\r?\n/)) {
-    const label = line.match(REPORT_LABEL);
-    if (label) {
-      const key = label[1].toLowerCase().replace(/\s+/g, "");
-      current = values.has(key) ? undefined : [label[2]];
-      if (current) values.set(key, current);
-    } else if (/^\s*(```|#)/.test(line) || (!line.trim() && current?.some((part) => part.trim()))) {
-      current = undefined;
-    } else {
-      current?.push(line);
-    }
-  }
-  const get = (key: string) => fieldValue(values.get(key)?.join("\n"));
-  const word = (values.get("status")?.[0] ?? "").match(/^[a-z-]+/i)?.[0]?.toLowerCase();
-  const status: ReportStatus = (REPORT_STATUSES as readonly string[]).includes(word ?? "") ? word as ReportStatus : "unknown";
-  const contractChanges = get("contractchanges");
-  const openQuestions = get("openquestions");
-  return {
-    status,
-    ...(contractChanges ? { contractChanges } : {}),
-    ...parseRef(get("branch/commit")),
-    ...(openQuestions ? { openQuestions } : {}),
-  };
-}
-
-/** True when a report's first `Status:` line says done (markdown emphasis and list bullets tolerated). */
-export function reportSaysDone(report: string): boolean {
-  return parseReportFields(report).status === "done";
-}
-
-/** Next `q-N` for this session; the counter lives in `${sessionFile}.questions.json` so a restarted child continues it. */
-export function nextQuestionId(sessionFile: string): string {
-  const file = `${sessionFile}.questions.json`;
-  let last = 0;
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8"))?.last;
-    if (Number.isInteger(raw) && raw > 0) last = raw;
-  } catch {}
-  writeFileSync(file, JSON.stringify({ last: last + 1 }), { mode: 0o600 });
-  return `q-${last + 1}`;
-}
-
-/**
- * Questions still pending after a submitted message. Answers tagged `re q-N` clear only
- * those questions; an answer without `re` (or `re` naming no pending question), any other
- * orchestrator message, and any human input clear all of them.
- */
-export function remainingQuestions(text: string, fromOrchestrator: boolean, pending: ReadonlySet<string>): Set<string> {
-  if (!fromOrchestrator) return new Set();
-  const answered = [...text.matchAll(/\[orchestrator answer(?: re ([^\]\s]+))?\]/g)].map((match) => match[1]);
-  if (!answered.length || answered.some((re) => !re || !pending.has(re))) return new Set();
-  return new Set([...pending].filter((id) => !answered.includes(id)));
-}
-
-/** Phase after a turn ends; a running agent is always `working`. */
-export function childPhase(turn: {
-  running: boolean;
-  awaitingAnswer: boolean;
-  aborted?: boolean;
-  failed?: boolean;
-  /** Status of the report queued for the orchestrator this turn, if any. */
-  reportStatus?: ReportStatus;
-  inboxPending?: boolean;
-}): ChildPhase {
-  if (turn.running) return "working";
-  if (turn.awaitingAnswer) return "question";
-  if (turn.aborted) return "interrupted";
-  if (turn.failed) return "failed";
-  if (turn.reportStatus === undefined) return "ready";
-  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "review";
-}
-
-const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-
-/**
- * Cycles `@pi-child-spin` on the pane border while working. One async tmux
- * call per frame; a frame is skipped while the previous call is in flight,
- * and stop() unsets the option once nothing is in flight.
- */
-export function createBorderSpinner(
-  intervalMs = 250,
-  // Tests pass a fake runner; `done` fires when the call finishes.
-  run: (args: string[], done: () => void) => void = (args, done) => void execFile("tmux", args, { timeout: 2000 }, done),
-) {
-  let timer: ReturnType<typeof setInterval> | null = null;
-  let pane = "";
-  let busy = false;
-  let shown = false;
-  let frame = 0;
-  const tmux = (args: string[]) => {
-    busy = true;
-    run(args, () => {
-      busy = false;
-      if (!timer && shown) clear();
-    });
-  };
-  const clear = () => {
-    if (busy) return;
-    shown = false;
-    tmux(["set-option", "-p", "-u", "-t", pane, "@pi-child-spin"]);
-  };
-  return {
-    start(target: string) {
-      if (timer) return;
-      pane = target;
-      timer = setInterval(() => {
-        if (busy) return;
-        shown = true;
-        tmux(["set-option", "-p", "-t", pane, "@pi-child-spin", [...SPINNER_FRAMES][frame++ % 10]]);
-      }, intervalMs);
-      timer.unref?.();
-    },
-    stop() {
-      if (!timer) return;
-      clearInterval(timer);
-      timer = null;
-      if (shown) clear();
-    },
-  };
-}
+// Importers (tests, orders.ts, launch.ts) keep using this module for the child helpers.
+export * from "./child-inbox.ts";
+export * from "./child-report.ts";
+export * from "./child-phase.ts";
+export * from "./child-question.ts";
 
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
@@ -443,22 +67,9 @@ export default function (pi: ExtensionAPI) {
     if (goalState === "working" && !reducedMotion()) borderSpinner.start(pane);
     else borderSpinner.stop();
   };
-  /** Where the human answers a pending question: here, or from the lead's dashboard. */
-  const QUESTION_NEXT_STEP = { full: "Waiting for an answer · type it here, or /flock → a in the lead", short: "answer here, or /flock → a in lead" };
-  /** U-8: a user question is open in this pane's dialog. */
-  const DIALOG_NEXT_STEP = { full: "answer the question below", short: "answer the question below" };
   // Open user-question dialogs, and the phase to go back to when the last one closes.
   let dialogsOpen = 0;
   let phaseBeforeDialog: ChildPhase = "working";
-  const goalBadges = {
-    ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
-    working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
-    question: { glyph: PALETTE.question.glyph, label: "WAITING FOR ANSWER", color: "warning", attention: true },
-    review: { glyph: PALETTE.review.glyph, label: "REPORTED · REVIEW", color: "accent", attention: true },
-    done: { glyph: PALETTE.done.glyph, label: "READY TO CLOSE", color: "success" },
-    interrupted: { glyph: PALETTE.interrupted.glyph, label: "INTERRUPTED", color: "warning" },
-    failed: { glyph: PALETTE.failed.glyph, label: "FAILED", color: "error" },
-  } as const;
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
   const subagentAgent = process.env.PI_SUBAGENT_AGENT ?? "";
@@ -828,45 +439,7 @@ export default function (pi: ExtensionAPI) {
     publishPhase();
   });
 
-  pi.on("turn_start", (event) => {
-    recorder.turnStart((event as any).turnIndex);
-  });
-
-  pi.on("turn_end", (event) => {
-    recorder.turnEnd((event as any).turnIndex);
-  });
-
-  pi.on("before_provider_request", () => {
-    recorder.beforeProviderRequest();
-  });
-
-  pi.on("after_provider_response", () => {
-    recorder.afterProviderResponse();
-  });
-
-  pi.on("message_update", (event) => {
-    recorder.messageUpdate((event as any).assistantMessageEvent?.type, event.message);
-  });
-
-  pi.on("tool_execution_start", (event) => {
-    recorder.toolExecutionStart((event as any).toolCallId, (event as any).toolName);
-  });
-
-  pi.on("tool_call", (event) => {
-    recorder.toolCall((event as any).toolCallId, (event as any).toolName);
-  });
-
-  pi.on("tool_execution_update", (event) => {
-    recorder.toolExecutionUpdate((event as any).toolCallId, (event as any).toolName);
-  });
-
-  pi.on("tool_result", (event) => {
-    recorder.toolResult((event as any).toolCallId, (event as any).toolName);
-  });
-
-  pi.on("tool_execution_end", (event) => {
-    recorder.toolExecutionEnd((event as any).toolCallId, (event as any).toolName);
-  });
+  forwardActivityEvents(pi, recorder);
 
   pi.on("session_shutdown", (event) => {
     if (inboxTimer) clearInterval(inboxTimer);
@@ -930,48 +503,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerTool({
-    name: "ask_question",
-    label: "ask_question",
-    description:
-      "Ask the orchestrator (the parent agent that spawned you) or the human user a single question. " +
-      "Use this when requirements are ambiguous, a decision would materially affect your work, you're blocked, " +
-      "or you need information or confirmation you don't have. Prefer asking over guessing. " +
-      "Set `audience: \"user\"` when only the human user can decide (preferences, approvals, product or risk calls): " +
-      "a dialog opens in your own pane and the tool returns the user's answer (`User answered: …` or `User cancelled the question.`). " +
-      "When the answer is a choice, pass `options` (up to 6, the user can still type their own) and `multiSelect` if several may apply. " +
-      "The default `audience: \"orchestrator\"` returns a question id (`q-N`) at once; stop and wait, the reply arrives as your next message `[orchestrator answer re q-N]`. " +
-      "Ask exactly one question per call; make separate calls for unrelated questions.",
-    promptSnippet:
-      "Use this tool to ask the orchestrator (or, with audience \"user\", the human in a dialog in your pane) one clarifying, missing-requirement, preference, or decision question before continuing — instead of guessing.",
-    promptGuidelines: [
-      "Ask exactly one question per tool call.",
-      "If you need answers to multiple things, make separate ask_question calls instead of bundling them.",
-      "Prefer this tool over guessing when requirements, preferences, or implementation choices are unclear.",
-      "Use it when multiple valid paths exist and the right one depends on the orchestrator's intent.",
-      "Give enough context in the question that the orchestrator can answer without re-reading your whole task.",
-      "Use audience \"user\" when only the human can decide; it opens a dialog in your pane and the tool result is their answer. The default is \"orchestrator\".",
-      "Offer `options` when the answer is a choice (max 6, short labels, optional description); the user can always type their own answer.",
-      "Use multiSelect: true only when several options may apply together.",
-      "After an orchestrator question, stop and wait — the reply will arrive as your next message, tagged with the question id (`re q-N`).",
-    ],
-    parameters: Type.Object({
-      question: Type.String({
-        description:
-          "The single freeform question. Include enough context to answer it directly.",
-      }),
-      audience: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("user")], {
-        description:
-          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" asks the human user in a dialog in your pane and returns their answer.",
-      })),
-      options: Type.Optional(Type.Array(Type.Object({
-        label: Type.String({ description: "Short answer the user can pick." }),
-        description: Type.Optional(Type.String({ description: "Optional detail shown next to the option." })),
-      }), {
-        maxItems: 6,
-        description: "Optional choices (max 6). Omit for a free-text answer; the user can always type their own.",
-      })),
-      multiSelect: Type.Optional(Type.Boolean({ description: "Allow picking several options; the answer lists them joined with \", \"." })),
-    }),
+    ...askQuestionTool,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
       if (!sessionFile) {
@@ -984,23 +516,8 @@ export default function (pi: ExtensionAPI) {
       // Keep the session open: suppress auto-exit for this turn and park in the
       // "waiting" phase. The parent's watcher picks up the `.ask.d/` signal and
       // notifies the orchestrator, who replies via subagent_message.
-      const audience: QuestionAudience = params.audience === "user" ? "user" : "orchestrator";
-      const options = (params.options ?? [])
-        .map(({ label, description }) => ({ label: label.trim(), ...(description?.trim() ? { description: description.trim() } : {}) }))
-        .filter(({ label }) => label)
-        .slice(0, 6);
-      const id = nextQuestionId(sessionFile);
-      const re = openOrderId;
-      const question: QueuedQuestion = {
-        v: 2,
-        id,
-        ...(re ? { re } : {}),
-        audience,
-        name: process.env.PI_SUBAGENT_NAME ?? "subagent",
-        agent: process.env.PI_SUBAGENT_AGENT ?? "",
-        question: params.question,
-        ...(options.length ? { options, ...(params.multiSelect ? { multiSelect: true } : {}) } : {}),
-      };
+      const question = buildQuestion(sessionFile, params, openOrderId);
+      const { id, re, audience } = question;
       // The human sees this pane: ask them here. Headless children route it through the lead.
       if (audience === "user" && ctx?.hasUI) return askUserInPane(ctx.ui, sessionFile, question, signal);
       awaitingAnswer = true;
@@ -1022,14 +539,5 @@ export default function (pi: ExtensionAPI) {
         details: { id, ...(re ? { re } : {}), audience, question: params.question },
       };
     },
-
-    renderCall(args, theme) {
-      const text =
-        theme.fg("toolTitle", theme.bold("ask_question ")) +
-        ((args as any).audience === "user" ? theme.fg("warning", "→ user ") : "") +
-        theme.fg("muted", String((args as any).question ?? ""));
-      return new Text(text, 0, 0);
-    },
   });
-
 }
