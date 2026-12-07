@@ -278,15 +278,15 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | `○ IDLE` | No order running, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
 | `◆ NEEDS APPROVAL` | A launch of its own waits for your approval in this pane. Next step: `approve or cancel the launch below` |
-| `? ASKING` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
-| `● REPORTED` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (one-line card: `read the report · /flock → lead`) |
-| `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Ready to close · /quit closes this pane, or /flock → Back to lead` (one-line card: `/quit to close · /flock → lead`) |
-| `Ⅱ INTERRUPTED` | Turn aborted. Next step: `Interrupted · type here to continue, or /flock → Back to lead` (one-line card: `type to continue · /flock → lead`) |
-| `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (one-line card: `see the error · /flock → lead`) |
+| `? ASKING` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (compact card: `answer here, or /flock → a in lead`) |
+| `● REPORTED` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (compact card: `read the report · /flock → lead`) |
+| `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Ready to close · /quit closes this pane, or /flock → Back to lead` (compact card: `/quit to close · /flock → lead`) |
+| `Ⅱ INTERRUPTED` | Turn aborted. Next step: `Interrupted · type here to continue, or /flock → Back to lead` (compact card: `type to continue · /flock → lead`) |
+| `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (compact card: `see the error · /flock → lead`) |
 
 The last report's outcome (`REPORTED` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it.
 
-The card shrinks to one framed line in panes under 70 columns or 20 rows: `╭ ⠋ ◆5 api · order 7 · <goal or next step> ─╮`. Auto-exit children always use the one-line card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
+In panes under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─╯`. Auto-exit children get the same card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
 
 ### Pane borders
 

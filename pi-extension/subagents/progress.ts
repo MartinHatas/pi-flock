@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
-import { frameBox, frameEdge } from "./frame.ts";
+import { frameBox } from "./frame.ts";
 import { humanIds } from "./display.ts";
 
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
@@ -26,13 +26,13 @@ export type ProgressState = {
   order?: string;
   /** Checkout shown on the card header's right side. */
   location?: string;
-  /** What the human should do now, in the state colour: `full` on the card, `short` in compact mode and the footer. */
+  /** What the human should do now, in the state colour: `full` on the card, `short` on the compact card and the footer. */
   next?: { full: string; short: string };
 };
 
 export type ProgressOptions = {
-  /** "auto": one line in small panes; "always": one line everywhere. Default: full card. */
-  compact?: "auto" | "always";
+  /** "auto": a two-line card in small panes. Default: full card everywhere. */
+  compact?: "auto";
   /** Dim hint on the full card's footer: right-aligned beside a next step, else in its place. */
   hint?: string;
   /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
@@ -50,7 +50,7 @@ export function stateFg(phase: StatePhase, text: string): string {
 
 const stateColor = (theme: any, state: ProgressState, text: string) => (state.phase ? stateFg(state.phase, text) : theme.fg(state.color, text));
 
-/** Small tmux panes get one line of chrome so the editor and transcript keep the space. */
+/** Small tmux panes get two lines of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {
   return width < 70 || (rows !== undefined && rows < 20);
 }
@@ -147,11 +147,11 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         };
         const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
         const order = state.order ? theme.fg("muted", humanIds(state.order)) : "";
-        if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
-          // One framed line; the next step beats the goal.
-          const tail = state.next ? stateColor(theme, state, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : "";
-          const head = [glyph ? paint(glyph) : "", name || paint(state.title)].filter(Boolean).join(" ");
-          return [frameEdge([head, order, tail].filter(Boolean).join(" · "), "", width, "╭╮")];
+        if (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width)) {
+          // Top and bottom edge only; the next step beats the goal, the goal beats the hint.
+          const head = [[glyph ? paint(glyph) : "", name || paint(state.title)].filter(Boolean).join(" "), order].filter(Boolean).join(" · ");
+          const tail = state.next ? stateColor(theme, state, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
+          return frameBox({ title: head, body: [], hint: tail }, width);
         }
         const title = [name, paint(glyph ? `${glyph} ${state.title}` : state.title), order].filter(Boolean).join(" · ");
         // The checkout goes only when the whole title still fits beside it.
