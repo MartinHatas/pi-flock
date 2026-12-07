@@ -50,7 +50,7 @@ Close: one terminal message. Undelivered inbox lines and (persistent) accepted-b
 | C→P | `${session}.ask.d/*.json` `{name, agent, question}` | `ask_question` | parent watcher 1s | `subagent_question` steer, triggers turn |
 | C→P | Final result: last assistant message in session file | auto-exit child exit | parent watcher | `subagent_result` steer, triggers turn |
 | C→P | `${session}.exit` `{type:"error"}` | child on provider error | parent watcher | failed `subagent_result` |
-| C→P | Sentinel `__SUBAGENT_DONE_<code>__` on pane / pane gone | shell / tmux | parent watcher | exit detection |
+| C→P | `<launch script>.exit-code` with Pi's exit code, written by the launch script once Pi returns / pane gone. Children launched before it: sentinel `__SUBAGENT_DONE_<code>__` on pane | shell / tmux | parent watcher | exit detection |
 | C→P | Activity file (phase, tool, lastText) | child recorder | parent widget | display only |
 | C→P | tmux `@pi-child-phase` | child | parent widget, tmux border, layout | display only |
 

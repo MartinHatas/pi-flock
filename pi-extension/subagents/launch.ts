@@ -313,12 +313,14 @@ export function buildChildCommand(c: {
     ...(leadPane ? [`PI_SUBAGENT_LEAD_PANE=${shellEscape(leadPane)}`] : []),
   ];
   const cd = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
-  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
   const scriptPath = join(
     artifactDir,
     "subagent-scripts",
     c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
   );
+  // A2-9: Pi's exit code goes to a per-launch file, written once Pi returned; nothing in the pane counts as an exit.
+  const exitFile = `${scriptPath}.exit-code`;
+  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo $? > ${shellEscape(`${exitFile}.tmp`)} && mv ${shellEscape(`${exitFile}.tmp`)} ${shellEscape(exitFile)}`;
   const scriptPreamble = [
     `# Subagent ${c.resume ? "resume" : "launch"} script for ${name}`,
     `# Generated: ${new Date().toISOString()}`,
@@ -336,6 +338,7 @@ export function buildChildCommand(c: {
     startTime: c.startTime,
     sessionFile,
     launchScriptFile: scriptPath,
+    exitFile,
     activityFile,
     interactive: c.interactive,
     persistent: !c.autoExit,
@@ -462,9 +465,9 @@ export function childPaneLabel({ name, persistent, intent }: RunningSubagent): s
 }
 
 export function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, persistent, interactive } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive }), childPaneLabel(running));
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, persistent: !!persistent, interactive }), childPaneLabel(running));
   } catch {
     live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }

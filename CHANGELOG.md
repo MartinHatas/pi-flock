@@ -17,6 +17,7 @@
 - Fixed: a child that closed while the lead was away (detached or quit) left its queued reports and open orders unseen, because the lead reconnects only to live panes. At start the lead now delivers what such a child queued and sends one close note for its open orders and unread inbox.
 - Fixed: `/reload` in an idle child stopped it taking queued orders until you typed something, and the next turn you typed was reported to the lead as the reply to the child's launch order. The child now keeps its order and question state across `/reload`.
 - Fixed: when the name registry couldn't be written, a message or reopen still went out with an id that the next message got again. The send or reopen now fails with the error and sends nothing (no pane for a reopen).
+- Fixed: a child that showed the done line its launch script prints (in a code review, a diff or a test log) was taken as exited, and the lead closed its pane while it worked. The launch script now writes Pi's exit code to `<launch script>.exit-code` once Pi returns, and the lead reads exit only from that file. Children launched before this update are still detected from the pane text.
 - Upgrading: after updating pi-flock, `/reload` the lead, then restart or reopen its children. Children still on the old version don't receive messages from an updated lead. Messages queued in the old `<session>.inbox` file are not run: the child archives them in `<session>.inbox.d/legacy-<timestamp>/` at start and lists them to itself and the lead.
 
 ## [0.2.0] - 2026-12-07

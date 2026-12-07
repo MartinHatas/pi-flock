@@ -13,7 +13,7 @@ import {
 import assert from "node:assert/strict";
 import { describe, it, after, beforeEach, afterEach, mock } from "node:test";
 import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import {
@@ -743,8 +743,10 @@ describe("multi-repo orchestration", () => {
         assert.match(spawn.command, /context\/svc-[\d-T]+-s1\.md/);
         assert.match(resume.command, /subagent-resume\/svc-[\d-T]+-r1\.md/);
         assert.match(resume.script.scriptPreamble, /# Resume message file: /);
-        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, ...record } = spawn.running;
-        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, ...resumed } = resume.running;
+        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, exitFile: _i, ...record } = spawn.running;
+        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, exitFile: _j, ...resumed } = resume.running;
+        assert.equal(spawn.running.exitFile, `${spawn.script.scriptPath}.exit-code`);
+        assert.equal(resume.running.exitFile, `${resume.script.scriptPath}.exit-code`);
         assert.deepEqual(resumed, record);
         assert.deepEqual(record, {
           name: "svc", task: "Goal: Ship it", agent: "repo", surface: "%7", startTime: 0, sessionFile: join(dir, "child.jsonl"),
@@ -772,6 +774,26 @@ describe("multi-repo orchestration", () => {
           // The first child's command still reads the first child's order and identity.
           assert.deepEqual(files(first).map((file) => readFileSync(file, "utf8")).sort(), ["identity of API", "order for API"]);
         }
+      });
+    });
+
+    it("writes Pi's exit code to the launch's exit-code file and prints no done line (A2-9)", () => {
+      withTempDir((dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+        const built = buildChildCommand({
+          id: "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout: { ...loadout, cwd: dir },
+          order: "wo-1", task: "Goal: Ship it", autoExit: false, interactive: true, cwd: dir, startTime: 0,
+        });
+        const exitFile = built.running.exitFile!;
+        assert.ok(exitFile);
+        mkdirSync(dirname(exitFile), { recursive: true }); // sendLongCommand makes it when it writes the script.
+        const run = spawnSync("bash", ["-c", built.command], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(readFileSync(exitFile, "utf8").trim(), "3");
+        assert.ok(!existsSync(`${exitFile}.tmp`));
+        assert.ok(!`${built.command}${run.stdout}`.includes(["SUBAGENT", "DONE"].join("_")));
       });
     });
   });

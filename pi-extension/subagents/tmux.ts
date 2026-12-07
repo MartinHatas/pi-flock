@@ -338,7 +338,7 @@ export interface PollResult {
  * Interpret an `.exit` sidecar payload (written by the error path in
  * subagent-done.ts). Centralized so both the fast and slow paths in
  * pollForExit decode the payload the same way. Clean completions write no
- * sidecar and are detected via the terminal sentinel instead.
+ * sidecar and are detected via the launch's exit-code file instead.
  *
  * Note: ask_question does NOT write a `.exit` sidecar — it keeps the session
  * open and signals the parent via a separate `.ask.d/` queue (see deliverPendingQuestion).
@@ -356,10 +356,24 @@ function interpretExitSidecar(data: any): PollResult {
 
 export const __pollForExitTest__ = { interpretExitSidecar };
 
+/** Pi's exit code from a launch's exit-code file; undefined while Pi runs. Kept on disk so a lead reloaded mid-exit still sees it. */
+function readExitCode(exitFile: string): number | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(exitFile, "utf8");
+  } catch {
+    return undefined;
+  }
+  const code = Number.parseInt(raw.trim(), 10);
+  return Number.isNaN(code) ? 1 : code;
+}
+
 /**
  * Poll until the subagent exits. Checks for a `.exit` sidecar file first
- * (written by the error path), falling back to the terminal sentinel for
- * clean-completion and crash detection.
+ * (written by the error path), then the launch's exit-code file (`exitFile`,
+ * written by the launch script once Pi returned), and a vanished pane for a
+ * crash. A child launched before exit-code files existed (no `exitFile`) is
+ * matched by the `__SUBAGENT_DONE_<n>__` line its script prints instead.
  */
 export async function pollForExit(
   surface: string,
@@ -367,6 +381,7 @@ export async function pollForExit(
   options: {
     interval: number;
     sessionFile?: string;
+    exitFile?: string;
     onTick?: (elapsed: number) => void;
   },
 ): Promise<PollResult> {
@@ -395,13 +410,12 @@ export async function pollForExit(
       } catch {}
     }
 
-    // Terminal sentinel (clean completion) or a vanished pane (crash).
-    if (screen !== null) {
-      const match = screen.match(/__SUBAGENT_DONE_(\d+)__/);
-      if (match) {
-        return { reason: "sentinel", exitCode: parseInt(match[1], 10) };
-      }
-    } else {
+    // Pi returned (exit-code file; the pane sentinel for older launches), or the pane vanished (crash).
+    const exitCode = options.exitFile ? readExitCode(options.exitFile) : screen?.match(/__SUBAGENT_DONE_(\d+)__/)?.[1];
+    if (exitCode !== undefined) {
+      return { reason: "sentinel", exitCode: Number(exitCode) };
+    }
+    if (screen === null) {
       const { stdout } = await execFileAsync("tmux", ["list-panes", "-a", "-F", "#{pane_id}"]);
       if (!stdout.split("\n").includes(surface)) {
         return { reason: "error", exitCode: 1, errorMessage: "tmux pane closed" };

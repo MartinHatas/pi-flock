@@ -2,8 +2,40 @@
 import { fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { readFileSync, existsSync } from "node:fs";
-import { shellEscape, __pollForExitTest__ } from "../pi-extension/subagents/tmux.ts";
+import { readFileSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { shellEscape, pollForExit, __pollForExitTest__ } from "../pi-extension/subagents/tmux.ts";
+
+// A2-9: built from parts so the literal never sits in this file (or a terminal showing it).
+const DONE_LINE = `__${["SUBAGENT", "DONE", "0__"].join("_")}`;
+
+describe("tmux.ts pollForExit (A2-9)", () => {
+  /** Polls a fake pane that shows the done line; `onTick` gets the tick count and the launch's exit-code file. */
+  async function poll(withExitFile: boolean, onTick: (ticks: number, exitFile: string) => void = () => {}) {
+    const fake = fakeTmux({ pane: "%0", tmux: "/tmp/fake,1,0", script: () => `[ "$1" = capture-pane ] && cat "$(dirname "$0")/screen"\nexit 0` });
+    writeFileSync(join(fake.dir, "screen"), `review notes\n${DONE_LINE}\n`);
+    const exitFile = join(fake.dir, "svc.sh.exit-code");
+    let ticks = 0;
+    try {
+      const result = await pollForExit("%5", new AbortController().signal, { interval: 10, exitFile: withExitFile ? exitFile : undefined, onTick: () => onTick(++ticks, exitFile) });
+      return { result, ticks };
+    } finally {
+      fake.restore();
+    }
+  }
+
+  it("ignores the done line in the pane and exits on the launch's exit-code file", async () => {
+    const { result, ticks } = await poll(true, (n, exitFile) => n === 3 && writeFileSync(exitFile, "3\n"));
+    assert.deepEqual(result, { reason: "sentinel", exitCode: 3 });
+    assert.equal(ticks, 3);
+  });
+
+  it("still reads the done line from the pane for a child launched without an exit-code file", async () => {
+    const { result, ticks } = await poll(false);
+    assert.deepEqual(result, { reason: "sentinel", exitCode: 0 });
+    assert.equal(ticks, 0);
+  });
+});
 
 describe("tmux.ts interpretExitSidecar", () => {
   const { interpretExitSidecar } = __pollForExitTest__;

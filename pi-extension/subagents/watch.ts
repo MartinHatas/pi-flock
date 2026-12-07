@@ -145,6 +145,7 @@ async function watchSubagent(
     const result = await pollForExit(surface, watchSignal, {
       interval: 1000,
       sessionFile,
+      exitFile: running.exitFile,
       onTick() {
         observeRunningSubagent(running);
         deliverPendingQuestion(running);
