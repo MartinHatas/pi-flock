@@ -341,6 +341,16 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   const body = content.replace(/^[^\n]*\n\n/, "");
   const lines = body.split("\n");
   const contentLines = [truncateToWidth(header, Math.max(0, width - 4))];
+  // Contract changes stand out above the prose, verbatim, so the relay to consumers is not missed.
+  const contract = typeof fields?.contractChanges === "string" ? fields.contractChanges.split("\n") : [];
+  if (contract.length) {
+    const consumers: string[] = Array.isArray(details.consumers) ? details.consumers : [];
+    const to = consumers.length ? `relay verbatim to ${consumers.join(", ")}` : "relay verbatim to its consumers";
+    const shown = expanded ? contract : contract.slice(0, 6);
+    contentLines.push(stateFg("question", theme.bold(truncateToWidth(`⇄ Contract changes · ${to}`, Math.max(0, width - 4)))),
+      ...shown.map((line) => stateFg("question", truncateToWidth(`  ${line}`, Math.max(0, width - 4)))),
+      ...(contract.length > shown.length ? [theme.fg("muted", `  … ${contract.length - shown.length} more lines`)] : []));
+  }
   if (expanded) {
     contentLines.push("", ...lines);
   } else {

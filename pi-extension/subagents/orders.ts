@@ -1,10 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
-import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
-import { allocateMessageId, getSessionId, recordLastReport } from "./session.ts";
+import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
 import { forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
 import {
@@ -348,6 +348,13 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
   });
 }
 
+/** Candidate consumers of a provider's contract change: the session's live and closed children in other repos. */
+function relayCandidates(provider: RunningSubagent) {
+  const open = [...runningSubagents.values()];
+  const closed = provider.registryDir ? closedChildren(provider.registryDir, new Set(open.map((child) => child.name))) : [];
+  return contractConsumers(provider, [...open.map(({ name, cwd }) => ({ name, cwd })), ...closed.map(({ name, cwd }) => ({ name, cwd, closed: true }))]);
+}
+
 /**
  * Deliver a persistent child's per-turn reports (`${sessionFile}.reports/`,
  * written by subagent-done.ts) to the orchestrator. The child keeps running.
@@ -384,11 +391,13 @@ export function deliverPendingReport(running: RunningSubagent): void {
     const chip = fields ? ` [${formatReportChip(fields)}]` : "";
     running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
     if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: running.lastReport.status, chip: running.lastReport.chip });
+    const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
     live.pi!.sendMessage({
       customType: "subagent_report",
-      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,
+      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
+        (consumers ? `\n\n${contractRelayNote(consumers)}` : ""),
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
     }, { triggerTurn: true, deliverAs: "steer" });
     updateWidget();
   });

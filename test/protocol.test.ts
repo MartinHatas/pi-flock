@@ -705,7 +705,8 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     queueReport(child.sessionFile, { v: 2, state: "report", report: "plain prose", aborted: false });
     testApi.deliverPendingReport(child);
     const [withFields, cancelled, plainReport] = sentMessages.map(({ message }) => message);
-    assert.equal(withFields.content, `Sub-agent "api" reports on wo-1 [done · contract changes · branch feat/x@abc1234]:\n\nStatus: done\nContract changes: GET /x`);
+    assert.equal(withFields.content, `Sub-agent "api" reports on wo-1 [done · contract changes · branch feat/x@abc1234]:\n\nStatus: done\nContract changes: GET /x\n\n` +
+      "Contract changes reported: pass them verbatim into each consumer's work order.\nCandidate consumers: none in this session yet; spawn one per consumer repo.");
     assert.deepEqual(withFields.details.fields, fields);
     assert.match(cancelled.content, /^Sub-agent "api" reports on wo-2 \(aborted\) \[cancelled\]:/);
     assert.equal(plainReport.content, `Sub-agent "api" reports:\n\nplain prose`);
@@ -729,5 +730,52 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     assert.match(plainBox, /◆ api \(repo\) — reports/);
     assert.match(plainBox, /… 4 more lines/);
     assert.match(renderer(long, { expanded: true }, theme).render(120).join("\n"), /line 8/);
+  }));
+
+  it("relays contract changes: verbatim in the lead's message and card, consumers from other repos (item 12)", withFakeTmux(async (dir) => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
+    const provider = { ...makeChild(dir), cwd: "/r/api" };
+    // Live: the provider, a sibling worktree of its repo, and a consumer; closed: one consumer in the registry.
+    runningMap.set("c1", provider);
+    runningMap.set("c2", { ...makeChild(dir), id: "c2", name: "api-docs", cwd: "/r/api/.worktrees/docs" });
+    runningMap.set("c3", { ...makeChild(dir), id: "c3", name: "web", cwd: "/r/web" });
+    const appFile = join(dir, "app.jsonl");
+    writeFileSync(appFile, JSON.stringify({ type: "session", id: "app-session" }) + "\n");
+    writeSubagentLoadout(appFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: "/r/app", agentDir: null } as any);
+    registerName(provider.registryDir, "app", { sessionFile: appFile, sessionId: "app-session", lastOrder: 1 });
+    try {
+      const none = "Status: done\nContract changes: none\nBranch/commit: uncommitted";
+      queueReport(provider.sessionFile, { v: 2, re: "wo-1", state: "report", report: none, aborted: false, fields: parseReportFields(none) });
+      const contract = "GET /v2/odds now returns `price` as a string\nPOST /v2/bets requires `idempotencyKey`";
+      const real = `Status: done\nChanges: api routes\nContract changes: ${contract}\nVerification: npm test`;
+      queueReport(provider.sessionFile, { v: 2, re: "wo-2", state: "report", report: real, aborted: false, fields: parseReportFields(real) });
+      testApi.deliverPendingReport(provider);
+      const [quiet, relayed] = sentMessages.map(({ message }) => message);
+
+      assert.equal(quiet.content, `Sub-agent "api" [/r/api] reports on wo-1 [done]:\n\n${none}`, "Contract changes: none adds nothing");
+      assert.equal(quiet.details.consumers, undefined);
+      assert.doesNotMatch(plain(renderer(quiet, { expanded: false }, theme).render(120)), /⇄/);
+
+      assert.equal(relayed.content, `Sub-agent "api" [/r/api] reports on wo-2 [done · contract changes]:\n\n${real}\n\n` + [
+        "Contract changes reported: pass them verbatim into each consumer's work order.",
+        "Candidate consumers (other repos, this session): web (live, /r/web), app (closed, /r/app).",
+        "A closed one reopens when you message it with subagent_message.",
+      ].join("\n"));
+      assert.equal(relayed.details.fields.contractChanges, contract);
+      assert.deepEqual(relayed.details.consumers, ["web", "app"], "not the provider, nor a worktree of its repo");
+      const card = plain(renderer(relayed, { expanded: false }, theme).render(120)).split("\n");
+      const at = card.findIndex((line) => line.includes("⇄ Contract changes · relay verbatim to web, app"));
+      assert.ok(at > 0, "contract block in the collapsed card");
+      assert.match(card[at + 1], /GET \/v2\/odds now returns `price` as a string/);
+      assert.match(card[at + 2], /POST \/v2\/bets requires `idempotencyKey`/);
+    } finally {
+      runningMap.clear();
+    }
   }));
 });

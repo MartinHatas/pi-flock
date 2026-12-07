@@ -42,7 +42,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const ctx = { ui: {
       select: async (title: string, options: string[]) => next("select", title, options),
       input: async (title: string) => next("input", title),
-      editor: async (title: string) => next("editor", title),
+      editor: async (title: string, initial: string) => next("editor", initial ? `${title} «${initial}»` : title),
       confirm: async (title: string, message: string) => { confirms.push(message); return next("confirm", title); },
       notify: (text: string) => { calls.push(`notify:${text}`); },
       custom: (factory: Function, options: any) => new Promise((done) => {
@@ -249,6 +249,34 @@ describe("/flock command (flock-command.ts)", async () => {
     const h = harness({}, [], [["p"]], data);
     await h.run("");
     assert.deepEqual(h.calls, ["dashboard", "peek api", "dashboard"]);
+  });
+
+  it("m offers to relay another repo's contract changes as a pre-filled order (item 12)", async () => {
+    const report = { re: "wo-2", chip: "✓ done · contract changes", text: "Status: done\nContract changes: GET /v2/odds returns price as a string\nVerification: ok" };
+    const data = dashboardData();
+    data.children[1].report = report;
+    data.children.push({ name: "web-docs", glyph: "✓", identity: "◆7 web-docs", status: "reported", cwd: "/r/web/.worktrees/docs", queued: [], questions: [], reminded: false });
+    data.children.push({ name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: "/r/old", queued: [], questions: [], reminded: false });
+    const prefill = "Goal: adopt the contract change reported by web.\n\nContract (verbatim from web's report on wo-2):\nGET /v2/odds returns price as a string\n";
+    const relay = "Relay contract from web (wo-2) — new order with its contract changes verbatim";
+    const run = async (keys: string[], answers: unknown[]) => {
+      const h = harness({}, answers, [keys, []], data);
+      await h.run("");
+      return h.calls;
+    };
+    // api: web's change is offered.
+    assert.deepEqual(await run(["m"], [relay, "edited order"]), [
+      "dashboard", `select:Message api [New order — new work for api, one report | ${relay} | Info — context only, no turn, no report]`,
+      `editor:Order for api «${prefill}»`, "message order api: edited order", "dashboard",
+    ]);
+    assert.deepEqual((await run(["m"], ["Info — context only, no turn, no report", "fyi"])).slice(-2), ["message info api: fyi", "dashboard"]);
+    // web-docs is in web's own repo: nothing to relay, the usual two kinds.
+    assert.match((await run([DOWN, DOWN, "m"], [undefined]))[1], /^select:Message web-docs \[New order — new work for web-docs, one report \| Info/);
+    // A closed consumer: pick the relay, then the reopen goes through host.reopen.
+    assert.deepEqual(await run([DOWN, DOWN, DOWN, "m"], [relay, "adopt it"]), [
+      "dashboard", `select:Message old [New order — reopens old in a new pane | ${relay}]`,
+      `editor:Order for old (reopens its session in a new pane) «${prefill}»`, "reopen old: adopt it", "dashboard",
+    ]);
   });
 
   it("ignores keys that don't apply to the selection, and unknown keys", async () => {

@@ -94,6 +94,27 @@ export function formatReportChip(fields: ReportFields): string {
     .join(" · ");
 }
 
+/** A child's repo: a flock worktree (`<repo>/.worktrees/<intent>`) counts as its repo. */
+const repoOf = (cwd: string) => cwd.replace(/[\\/]\.worktrees[\\/].*$/, "").replace(/[\\/]+$/, "");
+
+export type ConsumerCandidate = { name: string; cwd?: string; closed?: boolean };
+
+/** Who may consume a provider's contract change: the session's other children outside the provider's repo. */
+export function contractConsumers(provider: { name: string; cwd?: string }, children: ConsumerCandidate[]): ConsumerCandidate[] {
+  const repo = provider.cwd ? repoOf(provider.cwd) : undefined;
+  return children.filter((child) => child.name !== provider.name && !(repo && child.cwd && repoOf(child.cwd) === repo));
+}
+
+/** The lead model's note under a report with contract changes: at most 3 lines. */
+export function contractRelayNote(consumers: ConsumerCandidate[]): string {
+  const list = consumers.map(({ name, cwd, closed }) => `${name} (${closed ? "closed" : "live"}${cwd ? `, ${cwd}` : ""})`).join(", ");
+  return [
+    "Contract changes reported: pass them verbatim into each consumer's work order.",
+    list ? `Candidate consumers (other repos, this session): ${list}.` : "Candidate consumers: none in this session yet; spawn one per consumer repo.",
+    ...(consumers.some((child) => child.closed) ? ["A closed one reopens when you message it with subagent_message."] : []),
+  ].join("\n");
+}
+
 let sequence = 0;
 
 /** Atomically add one JSON payload to a queue dir; files sort in write order. */
