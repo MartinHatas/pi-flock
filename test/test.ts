@@ -2316,7 +2316,7 @@ describe("child exit reporting", () => {
 
   describe("one completion handler for spawn, reopen and reconnect", () => {
     const testApi = (subagentsModule as any).__test__;
-    const source = ["index.ts", "watch.ts"].map((file) => readFileSync(new URL(`../pi-extension/subagents/${file}`, import.meta.url), "utf8")).join("\n");
+    const source = ["index.ts", "watch.ts", "launch.ts"].map((file) => readFileSync(new URL(`../pi-extension/subagents/${file}`, import.meta.url), "utf8")).join("\n");
 
     it("routes all three watchers through reportWhenDone", () => {
       assert.equal(source.match(/\breportWhenDone\(running[,)]/g)?.length, 3);
