@@ -56,7 +56,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| UX-1 | Lead needs you, wherever you are: lead border `● NEEDS YOU` + tmux message/bell for approvals, user questions, direct-ask dialog (absorbs 11) | todo | after U-5 |
+| UX-1 | Lead needs you, wherever you are: lead border `● NEEDS YOU` + tmux message/bell for approvals, user questions, direct-ask dialog (absorbs 11) | done (0d59b0d) | after U-5 |
 | UX-2 | Child card next-step lines for review/done/failed; `Back to lead` in child `/flock` | todo | S |
 | UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | todo | S |
 | UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | todo | S, bug-like |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX-1 merged (0d59b0d): `setLeadAttention` → `@pi-lead-attention`, lead border `● NEEDS YOU` (amber reverse), bell + display-message once per prompt; launch/reopen approval (cleared in finally) and the lead's `ask_user_question` (tool events). Label needs flock border installed (first child); before that bell+message only. Not yet checked live. 309/309. Follow-up candidate: nudge ignores merge/push/bookkeeping (false positive seen this batch).
 - subagent-done split merged (80d2d70): 1035 → 543 lines (default export 495); new child-inbox (121), child-report (168), child-phase (89, badges + next-step texts), child-question (106), child-activity (45); re-exported via `export *`, no importer changes; same handlers/tools via Pi's loader. 307/307. Unblocks UX-2/3/4.
 - B11 merged (eb20d62): late report on an order already reported/cancelled (incl. close-note) → dim `subagent_report` note, `details.late`, no turn, order state and lastReport untouched. 307/307. Panel fix 121e9bb confirmed live by user after /reload. Batch running: split-done, needs-you.
 - LIVE BUG fixed (bb1a0e0): after the S-F split the lead panel never rendered. Pi 1.8's static jiti loader proxies modules and freezes properties on first read, so `export let latestCtx` stayed null in importers. Shared state is now `live = {ctx, pi, childPhases}`; guard test bans `export let`; loader test runs index.ts through Pi's own `discoverAndLoadExtensions`. Known: a pulse-timer leak between tests remains.
