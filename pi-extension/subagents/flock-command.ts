@@ -4,6 +4,8 @@ import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath } from "./display.ts";
+import { parseReportFields } from "./child-report.ts";
+import { contractConsumers } from "./reports.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -185,7 +187,8 @@ async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> 
 
 async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action, name = "" }: DashboardPick): Promise<void> {
   const state = host.state(ctx);
-  const child = host.dashboard(ctx).children.find((item) => item.name === name);
+  const children = host.dashboard(ctx).children;
+  const child = children.find((item) => item.name === name);
   switch (action) {
     case "peek": return host.peek(ctx, name);
     case "close": return void (await childAction(ctx, host, "close", name));
@@ -196,20 +199,27 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "flock": return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
+      // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
+      const relays = child ? contractRelays(children, child) : [];
+      const relayKinds = relays.map((relay) => `Relay contract from ${relay.from}${relay.re ? ` (${relay.re})` : ""} — new order with its contract changes verbatim`);
       if (child?.closed) {
-        const text = await ctx.ui.editor(`Order for ${name} (reopens its session in a new pane)`, "");
+        const kinds = [`New order — reopens ${name} in a new pane`, ...relayKinds];
+        const index = relays.length ? kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "") : 0;
+        if (index < 0) return;
+        const text = await ctx.ui.editor(`Order for ${name} (reopens its session in a new pane)`, index ? relayOrder(relays[index - 1]) : "");
         if (text?.trim()) await host.reopen(ctx, name, text.trim());
         return;
       }
       // An open question comes first, so a reply is not sent as a new order by mistake. Pane dialogs are answered there.
       const questions = answerable(child?.questions ?? []);
       const answers = questions.map((q) => `Answer ${q.id}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);
-      const kinds = [...answers, `New order — new work for ${name}, one report`, "Info — context only, no turn, no report"];
+      const kinds = [...answers, `New order — new work for ${name}, one report`, ...relayKinds, "Info — context only, no turn, no report"];
       const index = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
       if (index < 0) return;
       if (index < answers.length) return answerQuestion(ctx, host, name, questions[index]);
-      const order = index === answers.length;
-      const text = await ctx.ui.editor(order ? `Order for ${name}` : `Info for ${name}`, "");
+      const relay = relays[index - answers.length - 1];
+      const order = index <= answers.length + relays.length;
+      const text = await ctx.ui.editor(order ? `Order for ${name}` : `Info for ${name}`, relay ? relayOrder(relay) : "");
       if (text?.trim()) host.message(ctx, name, order ? "order" : "info", text.trim());
       return;
     }
@@ -228,6 +238,20 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     }
   }
 }
+
+export type ContractRelay = { from: string; re?: string; text: string };
+
+/** Latest contract changes of the live children in other repos than `target`: what `m` can relay to it. */
+export function contractRelays(children: DashboardView["children"], target: { name: string; cwd?: string }): ContractRelay[] {
+  return children.flatMap((child) => {
+    const text = child.report?.text ? parseReportFields(child.report.text).contractChanges : undefined;
+    return text && contractConsumers(child, [target]).length ? [{ from: child.name, re: child.report!.re, text }] : [];
+  });
+}
+
+/** The relay order's starting text; the user completes it before it is sent. */
+export const relayOrder = ({ from, re, text }: ContractRelay) =>
+  `Goal: adopt the contract change reported by ${from}.\n\nContract (verbatim from ${from}'s report${re ? ` on ${re}` : ""}):\n${text}\n`;
 
 /** Question text on one line, cut to `max` characters. */
 const shorten = (text: string, max: number) => {

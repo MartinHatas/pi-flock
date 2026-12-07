@@ -89,6 +89,16 @@ Open questions: …
 
 Before it opens a pane, the lead shows a launch preview (see [Launch approval](#launch-approval)).
 
+When a report's `Contract changes:` is anything but `none`, `n/a` or empty, the lead's report card shows it verbatim under `⇄ Contract changes · relay verbatim to web, app`, and the lead's model gets this note under the report:
+
+```
+Contract changes reported: pass them verbatim into each consumer's work order.
+Candidate consumers (other repos, this session): web (live, /src/web), app (closed, /src/app).
+A closed one reopens when you message it with subagent_message.
+```
+
+The candidates are this session's live and closed children outside the provider's repo (a pi-flock worktree counts as its repo). With none, the second line reads `Candidate consumers: none in this session yet; spawn one per consumer repo.` and the third is left out. You can relay it yourself with `m` in the [Flock dashboard](#flock-dashboard).
+
 ### Follow up
 
 The lead sends more work to an open child with `subagent_message` and the same name ([delivery rules](#message-delivery)). Messaging a closed child reopens its session under that name (see [Reload, resume and reopen](#reload-resume-and-reopen)). You can also message an open child yourself from the [Flock dashboard](#flock-dashboard).
@@ -217,7 +227,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode) |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode). When another live child in a different repo reported contract changes, `m` also offers `Relay contract from web (wo-2) — new order with its contract changes verbatim`: the order editor opens pre-filled with `Goal: adopt the contract change reported by web.` and `Contract (verbatim from web's report on wo-2):` followed by the text; edit it and send it like any order (a closed child reopens through the same preview) |
 | `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
