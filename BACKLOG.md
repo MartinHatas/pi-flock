@@ -61,7 +61,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | done (03aa32e) | S |
 | UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | done (03aa32e) | S, bug-like |
 | UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | done (1f8f469) | S |
-| UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | todo | M |
+| UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | done (8 merged 66e54aa; 9 won't do) | M |
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
 | UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | todo | S |
@@ -103,7 +103,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 8 | One approval dialog for a parallel spawn batch | done (0eed6ac) | |
 | 9 | Persist auto-approve per session branch (opt-in) | won't do | safety trade-off; confirm with user |
 | 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | done (via `@pi-child-phase`) | |
-| 11 | tmux notification + bell when a child asks or reports while user is in another pane | todo | |
+| 11 | tmux notification + bell when a child asks or reports while user is in another pane | done (absorbed by UX-1 + U-8 bells) | |
 | 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | todo | |
 
 ## P2: UI
