@@ -20,6 +20,7 @@ export type FlockState = {
   goal?: Pick<Goal, "status" | "criteria" | "leadMay" | "accepted">;
   flockOn: boolean;
   autoApprove: boolean;
+  autoClose?: boolean;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -52,6 +53,8 @@ export type FlockHost = {
   spawn(ctx: ExtensionContext, profile: string, task: string, name?: string): void;
   setFlock(ctx: ExtensionContext, on: boolean): void;
   setAuto(ctx: ExtensionContext, on: boolean): void;
+  /** Close finished children (last report done, nothing open) by themselves. */
+  setAutoClose(ctx: ExtensionContext, on: boolean): void;
   toggleTools?(ctx: ExtensionContext): void;
   /** Child panes: focus the lead's pane. */
   backToLead?(ctx: ExtensionContext): void;
@@ -75,6 +78,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "on", description: "Flock mode on (spawning tools)" },
   { name: "off", description: "Flock mode off" },
   { name: "auto", description: "Auto-approve launches on|off", args: true },
+  { name: "autoclose", description: "Auto-close finished children on|off", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
@@ -130,6 +134,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "goal") return sub(GOAL_COMMANDS.map((name) => ({ name, description: GOAL_DESCRIPTIONS[name] })));
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (action === "auto") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
+  if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
   return null;
 }
 
@@ -168,6 +173,9 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "on": case "off": return host.setFlock(ctx, action === "on");
     case "auto":
       if (arg === "on" || arg === "off") return host.setAuto(ctx, arg === "on");
+      break;
+    case "autoclose":
+      if (arg === "on" || arg === "off") return host.setAutoClose(ctx, arg === "on");
   }
   return dashboard(ctx, host);
 }
@@ -209,6 +217,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
       return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
+    case "autoclose": return host.setAutoClose(ctx, !state.autoClose);
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];

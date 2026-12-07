@@ -217,7 +217,7 @@ async function watchSubagent(
 
 /** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
 export function completionMessage(running: RunningSubagent, result: SubagentResult): ParentMessage {
-  return withLeftBehind(running.cwd, closeNote(running, userClosedNote(running, result) ?? {
+  return withLeftBehind(running.cwd, closeNote(running, autoClosedNote(running, userClosedNote(running, result)) ?? {
     message: {
       customType: "subagent_result",
       content: resolveResultPresentation(result, running.name),
@@ -236,6 +236,13 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
     },
     options: { triggerTurn: true, deliverAs: "steer" },
   }));
+}
+
+/** A child `/flock autoclose` closed: the same quiet note, saying why. */
+function autoClosedNote(running: RunningSubagent, note: ParentMessage | undefined): ParentMessage | undefined {
+  if (!note || !running.autoClosed) return note;
+  const reason = "reported done";
+  return { ...note, message: { ...note.message, content: `Auto-closed "${running.name}": ${reason}.`, details: { ...note.message.details, autoClosed: reason } } };
 }
 
 /** UX-9: a child that ran in a flock-made worktree: the note names the worktree, branch and state, and points to `/flock worktrees`. */

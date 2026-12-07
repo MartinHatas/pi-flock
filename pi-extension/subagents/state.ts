@@ -99,6 +99,8 @@ export interface RunningSubagent {
   /** Worktree branch is merged into the source checkout (best-effort, refreshed every 10s). */
   merged?: boolean;
   mergedCheckedAt?: number;
+  /** Closed by `/flock autoclose`; its close note says so. */
+  autoClosed?: boolean;
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */

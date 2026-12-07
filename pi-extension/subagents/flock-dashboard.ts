@@ -54,10 +54,11 @@ export type DashboardView = {
   leadEdits?: string;
   flockOn: boolean;
   autoApprove: boolean;
+  autoClose?: boolean;
   children: DashboardChild[];
 };
 
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "auto";
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "auto" | "autoclose";
 export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
@@ -74,11 +75,12 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "l", label: "l", action: "legend", text: "what the colours mean" },
   { key: "o", label: "o", action: "flock", text: "flock mode on/off: on, the lead delegates to children; off, a plain pi session" },
   { key: "u", label: "u", action: "auto", text: "auto-approve launches on/off" },
+  { key: "d", label: "d", action: "autoclose", text: "auto-close on/off: a child closes once it reports done" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "flock", auto: "auto", help: "keys",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "flock", auto: "auto", autoclose: "autoclose", help: "keys",
 };
 
 /** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
@@ -217,7 +219,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split?: number) =>
       `${ACCENT}${left}${split === undefined ? "─".repeat(inner) : `${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}`}${right}${RESET}`;
 
-    const switches = `flock ${dot(view.flockOn)} auto ${dot(view.autoApprove)}`;
+    const switches = `flock ${dot(view.flockOn)} auto ${dot(view.autoApprove)} close ${dot(!!view.autoClose)}`;
     const title = ` ${view.title} `;
     const fill = Math.max(0, inner - visibleWidth(title) - visibleWidth(switches) - 2);
     const top = `${ACCENT}╭${RESET}${truncateToWidth(title, Math.max(0, inner - visibleWidth(switches) - 2), "…")}${ACCENT}${"─".repeat(fill)}${RESET} ${switches} ${ACCENT}╮${RESET}`;

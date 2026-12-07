@@ -100,6 +100,7 @@ import {
 
 import {
   childWidgetState,
+  closeFinishedChildren,
   dashboardView,
   formatStateCounts,
   isWorktreeMerged,
@@ -108,6 +109,7 @@ import {
   panelStateAt,
   refreshRecaps,
   renderFlockPanelLines,
+  setAutoCloser,
   setPanelStateReader,
   SLOW_WIDGET_TICK_MS,
   sortWidgetRows,
@@ -246,6 +248,7 @@ export const __test__ = {
   legendLines,
   widgetGlyph,
   WIDGET_PHASE,
+  closeFinishedChildren,
 };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
@@ -286,6 +289,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   }
 
   let autoApprove = false;
+  /** `/flock autoclose`: close finished persistent children; off at every session start, never persisted. */
+  let autoClose = false;
   // Children read the lead's mode from its pane when they launch children of their own (P1-7).
   const setAutoApprove = (on: boolean) => {
     autoApprove = on;
@@ -304,6 +309,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
       flockOn: isOrchestrating(),
       autoApprove,
+      autoClose,
       leadEdits: leadRole.editsLabel(),
     };
   });
@@ -322,6 +328,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     live.ctx = ctx;
     autoApprove = false;
+    autoClose = false;
     // Restore flock mode persisted in this session branch.
     let orchestrate: boolean | undefined;
     for (const entry of ctx.sessionManager.getBranch() as any[]) {
@@ -914,6 +921,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         goal: readGoal(ctx),
         flockOn: isOrchestrating(),
         autoApprove,
+        autoClose,
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
@@ -1005,7 +1013,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       updateWidget();
       ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
     },
+    setAutoClose: (ctx, on) => {
+      autoClose = on;
+      updateWidget();
+      ctx.ui.notify(on ? "Auto-close on: a child closes once it reports done." : "Auto-close off: finished children stay open until you close them.", "info");
+    },
   };
+  // Auto-close goes through dashboard `c`'s close, so the close note is the same.
+  setAutoCloser((agent) => { if (live.ctx) flockHost.close(live.ctx, agent.name); });
   if (!process.env.PI_SUBAGENT_SESSION) {
     pi.registerCommand("flock", {
       description: "Flock dashboard: children, messages, goal, spawn, modes",
