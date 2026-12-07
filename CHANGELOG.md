@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed: `/flock worktrees` no longer prunes a worktree with ignored files (`git worktree remove` deleted them) or with a regular file or directory named `node_modules`; the list names why it is kept. The close note and close confirmation drop the `rm -f …/node_modules && git worktree remove …` command and point to `/flock worktrees` (dashboard `w`).
+
 ## [0.2.0] - 2026-12-07
 
 - Fixed: the child card no longer shows as a lone top edge. Auto-exit children (scout, reviewer, worker, …) get the full card, and small panes get a closed two-line card: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else hint> ─╯`.

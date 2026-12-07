@@ -54,9 +54,9 @@ export function createIntentWorktree(cwd: string, name: string) {
 /**
  * A flock-made worktree (`<main checkout>/.worktrees/<id>` on a `pi-intent/*` branch) and what removing it would lose.
  * `target`: the main checkout's current branch (`HEAD` when detached); `merged`: the branch is in that HEAD;
- * `dirty`: uncommitted or untracked files besides the `node_modules` link; `live`: a running child works in it.
+ * `dirty`: why it isn't clean (undefined when clean); `live`: a running child works in it.
  */
-export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: boolean; live: boolean };
+export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: string | undefined; live: boolean };
 
 const gitOut = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -74,11 +74,31 @@ function worktreeEntries(cwd: string): Array<{ path: string; branch?: string }> 
   });
 }
 
+/**
+ * Why removing the worktree would lose files, or undefined when it is clean. `git worktree remove` deletes ignored files
+ * without `--force`, so they count too; only a `node_modules` symlink is exempt (the prune unlinks it, leaving its target).
+ */
+function dirtyReason(path: string): string | undefined {
+  const reasons = new Set<string>();
+  try {
+    for (const line of gitOut(path, "status", "--porcelain", "--ignored", "--untracked-files=normal").split("\n")) {
+      if (!line) continue;
+      const code = line.slice(0, 2);
+      // A directory is listed with a trailing slash; a symlink never is.
+      if (line.slice(3).replace(/\/$/, "") === "node_modules" && (code === "??" || code === "!!")) {
+        if (lstatSync(join(path, "node_modules")).isSymbolicLink()) continue;
+        reasons.add("node_modules is not a symlink");
+      } else reasons.add(code === "!!" ? "ignored files" : "uncommitted changes");
+    }
+  } catch {
+    // A missing or broken worktree counts as dirty, so it is never pruned.
+    return "git status failed";
+  }
+  return reasons.size ? [...reasons].join(", ") : undefined;
+}
+
 function inspectWorktree(root: string, target: string, path: string, branch: string, liveCwds: readonly string[]): FlockWorktree {
-  let dirty: boolean;
-  // A missing or broken worktree counts as dirty, so it is never pruned.
-  try { dirty = gitOut(path, "status", "--porcelain").split("\n").some((line) => line && line !== "?? node_modules"); }
-  catch { dirty = true; }
+  const dirty = dirtyReason(path);
   const merged = gitOk(root, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
   const live = liveCwds.some((cwd) => inside(canonicalDir(cwd), path));
   return { path, branch, root, target, merged, dirty, live };
@@ -111,24 +131,16 @@ export function flockWorktreeAt(cwd: string): FlockWorktree | undefined {
 
 export const canPrune = (worktree: FlockWorktree) => worktree.merged && !worktree.dirty && !worktree.live;
 
-const shellQuote = (text: string) => (/^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
-
-/** The exact manual cleanup: the same steps as the prune, and like it git refuses an unmerged branch or a dirty worktree. */
-export function cleanupCommand({ path, root, branch }: Pick<FlockWorktree, "path" | "root" | "branch">): string {
-  return `rm -f ${shellQuote(join(path, "node_modules"))} && git -C ${shellQuote(root)} worktree remove ${shellQuote(path)} && git -C ${shellQuote(root)} branch -d ${shellQuote(branch)}`;
-}
-
-/** `merged into main · clean`: the state a cleanup depends on. */
+/** `merged into main · clean`: the state a cleanup depends on; a dirty one names why (`ignored files`, …). */
 export function worktreeState(worktree: FlockWorktree): string {
-  return `${worktree.merged ? "merged" : "not merged"} into ${worktree.target} · ${worktree.dirty ? "uncommitted changes" : "clean"}`;
+  return `${worktree.merged ? "merged" : "not merged"} into ${worktree.target} · ${worktree.dirty ?? "clean"}`;
 }
 
-/** What a closed child leaves behind and how to remove it (UX-9). */
+/** What a closed child leaves behind and how to remove it (UX-9). No shell command: only the prune checks what it deletes. */
 export function leftBehindLines(worktree: FlockWorktree): string[] {
   return [
     `Left behind: worktree ${worktree.path} on branch ${worktree.branch} (${worktreeState(worktree)}).`,
-    `Clean up: ${cleanupCommand(worktree)}`,
-    ...(worktree.merged && !worktree.dirty ? [] : ["Git refuses this until the branch is merged and the worktree is clean."]),
+    "Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and the worktree is clean.",
   ];
 }
 
@@ -139,7 +151,7 @@ export function leftBehindLines(worktree: FlockWorktree): string[] {
 export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly string[] = []): string | undefined {
   const now = inspectWorktree(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds);
   if (now.live) return "a child is running in it";
-  if (now.dirty) return "it has uncommitted changes";
+  if (now.dirty) return `not clean: ${now.dirty}`;
   if (!now.merged) return `not merged into ${now.target}`;
   try {
     const link = join(now.path, "node_modules");

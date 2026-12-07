@@ -37,7 +37,7 @@ export type FlockHost = {
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
   close(ctx: ExtensionContext, name: string): void;
-  /** What closing the child leaves behind: its flock-made worktree, branch, state and cleanup command (UX-9). */
+  /** What closing the child leaves behind: its flock-made worktree, branch and state, and how to clean up (UX-9). */
   leftBehind(name: string): string[];
   /** Flock-made worktrees of the repos this session's children used. */
   worktrees(ctx: ExtensionContext): FlockWorktree[];

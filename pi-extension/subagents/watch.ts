@@ -238,7 +238,7 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
   }));
 }
 
-/** UX-9: a child that ran in a flock-made worktree: the note names the worktree, branch, state and cleanup command. */
+/** UX-9: a child that ran in a flock-made worktree: the note names the worktree, branch and state, and points to `/flock worktrees`. */
 function withLeftBehind(cwd: string | undefined, final: ParentMessage): ParentMessage {
   const worktree = cwd ? flockWorktreeAt(cwd) : undefined;
   if (!worktree) return final;
