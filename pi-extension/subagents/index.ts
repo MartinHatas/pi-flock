@@ -26,6 +26,7 @@ import {
   readChildPanes,
   allChildPaneCwds,
   allChildPaneStates,
+  tmuxSocket,
   peekSurface,
   capturePane,
 } from "./tmux.ts";
@@ -633,6 +634,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           sessionFile: running.sessionFile,
           sessionId: getSessionId(running.sessionFile),
           lastOrder: 1,
+          tmuxSocket: tmuxSocket(),
         });
         running.registryDir = parentArtifactDir;
         setOrderState(running, FIRST_ORDER, "queued", running.task);

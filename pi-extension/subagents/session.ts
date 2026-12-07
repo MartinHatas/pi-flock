@@ -114,6 +114,8 @@ export interface NameRegistryEntry {
   lastMessage?: number;
   /** Latest report's status chip, so the dashboard still shows it once the child is closed. */
   lastReport?: { re?: string; status: ReportStatus; chip: string };
+  /** tmux server socket its latest pane was opened on (A2-6): only that server can tell it ended. */
+  tmuxSocket?: string;
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;

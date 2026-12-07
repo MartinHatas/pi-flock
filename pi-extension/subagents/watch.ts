@@ -5,7 +5,7 @@ import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSession
 import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransitionLine } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
 import { flockWorktreeAt, leftBehindLines } from "./worktree.ts";
-import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, userClosedNote, type ParentMessage } from "./orders.ts";
+import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, sendFinal, userClosedNote, type FinalMessage, type ParentMessage } from "./orders.ts";
 import {
   CLOSE_ON_SHUTDOWN,
   getModuleAbortSignal,
@@ -218,8 +218,8 @@ async function watchSubagent(
 }
 
 /** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
-export function completionMessage(running: RunningSubagent, result: SubagentResult): ParentMessage {
-  return withLeftBehind(running.cwd, closeNote(running, autoClosedNote(running, userClosedNote(running, result)) ?? {
+export function completionMessage(running: RunningSubagent, result: SubagentResult): FinalMessage {
+  return closeNote(running, autoClosedNote(running, userClosedNote(running, result)) ?? {
     message: {
       customType: "subagent_result",
       content: resolveResultPresentation(result, running.name),
@@ -237,7 +237,7 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
-  }));
+  }, Date.now(), (note) => withLeftBehind(running.cwd, note));
 }
 
 /** A child `/flock autoclose` closed: the same quiet note, saying why. */
@@ -270,7 +270,7 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
       if (raw.error === "cancelled") return;
       updateWidget();
       const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
-      pi.sendMessage(final.message, final.options);
+      sendFinal(running.sessionFile, final);
     })
     .catch((err) => {
       updateWidget();

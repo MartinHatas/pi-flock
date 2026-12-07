@@ -929,6 +929,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       assert.equal(reopened.cwd, realpathSync(dir));
       assert.equal(reopened.surface, "%9");
       assert.equal(readNameRegistry(leadDir).svc.lastOrder, 2);
+      assert.equal(readNameRegistry(leadDir).svc.tmuxSocket, "/tmp/fake", "its server, for reconciliation (A2-6)");
       assert.match(tmux.text(), /split-window -d -c \S+ -h/);
       assert.match(screens[2], /│ › \S+ ◆9 svc/);
       assert.doesNotMatch(screens[2], /closed/);

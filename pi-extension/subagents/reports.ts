@@ -72,7 +72,9 @@ export function userQuestionLine(note: UserQuestionNote): string {
  * reached the model), or left by a pre-upgrade version (`pre-upgrade`: archived).
  */
 export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: string[]; report: string };
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote;
+/** A closed child's close note, written by the lead before the close consumes its inbox and orders (A2-6), so it outlives a lost send. */
+export type CloseEnvelope = { v: 2; state: "closed"; report: string; details: Record<string, unknown> };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -131,12 +133,14 @@ export function contractRelayNote(consumers: ConsumerCandidate[]): string {
 let sequence = 0;
 let lastTs = 0;
 
-/** Atomically add one JSON payload to a queue dir; files sort in write order. */
-export function enqueue(dir: string, payload: unknown): void {
+/** Atomically add one JSON payload to a queue dir; files sort in write order. Returns the file. */
+export function enqueue(dir: string, payload: unknown): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A clock step back must not sort a later write first.
   lastTs = Math.max(Date.now(), lastTs);
-  writeAtomic(join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`), JSON.stringify(payload));
+  const file = join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
+  writeAtomic(file, JSON.stringify(payload));
+  return file;
 }
 
 /** Write `file` via `${file}.tmp` and a rename, so readers never see it half written; a failed write leaves no temp file. */
@@ -181,6 +185,11 @@ export function isInboxNote(payload: ReportPayload): payload is InboxNote {
 export function isUserQuestionNote(payload: ReportPayload): payload is UserQuestionNote {
   const { state, id } = payload as UserQuestionNote;
   return (state === "asked-user" || state === "user-answered") && typeof id === "string" && !!id;
+}
+
+export function isCloseEnvelope(payload: ReportPayload): payload is CloseEnvelope {
+  const { state, details } = payload as CloseEnvelope;
+  return state === "closed" && !!details && typeof details === "object";
 }
 
 /**

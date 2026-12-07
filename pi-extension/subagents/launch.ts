@@ -5,8 +5,8 @@ import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./subagent-done.ts";
-import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape } from "./tmux.ts";
-import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
+import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
+import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, registerName, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";
 import { getSubagentActivityFile } from "./activity.ts";
 import {
@@ -570,6 +570,9 @@ export async function resumeSubagent(
       return { content: [{ type: "text", text: err }], details: { error: err } };
     }
     surface = createSurface(name, loadout.cwd ?? ctx.cwd);
+    // A2-6: its pane is on this tmux server now; only this server can tell it ended.
+    const reopened = resolveNameInRegistry(parentArtifactDir, name);
+    if (reopened) registerName(parentArtifactDir, name, { ...reopened, tmuxSocket: tmuxSocket() });
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   } finally {
     if (resumeCwd) launchingDirectories.delete(resumeCwd);

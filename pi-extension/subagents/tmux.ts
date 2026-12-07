@@ -726,15 +726,16 @@ export function readChildPanes(): Array<{ surface: string; metadata: string }> {
 }
 
 /**
- * The `@pi-child-state` of every flock child pane on the tmux server, in any session or window.
- * No tmux binary or no server: none. Any other tmux failure throws, so no caller mistakes a child for gone.
+ * The `@pi-child-state` of every flock child pane on a tmux server (this one, or the one at `socket`), in any session or window.
+ * No server there: none. No tmux binary: none for this server, an error for `socket`. Any other tmux failure throws,
+ * so no caller mistakes a child for gone.
  */
-export function allChildPaneStates(): Array<{ cwd?: unknown; owner?: unknown; name?: unknown; sessionFile?: unknown }> {
-  const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+export function allChildPaneStates(socket?: string): Array<{ cwd?: unknown; owner?: unknown; name?: unknown; sessionFile?: unknown }> {
+  const result = spawnSync("tmux", [...(socket ? ["-S", socket] : []), "list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" && !socket) return [];
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    if (/no server running|error connecting to/.test(result.stderr)) return [];
+    if (/no server running|error connecting to .* \(No such file or directory\)/i.test(result.stderr)) return [];
     throw new Error(result.stderr.trim() || `tmux list-panes exited with ${result.status}`);
   }
   return result.stdout.split("\n").flatMap((line) => {
@@ -748,4 +749,9 @@ export function allChildPaneStates(): Array<{ cwd?: unknown; owner?: unknown; na
 /** Cwd of every flock child pane on the tmux server (allChildPaneStates). */
 export function allChildPaneCwds(): string[] {
   return allChildPaneStates().flatMap(({ cwd }) => (typeof cwd === "string" ? [cwd] : []));
+}
+
+/** Socket of the tmux server this process runs in, from `$TMUX`. */
+export function tmuxSocket(): string | undefined {
+  return process.env.TMUX?.split(",")[0] || undefined;
 }

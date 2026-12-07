@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type CloseEnvelope, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
@@ -517,6 +517,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
     if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
     if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => closeEnvelopeMessage(payload));
     return handOff(file, running.sessionFile, () => reportMessage(running, payload));
   });
 }
@@ -595,34 +596,41 @@ export type ParentMessage = { message: { customType: string; content: string; di
 
 /**
  * Inbox messages still queued (`lines`) or taken but not deleted (`maybe`) for a
- * closed child; their raw lines move to `${inbox}.undelivered-<ts>`. `errors`
- * names each file that could not be read; the others are still listed.
+ * closed child, read without touching them. `errors` names each file that could
+ * not be read; the others are still listed. `consume` then moves their raw lines
+ * to `file` (`${inbox}.undelivered-<ts>`) and marks pre-upgrade archives listed.
  */
-function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[] } {
+function readUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[]; consume: () => void } {
   const scan = scanInbox(sessionFile);
   // Pre-upgrade archives stay on disk; renamed `.listed` so the next close doesn't list them again.
   const archives = scan.archives.map(({ dir, messages }) => {
-    try {
-      renameSync(dir, `${dir}.listed`);
-      dir = `${dir}.listed`;
-    } catch {}
     const ids = messages.map((message) => message.id).filter(Boolean);
-    return `${dir}: ${messages.length} message(s)${ids.length ? ` (${ids.join(", ")})` : ""}`;
+    return `${dir}.listed: ${messages.length} message(s)${ids.length ? ` (${ids.join(", ")})` : ""}`;
   });
   const parse = (line: string) => parseInboxLine(line) ?? { kind: "order" as const, text: line };
   const raw = [...scan.undelivered, ...scan.maybeDelivered];
-  if (raw.length === 0) return { lines: [], maybe: [], archives, errors: scan.errors };
-  const file = `${sessionFile}.inbox.undelivered-${now}`;
-  try {
-    appendFileSync(file, raw.join("\n") + "\n");
-    for (const taken of scan.files) {
+  const file = raw.length ? `${sessionFile}.inbox.undelivered-${now}` : undefined;
+  const consume = () => {
+    for (const { dir } of scan.archives) {
       try {
-        unlinkSync(taken);
-      } catch {}
+        renameSync(dir, `${dir}.listed`);
+      } catch {} // Listed again at a later close.
     }
-  } catch {} // The note still carries every message; a failed move only leaves the files in place.
-  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors };
+    if (!file) return;
+    try {
+      appendFileSync(file, raw.join("\n") + "\n");
+      for (const taken of scan.files) {
+        try {
+          unlinkSync(taken);
+        } catch {}
+      }
+    } catch {} // The note still carries every message; a failed move only leaves the files in place.
+  };
+  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors, consume };
 }
+
+/** A terminal message; `envelope`: its file in the child's `.reports/` when it was saved there to be retried (sendFinal). */
+export type FinalMessage = ParentMessage & { envelope?: string };
 
 /**
  * The ONE terminal message for a closed child. `result` is what the close
@@ -630,13 +638,17 @@ function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessag
  * lines the child never took and orders it accepted but never reported are
  * listed in a single `subagent_undelivered` steer instead. Every open order is
  * closed here: this message (or an auto-exit child's final result) is its reply.
+ * `finish` completes the message (e.g. worktree lines). A2-6: the steer is saved
+ * in the child's `.reports/` (`envelope`) before the inbox is moved and the
+ * orders closed; if it can't be saved, neither happens and the next close lists them again.
  */
 export function closeNote(
   running: Pick<RunningSubagent, "name" | "agent" | "sessionFile" | "persistent" | "orders">,
   result: ParentMessage,
   now = Date.now(),
-): ParentMessage {
-  const undelivered = takeUndelivered(running.sessionFile, now);
+  finish: (note: ParentMessage) => ParentMessage = (note) => note,
+): FinalMessage {
+  const undelivered = readUndelivered(running.sessionFile, now);
   // An order whose report is on its way to the lead is not open: the report closes it.
   const inFlight = reportsInFlight(running.sessionFile);
   const open = openOrders(running);
@@ -647,9 +659,14 @@ export function closeNote(
   const unreported = running.persistent
     ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
     : [];
-  for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  const closeOrders = () => {
+    for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  };
   const error = undelivered.errors.join("; ");
-  if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) return result;
+  if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) {
+    closeOrders();
+    return finish(result);
+  }
 
   const show = (line: InboxMessage) => {
     const text = line.text.length > 500 ? `${line.text.slice(0, 500)}…` : line.text;
@@ -667,7 +684,7 @@ export function closeNote(
     ...(error ? [`Part of its inbox could not be read: ${error}. Verify before assuming queued messages ran.`] : []),
     `Resend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
   ];
-  return {
+  const note = finish({
     message: {
       customType: "subagent_undelivered",
       content: sections.join("\n\n"),
@@ -685,23 +702,59 @@ export function closeNote(
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
+  });
+  let envelope: string;
+  try {
+    envelope = enqueue(`${running.sessionFile}.reports`, { v: 2, state: "closed", report: note.message.content, details: note.message.details } satisfies CloseEnvelope);
+  } catch {
+    return note;
+  }
+  undelivered.consume();
+  closeOrders();
+  return { ...note, envelope };
+}
+
+/** The steer a close envelope (closeNote) stands for. */
+function closeEnvelopeMessage(payload: CloseEnvelope): ParentMessage {
+  return {
+    message: { customType: "subagent_undelivered", content: payload.report, display: true, details: payload.details },
+    options: { triggerTurn: true, deliverAs: "steer" },
   };
+}
+
+/** Send a child's terminal message: from its envelope when it has one (delivered like a report, A2-4), else once. */
+export function sendFinal(sessionFile: string, final: FinalMessage): void {
+  const { envelope, ...message } = final;
+  if (envelope) handOff(envelope, sessionFile, () => message);
+  else live.pi?.sendMessage(message.message, message.options);
 }
 
 /**
  * A2-6: lead start. A child of this lead (`registryDir`, `owner`) with no pane
- * on the tmux server (`listPanes`: every flock child pane's state) ended while the
- * lead was away, and no watcher will read what it left: deliver its queued
- * questions and reports, then one close note for its open orders and inbox
- * (none when nothing is open). `running`: names already watched.
+ * on the tmux server it was launched on (`listPanes(socket)`: every flock child
+ * pane's state there) ended while the lead was away, and no watcher will read
+ * what it left: deliver its queued questions and reports, then one close note
+ * for its open orders and inbox (none when nothing is open). `running`: names
+ * already watched. A child whose server isn't recorded (launched before it was)
+ * or can't be listed is left alone: it may still run there.
  */
-export function reconcileEndedChildren(registryDir: string, owner: string, listPanes: () => Array<{ owner?: unknown; name?: unknown; sessionFile?: unknown }>, running: ReadonlySet<string>): void {
-  const registry = Object.entries(readNameRegistry(registryDir));
-  const panes = registry.length ? listPanes() : [];
-  for (const [name, entry] of registry) {
+export function reconcileEndedChildren(registryDir: string, owner: string, listPanes: (socket: string) => Array<{ owner?: unknown; name?: unknown; sessionFile?: unknown }>, running: ReadonlySet<string>): void {
+  const servers = new Map<string, ReturnType<typeof listPanes> | null>();
+  const panesOn = (socket: string) => {
+    if (!servers.has(socket)) {
+      try {
+        servers.set(socket, listPanes(socket));
+      } catch {
+        servers.set(socket, null);
+      }
+    }
+    return servers.get(socket)!;
+  };
+  for (const [name, entry] of Object.entries(readNameRegistry(registryDir))) {
     const sessionFile = entry?.sessionFile;
-    if (typeof sessionFile !== "string" || running.has(name)) continue;
-    if (panes.some((pane) => pane.sessionFile === sessionFile || (pane.owner === owner && pane.name === name))) continue;
+    if (typeof sessionFile !== "string" || running.has(name) || typeof entry.tmuxSocket !== "string") continue;
+    const panes = panesOn(entry.tmuxSocket);
+    if (!panes || panes.some((pane) => pane.sessionFile === sessionFile || (pane.owner === owner && pane.name === name))) continue;
     const loadout = readSubagentLoadout(sessionFile);
     const child: RunningSubagent = {
       id: `ended-${name}`, name, task: "", surface: "", startTime: Date.now(), sessionFile, registryDir,
@@ -715,6 +768,6 @@ export function reconcileEndedChildren(registryDir: string, owner: string, listP
       options: { triggerTurn: false },
     };
     const note = closeNote(child, quiet);
-    if (note !== quiet) live.pi?.sendMessage(note.message, note.options);
+    if (note !== quiet) sendFinal(sessionFile, note);
   }
 }

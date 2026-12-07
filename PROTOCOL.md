@@ -32,7 +32,9 @@ Upgrading from the single appended `${session}.inbox` file (cutover, no live com
 
 One order per turn: queued orders stay in the inbox until the previous order's terminal report; answers, info, and cancels are taken at once. Auto-exit children take orders any time, ack them, and their final `subagent_result` answers all their orders.
 
-Lead start (A2-6): a registered child of this lead whose session no flock child pane on the tmux server carries (and no pane of this lead with its name) ended while the lead was away. The lead delivers its queued questions and reports, then its close note (open orders and inbox, as below; header `Sub-agent "api" ended while the lead was away.`), or nothing when nothing is open. If tmux can't be listed, nothing is reconciled.
+Lead start (A2-6): a registered child of this lead whose session no flock child pane carries (and no pane of this lead with its name) on the tmux server its latest pane was opened on (registry `tmuxSocket`, listed with `tmux -S`) ended while the lead was away. The lead delivers its queued questions and reports, then its close note (open orders and inbox, as below; header `Sub-agent "api" ended while the lead was away.`), or nothing when nothing is open. A child with no recorded server (launched before it was recorded), or whose server can't be listed (anything but "no server running" or a missing socket), is left alone.
+
+Close note (A2-6): before a close moves the inbox to `.inbox.undelivered-<ts>` and closes the open orders, the lead saves the note in the child's `.reports/` as `{v:2, state:"closed", report, details}`; it is delivered like a report (A2-4) and deleted once it is in the lead's session, so neither Esc nor a lead restart loses it. If it can't be saved, the note is sent once and the inbox and orders stay for the next close.
 
 Close: one terminal message. Undelivered inbox lines and (persistent) accepted-but-unreported orders → one `subagent_undelivered` steer listing both; otherwise the result or quiet closed note. All open orders count as answered afterwards.
 

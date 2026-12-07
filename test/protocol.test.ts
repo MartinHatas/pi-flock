@@ -1043,12 +1043,12 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const sessionFile = join(dir, `${name}.jsonl`);
       writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
       writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
-      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4 });
+      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4, tmuxSocket: "/tmp/flock-test.sock" });
       return makeChild(dir, { name, sessionFile });
     };
     // web still has a pane in another window: not this lead's to reconcile.
     writeFileSync(join(dir, "panes"), JSON.stringify({ owner: "lead", id: "w1", name: "web", sessionFile: join(dir, "web.jsonl") }) + "\n");
-    const tmux = fakeTmux({ pane: null, script: () => `[ "$1" = list-panes ] && cat '${join(dir, "panes")}'\nexit 0` });
+    const tmux = fakeTmux({ pane: null, script: () => `[ "$1 $2 $3" = "-S /tmp/flock-test.sock list-panes" ] && cat '${join(dir, "panes")}'\nexit 0` });
     const { api, sentMessages, fire, lead } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     runningMap.clear();
@@ -1079,6 +1079,98 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       sentMessages.length = 0;
       fire("session_start", { reason: "resume" }, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
       assert.deepEqual(sentMessages, []);
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Children registered by lead `lead` in `dir`, a fake tmux running `script`, and `start()`: the lead starting (session_start). */
+  async function endedChildren(dir: string, script: string) {
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const sessionDir = join(dir, "sessions");
+    const registryDir = join(sessionDir, "artifacts", "lead");
+    const register = (name: string, tmuxSocket?: string) => {
+      const sessionFile = join(dir, `${name}.jsonl`);
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
+      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4, ...(tmuxSocket ? { tmuxSocket } : {}) });
+      const child = makeChild(dir, { name, sessionFile });
+      testApi.setOrderState(child, "wo-2", "accepted");
+      queueInboxMessage(sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
+      return child;
+    };
+    const tmux = fakeTmux({ pane: null, script: () => script });
+    const mock = createMockExtensionApi();
+    (subagentsModule as any).default(mock.api);
+    runningMap.clear();
+    const start = () => mock.fire("session_start", { reason: "resume" }, { ...mock.lead.ctx, sessionManager: { ...mock.lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+    return { ...mock, register, start, tmux };
+  }
+  const notes = (lead: any) => lead.entries.filter((entry: any) => entry.customType === "subagent_undelivered").map((entry: any) => entry.details.name);
+
+  it("A2-6 review: a close note Esc drops is sent again, and one that can't be saved consumes nothing", async () => {
+    const dir = createTestDir("pi-v2-ended-esc-");
+    const { register, start, tmux, lead } = await endedChildren(dir, "exit 0");
+    try {
+      const api = register("api", "/tmp/flock-test.sock");
+      lead.start(); // The lead is busy when it starts (e.g. resumed mid-run).
+      start();
+      lead.abort(); // Esc, then the run settles: the note goes now.
+      testApi.deliverPendingReport(api); // a later drain confirms it
+      assert.deepEqual(notes(lead), ["api"]);
+      assert.deepEqual(queuedFiles(`${api.sessionFile}.reports`), [], "its envelope goes once the lead has it");
+      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: api.sessionFile })).get("wo-2"), "reported");
+
+      // A lead that stops before the note lands: the next start sends the saved note, and only that one.
+      const web = register("web", "/tmp/flock-test.sock");
+      lead.failRuns(Infinity);
+      start();
+      assert.equal(queuedFiles(`${web.sessionFile}.reports`).length, 1, "saved");
+      assert.equal(queuedInbox(web.sessionFile).length, 0, "then the inbox moved");
+      assert.deepEqual(notes(lead), ["api"], "lost");
+      lead.failRuns(0);
+      start(); // the restarted lead
+      assert.deepEqual(notes(lead), ["api", "web"]);
+      assert.deepEqual(queuedFiles(`${web.sessionFile}.reports`), []);
+
+      // Can't be saved: the inbox and orders stay for the next close; the note still goes.
+      const db = register("db", "/tmp/flock-test.sock");
+      mkdirSync(`${db.sessionFile}.reports`);
+      fs.chmodSync(`${db.sessionFile}.reports`, 0o500);
+      start();
+      fs.chmodSync(`${db.sessionFile}.reports`, 0o700);
+      assert.ok(notes(lead).includes("db"));
+      assert.equal(queuedInbox(db.sessionFile).length, 1);
+      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "accepted");
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review: a child is closed only when the tmux server it was launched on says its pane is gone", async () => {
+    const dir = createTestDir("pi-v2-ended-servers-");
+    writeFileSync(join(dir, "panes"), JSON.stringify({ owner: "lead", id: "w1", name: "live", sessionFile: join(dir, "live.jsonl") }) + "\n");
+    const script = [
+      `[ "$1" = -S ] || exit 0`,
+      `case "$2" in`,
+      `  /sock/a) cat '${join(dir, "panes")}';;`,
+      `  /sock/denied) echo "error connecting to /sock/denied (Permission denied)" >&2; exit 1;;`,
+      `  /sock/gone) echo "error connecting to /sock/gone (No such file or directory)" >&2; exit 1;;`,
+      `esac`,
+    ].join("\n");
+    const { register, start, tmux, lead } = await endedChildren(dir, script);
+    try {
+      const children = [register("live", "/sock/a"), register("denied", "/sock/denied"), register("old"), register("ended", "/sock/gone")];
+      start();
+      assert.deepEqual(notes(lead), ["ended"]);
+      for (const child of children.slice(0, 3)) {
+        assert.equal(queuedInbox(child.sessionFile).length, 1, `${child.name}: inbox kept`);
+        assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: child.sessionFile })).get("wo-2"), "accepted", `${child.name}: order open`);
+      }
     } finally {
       runningMap.clear();
       tmux.restore();
@@ -1123,7 +1215,9 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-1", "accepted");
       const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      assert.deepEqual(testApi.closeNote(child, quiet, 7).message.details.openOrders, ["wo-1 (accepted)"]);
+      const note = testApi.closeNote(child, quiet, 7);
+      assert.deepEqual(note.message.details.openOrders, ["wo-1 (accepted)"]);
+      rmSync(note.envelope); // The close note reached the lead.
 
       // Reopened: the aborted wo-1 report queued as the pane died arrives, then wo-2 reports normally.
       const reopened = makeChild(dir);
