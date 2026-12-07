@@ -38,6 +38,7 @@ import { drainInbox, formatInboxMessage, inboxHasWork, isOrderText, listTakenFil
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
+import { APPROVAL_DIALOG } from "./approval.ts";
 
 // Importers (tests, orders.ts, launch.ts) keep using this module for the child helpers.
 export * from "./child-inbox.ts";
@@ -511,6 +512,18 @@ export default function (pi: ExtensionAPI) {
       details: { id, ...(re ? { re } : {}), audience: "user" as const, question: question.question, ...(answer !== undefined ? { answer } : { cancelled: true }) },
     };
   }
+
+  // P1-7: this child's own launch approval (index.ts, nested spawn) waits here: same pulse and bell as a question.
+  pi.events?.on(APPROVAL_DIALOG, (data) => {
+    const { open, reason } = data as { open: boolean; reason: string };
+    if (open) {
+      if (!dialogsOpen++) phaseBeforeDialog = goalState;
+      goalState = "approval";
+      ringBell(`${subagentName || subagentAgent} needs approval: ${oneLine(reason).slice(0, 120)}`);
+    } else if (dialogsOpen && !--dialogsOpen) goalState = phaseBeforeDialog;
+    publishPhase();
+    refreshProgress();
+  });
 
   pi.registerTool({
     ...askQuestionTool,

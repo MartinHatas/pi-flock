@@ -3,9 +3,12 @@ import { settle, createMockExtensionApi, tmuxIdle, fakeTmux } from "./helpers.ts
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { visibleWidth } from "@mariozechner/pi-tui";
-import { approvePane } from "../pi-extension/subagents/approval.ts";
+import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
+
+/** Past the batch window: the dialog for the approvals requested so far is open. */
+const batchWindow = () => new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
 
 it("scrolls long launch previews and requires approval again after editing", async () => {
   const task = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join("\n");
@@ -58,8 +61,10 @@ it("serializes pane approval and refuses cancelled or headless launches", async 
   } } } as Parameters<typeof approvePane>[0];
   const controller = new AbortController();
   const first = approvePane(ctx, undefined, "first", [], "task");
+  await batchWindow();
+  // A later request waits for the open dialog instead of joining it.
   const second = approvePane(ctx, controller.signal, "second", [], "task");
-  await Promise.resolve();
+  await batchWindow();
   assert.equal(shown, 1);
   controller.abort();
   cancel();
@@ -69,13 +74,72 @@ it("serializes pane approval and refuses cancelled or headless launches", async 
   assert.equal(shown, 1);
 });
 
+describe("batch approval (P1-8)", () => {
+  /** A fake UI that records each dialog's frame and answers it with `keys`, one per dialog. */
+  function fakeUi(keys: string[]) {
+    const dialogs: string[][] = [];
+    const ctx = { hasUI: true, ui: {
+      custom: (factory: Function) => new Promise((done) => {
+        const component = factory({ terminal: { rows: 60 }, requestRender() {} }, {}, {}, done);
+        dialogs.push(component.render(80).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")));
+        component.handleInput(keys.shift() ?? "\x1b");
+        component.dispose();
+      }),
+      editor: async (_title: string, task: string) => `${task} (edited)`,
+    } } as Parameters<typeof approvePane>[0];
+    const launch = (n: number) => approvePane(ctx, undefined, `Launch c${n}`, [`Profile: scout`], `Goal: task ${n}`);
+    return { ctx, dialogs, launch };
+  }
+
+  it("asks once for launches requested together; Enter approves all of them", async () => {
+    const { dialogs, launch } = fakeUi(["\r"]);
+    assert.deepEqual(await Promise.all([1, 2, 3].map(launch)), ["Goal: task 1", "Goal: task 2", "Goal: task 3"]);
+    assert.equal(dialogs.length, 1);
+    const [frame] = dialogs;
+    assert.match(frame[0], /^╭ ◆ APPROVE · 3 launches ─+╮$/);
+    assert.match(frame.at(-1)!, /^╰ Enter approve all · R one by one · Esc cancel all ─+╯$/);
+    const body = frame.join("\n");
+    for (const n of [1, 2, 3]) assert.match(body, new RegExp(`${n}\\. Launch c${n}[\\s\\S]*Profile: scout[\\s\\S]*Goal: task ${n}`));
+  });
+
+  it("Esc cancels the whole batch", async () => {
+    const { dialogs, launch } = fakeUi(["\x1b"]);
+    assert.deepEqual(await Promise.all([1, 2, 3].map(launch)), [undefined, undefined, undefined]);
+    assert.equal(dialogs.length, 1);
+  });
+
+  it("R reviews each launch in its own dialog, where it can be edited or skipped", async () => {
+    // Batch: one by one; c1: edit, then approve; c2: skip; c3: approve.
+    const { dialogs, launch } = fakeUi(["r", "e", "\r", "\x1b", "\r"]);
+    assert.deepEqual(await Promise.all([1, 2, 3].map(launch)), ["Goal: task 1 (edited)", undefined, "Goal: task 3"]);
+    assert.deepEqual(dialogs.map((frame) => frame[0].match(/APPROVE · (.+?) ─/)?.[1]), ["3 launches", "Launch c1", "Launch c1", "Launch c2", "Launch c3"]);
+  });
+
+  it("drops an aborted launch from the batch and closes the dialog when all are aborted", async () => {
+    let opened = 0;
+    const ctx = { hasUI: true, ui: { custom: (factory: Function) => new Promise((done) => {
+      opened++;
+      factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done);
+    }) } } as Parameters<typeof approvePane>[0];
+    const controllers = [new AbortController(), new AbortController()];
+    const launches = controllers.map((c, i) => approvePane(ctx, c.signal, `Launch c${i}`, [], "task"));
+    await batchWindow();
+    assert.equal(opened, 1);
+    controllers[0].abort();
+    await settle();
+    controllers[1].abort();
+    assert.deepEqual(await Promise.all(launches), [undefined, undefined]);
+  });
+});
+
 describe("lead needs you (UX-1)", () => {
   /** Fake tmux on PATH for lead pane %98; `attention()` and `messages()` read the logged calls. */
-  function withFakeLeadTmux(run: (tmux: { attention: () => string[]; messages: () => Promise<string[]> }) => Promise<void>) {
+  function withFakeLeadTmux(run: (tmux: { attention: () => string[]; messages: () => Promise<string[]>; calls: () => string[] }) => Promise<void>) {
     return async () => {
       const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/fake,1,0" });
       try {
         await run({
+          calls: tmux.calls,
           attention: () => tmux.calls().filter((line) => line.includes("@pi-lead-attention")),
           // display-message runs async: wait for in-flight calls to land. `-p` focus queries are not messages.
           messages: async () => { await tmuxIdle(); return tmux.calls().filter((line) => line.startsWith("display-message -t")); },
@@ -95,7 +159,7 @@ describe("lead needs you (UX-1)", () => {
     }) } } as Parameters<typeof approvePane>[0];
 
     const approved = approvePane(ctx, undefined, "Launch api", [], "task");
-    await settle();
+    await batchWindow();
     assert.deepEqual(attention(), [SET]);
     // Redraws and scrolling never ring again.
     for (let i = 0; i < 5; i++) opened[0].render(80);
@@ -106,7 +170,7 @@ describe("lead needs you (UX-1)", () => {
     assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Launch api"]);
 
     const cancelled = approvePane(ctx, undefined, "Reopen api", [], "task");
-    await settle();
+    await batchWindow();
     assert.deepEqual(attention(), [SET, UNSET, SET]);
     opened[1].handleInput("\x1b");
     assert.equal(await cancelled, undefined);
@@ -114,7 +178,7 @@ describe("lead needs you (UX-1)", () => {
 
     const controller = new AbortController();
     const aborted = approvePane(ctx, controller.signal, "Launch web", [], "task");
-    await settle();
+    await batchWindow();
     controller.abort();
     assert.equal(await aborted, undefined);
     assert.deepEqual(attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);
@@ -124,6 +188,30 @@ describe("lead needs you (UX-1)", () => {
     assert.equal(await approvePane(ctx, undefined, "auto", [], "task", true), "task");
     assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
     assert.equal(attention().length, 6);
+  }));
+
+  it("publishes /flock auto on the lead pane as @pi-lead-auto for nested launches; flock off and a new session clear it (P1-7)", withFakeLeadTmux(async ({ calls }) => {
+    const tmux = () => calls().filter((line) => line.includes("@pi-lead-auto"));
+    const pi = createMockExtensionApi();
+    let active = ["subagent"];
+    pi.api.getActiveTools = () => active;
+    pi.api.setActiveTools = (tools: string[]) => { active = tools; };
+    pi.api.appendEntry = () => {};
+    (subagentsModule as any).default(pi.api);
+    const ctx = { hasUI: true, ui: { notify() {}, setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [] } };
+    const flock = pi.registeredCommands.find((c) => c.name === "flock");
+    await flock.handler("auto on", ctx);
+    await flock.handler("auto off", ctx);
+    await flock.handler("auto on", ctx);
+    await flock.handler("off", ctx);
+    pi.fire("session_start", {}, ctx);
+    assert.deepEqual(tmux(), [
+      "set-option -p -t %98 @pi-lead-auto 1",
+      "set-option -p -u -t %98 @pi-lead-auto",
+      "set-option -p -t %98 @pi-lead-auto 1",
+      "set-option -p -u -t %98 @pi-lead-auto",
+      "set-option -p -u -t %98 @pi-lead-auto",
+    ]);
   }));
 
   it("marks the border while the lead's ask_user_question dialog is open", withFakeLeadTmux(async ({ attention, messages }) => {

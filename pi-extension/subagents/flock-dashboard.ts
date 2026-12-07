@@ -75,10 +75,11 @@ const ACTION_WORDS: Record<Key["action"], string> = {
   goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
 };
 
-export type Attention = "question" | "review" | "failed" | "done";
+/** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
+export type Attention = "question" | "approval" | "review" | "failed" | "done";
 
-// A question only for the lead asks nothing of the user.
-const ATTENTION_RANK: Record<Attention, number> = { question: 0, review: 3, failed: 2, done: 1 };
+// A question only for the lead asks nothing of the user; a dialog in the child's pane blocks it like a question for the user.
+const ATTENTION_RANK: Record<Attention, number> = { question: 0, approval: 4, review: 3, failed: 2, done: 1 };
 
 /** How urgently a child needs the user: a question for them, a report to review, a failure or stall, then a close. 0 = nothing to do. */
 export function urgency(child: { attention?: Attention; questions: DashboardQuestion[] }): number {
@@ -107,6 +108,7 @@ export function answerable<T extends { inPane?: boolean }>(questions: T[]): T[] 
 export function recommendedKey(child: DashboardChild | undefined): { action: DashboardAction; phase: StatePhase } | undefined {
   // A question in the child's pane is answered there: Enter focuses it.
   if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
+  if (child?.attention === "approval") return { action: "focus", phase: "approval" };
   if (child?.attention === "review") return { action: "focus", phase: "review" };
   // UX-3: first see what broke.
   if (child?.attention === "failed") return { action: "peek", phase: "failed" };
@@ -117,6 +119,7 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
 export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }> = [
   { phase: "question", when: "asks YOU", todo: "Enter → answer the dialog in its pane" },
   { phase: "question", when: "asks the lead", todo: "nothing: the lead answers; a answers it yourself" },
+  { phase: "approval", when: "asks approval", todo: "Enter → approve or cancel its launch in its pane" },
   { phase: "review", when: "reported", todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: "ready to close", todo: "c → close it" },
   { phase: "failed", when: "failed/stalled", todo: "p → peek at what broke; Enter focuses its pane" },

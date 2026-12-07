@@ -9,6 +9,7 @@ import { visibleWidth } from "@mariozechner/pi-tui";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
+import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 
 describe("user questions in the child's own pane (U-8)", () => {
   const runningMap = testApi.runningSubagents as Map<string, any>;
@@ -156,14 +157,14 @@ describe("user questions in the child's own pane (U-8)", () => {
           }),
         },
       };
-      const { tools, fire: fireAll } = await loadChildExtension();
+      const { tools, fire: fireAll, api } = await loadChildExtension();
       const fire = (event: string, payload: any = {}) => { fireAll(event, payload, ctx); };
       fire("session_start");
       fire("agent_start");
       const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, inverse: (t: string) => t };
       const { deliverReports } = await import("../pi-extension/subagents/reports.ts");
       return {
-        dir, ctx, dialogs, tools,
+        dir, ctx, dialogs, tools, events: api.events,
         ask: (params: any, context: any = ctx, signal?: AbortSignal) => tools.get("ask_question").execute("q", params, signal, undefined, context),
         card: () => strip(widgets.get("workflow-progress")(null, theme).render(120)).join("\n"),
         phases: () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").map((line) => line.match(/@pi-child-phase (\w+)/)?.[1]).filter(Boolean),
@@ -217,6 +218,28 @@ describe("user questions in the child's own pane (U-8)", () => {
           ["asked-user", "q-2", "asks YOU in its pane q-2 (re wo-7): Free text?"],
           ["user-answered", "q-2", "q-2 cancelled by the user"],
         ]);
+      } finally {
+        child.cleanup();
+      }
+    });
+
+    it("a launch approval of its own (nested spawn) pulses the card, publishes `approval` and rings once (P1-7)", async () => {
+      const child = await bootUiChild();
+      try {
+        const pending = approvePane(child.ctx as any, undefined, "Launch scout", ["Profile: scout"], "Goal: look", false, child.events);
+        await new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
+        assert.equal(child.dialogs.length, 1, "dialog open in the pane");
+        assert.deepEqual(child.phases(), ["ready", "working", "approval"]);
+        assert.match(child.card(), /◆ WAITING FOR APPROVAL · wo-7/);
+        assert.match(child.card(), /↪ approve or cancel the launch below/);
+        await tmuxIdle();
+        assert.match(child.tmuxLog(), /display-message -t %99 api needs approval: Launch scout/);
+        // Never the lead's border: that mark is the lead's own dialogs only.
+        assert.doesNotMatch(child.tmuxLog(), /@pi-lead-attention/);
+        child.dialogs[0].component.handleInput("\r");
+        assert.equal(await pending, "Goal: look");
+        assert.deepEqual(child.phases(), ["ready", "working", "approval", "working"], "back to the phase before the dialog");
+        assert.doesNotMatch(child.card(), /WAITING FOR APPROVAL/);
       } finally {
         child.cleanup();
       }

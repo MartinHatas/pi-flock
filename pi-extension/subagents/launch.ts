@@ -283,6 +283,8 @@ export function buildChildCommand(c: {
 
   // The loadout's config dir and spawn allowlist: the child resolves the same agents/extensions.
   const agentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR;
+  // P1-7: the top lead's pane, passed down every level; nested launches follow its auto-approval mode.
+  const leadPane = process.env.PI_SUBAGENT_LEAD_PANE ?? process.env.TMUX_PANE;
   const env = [
     ...(agentDir ? [`PI_CODING_AGENT_DIR=${shellEscape(agentDir)}`] : []),
     ...(loadout.spawnable?.length ? [`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`] : []),
@@ -295,6 +297,7 @@ export function buildChildCommand(c: {
     `PI_SUBAGENT_ID=${shellEscape(id)}`,
     `PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`,
     `PI_SUBAGENT_SURFACE=${shellEscape(surface)}`,
+    ...(leadPane ? [`PI_SUBAGENT_LEAD_PANE=${shellEscape(leadPane)}`] : []),
   ];
   const cd = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
   const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
@@ -529,7 +532,7 @@ export async function resumeSubagent(
   try {
     const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
       `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
-    ], message);
+    ], message, false, pi.events);
     if (approvedTask === undefined) {
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
     }

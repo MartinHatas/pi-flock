@@ -20,6 +20,8 @@ import {
   markLeadPane,
   unmarkLeadPane,
   setLeadAttention,
+  setLeadAutoApprove,
+  leadAutoApprove,
   paneBadge,
   readChildPanes,
   peekSurface,
@@ -268,6 +270,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   }
 
   let autoApprove = false;
+  // Children read the lead's mode from its pane when they launch children of their own (P1-7).
+  const setAutoApprove = (on: boolean) => {
+    autoApprove = on;
+    setLeadAutoApprove(on);
+  };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
@@ -288,7 +295,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const active = new Set(pi.getActiveTools());
     for (const tool of SPAWNING_TOOLS) on ? active.add(tool) : active.delete(tool);
     pi.setActiveTools([...active]);
-    if (!on) autoApprove = false;
+    if (!on && autoApprove) setAutoApprove(false);
     if (refresh) updateWidget();
   };
 
@@ -552,7 +559,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
             intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
-          }), params.task, autoApprove && isOrchestrating());
+          }), params.task, process.env.PI_SUBAGENT_SESSION ? leadAutoApprove() : autoApprove && isOrchestrating(), pi.events);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
@@ -926,7 +933,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         ctx.ui.notify("Auto-approval requires flock mode in the parent pane.", "warning");
         return;
       }
-      autoApprove = on;
+      setAutoApprove(on);
       updateWidget();
       ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
     },

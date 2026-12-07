@@ -487,8 +487,9 @@ export function markLeadPane(surface: string, name: string): void {
   try {
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead", "1"]);
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead-name", safeLabel(name)]);
-    // A dialog that was open when pi reloaded or crashed no longer waits.
+    // A dialog that was open when pi reloaded or crashed no longer waits; a new session starts with auto-approval off.
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-attention"]);
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-auto"]);
     installBorderFormat(surface, false);
   } catch {
     // Cosmetic: the pane may be gone.
@@ -502,7 +503,30 @@ export function unmarkLeadPane(surface: string): void {
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead"]);
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-name"]);
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-attention"]);
+    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-auto"]);
   } catch {}
+}
+
+/**
+ * P1-7: the lead publishes `/flock auto` as `@pi-lead-auto` on its pane, so children
+ * (PI_SUBAGENT_LEAD_PANE) follow its current mode when they launch children of their own.
+ */
+export function setLeadAutoApprove(on: boolean): void {
+  const pane = process.env.TMUX_PANE;
+  if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
+  try {
+    execFileSync("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-auto", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-auto"], { stdio: "ignore", timeout: 2000 });
+  } catch {} // The pane may be gone: children then ask, as in manual mode.
+}
+
+/** True when the lead pane this child descends from is in auto-approval mode right now. False on any doubt. */
+export function leadAutoApprove(pane = process.env.PI_SUBAGENT_LEAD_PANE): boolean {
+  if (!pane || !/^%\d+$/.test(pane) || !isTmuxAvailable()) return false;
+  try {
+    return execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-auto"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim() === "1";
+  } catch {
+    return false;
+  }
 }
 
 /** Dialogs open in the lead pane that wait on the user; overlapping ones clear the mark when the last closes. */
