@@ -11,7 +11,7 @@ export type FlockChild = { name: string; label: string };
 export type FlockProfile = { name: string; description?: string };
 export type FlockState = {
   /** Set inside a child pane: only child items are offered. */
-  inChild?: { repo: boolean; toolsShown: boolean };
+  inChild?: { persistent: boolean; toolsShown: boolean };
   children: FlockChild[];
   goal?: Pick<Goal, "status" | "criteria" | "leadMay">;
   flockOn: boolean;
@@ -64,7 +64,7 @@ const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Pe
 /** The `/flock` menu inside a child pane. */
 export function childMenuItems(inChild: NonNullable<FlockState["inChild"]>): MenuItem[] {
   return [
-    ...(inChild.repo ? [{ action: "progress" as const, label: "Progress" }] : []),
+    ...(inChild.persistent ? [{ action: "progress" as const, label: "Progress" }] : []),
     { action: "tools", label: `Tools list: ${inChild.toolsShown ? "shown → hide" : "hidden → show"}` },
   ];
 }
@@ -94,7 +94,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     return hits.length ? hits : null;
   };
   if (!space) {
-    const actions = state.inChild ? (state.inChild.repo ? ACTIONS.slice(0, 1) : []) : ACTIONS;
+    const actions = state.inChild ? (state.inChild.persistent ? ACTIONS.slice(0, 1) : []) : ACTIONS;
     return pick(actions.map((item) => ({ value: item.args ? `${item.name} ` : item.name, label: item.name, description: item.description })), action);
   }
   if (state.inChild || rest.includes(" ")) return null;
@@ -112,7 +112,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   const [, action = "", arg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
   const state = host.state(ctx);
   if (state.inChild) {
-    if (action === "progress" && state.inChild.repo) return host.progress(ctx);
+    if (action === "progress" && state.inChild.persistent) return host.progress(ctx);
     return childMenu(ctx, host, state.inChild);
   }
   switch (action) {

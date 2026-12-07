@@ -16,7 +16,7 @@ Look elsewhere if you don't use tmux, want headless or CI fan-out, or want a gen
 
 ## How it works in 60 seconds
 
-You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` profile stays open after each task. The helper profiles (`worker`, `delegate`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
+You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` and `ops` profiles stay open after each task. The helper profiles (`worker`, `delegate`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
 
 The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`: the lead answers, or, for a decision only you can make, a dialog opens in the child's own pane. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
 
@@ -169,7 +169,7 @@ The lead shows one panel above its editor:
 
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `mode` is flock (orchestrator) mode: the spawning tools are on. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and the number of acceptance checks. No goal, no line.
-- **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), the intent for `repo` children or the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
+- **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - With no children and no goal the panel is one line: `🦆 FLOCK · no children · mode ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
@@ -345,13 +345,14 @@ The spawning tools are active only in orchestrator mode.
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
 | `/flock auto on\|off` | Skip or restore launch approval. |
 
-Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (repo children) and **Tools list** (same as `Ctrl+Alt+O`).
+Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
 
 ### Profiles
 
 | Profile | Role | Lifecycle | Model |
 | --- | --- | --- | --- |
 | `repo` | Implement and review changes in one repository with your normal Pi setup | Persistent | `github-copilot/claude-opus-5.5` |
+| `ops` | Infrastructure, deploy-repo and secrets work: never prints secrets, asks you before MFA/SSO prompts, changes only through Draft MRs, deploys only when the work order says so | Persistent | `github-copilot/claude-opus-5.5` |
 | `worker` | Implement a task or approved plan with narrow, verified edits; may spawn `scout` and `researcher` | Auto-exit | `openai-codex/gpt-6.2-sol` |
 | `delegate` | Lightweight helper for a self-contained task (read, edit, bash) | Auto-exit | Your default |
 | `scout` | Read-only codebase recon; returns files, line ranges and key code | Auto-exit | `github-copilot/claude-haiku-4.5` |
@@ -359,6 +360,8 @@ Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A
 | `evidence-auditor` | Read-only check that a brief's key claims match their sources | Auto-exit | `openai-codex/gpt-6.2-sol` |
 | `reviewer` | Read-only review of a diff, plan or codebase; P0/P1/P2 findings and a merge verdict | Auto-exit | `openai-codex/gpt-6.2-sol` |
 | `oracle` | Read-only decision advisor; checks a plan against the decisions you pass in the task | Auto-exit | `openai-codex/gpt-6.2-sol` |
+
+Any persistent profile (`auto-exit: false`, including your own) works like `repo`: intents, worktrees, the work order's goal and the full child card.
 
 Models are defaults. Override one with your own `~/.pi/agent/agents/<name>.md` or the spawn's `model` param.
 

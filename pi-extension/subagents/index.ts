@@ -383,7 +383,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",
         "Order work by dependency: change the provider side of a contract first, then pass its reported contract changes verbatim into the consumers' work orders.",
         "`repo` children stay open after reporting; the user reviews and steers them directly. Send follow-up work with subagent_message to the same name. Never ask a child to exit.",
-        "Use `repo` for persistent per-repo work the user reviews. For one-shot help pick an auto-exit profile: `scout` (code recon), `researcher` (web brief), `reviewer` (diff/plan review), `oracle` (check a plan against decisions you pass in the task), `worker` (implement a scoped task).",
+        "Use `repo` for persistent per-repo work the user reviews, or `ops` for persistent infra, deploy-repo or secrets work (it never prints secrets, asks before MFA/SSO prompts and changes only through Draft MRs). For one-shot help pick an auto-exit profile: `scout` (code recon), `researcher` (web brief), `reviewer` (diff/plan review), `oracle` (check a plan against decisions you pass in the task), `worker` (implement a scoped task).",
       ],
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -459,8 +459,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const cwd = spawnDefs && !spawnDefs.autoExit
           ? canonicalDir(resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd) : undefined;
         params.intent = params.intent?.trim();
-        if ((params.intent || params.worktree) && (params.agent !== "repo" || !cwd)) {
-          return { content: [{ type: "text", text: "Intent and worktree options require a persistent repo profile." }], details: { error: "invalid intent profile" } };
+        // `cwd` is set only for persistent (non-auto-exit) profiles.
+        if ((params.intent || params.worktree) && !cwd) {
+          return { content: [{ type: "text", text: "Intent and worktree options require a persistent profile (e.g. repo, ops)." }], details: { error: "invalid intent profile" } };
         }
         // An empty repo has no commit to branch a worktree from: the child works in the checkout itself.
         const empty = !!cwd && (clone && !clone.exists ? await remoteIsEmpty(params.repo!.trim()) : hasNoCommits(cwd));

@@ -8,6 +8,8 @@
 - `subagent({ repo })` clones a Git URL into `$PI_FLOCK_WORKSPACE/<name>` (default `~/workspace`) after approval, or fetches an existing clone with the same origin, and starts the child there. The preview shows `Clone: <url> → <path>`; a failed clone opens no pane.
 - Empty repositories (no commits) skip worktree isolation, including `worktree: true`: the first child works in the checkout, the preview says so, and the work order asks for a branch, a Draft MR/PR and the user's OK before a first push to `main`.
 - `subagent({ context_files })` checks the files, lists them in the preview and under `Read these first:` in the work order, and lists them again when the child reopens.
+- Bundled `ops` profile (persistent) for infrastructure, deploy-repo and secrets work: never prints secrets, asks you before MFA/SSO prompts, changes only through a branch and a Draft MR/PR, runs deploys and applies only when the work order says so, prefers dry-run/plan/diff first.
+- Every persistent profile now works like `repo`: intents and worktrees, the work order's goal, the full child card, the pane label with the intent and the panel tag. Previously only the profile named `repo` got these.
 - `/flock goal notes <path>` adds a lead notes file to `Read these first:` in every new work order and `subagent_message` order while the goal is active.
 
 ## [0.1.0] - 2026-12-06
