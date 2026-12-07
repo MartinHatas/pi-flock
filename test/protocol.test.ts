@@ -987,6 +987,37 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-6 review 2: an auto-exit child's result card survives Esc in a busy lead and a lead restart", async () => {
+    const dir = createTestDir("pi-v2-result-card-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const cards = () => lead.entries.filter((entry) => entry.customType === "subagent_result").map((entry) => entry.content);
+    try {
+      const scout = makeChild(dir, { name: "scout", agent: "scout", persistent: false });
+      const exit = { name: "scout", task: "", summary: "Found 3 call sites", exitCode: 0, elapsed: 9, sessionFile: scout.sessionFile };
+      lead.start();
+      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, exit));
+      assert.equal(queuedFiles(`${scout.sessionFile}.reports`).length, 1, "saved before it is sent");
+      lead.abort(); // Esc, then the run settles: the card goes now.
+      testApi.deliverPendingReport(scout);
+      assert.equal(cards().length, 1);
+      assert.match(cards()[0], /Found 3 call sites/);
+      assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), [], "gone once the lead has it");
+
+      // Lost, then the lead restarts: the saved card is delivered from the child's queue.
+      lead.failRuns(Infinity);
+      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, { ...exit, summary: "Second run" }));
+      lead.failRuns(0);
+      startSession();
+      testApi.deliverPendingReport(scout);
+      assert.deepEqual(cards().map((card) => /Second run/.test(card)), [false, true]);
+      assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("A2-4 review: an idle send whose run fails to start is sent again, one turn at a time, at most 3 times", async () => {
     const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-retry-");

@@ -705,7 +705,7 @@ export function closeNote(
   });
   let envelope: string;
   try {
-    envelope = enqueue(`${running.sessionFile}.reports`, { v: 2, state: "closed", report: note.message.content, details: note.message.details } satisfies CloseEnvelope);
+    envelope = saveFinal(running.sessionFile, note);
   } catch {
     return note;
   }
@@ -714,18 +714,33 @@ export function closeNote(
   return { ...note, envelope };
 }
 
-/** The steer a close envelope (closeNote) stands for. */
+/** Save a terminal message in the child's `.reports/` (CloseEnvelope); returns its file. Throws when it can't. */
+function saveFinal(sessionFile: string, final: ParentMessage): string {
+  const { customType, content, details = {} } = final.message;
+  if (customType !== "subagent_undelivered" && customType !== "subagent_result") throw new Error(`not a terminal message: ${customType}`);
+  return enqueue(`${sessionFile}.reports`, { v: 2, state: "closed", customType, triggerTurn: !!final.options.triggerTurn, report: content, details } satisfies CloseEnvelope);
+}
+
+/** The message a saved terminal message (CloseEnvelope) stands for. */
 function closeEnvelopeMessage(payload: CloseEnvelope): ParentMessage {
   return {
-    message: { customType: "subagent_undelivered", content: payload.report, display: true, details: payload.details },
-    options: { triggerTurn: true, deliverAs: "steer" },
+    message: { customType: payload.customType, content: payload.report, display: true, details: payload.details },
+    options: payload.triggerTurn ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false },
   };
 }
 
-/** Send a child's terminal message: from its envelope when it has one (delivered like a report, A2-4), else once. */
+/**
+ * Send a child's terminal message (close note or result card): saved in its `.reports/` first (closeNote
+ * already did when it moved the inbox) and delivered like a report (A2-4), so Esc or a lead restart doesn't
+ * lose it. Sent once, unsaved, only when it can't be saved.
+ */
 export function sendFinal(sessionFile: string, final: FinalMessage): void {
   const { envelope, ...message } = final;
-  if (envelope) handOff(envelope, sessionFile, () => message);
+  let file = envelope;
+  try {
+    file ??= saveFinal(sessionFile, message);
+  } catch {}
+  if (file) handOff(file, sessionFile, () => message);
   else live.pi?.sendMessage(message.message, message.options);
 }
 

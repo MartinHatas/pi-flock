@@ -261,7 +261,6 @@ function withLeftBehind(cwd: string | undefined, final: ParentMessage): ParentMe
  * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
  */
 export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
-  const pi = live.pi!;
   running.abortController ??= new AbortController();
   watchSubagent(running, running.abortController.signal, opts.fromEntry)
     .then((raw) => {
@@ -274,14 +273,14 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
     })
     .catch((err) => {
       updateWidget();
-      pi.sendMessage(
-        {
+      sendFinal(running.sessionFile, {
+        message: {
           customType: "subagent_result",
           content: `Sub-agent "${running.name}" error: ${err?.message ?? String(err)}`,
           display: true,
           details: { name: running.name, task: running.task, error: err?.message },
         },
-        { triggerTurn: true, deliverAs: "steer" },
-      );
+        options: { triggerTurn: true, deliverAs: "steer" },
+      });
     });
 }

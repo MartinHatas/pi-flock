@@ -72,8 +72,11 @@ export function userQuestionLine(note: UserQuestionNote): string {
  * reached the model), or left by a pre-upgrade version (`pre-upgrade`: archived).
  */
 export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: string[]; report: string };
-/** A closed child's close note, written by the lead before the close consumes its inbox and orders (A2-6), so it outlives a lost send. */
-export type CloseEnvelope = { v: 2; state: "closed"; report: string; details: Record<string, unknown> };
+/**
+ * A closed child's terminal message (close note or result card), written by the lead before the close consumes
+ * its inbox and orders, or before it is first sent (A2-6), so it outlives a lost send. Only these two types load back.
+ */
+export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result"; triggerTurn: boolean; report: string; details: Record<string, unknown> };
 export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
@@ -188,8 +191,8 @@ export function isUserQuestionNote(payload: ReportPayload): payload is UserQuest
 }
 
 export function isCloseEnvelope(payload: ReportPayload): payload is CloseEnvelope {
-  const { state, details } = payload as CloseEnvelope;
-  return state === "closed" && !!details && typeof details === "object";
+  const { state, details, customType } = payload as CloseEnvelope;
+  return state === "closed" && (customType === "subagent_undelivered" || customType === "subagent_result") && !!details && typeof details === "object";
 }
 
 /**
