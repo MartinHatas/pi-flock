@@ -28,7 +28,7 @@ import {
   type UserQuestionNote,
   type ReportStatus,
 } from "./reports.ts";
-import { paneBadge, ringBell } from "./tmux.ts";
+import { focusLeadPane, paneBadge, ringBell } from "./tmux.ts";
 import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
@@ -36,7 +36,7 @@ import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, inboxHasWork, isOrderText, listTakenFiles, ORCHESTRATOR_MARKER, requeueInFront } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
-import { childPhase, createBorderSpinner, DIALOG_NEXT_STEP, goalBadges, QUESTION_NEXT_STEP, type ChildPhase } from "./child-phase.ts";
+import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
 
 // Importers (tests, orders.ts, launch.ts) keep using this module for the child helpers.
@@ -51,6 +51,8 @@ export default function (pi: ExtensionAPI) {
 
   // Read subagent identity from env vars (set by parent orchestrator)
   let goalState: ChildPhase = "ready";
+  // UX-4: status of the last report; local turns keep showing it until the next order arrives.
+  let lastReportStatus: ReportStatus | undefined;
   const borderSpinner = createBorderSpinner();
   let publishedPhase = "";
   // Lets the parent's layout and widget see at a glance which panes need the human or can close.
@@ -115,7 +117,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      ...(goalState === "question" ? { next: dialogsOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP } : {}),
+      next: nextStep(goalState, dialogsOpen > 0),
     };
   };
   const refreshProgress = registerProgress(pi, progressState, { compact: autoExit ? "always" : "auto", hint: "Ctrl+Alt+O tools", focused: paneFocused });
@@ -197,7 +199,11 @@ export default function (pi: ExtensionAPI) {
     if (pane && !agentStarted && goalState === "ready") {
       try {
         const previous = execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
-        if (previous === "done" || previous === "review") goalState = publishedPhase = previous;
+        if (previous === "done" || previous === "review") {
+          goalState = publishedPhase = previous;
+          // The status itself is gone; any non-done status keeps `review`.
+          lastReportStatus = previous === "done" ? "done" : "unknown";
+        }
       } catch {
         // Best effort: no tmux, or the option is unset.
       }
@@ -310,6 +316,7 @@ export default function (pi: ExtensionAPI) {
         // An answer continues the open order; only an order opens a report.
         if (isOrderText(text)) {
           reportPending = true;
+          lastReportStatus = undefined;
           const goal = workOrderGoal(text.replace(/^\[orchestrator[^\]]*\]\s?/, ""));
           if (goal) scopedGoal = goal;
         }
@@ -378,7 +385,7 @@ export default function (pi: ExtensionAPI) {
         if (cancelled) fields.status = "cancelled";
         else if (errorInfo && fields.status === "unknown") fields.status = "failed";
         queueReport(reportFile, { v: 2, ...(re ? { re } : {}), state: "report", ...(cancelled ? { status: "cancelled" as const } : {}), report: text, aborted, fields });
-        reportStatus = fields.status;
+        reportStatus = lastReportStatus = fields.status;
       } catch {
         // Best effort — the human can still relay the result manually.
       }
@@ -388,7 +395,7 @@ export default function (pi: ExtensionAPI) {
       awaitingAnswer,
       aborted,
       failed: !!errorInfo,
-      reportStatus,
+      reportStatus: reportStatus ?? lastReportStatus,
       inboxPending: !!reportFile && existsSync(`${reportFile}.inbox`),
     });
     if (ctx?.hasUI) renderWidget(ctx, null);
@@ -455,16 +462,19 @@ export default function (pi: ExtensionAPI) {
   };
   pi.registerShortcut("ctrl+alt+o", { description: "Toggle subagent tools widget", handler: toggleTools });
 
-  // /flock in a child pane: an `inChild` state makes runFlock use only these three host methods.
+  // /flock in a child pane: an `inChild` state makes runFlock use only these host methods.
   const childState = () => ({ inChild: { persistent: !autoExit, toolsShown: expanded }, children: [], flockOn: false, autoApprove: false });
-  const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools"> = {
+  const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools" | "backToLead"> = {
     state: childState,
     progress: (ctx) => showProgress(ctx, progressState()),
     toggleTools,
+    backToLead: (ctx) => {
+      if (!focusLeadPane()) ctx.ui.notify("No lead pane found in this tmux session.", "warning");
+    },
   };
   const openFlock = (args: string, ctx: ExtensionContext) => runFlock(args, ctx, flockHost as FlockHost);
   pi.registerCommand("flock", {
-    description: "Flock menu: progress, tools list",
+    description: "Flock menu: back to lead, progress, tools list",
     getArgumentCompletions: (prefix) => flockCompletions(prefix, childState(), () => []),
     handler: openFlock,
   });

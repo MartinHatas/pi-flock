@@ -77,6 +77,17 @@ export function createBorderSpinner(
 export const QUESTION_NEXT_STEP = { full: "Waiting for an answer · type it here, or /flock → a in the lead", short: "answer here, or /flock → a in lead" };
 /** U-8: a user question is open in this pane's dialog. */
 export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "answer the question below" };
+/** UX-2, UX-3: what the human does next in this pane once the child reported or failed. */
+export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
+  review: { full: "Reported · read it above, then /flock → Back to lead to reply", short: "read the report · /flock → lead" },
+  done: { full: "Done · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
+  failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },
+};
+/** The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog. */
+export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string; short: string } | undefined {
+  if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
+  return PHASE_NEXT_STEPS[phase];
+}
 /** Card badge per phase. */
 export const goalBadges = {
   ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
