@@ -6,6 +6,7 @@ import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
 import { frameRow } from "./frame.ts";
 import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { displayPath } from "./display.ts";
@@ -269,6 +270,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   let autoApprove = false;
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
+  const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
     const recap = latestCtx ? latestRecap(latestCtx) : undefined;
     return {
@@ -276,6 +278,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
       flockOn: isOrchestrating(),
       autoApprove,
+      leadEdits: leadRole.editsLabel(),
     };
   });
   // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
@@ -373,7 +376,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       promptSnippet: "Spawn a sub-agent in a tmux pane; its result arrives automatically as a steer message.",
       parameters: SubagentParams,
       promptGuidelines: [
-        "When independent or cross-repo work would benefit from delegation, propose named children and their scope before starting. The launch tool asks for confirmation; if declined, do not retry without the user asking.",
+        "If your plan has a step that writes files in a repository, delegate it: propose the children (name, profile, cwd, scope) in the same reply as the plan. The launch tool asks for confirmation; if declined, do not retry without the user asking.",
         "Use a `repo` agent with an absolute cwd. For independent tasks in the same repo, give each a distinct intent and name; the orchestrator isolates conflicting checkouts in a worktree. Use subagent_message for follow-ups.",
         "If work must happen in a separate checkout, pass worktree: true before launching, or use the existing worktree as cwd. Do not ask a child to create or switch to a different worktree from inside Pi; review commands use the session directory.",
         "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",

@@ -43,8 +43,10 @@ export type DashboardChild = {
 export type DashboardView = {
   /** Painted title: duck, goal badge, state counts. */
   title: string;
-  goal?: { objective: string; criteria: string[]; status: string };
+  goal?: { objective: string; criteria: string[]; status: string; leadMay?: string[] };
   recap?: string;
+  /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
+  leadEdits?: string;
   flockOn: boolean;
   autoApprove: boolean;
   children: DashboardChild[];
@@ -228,8 +230,10 @@ export class FlockDashboard {
     const lines = view.goal
       ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · checks ${view.goal.criteria.length}`)}`,
         ...view.goal.criteria.slice(0, 4).map((criterion) => `   • ${oneLine(criterion)}`),
-        ...(view.goal.criteria.length > 4 ? [dim(`   … +${view.goal.criteria.length - 4} more`)] : [])]
+        ...(view.goal.criteria.length > 4 ? [dim(`   … +${view.goal.criteria.length - 4} more`)] : []),
+        ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];
+    if (view.leadEdits) lines.push(`${PALETTE.question.ansi} ✎ ${view.leadEdits}${RESET}`);
     lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /recap to write one"));
     return lines.map((line) => truncateToWidth(line, inner, "…"));
   }

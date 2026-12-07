@@ -8,37 +8,47 @@ export const goalBadges = {
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
-export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete" };
+/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). */
+export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[] };
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
   return entry?.type === "custom" ? (entry.data as Goal | null | undefined) ?? undefined : undefined;
 }
 
-export type GoalCommand = "set" | "check" | "show" | "pause" | "resume" | "complete" | "clear";
-export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "show", "pause", "resume", "complete", "clear"];
+export type GoalCommand = "set" | "check" | "lead-may" | "show" | "pause" | "resume" | "complete" | "clear";
+export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "lead-may", "show", "pause", "resume", "complete", "clear"];
+
+/** `Lead may also: a, b` for the goal show and dashboard, or undefined. */
+export const leadMayLine = (goal?: Pick<Goal, "leadMay">) => (goal?.leadMay?.length ? `Lead may also: ${goal.leadMay.join(", ")}` : undefined);
 
 const refresh = (pi: ExtensionAPI, ctx: ExtensionContext) => {
   if (ctx.hasUI) pi.events?.emit(PROGRESS_CHANGED, {});
 };
 
-/** One goal action; `text` is the objective for `set` and the acceptance check for `check`. */
+/** One goal action; `text` is the objective for `set`, the acceptance check for `check` and a comma list (or `none`) for `lead-may`. */
 export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: GoalCommand, text = ""): Promise<void> {
   const current = readGoal(ctx);
   if (command === "show") {
-    ctx.ui.notify(current ? `Goal (${current.status}): ${current.objective}${current.criteria.map((criterion) => `\n• ${criterion}`).join("")}` : "No goal. Use /flock goal set <objective>.", "info");
+    const leadMay = leadMayLine(current);
+    ctx.ui.notify(current ? `Goal (${current.status}): ${current.objective}${current.criteria.map((criterion) => `\n• ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;
   if (command === "set") {
     if (!text || text.length > 2000) return ctx.ui.notify("Goal objective must be 1–2000 characters.", "warning");
-    next = { objective: text, criteria: [], status: "active" };
+    // A new objective keeps the goal's other settings (lead-may, notes); only clear drops them.
+    next = { ...current, objective: text, criteria: [], status: "active" };
   } else if (!current) {
     return ctx.ui.notify("No goal. Use /flock goal set <objective>.", "warning");
   } else if (command === "check") {
     if (!text || text.length > 500) return ctx.ui.notify("Acceptance check must be 1–500 characters.", "warning");
     if (current.criteria.length >= 12) return ctx.ui.notify("A goal holds at most 12 acceptance checks.", "warning");
     next = { ...current, criteria: [...current.criteria, text] };
+  } else if (command === "lead-may") {
+    const items = text.trim() === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean);
+    if (!text.trim() || items.length > 12 || items.some((item) => item.length > 100)) return ctx.ui.notify("Lead may: up to 12 comma-separated items of 1–100 characters, or none.", "warning");
+    next = { ...current, leadMay: items };
   } else {
     if (command === "clear" && !(await ctx.ui.confirm("Clear goal?", current.objective))) return;
     if (command === "complete" && !(await ctx.ui.confirm("Complete goal?", "Confirm the acceptance criteria and required reviews are done."))) return;
@@ -46,7 +56,8 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   }
   pi.appendEntry(ENTRY, next ?? null);
   refresh(pi, ctx);
-  ctx.ui.notify(next ? `Goal ${next.status}: ${next.objective}` : "Goal cleared.", "info");
+  const note = command === "lead-may" ? (leadMayLine(next) ?? "Lead may: nothing beyond the lead role.") : next ? `Goal ${next.status}: ${next.objective}` : "Goal cleared.";
+  ctx.ui.notify(note, "info");
 }
 
 export function registerGoal(pi: ExtensionAPI): void {

@@ -3692,44 +3692,72 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     }
   });
 
-  it("spins the pane border only while working, one tmux call at a time, honouring reduced motion", async () => {
+  it("spins the pane border one tmux call at a time and clears it after work (mock timers)", async () => {
+    const { createBorderSpinner } = await import("../pi-extension/subagents/subagent-done.ts");
+    mock.timers.enable({ apis: ["setInterval"] });
+    try {
+      // Each fake tmux call stays in flight until the test finishes it.
+      const calls: Array<{ args: string[]; done: () => void }> = [];
+      const inFlight = () => calls.filter((call) => !(call as any).finished);
+      const finish = () => {
+        const call = inFlight()[0];
+        (call as any).finished = true;
+        call.done();
+      };
+      const spinner = createBorderSpinner(250, (args, done) => calls.push({ args, done }));
+      mock.timers.tick(1000);
+      assert.equal(calls.length, 0, "idle: no spinner");
+
+      spinner.start("%42");
+      mock.timers.tick(250);
+      assert.deepEqual(calls.map((call) => call.args.join(" ")), ["set-option -p -t %42 @pi-child-spin ⠋"]);
+      // A frame is skipped while the previous call runs.
+      mock.timers.tick(500);
+      assert.equal(calls.length, 1);
+      finish();
+      mock.timers.tick(250);
+      assert.equal(calls.at(-1)!.args.at(-1), "⠙");
+
+      // Stopped mid-call: the clear waits until the call finishes, then unsets the option once.
+      spinner.stop();
+      assert.equal(calls.length, 2);
+      finish();
+      assert.deepEqual(calls.at(-1)!.args, ["set-option", "-p", "-u", "-t", "%42", "@pi-child-spin"]);
+      finish();
+      mock.timers.tick(1000);
+      assert.equal(calls.length, 3, "stopped");
+      assert.equal(inFlight().length, 0);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("spins the pane border only while working, honouring reduced motion", async () => {
     const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
     const log = join(bin, "calls.log");
-    // Each call takes 400ms, longer than a 250ms frame.
-    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "start $*" >> ${shellEscape(log)}\nsleep 0.4\necho end >> ${shellEscape(log)}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> ${shellEscape(log)}\n`, { mode: 0o755 });
     const prevPath = process.env.PATH;
     const prevMotion = process.env.PI_FLOCK_REDUCED_MOTION;
     process.env.PATH = `${bin}:${prevPath}`;
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
-    const spins = () => lines().filter((line) => line.includes("@pi-child-spin"));
+    const spins = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter((line) => line.includes("@pi-child-spin")) : []);
+    // Waits for a condition instead of a fixed time, so a loaded machine only makes it slower.
+    const waitFor = async (check: () => boolean, what: string) => {
+      for (const started = Date.now(); !check(); await sleep(50)) if (Date.now() - started > 10_000) assert.fail(`timed out: ${what}\n${spins().join("\n")}`);
+    };
     try {
       const child = await bootChild("repo", { pane: "%42" });
       child.fire("session_start");
-      await sleep(600);
+      await sleep(300);
       assert.deepEqual(spins(), [], "idle: no spinner");
 
       child.fire("agent_start");
-      const started = Date.now();
-      await sleep(1400);
-      const during = spins();
-      // Rate limit: a frame is skipped while the previous call runs, so ≤ 1 call per 400ms.
-      assert.ok(during.length >= 2 && during.length <= Math.ceil((Date.now() - started) / 400), during.join("\n"));
-      assert.match(during[0], /^start set-option -p -t %42 @pi-child-spin ⠋$/);
-      assert.match(during[1], /@pi-child-spin ⠙$/);
+      await waitFor(() => spins().length >= 2, "spinner frames");
+      assert.match(spins()[0], /^set-option -p -t %42 @pi-child-spin ⠋$/);
+      assert.match(spins()[1], /@pi-child-spin ⠙$/);
 
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
-      await sleep(1200);
-      const after = spins();
-      assert.match(after.at(-1)!, /^start set-option -p -u -t %42 @pi-child-spin$/, "cleared after work");
-      await sleep(600);
-      assert.equal(spins().length, after.length, "stopped");
-      // Never two tmux spinner calls in flight at once.
-      let open = 0;
-      for (const line of lines()) {
-        if (line.startsWith("start") && line.includes("@pi-child-spin")) assert.equal(open++, 0, line);
-        else if (line === "end" && open) open--;
-      }
+      await waitFor(() => /-u -t %42 @pi-child-spin$/.test(spins().at(-1) ?? ""), "cleared after work");
 
       writeFileSync(log, "");
       process.env.PI_FLOCK_REDUCED_MOTION = "1";
@@ -4887,8 +4915,8 @@ describe("/flock command (flock-command.ts)", async () => {
   it("builds the goal submenu from the goal state", () => {
     const goalLabels = (goal: any) => goalMenuItems(goal).map((item: any) => item.label);
     assert.deepEqual(goalLabels(undefined), ["Set goal…"]);
-    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Show", "Pause", "Complete…", "Clear…"]);
-    assert.deepEqual(goalLabels({ status: "paused", criteria: [] }), ["Resume…", "Show", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "paused", criteria: [] }), ["Resume…", "Lead may also…", "Show", "Clear…"]);
     assert.deepEqual(goalLabels({ status: "complete", criteria: [] }), ["Set new goal…", "Show", "Clear…"]);
   });
 
@@ -4914,6 +4942,10 @@ describe("/flock command (flock-command.ts)", async () => {
     h = harness({ goal: { status: "active", criteria: [] } }, ["a check"]);
     await h.run("goal check");
     assert.deepEqual(h.calls, ["input:Acceptance check (max 500 chars)", "goal check a check"]);
+
+    h = harness({ goal: { status: "active", criteria: [], leadMay: ["push"] } }, ["Lead may also…", "push, tag"]);
+    await h.run("goal");
+    assert.deepEqual(h.calls.slice(1), ["input:Lead may also (comma list, or none)", "goal lead-may push, tag"]);
 
     h = harness({}, ["scout — Read-only recon", ""]);
     await h.run("spawn nope");
@@ -5219,7 +5251,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
-    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
     assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
@@ -6012,5 +6044,184 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     const running: any = { sessionFile };
     assert.deepEqual([...testApi.childOrders(running)], [["wo-1", "reported"], ["wo-2", "accepted"]]);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
+  const { classifyLeadCall, createLeadEditCounter, gitRootOf, isAllowedChange, leadRoleSection, LEAD_ROLE, registerLeadRole } = await import("../pi-extension/subagents/lead-role.ts");
+  const { registerGoal } = await import("../pi-extension/subagents/goal.ts");
+  const rootOf = (path: string) => ["/r/api", "/r/web"].find((root) => path === root || path.startsWith(`${root}/`));
+  const classify = (tool: string, input: any) => classifyLeadCall(tool, typeof input === "string" ? { command: input } : input, "/r/api", rootOf)
+    .map(({ action, repo }: any) => `${action} ${repo}`);
+
+  it("classifies the lead's mutating calls per repo, with no false positives", () => {
+    const table: Array<[string, any, string[]]> = [
+      ["bash", "git status", []],
+      ["bash", "git log --oneline | head -5", []],
+      ["bash", "grep -rn 'a > b' src", []],
+      ["bash", "grep -rn foo src 2>/dev/null", []],
+      ["bash", "grep -rn foo src > /tmp/hits", []],
+      ["bash", "echo hi > /tmp/x", []],
+      ["bash", "npm test 2>&1 | tail -5", []],
+      ["bash", "rm -rf /tmp/scratch 2>&1", []],
+      ["bash", "sed -n 's/a/b/p' x.ts", []],
+      ["bash", "cp /r/api/a /tmp/b", []],
+      ["bash", "npm test && echo done &> /dev/null", []],
+      ["bash", "cat > /r/web/file <<'EOF'\nx > /r/api/other\nEOF", ["redirect /r/web"]],
+      ["bash", "cat > notes.md", ["redirect /r/api"]],
+      ["bash", "echo x >> CHANGELOG.md", ["redirect /r/api"]],
+      ["bash", "git commit -m 'a; b > c'", ["commit /r/api"]],
+      ["bash", "cd /r/web && git push origin main", ["push /r/web"]],
+      ["bash", "git -C /r/web -c x=y tag v1", ["tag /r/web"]],
+      ["bash", "sed -i '' 's/a/b/' /r/web/x.ts", ["sed /r/web"]],
+      ["bash", "cp /tmp/a /r/web/b", ["cp /r/web"]],
+      ["bash", "mv a b", ["mv /r/api"]],
+      ["bash", "rm x.ts", ["rm /r/api"]],
+      ["bash", "npm version patch; pnpm publish", ["version /r/api", "publish /r/api"]],
+      ["bash", "echo x | tee /r/web/a.txt", ["tee /r/web"]],
+      ["bash", "cat a | tee -a notes.md /tmp/log", ["tee /r/api"]],
+      ["bash", "echo x | tee /tmp/log", []],
+      ["edit", { path: "/r/web/a.ts" }, ["edit /r/web"]],
+      ["write", { path: "notes.md" }, ["write /r/api"]],
+      ["write", { path: "/tmp/x" }, []],
+      ["read", { path: "/r/web/a.ts" }, []],
+      ["subagent", { agent: "repo", cwd: "/r/web" }, []],
+    ];
+    for (const [tool, input, expected] of table) assert.deepEqual(classify(tool, input), expected, `${tool} ${JSON.stringify(input)}`);
+  });
+
+  it("finds the git root through a .git dir or file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lead-root-"));
+    try {
+      mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+      mkdirSync(join(dir, "worktree"));
+      writeFileSync(join(dir, "worktree", ".git"), "gitdir: x");
+      assert.equal(gitRootOf(join(dir, "repo", "src", "new.ts")), join(dir, "repo"));
+      assert.equal(gitRootOf(join(dir, "worktree", "a")), join(dir, "worktree"));
+      assert.equal(gitRootOf(join(dir, "loose", "a")), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows release bookkeeping and lead-may items", () => {
+    assert.equal(isAllowedChange({ action: "tag", repo: "/r/api" }), true);
+    assert.equal(isAllowedChange({ action: "edit", repo: "/r/api", file: "/r/api/CHANGELOG.md" }), true);
+    assert.equal(isAllowedChange({ action: "push", repo: "/r/api" }), false);
+    assert.equal(isAllowedChange({ action: "push", repo: "/r/api" }, ["Push"]), true);
+    assert.equal(isAllowedChange({ action: "edit", repo: "/r/web", file: "/r/web/a.ts" }, ["web"]), true);
+    assert.equal(isAllowedChange({ action: "edit", repo: "/r/web", file: "/r/web/a.ts" }, ["api"]), false);
+  });
+
+  it("nudges on the 3rd counted change per repo, then every 3 more", () => {
+    const counter = createLeadEditCounter();
+    const edit = (repo: string) => [{ action: "edit", repo, file: `${repo}/a.ts` }];
+    assert.deepEqual(counter.record(edit("/r/api")), []);
+    assert.deepEqual(counter.record(edit("/r/api")), []);
+    assert.deepEqual(counter.record(edit("/r/web")), []);
+    assert.deepEqual(counter.record([{ action: "tag", repo: "/r/api" }, { action: "edit", repo: "/r/api", file: "/r/api/CHANGELOG.md" }]), []);
+    assert.deepEqual(counter.record(edit("/r/api"), ["web"]), [{ repo: "/r/api", count: 3 }]);
+    assert.deepEqual(counter.record(edit("/r/web"), ["web"]), []);
+    assert.equal(counter.label(), "lead edits: api 3 · web 1");
+    // One call with several changes in one repo counts once.
+    assert.deepEqual(counter.record([...edit("/r/api"), { action: "commit", repo: "/r/api" }]), []);
+    counter.record(edit("/r/api"));
+    assert.deepEqual(counter.record(edit("/r/api")), [{ repo: "/r/api", count: 6 }]);
+    counter.reset();
+    assert.equal(counter.label(), undefined);
+  });
+
+  it("states the lead role with lead-may", () => {
+    assert.equal(leadRoleSection(), LEAD_ROLE);
+    assert.match(LEAD_ROLE, /^Lead role: recon \(read-only\), plan, delegate, review, merge, release, deploy\./);
+    assert.match(leadRoleSection(["push", "deploy-repo"]), /also allows the lead \(JSON data\): \["push","deploy-repo"\]$/);
+  });
+
+  it("simulated lead turn: 3 writes into another repo give one nudge; a subagent call gives none", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lead-turn-"));
+    const other = join(dir, "deploy");
+    mkdirSync(join(other, ".git"), { recursive: true });
+    const handlers = new Map<string, Function[]>();
+    const sent: any[] = [];
+    const notes: string[] = [];
+    const entries: any[] = [{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "ship it", criteria: [], status: "active", leadMay: ["push"] } }];
+    const pi: any = {
+      on: (name: string, handler: Function) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+      sendMessage: (message: any, options: any) => sent.push({ message, options }),
+    };
+    let flockOn = true;
+    const fire = async (name: string, event: any) => {
+      const results = [];
+      for (const handler of handlers.get(name) ?? []) results.push(await handler(event, ctx));
+      return results;
+    };
+    const ctx: any = { cwd: dir, hasUI: true, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text) } };
+    try {
+      registerGoal(pi);
+      const leadRole = registerLeadRole(pi, () => flockOn);
+      await fire("session_start", {});
+      const prompt = async () => {
+        const options = { sections: {} as Record<string, string> };
+        await fire("before_agent_start", { systemPromptOptions: options });
+        return options.sections;
+      };
+      const sections = await prompt();
+      assert.match(sections.orchestrator_goal, /ship it/);
+      assert.match(sections.flock_lead_role, /^Lead role:/);
+      assert.match(sections.flock_lead_role, /\["push"\]/);
+
+      for (const name of ["a.yaml", "b.yaml", "c.yaml"]) {
+        const results = await fire("tool_call", { toolName: "write", toolCallId: name, input: { path: join(other, name), content: "x" } });
+        assert.ok(results.every((result) => result === undefined), "never blocks");
+      }
+      assert.equal(sent.length, 1);
+      assert.deepEqual(sent[0].options, { triggerTurn: false, deliverAs: "steer" });
+      assert.equal(sent[0].message.content, `You've made 3 changes in ${other}. Per the lead role, delegate this to a \`repo\` child (subagent) instead of continuing.`);
+      assert.deepEqual(notes, [sent[0].message.content]);
+      assert.equal(leadRole.editsLabel(), "lead edits: deploy 3");
+
+      await fire("tool_call", { toolName: "subagent", toolCallId: "s1", input: { agent: "repo", cwd: other, task: "Goal: deploy repo" } });
+      await fire("tool_call", { toolName: "bash", toolCallId: "p1", input: { command: `git -C ${other} push` } });
+      assert.equal(sent.length, 1);
+
+      await fire("session_start", {});
+      assert.equal(leadRole.editsLabel(), undefined);
+      flockOn = false;
+      assert.equal((await prompt()).flock_lead_role, undefined);
+      await fire("tool_call", { toolName: "write", toolCallId: "d", input: { path: join(other, "d.yaml") } });
+      assert.equal(leadRole.editsLabel(), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("dashboard top shows lead-may and lead edits", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+    const view = { title: "FLOCK", flockOn: true, autoApprove: false, children: [], leadEdits: "lead edits: deploy 3", goal: { objective: "ship it", criteria: [], status: "active", leadMay: ["push", "deploy"] } };
+    const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(100).map(strip).join("\n");
+    assert.match(lines, /Lead may also: push, deploy/);
+    assert.match(lines, /lead edits: deploy 3/);
+  });
+
+  it("stores lead-may on the goal and shows it", async () => {
+    const { runGoal } = await import("../pi-extension/subagents/goal.ts");
+    const entries: any[] = [];
+    const notes: string[] = [];
+    const api: any = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) };
+    const ctx: any = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text), confirm: async () => true } };
+    await runGoal(api, ctx, "lead-may", "push");
+    assert.match(notes.at(-1)!, /No goal/);
+    await runGoal(api, ctx, "set", "ship it");
+    await runGoal(api, ctx, "lead-may", "push, deploy-repo ,");
+    assert.deepEqual(entries.at(-1).data.leadMay, ["push", "deploy-repo"]);
+    await runGoal(api, ctx, "show");
+    assert.match(notes.at(-1)!, /Lead may also: push, deploy-repo/);
+    await runGoal(api, ctx, "set", "ship more");
+    assert.deepEqual(entries.at(-1).data, { objective: "ship more", criteria: [], status: "active", leadMay: ["push", "deploy-repo"] });
+    await runGoal(api, ctx, "lead-may", "none");
+    assert.deepEqual(entries.at(-1).data.leadMay, []);
+    await runGoal(api, ctx, "clear");
+    assert.equal(entries.at(-1).data, null);
   });
 });

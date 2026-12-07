@@ -13,7 +13,7 @@ export type FlockState = {
   /** Set inside a child pane: only child items are offered. */
   inChild?: { repo: boolean; toolsShown: boolean };
   children: FlockChild[];
-  goal?: Pick<Goal, "status" | "criteria">;
+  goal?: Pick<Goal, "status" | "criteria" | "leadMay">;
   flockOn: boolean;
   autoApprove: boolean;
 };
@@ -56,7 +56,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "auto", description: "Auto-approve launches on|off", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
-  set: "Set a new objective", check: "Add an acceptance check", show: "Show the goal",
+  set: "Set a new objective", check: "Add an acceptance check", "lead-may": "What the lead may also do itself (comma list, or none)", show: "Show the goal",
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
@@ -74,13 +74,14 @@ export function goalMenuItems(goal: FlockState["goal"]): GoalItem[] {
   if (goal.status === "active") {
     return [
       { command: "check", label: `Add acceptance check… (${goal.criteria.length}/12)` },
+      { command: "lead-may", label: "Lead may also…" },
       { command: "show", label: "Show" },
       { command: "pause", label: "Pause" },
       { command: "complete", label: "Complete…" },
       { command: "clear", label: "Clear…" },
     ];
   }
-  if (goal.status === "paused") return [{ command: "resume", label: "Resume…" }, { command: "show", label: "Show" }, { command: "clear", label: "Clear…" }];
+  if (goal.status === "paused") return [{ command: "resume", label: "Resume…" }, { command: "lead-may", label: "Lead may also…" }, { command: "show", label: "Show" }, { command: "clear", label: "Clear…" }];
   return [{ command: "set", label: "Set new goal…" }, { command: "show", label: "Show" }, { command: "clear", label: "Clear…" }];
 }
 
@@ -125,7 +126,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "goal": {
       const [, command = "", text = ""] = arg.match(/^(\S*)\s*([\s\S]*)$/) ?? [];
       if (!GOAL_COMMANDS.includes(command as GoalCommand)) return void (await goalMenu(ctx, host));
-      if ((command === "set" || command === "check") && !text) return void (await goalPrompt(ctx, host, command));
+      if ((command === "set" || command === "check" || command === "lead-may") && !text) return void (await goalPrompt(ctx, host, command));
       return host.goal(ctx, command as GoalCommand, text);
     }
     case "spawn": {
@@ -239,7 +240,7 @@ async function goalMenu(ctx: ExtensionContext, host: FlockHost): Promise<boolean
     const choice = await ctx.ui.select("Goal", items.map((item) => item.label));
     const item = items.find((entry) => entry.label === choice);
     if (!item) return false;
-    if (item.command !== "set" && item.command !== "check") {
+    if (item.command !== "set" && item.command !== "check" && item.command !== "lead-may") {
       await host.goal(ctx, item.command);
       return true;
     }
@@ -247,10 +248,12 @@ async function goalMenu(ctx: ExtensionContext, host: FlockHost): Promise<boolean
   }
 }
 
-async function goalPrompt(ctx: ExtensionContext, host: FlockHost, command: "set" | "check"): Promise<boolean> {
+async function goalPrompt(ctx: ExtensionContext, host: FlockHost, command: "set" | "check" | "lead-may"): Promise<boolean> {
   const text = command === "set"
     ? await ctx.ui.editor("Goal objective (max 2000 chars)", "")
-    : await ctx.ui.input("Acceptance check (max 500 chars)", "e.g. provider and consumer tests pass");
+    : command === "check"
+      ? await ctx.ui.input("Acceptance check (max 500 chars)", "e.g. provider and consumer tests pass")
+      : await ctx.ui.input("Lead may also (comma list, or none)", host.state(ctx).goal?.leadMay?.join(", ") || "e.g. push, deploy-repo");
   if (!text?.trim()) return false;
   await host.goal(ctx, command, text.trim());
   return true;
