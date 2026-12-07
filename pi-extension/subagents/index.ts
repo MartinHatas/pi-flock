@@ -2,25 +2,20 @@ import { approvePane } from "./approval.ts";
 import { workOrderGoal } from "./subagent-done.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
+import { Text, truncateToWidth } from "@mariozechner/pi-tui";
 import { basename, dirname, join } from "node:path";
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
 import {
   writeFileSync,
   existsSync,
   mkdirSync,
 } from "node:fs";
-import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, readRecapUpdate, recapAge, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, type ProgressState } from "./progress.ts";
-import { frameEdge, frameRow } from "./frame.ts";
-import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
-import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.ts";
+import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
+import { frameRow } from "./frame.ts";
+import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
-import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { displayPath } from "./display.ts";
 import { MESSAGE_KINDS } from "./reports.ts";
-import { hasActiveReminder } from "./reminders.ts";
 import {
   isTmuxAvailable,
   TMUX_SETUP_HINT,
@@ -50,10 +45,8 @@ import {
   type SubagentLoadout,
 } from "./session.ts";
 import {
-  type StatusSnapshot,
   classifyStatus,
   createStatusState,
-  formatElapsedDuration,
 } from "./status.ts";
 import {
   getSubagentActivityFile,
@@ -78,12 +71,10 @@ import {
   CLOSE_ON_SHUTDOWN,
   latestCtx,
   POLL_ABORT_KEY,
-  refreshChildPhases,
   runningSubagents,
   setLatestCtx,
   setLatestPi,
   STATUS_INTERVAL_KEY,
-  statusConfig,
   onWidgetRefresh,
   stopTimer,
   WIDGET_INTERVAL_KEY,
@@ -95,15 +86,12 @@ import {
   contextWindowFor,
   formatContextUsage,
   formatUsageSegments,
-  oneLine,
   registerMessageRenderers,
-  REPORT_BADGES,
 } from "./renderers.ts";
 
 import {
   childOrders,
   closeNote,
-  currentOrderGoal,
   deliverPendingQuestion,
   deliverPendingReport,
   handleOccupiedSpawn,
@@ -127,6 +115,31 @@ import {
   startStatusRefresh,
   stopStatusRefresh,
 } from "./watch.ts";
+
+import {
+  childWidgetState,
+  dashboardView,
+  formatStateCounts,
+  isWorktreeMerged,
+  legendLines,
+  panelHeader,
+  panelStateAt,
+  refreshRecaps,
+  renderFlockPanelLines,
+  setPanelStateReader,
+  SLOW_WIDGET_TICK_MS,
+  sortWidgetRows,
+  startWidgetRefresh,
+  stopWidgetRefresh,
+  updateWidget,
+  WIDGET_PHASE,
+  WIDGET_STATE_NAMES,
+  widgetGlyph,
+  widgetIcon,
+  widgetRowLabel,
+  widgetState,
+  widgetTickMs,
+} from "./panel.ts";
 
 export { registerToolExtension };
 
@@ -159,114 +172,6 @@ function getDefaultSessionDirFor(cwd: string, agentDir: string): string {
     mkdirSync(sessionDir, { recursive: true });
   }
   return sessionDir;
-}
-
-/** Dim grey for secondary widget text (snippets); state colours come from PALETTE. */
-const ICON_DIM = PALETTE.ready.ansi;
-const BOLD = "\x1b[1m";
-const BOLD_INVERSE = "\x1b[1;7m";
-
-/**
- * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
- * pane option ("asking", "review", "ready" to close, "interrupted", "failed") or a merged worktree.
- */
-type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "review" | "ready" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
-const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
-/** Palette colour of each widget state; the child card and tmux border use the same phases. */
-const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", working: "working", asking: "question", review: "review",
-  waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
-};
-/** Rows that need the human: listed first when the widget overflows. */
-const ATTENTION_STATES = new Set<WidgetState>(["asking", "review", "stalled", "failed"]);
-/** Rows that pulse; failed rows stay steady red. */
-const PULSE_STATES = new Set<WidgetState>(["asking", "review"]);
-const ANIMATED_STATES = new Set<WidgetState>(["active", "working", ...PULSE_STATES]);
-const SLOW_WIDGET_TICK_MS = 1000;
-/** Spinner frame derived from wall-clock time, so every render and test agrees. */
-const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
-const MAX_DETAILED_WIDGET_ROWS = 6;
-const DUCK_FRAMES = ["🦆  ", "🦆· ", "🦆··"];
-const DUCK_FRAME_MS = 400;
-const MAX_WIDGET_ROWS = 12;
-
-function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
-  // A merged worktree is only closable once the child has stopped working.
-  if (phase === "done" || (merged && phase !== "working")) return "ready";
-  if (phase === "question") return "asking";
-  if (phase === "review") return "review";
-  if (phase === "interrupted" || phase === "failed") return phase;
-  if (phase === "ready") return "idle";
-  // A published `working` phase wins; the activity file only refines it (tool label) or flags a stall.
-  if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "stalled" ? snapshot.kind : "working";
-  return snapshot.kind;
-}
-
-/** Status-column text for a row; phase-driven states override the activity label. */
-function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
-  if (state === "ready") return ` ready to close${merged ? " · merged" : ""} `;
-  if (state === "review") return " review ";
-  if (state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${state} `;
-  if (state === "asking") return ` asking${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
-  return formatWidgetRightLabel(snapshot);
-}
-
-/** Display order: ready-to-close rows sink below the rest; when overflowing, attention rows lead. */
-function sortWidgetRows<T extends { state: WidgetState }>(rows: T[], overflow: boolean): T[] {
-  const rank = (state: WidgetState) => state === "ready" ? 2 : overflow && ATTENTION_STATES.has(state) ? 0 : 1;
-  return [...rows].sort((a, b) => rank(a.state) - rank(b.state));
-}
-
-/** Header/summary text, e.g. "2 active · 1 waiting"; `after` resumes the surrounding colour when counts are painted. */
-function formatStateCounts(states: WidgetState[], short?: { now: number }, paintAfter?: string): string {
-  return WIDGET_STATE_ORDER
-    .map((state) => [state, states.filter((s) => s === state).length] as const)
-    .filter(([, n]) => n > 0)
-    .map(([state, n]) => {
-      const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state] ?? state}`;
-      return paintAfter === undefined ? text : `${PALETTE[WIDGET_PHASE[state]].ansi}${text}${paintAfter}`;
-    })
-    .join(short ? " " : " · ");
-}
-
-/** Fast tick only while some row animates; slow tick otherwise (and always under reduced motion); none without children. */
-function widgetTickMs(states: WidgetState[], still = reducedMotion()): number | null {
-  if (states.length === 0) return null;
-  return !still && states.some((state) => ANIMATED_STATES.has(state)) ? SPINNER_INTERVAL_MS : SLOW_WIDGET_TICK_MS;
-}
-
-/** Paint text in a widget state's colour; attention states alternate with bold-inverse every PULSE_INTERVAL_MS. */
-function paintState(state: WidgetState, text: string, now: number, still = reducedMotion()): string {
-  const pulse = PULSE_STATES.has(state) && !still && Math.floor(now / PULSE_INTERVAL_MS) % 2 === 1 ? BOLD_INVERSE : "";
-  return `${pulse}${PALETTE[WIDGET_PHASE[state]].ansi}${text}${RST}`;
-}
-
-/** Map a widget state to a colored single-char icon; animated states derive their frame from `now`. */
-function widgetIcon(state: WidgetState, now = Date.now(), still = reducedMotion()): string {
-  return paintState(state, widgetGlyph(state, now, still), now, still);
-}
-
-/** Plain row glyph; also used for the abbreviated header counts and the legend. */
-function widgetGlyph(state: WidgetState, now: number, still = reducedMotion()): string {
-  const phase = WIDGET_PHASE[state];
-  if (phase === "working" && !still) return spinnerFrame(now);
-  // Launching is the one non-phase glyph: grey like idle, but visibly not settled yet.
-  return state === "starting" ? "◌" : PALETTE[phase].glyph;
-}
-
-/** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
-function legendLines(): string[] {
-  return [
-    ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
-      const glyph = PALETTE[phase].glyph;
-      return `${paint(phase, `${glyph} ${phase.padEnd(11)}`)} ${PALETTE[phase].meaning}`;
-    }),
-    "",
-    `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
-    "⏰           a reminder went out: unanswered question or idle order",
-    `${paint("working", "wo-7")}         open order id, in the row's state colour`,
-  ];
 }
 
 /**
@@ -317,267 +222,6 @@ function muxUnavailableResult() {
  */
 function getArtifactDir(sessionDir: string, sessionId: string): string {
   return join(sessionDir, "artifacts", sessionId);
-}
-
-function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
-  if (snapshot.kind === "starting") return " starting… ";
-  if (snapshot.kind === "active") {
-    const label = snapshot.activityLabel ?? snapshot.activeScope;
-    const duration = snapshot.activeDurationText ? ` ${snapshot.activeDurationText}` : "";
-    return label ? ` active · ${label}${duration} ` : " active ";
-  }
-  if (snapshot.kind === "waiting") {
-    const duration = snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : "";
-    const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
-    return ` waiting${duration}${detail} `;
-  }
-
-  const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
-  const duration = snapshot.snapshotProblemText ? ` ${snapshot.snapshotProblemText}` : "";
-  return ` stalled${detail}${duration} `;
-}
-
-// ── Widget management ──
-
-/** Timer for the next widget tick (fast while animating, slow otherwise). */
-let widgetInterval: ReturnType<typeof setTimeout> | null = null;
-/** TUI handle from the widget factory, for cheap animation-only re-renders. */
-let widgetTui: { requestRender(): void } | null = null;
-let lastWidgetUpdate = 0;
-
-function formatElapsedMMSS(startTime: number): string {
-  const seconds = Math.floor((Date.now() - startTime) / 1000);
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-const RST = "\x1b[0m";
-
-// ── Flock panel (lead) ──
-
-/** Widget key of the lead's single flock surface. */
-const FLOCK_PANEL = "flock-panel";
-const PANEL_HINT = "/flock to open the dashboard";
-/** Narrowest snippet worth showing inline after a row's identity. */
-const MIN_INLINE_SNIPPET = 16;
-/** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the two switches. */
-type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean };
-const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
-
-/** `●` green when on, `○` dim when off. */
-const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `mode ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)}`;
-
-/** The duck waddles while a child works; still otherwise and under reduced motion. */
-function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
-  const working = !still && states.some((state) => WIDGET_PHASE[state] === "working");
-  return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
-}
-
-/** Header title: duck + FLOCK, the goal badge and the state counts (glyph counts when `short`). */
-function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean } = {}): string {
-  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
-  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadges[panel.goal.status].label) : "";
-  return [opts.name !== false ? `${BOLD}${panelDuck(states, now)} FLOCK${RST}` : "", badge, counts].filter(Boolean).join(" · ");
-}
-
-/** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then truncate. */
-function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
-  const right = panelSwitches(panel);
-  const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
-  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }]
-    .map((opts) => panelTitle(states, now, panel, opts));
-  return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
-}
-
-/** Bold badge-coloured `◆5 api`; the same identity in every surface. */
-function childIdentity(agent: Pick<RunningSubagent, "surface" | "name">): string {
-  const badge = paneBadge(agent.surface);
-  return `${BOLD}${badge ? `${badge.ansi}${badge.label} ` : ""}${agent.name}${RST}`;
-}
-
-/** Unanswered question ids, with `→ YOU` when any of them is for the user. */
-function questionTag(agent: Pick<RunningSubagent, "questions">): string {
-  const questions = [...(agent.questions ?? [])];
-  if (!questions.length) return "";
-  return `${questions.map(([id]) => id).join(" ")}${questions.some(([, q]) => q.audience === "user") ? " → YOU" : ""}`;
-}
-
-/** Status text of a child: the state, its running tool or wait time, and open question ids. */
-function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: StatusSnapshot, now: number): string {
-  // A running tool shows its own elapsed time rather than the whole active phase.
-  const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-  const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking"
-    ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
-    : " starting… ";
-  const questions = state === "asking" ? questionTag(agent) : "";
-  return questions ? `${label.trimEnd()} · ${questions} ` : label;
-}
-
-/** The next step a row state asks of the user. */
-const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", review: "review", ready: "done" };
-
-const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
-/** Second row line: what the child wants and where the user acts on it. */
-function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
-  if (state === "review") return paint("review", `   ↳ reported${agent.lastReport?.re ? ` on ${agent.lastReport.re}` : ""} · /flock → Enter to review its pane `);
-  const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
-  if (!q) return;
-  const head = `   ↳ ${q.inPane ? "asks YOU in its pane" : q.audience === "user" ? "asks YOU" : "asks the lead"}`;
-  const tail = q.inPane ? " · /flock → Enter to answer there" : q.audience === "user" ? " · /flock → a to answer" : "";
-  // Cut the question, not the instruction after it.
-  const room = Math.max(8, width - 2 - visibleWidth(head) - visibleWidth(tail) - 5);
-  const text = q.question ? `: "${truncateToWidth(oneLine(q.question), room, "…")}"` : "";
-  return paint("question", `${head}${text}${tail} `);
-}
-
-/** Bottom hint: the single most urgent next step, bold in its state colour, else the generic hint. */
-function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>): string {
-  const urgent = mostUrgent(rows.map((row) => ({ ...row, attention: ROW_ATTENTION[row.state], questions: rowQuestions(row.agent) })));
-  if (!urgent?.attention) return `${ICON_DIM}${PANEL_HINT}${RST}`;
-  const { name, lastReport } = urgent.agent;
-  const text = {
-    question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
-    review: `${name} reported${lastReport?.re ? ` on ${lastReport.re}` : ""} · /flock then Enter`,
-    done: `${name} is ready to close · /flock then c`,
-  }[urgent.attention];
-  return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;
-}
-
-function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
-  return agents.map((agent) => {
-    const snapshot = classifyStatus(agent.statusState, now);
-    return { agent, snapshot, state: widgetState(snapshot, phases.get(agent.surface), agent.merged) };
-  });
-}
-
-/** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
-function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = childPhases, panel: PanelState = { flockOn: true, autoApprove: false }): string[] {
-  if (width <= 0) return [];
-  if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
-  const now = Date.now();
-  if (!agents.length && !panel.goal) {
-    return [truncateToWidth(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, width, "…")];
-  }
-  const rows = childRows(agents, phases, now);
-  const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
-  if (panel.goal) {
-    // Goal criteria carry no accepted state yet, so the line counts them.
-    const checks = `${ICON_DIM} · checks ${panel.goal.criteria.length}${RST} `;
-    const objective = ` ◎ ${panel.goal.objective.replace(/\s+/g, " ")}`;
-    lines.push(frameRow(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
-  }
-
-  // Many children: one line each, attention rows first, the rest summarised.
-  const overflow = rows.length > MAX_WIDGET_ROWS;
-  const ordered = sortWidgetRows(rows, overflow);
-  const shown = overflow ? ordered.slice(0, MAX_WIDGET_ROWS - 1) : ordered;
-  const hidden = overflow ? ordered.slice(MAX_WIDGET_ROWS - 1) : [];
-  const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
-
-  for (const { agent, snapshot, state } of shown) {
-    const elapsed = formatElapsedMMSS(agent.startTime);
-    // The checkout lives on the child's own card; the row stays one line.
-    const tag = agent.agent === "repo" ? agent.intent : agent.agent;
-    const agentTag = tag ? ` (${tag})` : "";
-    const orders = openOrdersLabel(agent);
-    const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-    const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-    const label = childStatusLabel(agent, state, snapshot, now);
-    const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
-
-    // A question always gets its guide line; a report's only while rows have room for two lines.
-    const guide = state === "asking" || detailed ? rowGuide(agent, state, width) : undefined;
-    if (guide) {
-      lines.push(frameRow(left, right, width), frameRow(guide, "", width));
-      continue;
-    }
-
-    // Latest assistant text, unless a tool is running (the tool label says more): inline when it fits, else its own line.
-    const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
-    const snippet = text ? `${ICON_DIM}${text}${RST}` : "";
-    if (snippet && width - 2 - visibleWidth(left) - visibleWidth(right) >= MIN_INLINE_SNIPPET) {
-      lines.push(frameRow(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width));
-    } else if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
-      lines.push(frameRow(left, "", width), frameRow(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
-    } else {
-      lines.push(frameRow(left, right, width));
-      if (snippet) lines.push(frameRow(`   ↳ ${snippet} `, "", width));
-    }
-  }
-  if (hidden.length) {
-    lines.push(frameRow(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
-  }
-
-  lines.push(frameEdge(panelHint(ordered), "", width, "╰╯"));
-  return lines;
-}
-
-/** Dashboard data: the same rows, colours and labels as the panel, plus each child's details. */
-function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = childPhases): DashboardView {
-  const now = Date.now();
-  const rows = sortWidgetRows(childRows(agents, phases, now), false);
-  return {
-    title: panelTitle(rows.map((row) => row.state), now, panel),
-    goal: panel.goal,
-    recap: panel.recap,
-    flockOn: panel.flockOn,
-    autoApprove: panel.autoApprove,
-    children: rows.map(({ agent, snapshot, state }) => {
-      const { accepted, queued } = openOrders(agent);
-      const report = agent.lastReport;
-      const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
-      return {
-        name: agent.name,
-        glyph: widgetIcon(state, now),
-        identity: childIdentity(agent),
-        status: paintState(state, childStatusLabel(agent, state, snapshot, now).trim(), now),
-        cwd: agent.cwd,
-        branch: agent.branch,
-        intent: agent.intent,
-        agent: agent.agent,
-        order: accepted.at(-1),
-        queued,
-        snippet: agent.activity?.lastText,
-        goal: currentOrderGoal(agent),
-        recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },
-        report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
-        questions: rowQuestions(agent),
-        reminded: hasActiveReminder(agent.reminders),
-        attention: ROW_ATTENTION[state],
-      };
-    }),
-  };
-}
-
-/** Panel state cached once per slow tick and on goal or mode changes; frames in between only re-render. */
-let panelState: PanelState = { flockOn: false, autoApprove: false };
-let panelStateAt = 0;
-let readPanelState: () => PanelState = () => panelState;
-
-function updateWidget() {
-  if (!latestCtx?.hasUI) return;
-
-  if (runningSubagents.size === 0 && widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
-  // A child keeps its own card; it shows the panel only while it runs children of its own.
-  if (process.env.PI_SUBAGENT_SESSION && runningSubagents.size === 0) {
-    latestCtx.ui.setWidget(FLOCK_PANEL, undefined);
-    widgetTui = null;
-    return;
-  }
-
-  const panel = (panelState = readPanelState());
-  panelStateAt = Date.now();
-  latestCtx.ui.setWidget(FLOCK_PANEL, (tui) => {
-    widgetTui = tui;
-    return {
-      invalidate() {},
-      render(width: number) {
-        return renderFlockPanelLines([...runningSubagents.values()], width, childPhases, panel);
-      },
-    };
-  }, { placement: "aboveEditor" });
 }
 
 /**
@@ -777,88 +421,6 @@ export const __test__ = {
   widgetGlyph,
   WIDGET_PHASE,
 };
-
-const execFileAsync = promisify(execFile);
-type GitRunner = (cwd: string, args: string[]) => Promise<string>;
-const runGit: GitRunner = async (cwd, args) => (await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout;
-const MERGED_CHECK_INTERVAL_MS = 10_000;
-
-/**
- * True when the worktree's branch has commits, all of them are in the source
- * checkout's HEAD, and nothing is left uncommitted except an untracked
- * `node_modules` symlink. Any git error means "not merged".
- */
-async function isWorktreeMerged(cwd: string, sourceCwd: string, git: GitRunner = runGit): Promise<boolean> {
-  try {
-    const dirty = (await git(cwd, ["status", "--porcelain"])).split("\n").filter((line) => line && line !== "?? node_modules");
-    if (dirty.length) return false;
-    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
-    // The oldest HEAD reflog entry is the commit the worktree was created at; no new commits → nothing merged.
-    const base = (await git(cwd, ["reflog", "show", "--format=%H", "HEAD"])).trim().split("\n").at(-1);
-    if (!base || base === head) return false;
-    await git(sourceCwd, ["merge-base", "--is-ancestor", head, "HEAD"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Kick off best-effort, non-blocking merged checks for worktree children, at most every 10s each. */
-function refreshMergedChecks(now: number) {
-  for (const agent of runningSubagents.values()) {
-    if (!agent.cwd || !agent.sourceCwd || agent.cwd === agent.sourceCwd) continue;
-    if (now - (agent.mergedCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
-    agent.mergedCheckedAt = now;
-    void isWorktreeMerged(agent.cwd, agent.sourceCwd).then((merged) => { agent.merged = merged; });
-  }
-  for (const agent of runningSubagents.values()) {
-    if (!agent.cwd || now - (agent.branchCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
-    agent.branchCheckedAt = now;
-    void runGit(agent.cwd, ["branch", "--show-current"]).then((out) => { agent.branch = out.trim() || undefined; }, () => {});
-  }
-}
-
-/** Refresh each child's latest `ac-recap` from its session file, at most every 10s each, never during render. */
-function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): Promise<unknown> {
-  const reads: Promise<unknown>[] = [];
-  for (const agent of agents) {
-    if (now - (agent.recapCheckedAt ?? 0) < MERGED_CHECK_INTERVAL_MS) continue;
-    agent.recapCheckedAt = now;
-    reads.push(readRecapUpdate(agent.sessionFile, agent.recapCursor).then((cursor) => { agent.recapCursor = cursor; }, () => {}));
-  }
-  return Promise.all(reads);
-}
-
-function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
-  return widgetState(classifyStatus(agent.statusState, now), childPhases.get(agent.surface), agent.merged);
-}
-
-function widgetTick() {
-  const now = Date.now();
-  // Full refresh (widget + progress card) once a second; animation frames only re-render.
-  if (now - lastWidgetUpdate >= SLOW_WIDGET_TICK_MS) {
-    lastWidgetUpdate = now;
-    if (runningSubagents.size) {
-      refreshChildPhases();
-      refreshMergedChecks(now);
-      void refreshRecaps(runningSubagents.values(), now);
-    }
-    updateWidget();
-  } else {
-    // One render pass repaints the panel and an open dashboard overlay.
-    widgetTui?.requestRender();
-  }
-  const states = [...runningSubagents.values()].map((agent) => childWidgetState(agent, now));
-  const ms = widgetTickMs(states);
-  widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
-  (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
-}
-
-function startWidgetRefresh() {
-  if (widgetInterval) return;
-  lastWidgetUpdate = 0;
-  widgetTick(); // immediate first render
-}
 
 /**
  * Launch a subagent: creates the multiplexer pane, builds the command, and
@@ -1146,7 +708,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   let autoApprove = false;
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
-  readPanelState = () => {
+  setPanelStateReader(() => {
     const recap = latestCtx ? latestRecap(latestCtx) : undefined;
     return {
       goal: latestCtx ? readGoal(latestCtx) : undefined,
@@ -1154,7 +716,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       flockOn: isOrchestrating(),
       autoApprove,
     };
-  };
+  });
   // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
   pi.events?.on(PROGRESS_CHANGED, () => updateWidget());
   pi.on("session_tree", () => updateWidget());
@@ -1218,8 +780,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
-    widgetTui = null;
-    if (widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
+    stopWidgetRefresh();
     stopStatusRefresh();
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
