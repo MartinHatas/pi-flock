@@ -146,6 +146,7 @@ async function watchSubagent(
       interval: 1000,
       sessionFile,
       exitFile: running.exitFile,
+      errorFile: running.errorFile,
       onTick() {
         observeRunningSubagent(running);
         deliverPendingQuestion(running);

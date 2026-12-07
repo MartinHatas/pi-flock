@@ -743,8 +743,9 @@ describe("multi-repo orchestration", () => {
         assert.match(spawn.command, /context\/svc-[\d-T]+-s1\.md/);
         assert.match(resume.command, /subagent-resume\/svc-[\d-T]+-r1\.md/);
         assert.match(resume.script.scriptPreamble, /# Resume message file: /);
-        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, exitFile: _i, ...record } = spawn.running;
-        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, exitFile: _j, ...resumed } = resume.running;
+        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, exitFile: _i, errorFile: _k, ...record } = spawn.running;
+        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, exitFile: _j, errorFile: _l, ...resumed } = resume.running;
+        assert.equal(spawn.running.errorFile, `${spawn.script.scriptPath}.error.json`);
         assert.equal(spawn.running.exitFile, `${spawn.script.scriptPath}.exit-code`);
         assert.equal(resume.running.exitFile, `${resume.script.scriptPath}.exit-code`);
         assert.deepEqual(resumed, record);
@@ -794,6 +795,37 @@ describe("multi-repo orchestration", () => {
         assert.equal(readFileSync(exitFile, "utf8").trim(), "3");
         assert.ok(!existsSync(`${exitFile}.tmp`));
         assert.ok(!`${built.command}${run.stdout}`.includes(["SUBAGENT", "DONE"].join("_")));
+      });
+    });
+
+    it("A2-9 review: a script that can't write the exit-code file sets the pane's exit option instead", () => {
+      withTempDir((dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+        writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> '${join(dir, "tmux.log")}'\n`, { mode: 0o755 });
+        const built = buildChildCommand({
+          id: "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout: { ...loadout, cwd: dir },
+          order: "wo-1", task: "Goal: Ship it", autoExit: false, interactive: true, cwd: dir, startTime: 0,
+        });
+        // No scripts directory: the exit-code write fails.
+        const run = spawnSync("bash", ["-c", built.command], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stderr, "");
+        assert.ok(!existsSync(built.running.exitFile!));
+        assert.equal(readFileSync(join(dir, "tmux.log"), "utf8"), "set-option -p -t %7 @pi-child-exit 3\n");
+      });
+    });
+
+    it("A2-9 review: a launch starts without a reused script's exit state and gives the child its own error sidecar", () => {
+      withTempDir((dir) => {
+        const stale = [join(dir, "subagent-scripts", "svc-s1.sh.exit-code"), join(dir, "subagent-scripts", "svc-s1.sh.error.json")];
+        mkdirSync(join(dir, "subagent-scripts"));
+        for (const file of stale) writeFileSync(file, "0\n");
+        const built = build(dir, false);
+        assert.deepEqual([built.running.exitFile, built.running.errorFile], stale);
+        for (const file of stale) assert.ok(!existsSync(file), file);
+        assert.ok(built.command.includes(`PI_SUBAGENT_ERROR_FILE=${shellEscape(stale[1])}`));
       });
     });
   });

@@ -573,6 +573,21 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(existsSync(`${scout.sessionFile}.exit`), false, "no failure sidecar");
   });
 
+  it("A2-9 review: an auto-exit child writes its error sidecar for this launch, not for the session", async () => {
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    scout.ctx.shutdown = () => {};
+    const errorFile = `${scout.sessionFile}.launch.error.json`;
+    const restore = setEnv({ PI_SUBAGENT_ERROR_FILE: errorFile });
+    try {
+      piRun(scout.fire, [[{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }]]);
+    } finally {
+      restore();
+    }
+    assert.deepEqual(JSON.parse(readFileSync(errorFile, "utf8")), { type: "error", errorMessage: "overloaded", stopReason: "error" });
+    assert.equal(existsSync(`${scout.sessionFile}.exit`), false);
+  });
+
   it("keeps READY TO CLOSE through local turns until the next order arrives (UX-4)", async () => {
     const child = await bootChild("repo");
     child.fire("session_start");

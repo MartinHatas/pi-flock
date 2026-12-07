@@ -3,9 +3,9 @@ import { approvePane } from "./approval.ts";
 import { displayPath } from "./display.ts";
 import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./subagent-done.ts";
-import { closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape } from "./tmux.ts";
+import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape } from "./tmux.ts";
 import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";
 import { getSubagentActivityFile } from "./activity.ts";
@@ -298,6 +298,16 @@ export function buildChildCommand(c: {
   const agentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR;
   // P1-7: the top lead's pane, passed down every level; nested launches follow its auto-approval mode.
   const leadPane = process.env.PI_SUBAGENT_LEAD_PANE ?? process.env.TMUX_PANE;
+  const scriptPath = join(
+    artifactDir,
+    "subagent-scripts",
+    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
+  );
+  // A2-9: exit state is per launch: Pi's exit code (written by the script once Pi returned) and the child's error sidecar.
+  // Nothing in the pane counts as an exit. A reused script path starts without the last run's files.
+  const exitFile = `${scriptPath}.exit-code`;
+  const errorFile = `${scriptPath}.error.json`;
+  for (const stale of [exitFile, `${exitFile}.tmp`, errorFile]) rmSync(stale, { force: true });
   const env = [
     ...(agentDir ? [`PI_CODING_AGENT_DIR=${shellEscape(agentDir)}`] : []),
     ...(loadout.spawnable?.length ? [`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`] : []),
@@ -309,18 +319,14 @@ export function buildChildCommand(c: {
     `PI_SUBAGENT_SESSION=${shellEscape(sessionFile)}`,
     `PI_SUBAGENT_ID=${shellEscape(id)}`,
     `PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`,
+    `PI_SUBAGENT_ERROR_FILE=${shellEscape(errorFile)}`,
     `PI_SUBAGENT_SURFACE=${shellEscape(surface)}`,
     ...(leadPane ? [`PI_SUBAGENT_LEAD_PANE=${shellEscape(leadPane)}`] : []),
   ];
   const cd = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
-  const scriptPath = join(
-    artifactDir,
-    "subagent-scripts",
-    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
-  );
-  // A2-9: Pi's exit code goes to a per-launch file, written once Pi returned; nothing in the pane counts as an exit.
-  const exitFile = `${scriptPath}.exit-code`;
-  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo $? > ${shellEscape(`${exitFile}.tmp`)} && mv ${shellEscape(`${exitFile}.tmp`)} ${shellEscape(exitFile)}`;
+  // A write that fails (disk full, directory gone) leaves the code in a pane option instead, so the exit is still seen.
+  const writeExit = `{ echo "$code" > ${shellEscape(`${exitFile}.tmp`)} && mv ${shellEscape(`${exitFile}.tmp`)} ${shellEscape(exitFile)}; } 2>/dev/null`;
+  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; code=$?; ${writeExit} || tmux set-option -p -t ${shellEscape(surface)} ${CHILD_EXIT_OPTION} "$code"`;
   const scriptPreamble = [
     `# Subagent ${c.resume ? "resume" : "launch"} script for ${name}`,
     `# Generated: ${new Date().toISOString()}`,
@@ -339,6 +345,7 @@ export function buildChildCommand(c: {
     sessionFile,
     launchScriptFile: scriptPath,
     exitFile,
+    errorFile,
     activityFile,
     interactive: c.interactive,
     persistent: !c.autoExit,
@@ -465,9 +472,9 @@ export function childPaneLabel({ name, persistent, intent }: RunningSubagent): s
 }
 
 export function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, persistent, interactive } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent, interactive } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, persistent: !!persistent, interactive }), childPaneLabel(running));
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive }), childPaneLabel(running));
   } catch {
     live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }

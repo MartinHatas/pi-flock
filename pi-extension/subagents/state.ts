@@ -72,6 +72,8 @@ export interface RunningSubagent {
   launchScriptFile?: string;
   /** Written by the launch script with Pi's exit code once Pi returned (A2-9). Absent for children launched before it existed. */
   exitFile?: string;
+  /** The child's error sidecar for this launch (A2-9); without it, `${sessionFile}.exit`. */
+  errorFile?: string;
   activityFile?: string;
   activity?: SubagentActivityState;
   activityRead?: {

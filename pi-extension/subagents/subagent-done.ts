@@ -461,11 +461,13 @@ export default function (pi: ExtensionAPI) {
       // can report a clear failure with the underlying error message.
       // Without this the parent would only see exit code 0 and a stale
       // assistant message, mistaking the crash for a successful completion.
+      // A2-9: this launch's sidecar; a lead older than that reads `${sessionFile}.exit`.
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
-      if (errorInfo && sessionFile) {
+      const errorFile = process.env.PI_SUBAGENT_ERROR_FILE || (sessionFile && `${sessionFile}.exit`);
+      if (errorInfo && errorFile) {
         try {
           writeFileSync(
-            `${sessionFile}.exit`,
+            errorFile,
             JSON.stringify({
               type: "error",
               errorMessage: errorInfo.errorMessage,

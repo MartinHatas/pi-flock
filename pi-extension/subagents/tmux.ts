@@ -356,6 +356,9 @@ function interpretExitSidecar(data: any): PollResult {
 
 export const __pollForExitTest__ = { interpretExitSidecar };
 
+/** Pane option a launch script sets to Pi's exit code when it can't write the exit-code file (A2-9). */
+export const CHILD_EXIT_OPTION = "@pi-child-exit";
+
 /** Pi's exit code from a launch's exit-code file; undefined while Pi runs. Kept on disk so a lead reloaded mid-exit still sees it. */
 function readExitCode(exitFile: string): number | undefined {
   let raw: string;
@@ -369,11 +372,12 @@ function readExitCode(exitFile: string): number | undefined {
 }
 
 /**
- * Poll until the subagent exits. Checks for a `.exit` sidecar file first
- * (written by the error path), then the launch's exit-code file (`exitFile`,
- * written by the launch script once Pi returned), and a vanished pane for a
- * crash. A child launched before exit-code files existed (no `exitFile`) is
- * matched by the `__SUBAGENT_DONE_<n>__` line its script prints instead.
+ * Poll until the subagent exits. Checks the error sidecar first (written by
+ * the child's error path; per launch with `errorFile`), then the launch's
+ * exit-code file (`exitFile`, written by the launch script once Pi returned,
+ * else the pane option `@pi-child-exit` the script sets instead), and a
+ * vanished pane for a crash. A child launched before exit-code files existed
+ * (no `exitFile`) is matched by the done line its script prints instead.
  */
 export async function pollForExit(
   surface: string,
@@ -382,6 +386,8 @@ export async function pollForExit(
     interval: number;
     sessionFile?: string;
     exitFile?: string;
+    /** This launch's error sidecar (A2-9); without it, `${sessionFile}.exit`, removed once read. */
+    errorFile?: string;
     onTick?: (elapsed: number) => void;
   },
 ): Promise<PollResult> {
@@ -392,26 +398,33 @@ export async function pollForExit(
       throw new Error("Aborted while waiting for subagent to finish");
     }
 
-    // Read the screen first so a pane that died mid-read still gets the sidecar check below.
+    // Probe the pane first so a pane that died mid-probe still gets the sidecar check below. With an exit-code
+    // file the probe is the pane's exit option (set by the script when it couldn't write the file), else its text.
+    // null: the pane is gone (display-message prints an empty pane id for a missing pane instead of failing).
     let screen: string | null = null;
     try {
-      screen = await readScreenAsync(surface, 5);
+      if (options.exitFile) {
+        const { stdout } = await execFileAsync("tmux", ["display-message", "-p", "-t", surface, `#{pane_id} #{${CHILD_EXIT_OPTION}}`]);
+        const [pane, code = ""] = stdout.trim().split(" ");
+        if (pane === surface) screen = code;
+      } else screen = await readScreenAsync(surface, 5);
     } catch {}
 
-    // .exit sidecar (written by the error path) wins over any sentinel.
-    if (options.sessionFile) {
+    // The error sidecar wins over any exit code.
+    const errorFile = options.errorFile ?? (options.sessionFile && `${options.sessionFile}.exit`);
+    if (errorFile) {
       try {
-        const exitFile = `${options.sessionFile}.exit`;
-        if (existsSync(exitFile)) {
-          const data = JSON.parse(readFileSync(exitFile, "utf-8"));
-          rmSync(exitFile, { force: true });
+        if (existsSync(errorFile)) {
+          const data = JSON.parse(readFileSync(errorFile, "utf-8"));
+          // The session-wide sidecar outlives the launch; a per-launch one stays for a lead reloaded mid-exit.
+          if (!options.errorFile) rmSync(errorFile, { force: true });
           return interpretExitSidecar(data);
         }
       } catch {}
     }
 
-    // Pi returned (exit-code file; the pane sentinel for older launches), or the pane vanished (crash).
-    const exitCode = options.exitFile ? readExitCode(options.exitFile) : screen?.match(/__SUBAGENT_DONE_(\d+)__/)?.[1];
+    // Pi returned (exit-code file or pane option; the pane sentinel for older launches), or the pane vanished (crash).
+    const exitCode = options.exitFile ? readExitCode(options.exitFile) ?? (screen?.trim() || undefined) : screen?.match(/__SUBAGENT_DONE_(\d+)__/)?.[1];
     if (exitCode !== undefined) {
       return { reason: "sentinel", exitCode: Number(exitCode) };
     }
