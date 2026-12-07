@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
@@ -291,24 +292,99 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
   updateWidget();
 }
 
+/**
+ * A2-4: what a child queued for the lead (report, question, note) takes effect,
+ * and its file goes, only once its envelope (the file name, in
+ * `details.envelope`) is in the lead's session. Pi holds a steer sent to a
+ * busy lead in memory, and Esc or dequeue there drops it; the run then
+ * settles. At agent_settled each message sent while the lead was busy and
+ * still not in its session is sent again. After a lead restart the files are
+ * read again: one already in the session takes effect without a resend.
+ */
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; busy: boolean };
+const handoffs = new Map<string, Handoff>();
+
+function inLeadSession(envelope: string): boolean {
+  const entries = (live.ctx?.sessionManager.getEntries() ?? []) as Array<{ type: string; details?: { envelope?: unknown } }>;
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].type === "custom_message" && entries[i].details?.envelope === envelope) return true;
+  return false;
+}
+
+function confirmHandoff(envelope: string, handoff: Handoff): boolean {
+  if (!inLeadSession(envelope)) return false;
+  handoffs.delete(envelope);
+  handoff.apply();
+  try {
+    unlinkSync(handoff.file);
+  } catch {} // Gone already; a leftover file is read again and confirmed without a resend.
+  updateWidget();
+  return true;
+}
+
+function sendHandoff(envelope: string, handoff: Handoff): void {
+  handoff.busy = !!live.ctx && !live.ctx.isIdle();
+  live.pi?.sendMessage(handoff.message, handoff.options);
+  confirmHandoff(envelope, handoff);
+}
+
+/**
+ * Send what `build` makes of queued `file` to the lead once; it takes effect (`apply`) when confirmed.
+ * `re`: the order a terminal report closes, so a close note doesn't list it as unreported meanwhile.
+ * Returns false: the file stays until then.
+ */
+function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string }): false {
+  const envelope = basename(file);
+  const pending = handoffs.get(envelope);
+  if (pending) {
+    confirmHandoff(envelope, pending);
+    return false;
+  }
+  const { message, options, apply = () => {}, re } = build();
+  const handoff: Handoff = { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, busy: false };
+  handoffs.set(envelope, handoff);
+  if (!confirmHandoff(envelope, handoff)) sendHandoff(envelope, handoff);
+  return false;
+}
+
+/** The lead's run settled: confirm what reached its session, send again what Pi dropped. */
+export function settleHandoffs(): void {
+  for (const [envelope, handoff] of handoffs) if (!confirmHandoff(envelope, handoff) && handoff.busy) sendHandoff(envelope, handoff);
+}
+
+/** Session shutdown: what is still in flight stays on disk for the next lead session that watches the child. */
+export function dropHandoffs(): void {
+  handoffs.clear();
+}
+
+/** Orders of a child whose terminal report is on its way to the lead. */
+function reportsInFlight(sessionFile: string): Set<string> {
+  return new Set([...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])));
+}
+
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */
-function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void {
-  live.pi?.sendMessage({
-    customType: "subagent_takeover",
-    content: `Sub-agent "${running.name}": ${payload.report}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, re: payload.re },
-  }, { triggerTurn: false });
+function takeoverMessage(running: RunningSubagent, payload: OrderTakeover): ParentMessage {
+  return {
+    message: {
+      customType: "subagent_takeover",
+      content: `Sub-agent "${running.name}": ${payload.report}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, re: payload.re },
+    },
+    options: { triggerTurn: false },
+  };
 }
 
 /** A starting child will not run some inbox messages (maybe delivered, or pre-upgrade); the lead decides. */
-function deliverInboxNote(running: RunningSubagent, payload: InboxNote): void {
-  live.pi?.sendMessage({
-    customType: "subagent_inbox_note",
-    content: `Sub-agent "${running.name}": ${payload.report}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, state: payload.state, ids: payload.ids },
-  }, { triggerTurn: true, deliverAs: "steer" });
+function inboxNoteMessage(running: RunningSubagent, payload: InboxNote): ParentMessage {
+  return {
+    message: {
+      customType: "subagent_inbox_note",
+      content: `Sub-agent "${running.name}": ${payload.report}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, state: payload.state, ids: payload.ids },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+  };
 }
 
 /**
@@ -316,16 +392,19 @@ function deliverInboxNote(running: RunningSubagent, payload: InboxNote): void {
  * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
  * display-only record of the question and, later, whether it was answered or cancelled (never the answer, A2-2).
  */
-function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestionNote): void {
+function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestionNote): ParentMessage {
   if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
   else running.questions?.delete(payload.id);
-  live.pi?.sendMessage({
-    customType: "subagent_user_question",
-    content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
-  }, { triggerTurn: false });
   updateWidget();
+  return {
+    message: {
+      customType: "subagent_user_question",
+      content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
+    },
+    options: { triggerTurn: false },
+  };
 }
 
 /**
@@ -336,7 +415,7 @@ function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestion
  * message so each keeps its own reply hint and details.
  */
 export function deliverPendingQuestion(running: RunningSubagent): void {
-  deliverQuestions(running.sessionFile, (payload) => {
+  deliverQuestions(running.sessionFile, (payload, file) => handOff(file, running.sessionFile, () => {
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
@@ -355,8 +434,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       : "";
     const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
 
-    live.pi?.sendMessage(
-      {
+    return {
+      message: {
         customType: "subagent_question",
         content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${replyHint}`,
         display: true,
@@ -370,9 +449,9 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
           ...(sessionId ? { sessionId } : {}),
         },
       },
-      { triggerTurn: true, deliverAs: "steer" },
-    );
-  });
+      options: { triggerTurn: true, deliverAs: "steer" },
+    };
+  }));
 }
 
 /** Candidate consumers of a provider's contract change: the session's live and closed children in other repos. */
@@ -388,47 +467,60 @@ function relayCandidates(provider: RunningSubagent) {
  */
 export function deliverPendingReport(running: RunningSubagent): void {
   if (!live.pi) return;
-  deliverReports(running.sessionFile, (payload) => {
+  deliverReports(running.sessionFile, (payload, file) => {
     // Acks only move the order to accepted: no message, no turn.
     if (isOrderAck(payload)) {
       setOrderState(running, payload.re, "accepted");
       updateWidget();
-      return;
+      return true;
     }
-    if (isTakeover(payload)) return deliverTakeover(running, payload);
-    if (isInboxNote(payload)) return deliverInboxNote(running, payload);
-    if (isUserQuestionNote(payload)) return deliverUserQuestionNote(running, payload);
-    const { name, agent, cwd, intent } = running;
-    const { aborted, re, status, fields } = payload;
-    // One report per order: an order already closed (by a close note or an earlier report) is final, so a
-    // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
-    const current = re ? childOrders(running).get(re) : undefined;
-    const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
-    if (late) {
-      live.pi!.sendMessage({
+    if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
+    if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
+    if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    return handOff(file, running.sessionFile, () => reportMessage(running, payload));
+  });
+}
+
+/** A terminal report for the lead; `apply` closes its order and records it as the latest report. */
+function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMessage & { apply?: () => void; re?: string } {
+  const { name, agent, cwd, intent } = running;
+  const { aborted, re, status, fields } = payload;
+  // One report per order: an order already closed (by a close note or an earlier report) is final, so a
+  // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
+  const current = re ? childOrders(running).get(re) : undefined;
+  const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
+  if (late) {
+    return {
+      message: {
         customType: "subagent_report",
         content: `Sub-agent "${name}": late report on ${re}${aborted ? " (aborted)" : ""}, ignored: ${re} is already closed.\n\n${payload.report}`,
         display: true,
         details: { name, agent, cwd, intent, aborted, re, late: true, ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
-      }, { triggerTurn: false });
-      return;
-    }
-    if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
-    // With fields the chip already carries the status.
-    const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
-    const chip = fields ? ` [${formatReportChip(fields)}]` : "";
-    running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
-    if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: running.lastReport.status, chip: running.lastReport.chip });
-    const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
-    live.pi!.sendMessage({
+      },
+      options: { triggerTurn: false },
+    };
+  }
+  // With fields the chip already carries the status.
+  const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
+  const chip = fields ? ` [${formatReportChip(fields)}]` : "";
+  const lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" as const : "unknown" as const), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
+  const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
+  return {
+    message: {
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
         (consumers ? `\n\n${contractRelayNote(consumers)}` : ""),
       display: true,
       details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
-    }, { triggerTurn: true, deliverAs: "steer" });
-    updateWidget();
-  });
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+    ...(re && status !== "unknown-order" ? { re } : {}),
+    apply: () => {
+      if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
+      running.lastReport = lastReport;
+      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip });
+    },
+  };
 }
 
 /**
@@ -505,7 +597,11 @@ export function closeNote(
   now = Date.now(),
 ): ParentMessage {
   const undelivered = takeUndelivered(running.sessionFile, now);
-  const { accepted, queued } = openOrders(running);
+  // An order whose report is on its way to the lead is not open: the report closes it.
+  const inFlight = reportsInFlight(running.sessionFile);
+  const open = openOrders(running);
+  const accepted = open.accepted.filter((id) => !inFlight.has(id));
+  const queued = open.queued.filter((id) => !inFlight.has(id));
   const listed = new Set([...undelivered.lines, ...undelivered.maybe].map((line) => line.id).filter(Boolean));
   // An auto-exit child's final result answers every order it took.
   const unreported = running.persistent

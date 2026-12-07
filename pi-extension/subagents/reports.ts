@@ -183,7 +183,12 @@ export function isUserQuestionNote(payload: ReportPayload): payload is UserQuest
   return (state === "asked-user" || state === "user-answered") && typeof id === "string" && !!id;
 }
 
-export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
+/**
+ * Hand each queued report to `deliver`, oldest first. Its file is deleted
+ * afterwards unless `deliver` returns false: then the caller deletes it once
+ * the payload took effect (see orders.ts handOff).
+ */
+export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload, file: string) => boolean | unknown): void {
   for (const file of queuedFiles(`${sessionFile}.reports`)) {
     let payload: any;
     try {
@@ -195,8 +200,7 @@ export function deliverReports(sessionFile: string, deliver: (payload: ReportPay
       try { renameSync(file, `${file}.rejected`); } catch {}
       continue;
     }
-    deliver(payload);
-    unlinkSync(file);
+    if (deliver(payload, file) !== false) unlinkSync(file);
   }
 }
 
@@ -206,9 +210,10 @@ export function queueQuestion(sessionFile: string, payload: QueuedQuestion): voi
 
 /**
  * Deliver queued `ask_question` payloads in order. Malformed, non-v2, id-less or
- * question-less files are dropped so they never block the queue.
+ * question-less files are dropped so they never block the queue. A delivered
+ * file is deleted unless `deliver` returns false, as in deliverReports.
  */
-export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion) => void): void {
+export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion, file: string) => boolean | unknown): void {
   for (const file of queuedFiles(`${sessionFile}.ask.d`)) {
     let payload: any;
     try {
@@ -216,9 +221,10 @@ export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQ
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
     }
+    const valid = payload?.v === 2 && typeof payload.id === "string" && payload.id && typeof payload.question === "string" && payload.question;
+    if (valid && deliver(payload, file) === false) continue;
     try {
       unlinkSync(file);
     } catch {}
-    if (payload?.v === 2 && typeof payload.id === "string" && payload.id && typeof payload.question === "string" && payload.question) deliver(payload);
   }
 }

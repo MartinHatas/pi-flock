@@ -810,8 +810,9 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
   it("applies acks silently and sends terminal reports tagged with their order", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-acks-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-1", "queued");
@@ -838,6 +839,55 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "cancelled", "wo-3": "queued" });
       assert.equal(testApi.openOrdersLabel(child), "+1 queued");
       assert.match(testApi.renderFlockPanelLines([child], 120).join("\n"), /api.*\+1 queued/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-4: a report or question a busy lead drops on Esc is sent again; the order closes and the file goes only once it is in the lead session", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-handoff-");
+    const { api, sentMessages, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const inSession = () => lead.entries.map((entry) => entry.customType);
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 2, "sent once each while the lead holds them");
+      assert.equal(lead.steers.length, 2);
+      assert.equal(testApi.openOrdersLabel(child), "wo-1", "not closed before the lead has it");
+      assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 2, "files kept");
+      // Meanwhile a close note does not call wo-1 unreported: its report is on the way.
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      assert.equal(testApi.closeNote(child, quiet, 7), quiet);
+
+      lead.abort(); // Esc in the lead: Pi clears its queue, then the run settles.
+      assert.equal(sentMessages.length, 4, "both sent again at agent_settled");
+      assert.deepEqual(inSession(), ["subagent_report", "subagent_question"]);
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 4);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(child.lastReport.re, "wo-1");
+      assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 0);
+
+      // A lead that stopped after Pi had the report, before the file went: it takes effect, not sent twice.
+      testApi.setOrderState(child, "wo-3", "accepted");
+      queueReport(child.sessionFile, { v: 2, re: "wo-3", state: "report", report: "Status: done", aborted: false });
+      const [file] = queuedFiles(`${child.sessionFile}.reports`);
+      lead.entries.push({ type: "custom_message", customType: "subagent_report", details: { re: "wo-3", envelope: file.split("/").at(-1) } });
+      testApi.deliverPendingReport(child);
+      assert.equal(sentMessages.length, 4);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-3"), "reported");
+      assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -872,8 +922,9 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
   it("shows a late report on an order a close note already closed without waking the lead (B11)", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-late-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-1", "accepted");
@@ -957,8 +1008,9 @@ describe("protocol nudges (P-9, P-10)", () => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-nudge-q-");
     const tmux = fakeTmux({ pane: null, script: () => "exit 0" });
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = { ...makeChild(dir), surface: "%pi-test-nudge-q", registryDir: join(dir, "artifacts") };
       runningMap.clear();
@@ -1027,8 +1079,9 @@ describe("protocol nudges (P-9, P-10)", () => {
   it("shows a takeover as a dim display-only message that keeps the order open", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-takeover-");
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-7", "accepted");
@@ -1052,8 +1105,9 @@ describe("protocol v2 inbox notes at the parent (A2-3)", () => {
   it("steers the lead with the messages a starting child will not run and keeps the order open", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-maybe-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = { id: "c1", name: "api", agent: "repo", surface: "%7", sessionFile: join(dir, "api.jsonl"), startTime: 0, statusState: createStatusState({ startTimeMs: 0 }) } as any;
       testApi.setOrderState(child, "wo-2", "accepted");
@@ -1098,10 +1152,10 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     // A headless child routes the user's question here, so the lead model asks the user.
     {
-      const { api, sentMessages, registeredMessageRenderers, fire } = createMockExtensionApi();
+      const { api, sentMessages, registeredMessageRenderers, fire, lead } = createMockExtensionApi();
       (subagentsModule as any).default(api);
       const notes: string[] = [];
-      fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] },
+      fire("session_start", {}, { ...lead.ctx, hasUI: true,
         ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
       const child = makeChild(dir);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
@@ -1134,8 +1188,9 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
 
   it("puts report fields into details and a header chip; reports without fields have no chip", withFakeTmux(async (dir) => {
     const { queueReport, formatReportChip } = await import("../pi-extension/subagents/reports.ts");
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     const child = makeChild(dir);
     const fields = { status: "done" as const, contractChanges: "GET /x", branch: "feat/x", commit: "abc1234def" };
     assert.equal(formatReportChip(fields), "done · contract changes · branch feat/x@abc1234");
@@ -1177,8 +1232,9 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
     const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
     const runningMap = testApi.runningSubagents as Map<string, any>;
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
     const provider = { ...makeChild(dir), cwd: "/r/api" };
     // Live: the provider, a sibling worktree of its repo, and a consumer; closed: one consumer in the registry.

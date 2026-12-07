@@ -108,8 +108,65 @@ export async function withIsolatedAgentEnv(
 }
 
 /**
+ * The lead's session as far as Pi 1.8 hands extension messages to it
+ * (agent-session.js sendCustomMessage, clearQueue, _emitAgentSettled). Idle:
+ * a message is in the session at once (the turn it may start counts as done).
+ * Busy (`start()`): a steer waits in the agent queue until `turn()`, a turn
+ * boundary, takes it in; a no-turn message waits until the run ends. `abort()`
+ * is Esc in the lead: the queue is cleared (steers dropped), then the run
+ * settles. `settle()` fires agent_settled; a turn-starting message sent while
+ * its handlers run is sent after them, as Pi defers it.
+ */
+function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknown) {
+  const entries: any[] = [];
+  const steers: any[] = [];
+  const noTurn: any[] = [];
+  const deferred: Array<[any, any]> = [];
+  let busy = false;
+  let settling = false;
+  const append = (message: any) => entries.push({ type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details });
+  const send = (message: any, options: any = {}) => {
+    if (busy && options.triggerTurn !== false) steers.push(message);
+    else if (busy) noTurn.push(message);
+    else if (settling && options.triggerTurn) deferred.push([message, options]);
+    else append(message);
+  };
+  const ctx = {
+    hasUI: false,
+    cwd: process.cwd(),
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+    isIdle: () => !busy,
+    hasPendingMessages: () => steers.length > 0,
+    sessionManager: { getEntries: () => [...entries], getBranch: () => [...entries], getSessionId: () => undefined, getSessionDir: () => undefined },
+  };
+  const settle = (aborted = false) => {
+    busy = false;
+    noTurn.splice(0).forEach(append);
+    settling = true;
+    try {
+      fire("agent_settled", { type: "agent_settled", aborted }, ctx);
+    } finally {
+      settling = false;
+    }
+    for (const [message, options] of deferred.splice(0)) send(message, options);
+  };
+  return {
+    entries,
+    steers,
+    ctx,
+    send,
+    start() { busy = true; },
+    turn() { steers.splice(0).forEach(append); },
+    abort() { steers.length = 0; settle(true); },
+    settle,
+  };
+}
+
+/**
  * A fake pi ExtensionAPI that records what an extension registers and sends.
  * `handlers` keeps every `on()` handler per event; `fire` runs them all, as pi does.
+ * `lead` is the session sent messages land in (fakeLeadSession); `startSession()`
+ * fires session_start with its context.
  */
 export function createMockExtensionApi() {
   const handlers = new Map<string, Function[]>();
@@ -129,9 +186,13 @@ export function createMockExtensionApi() {
       for (const handler of listeners.get(channel) ?? []) handler(data);
     },
   };
+  const fire = (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx));
+  const lead = fakeLeadSession(fire);
   return {
     handlers,
-    fire: (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
+    fire,
+    lead,
+    startSession: () => fire("session_start", { type: "session_start", reason: "startup" }, lead.ctx),
     registeredTools,
     registeredCommands,
     registeredShortcuts,
@@ -160,6 +221,7 @@ export function createMockExtensionApi() {
       },
       sendMessage(message: any, options?: any) {
         sentMessages.push({ message, options });
+        lead.send(message, options);
       },
       getAllTools() {
         return [];

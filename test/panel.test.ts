@@ -797,9 +797,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
 
   it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
     const { queueQuestion, queueReport } = await import("../pi-extension/subagents/reports.ts");
-    const { api, sentMessages, registeredCommands, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredCommands, registeredMessageRenderers, startSession } = createMockExtensionApi();
     api.getActiveTools = () => ["subagent"];
     (subagentsModule as any).default(api);
+    startSession();
     const child = makeChild(dir, "api", "%5", { cwd: "/r/api" });
     runningMap.set(child.id, child);
     queueQuestion(child.sessionFile, { v: 2, id: "q-4", re: "wo-1", audience: "user", name: "api", agent: "repo", question: "Ship Friday?" });
@@ -872,9 +873,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const gone = async () => { for (let i = 0; runningMap.size && i < 500; i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
     try {
       const { queueReport } = await import("../pi-extension/subagents/reports.ts");
-      const { api, sentMessages, registeredCommands } = createMockExtensionApi();
+      const { api, sentMessages, registeredCommands, startSession } = createMockExtensionApi();
       api.getActiveTools = () => ["subagent"];
       (subagentsModule as any).default(api);
+      startSession();
       const sessionDir = join(dir, "sessions");
       const leadDir = join(sessionDir, "artifacts", "lead");
       const sessionFile = registerChild(dir, sessionDir, "lead", "svc");

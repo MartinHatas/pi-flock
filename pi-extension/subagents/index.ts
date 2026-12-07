@@ -85,6 +85,8 @@ import {
   sendDueReminders,
   sendUserMessage,
   setOrderState,
+  dropHandoffs,
+  settleHandoffs,
   steerSubagent,
   userClosedNote,
 } from "./orders.ts";
@@ -375,6 +377,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
   });
 
+  // A2-4: child output a busy lead dropped (Esc, dequeue) is sent again once its run settles.
+  pi.on("agent_settled", () => settleHandoffs());
+
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
     stopWidgetRefresh();
@@ -387,6 +392,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       agent.abortController?.abort(reason);
     }
     runningSubagents.clear();
+    dropHandoffs();
   });
 
   // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
