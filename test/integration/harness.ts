@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
-  cpSync,
+  writeFileSync,
   readdirSync,
   rmSync,
   existsSync,
@@ -135,11 +135,12 @@ export function createTestEnv(): TestEnv {
   const agentsDir = join(dir, ".pi", "agents");
   mkdirSync(agentsDir, { recursive: true });
 
-  // Copy test agent definitions into the project-local agents dir
+  // Copy test agent definitions into the project-local agents dir; children run on TEST_MODEL too.
   if (existsSync(TEST_AGENTS_SRC)) {
     for (const file of readdirSync(TEST_AGENTS_SRC)) {
       if (file.endsWith(".md")) {
-        cpSync(join(TEST_AGENTS_SRC, file), join(agentsDir, file));
+        const def = readFileSync(join(TEST_AGENTS_SRC, file), "utf8");
+        writeFileSync(join(agentsDir, file), def.replace(/^model:.*$/m, `model: ${TEST_MODEL}`));
       }
     }
   }
@@ -199,6 +200,9 @@ export function untrackSurface(env: TestEnv, surface: string): void {
  * Start a pi session in a mux surface with the subagents extension loaded.
  * Returns immediately — the pi process runs asynchronously in the surface.
  *
+ * `/flock auto on` runs first so child launches skip the approval dialog
+ * (no human in the loop); the task follows as the second CLI message.
+ *
  * The command ends with a sentinel so we can detect when pi exits:
  *   `pi ...; echo '__TEST_DONE_'$?'__'`
  */
@@ -222,6 +226,7 @@ export function startPi(
     `-e ${shellEscape(EXTENSION_SOURCE)}`,
     `--model ${shellEscape(model)}`,
     extra,
+    shellEscape("/flock auto on"),
     shellEscape(task),
   ]
     .filter(Boolean)
