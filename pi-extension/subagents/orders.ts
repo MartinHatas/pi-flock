@@ -4,7 +4,7 @@ import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-do
 import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
-import { allocateMessageId, getSessionId } from "./session.ts";
+import { allocateMessageId, getSessionId, recordLastReport } from "./session.ts";
 import { forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
 import {
@@ -383,6 +383,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
     const chip = fields ? ` [${formatReportChip(fields)}]` : "";
     running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
+    if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: running.lastReport.status, chip: running.lastReport.chip });
     live.pi!.sendMessage({
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,

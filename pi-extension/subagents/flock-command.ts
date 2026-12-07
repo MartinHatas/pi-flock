@@ -27,6 +27,8 @@ export type FlockHost = {
   dashboard(ctx: ExtensionContext): DashboardView;
   /** Send through the subagent_message path and leave the lead a note. */
   message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string): void;
+  /** Reopen a closed child with `order` as its next order, through the subagent_message reopen path. */
+  reopen(ctx: ExtensionContext, name: string, order: string): Promise<void>;
   profiles(): FlockProfile[];
   progress(ctx: ExtensionContext): Promise<void>;
   legend(ctx: ExtensionContext): Promise<void>;
@@ -194,6 +196,11 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "flock": return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
+      if (child?.closed) {
+        const text = await ctx.ui.editor(`Order for ${name} (reopens its session in a new pane)`, "");
+        if (text?.trim()) await host.reopen(ctx, name, text.trim());
+        return;
+      }
       // An open question comes first, so a reply is not sent as a new order by mistake. Pane dialogs are answered there.
       const questions = answerable(child?.questions ?? []);
       const answers = questions.map((q) => `Answer ${q.id}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);

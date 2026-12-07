@@ -1,12 +1,13 @@
 // panel.ts, renderers.ts and the dashboard: widget rows, flock panel, display helpers, frame.
-import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux } from "./helpers.ts";
+import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux, setEnv } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { classifyStatus, createStatusState, observeStatus } from "../pi-extension/subagents/status.ts";
+import { closedChildren, readNameRegistry, registerName, writeSubagentLoadout } from "../pi-extension/subagents/session.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 
@@ -782,6 +783,107 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const rendered = renderer(note.message, { expanded: false }, {}).render(80);
     assert.ok(rendered[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
   }));
+
+  /** A child registered in lead session `lead`'s registry under `sessionDir`, with its session file and loadout on disk. */
+  const registerChild = (dir: string, sessionDir: string, lead: string, name: string) => {
+    const sessionFile = join(dir, `${name}.jsonl`);
+    writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+    writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: dir, intent: "fix-login", agentDir: null });
+    registerName(join(sessionDir, "artifacts", lead), name, { sessionFile, sessionId: `${name}-session`, lastOrder: 1 });
+    return sessionFile;
+  };
+
+  it("lists this session's registered children that are not running and can still reopen (U-3c)", withLead((dir) => {
+    const sessionDir = join(dir, "sessions");
+    const leadDir = join(sessionDir, "artifacts", "lead");
+    registerChild(dir, sessionDir, "lead", "api");
+    registerChild(dir, sessionDir, "lead", "old");
+    registerChild(dir, sessionDir, "other", "stranger");
+    rmSync(registerChild(dir, sessionDir, "lead", "gone"));
+    assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", agent: "repo", cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
+    assert.deepEqual(closedChildren(join(sessionDir, "artifacts", "nobody"), new Set()), []);
+  }));
+
+  it("/flock lists a closed child after close, m reopens it live in a new pane, and it leaves the closed list (U-3c)", async () => {
+    const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = split-window ] && echo %9\nexit 0` });
+    const restoreEnv = setEnv({ PI_SUBAGENT_SHELL_READY_DELAY_MS: "0", PI_FLOCK_REDUCED_MOTION: "1" });
+    const { dir } = tmux;
+    // An aborted watcher leaves the running map once its in-flight tmux read returns.
+    const gone = async () => { for (let i = 0; runningMap.size && i < 500; i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
+    try {
+      const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+      const { api, sentMessages, registeredCommands } = createMockExtensionApi();
+      api.getActiveTools = () => ["subagent"];
+      (subagentsModule as any).default(api);
+      const sessionDir = join(dir, "sessions");
+      const leadDir = join(sessionDir, "artifacts", "lead");
+      const sessionFile = registerChild(dir, sessionDir, "lead", "svc");
+      registerChild(dir, sessionDir, "other", "stranger");
+      const child = makeChild(dir, "svc", "%5", { sessionFile, registryDir: leadDir, cwd: dir });
+      runningMap.set(child.id, child);
+      queueReport(sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false, fields: { status: "done", branch: "b", commit: "abc1234def" } } as any);
+      testApi.deliverPendingReport(child);
+      sentMessages.length = 0;
+
+      // Each dashboard opening runs the next step; an approval dialog is approved with Enter.
+      const steps: Array<(view: any) => void> = [];
+      const screens: string[] = [];
+      const editors: string[] = [];
+      const ctx = { hasUI: true, cwd: dir, sessionManager: { getBranch: () => [], getSessionDir: () => sessionDir, getSessionId: () => "lead" }, ui: {
+        notify(text: string) { throw new Error(text); },
+        editor: async (title: string) => { editors.push(title); return "Check the login flow"; },
+        custom: (factory: Function) => new Promise((done) => {
+          const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+          const text = strip(view.render(120)).join("\n");
+          if (text.includes("APPROVE")) return view.handleInput("\r");
+          screens.push(text);
+          (steps.shift() ?? ((v) => v.handleInput("\x1b")))(view);
+        }),
+      } };
+      const flock = () => registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
+      await flock();
+      assert.doesNotMatch(screens[0], /closed/, "live: not listed as closed");
+
+      // The pane closes: the child leaves the running map and shows as closed with its last report chip.
+      runningMap.delete(child.id);
+      steps.push((view) => view.handleInput("m"));
+      await flock();
+      assert.match(screens[1], /│ › ○ svc +│ ○ svc  closed/);
+      assert.match(screens[1], /profile +repo/);
+      assert.match(screens[1], /intent +fix-login/);
+      assert.match(screens[1], /report +wo-1 ✓ done · branch b@abc1234/);
+      assert.doesNotMatch(screens[1], /stranger/, "another session's closed child");
+      assert.deepEqual(editors, ["Order for svc (reopens its session in a new pane)"]);
+
+      // m reopened it through subagent_message: same session file, name and cwd, order wo-2; the dashboard comes back on it, live.
+      const [reopened] = runningMap.values();
+      assert.equal(reopened.name, "svc");
+      assert.equal(reopened.sessionFile, sessionFile);
+      assert.equal(reopened.cwd, realpathSync(dir));
+      assert.equal(reopened.surface, "%9");
+      assert.equal(readNameRegistry(leadDir).svc.lastOrder, 2);
+      assert.match(tmux.text(), /split-window -d -c \S+ -h/);
+      assert.match(screens[2], /│ › \S+ ◆9 svc/);
+      assert.doesNotMatch(screens[2], /closed/);
+      assert.deepEqual(closedChildren(leadDir, new Set(["svc"])), []);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+        ["flock_user_message", 'You reopened "svc" with order wo-2: Check the login flow', { triggerTurn: false }],
+      ]);
+
+      // Stop its watcher: it leaves the running map and is closed again.
+      reopened.abortController.abort();
+      await gone();
+      assert.equal(runningMap.size, 0);
+      assert.deepEqual(closedChildren(leadDir, new Set()).map(({ name }) => name), ["svc"]);
+    } finally {
+      // A failed assertion must not leave a watcher polling the fake pane.
+      for (const running of runningMap.values()) running.abortController?.abort();
+      await gone();
+      runningMap.clear();
+      restoreEnv();
+      tmux.restore();
+    }
+  });
 });
 
 describe("home-relative display paths (U-6)", () => {

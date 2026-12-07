@@ -11,6 +11,7 @@ import { paneBadge } from "./tmux.ts";
 import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./status.ts";
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
+import type { ClosedChild } from "./session.ts";
 import {
   live,
   refreshChildPhases,
@@ -330,8 +331,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   return lines;
 }
 
-/** Dashboard data: the same rows, colours and labels as the panel, plus each child's details. */
-export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases): DashboardView {
+/** Dashboard data: the same rows, colours and labels as the panel, plus each child's details; `closed` children follow the live ones. */
+export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases, closed: ClosedChild[] = []): DashboardView {
   const now = Date.now();
   const rows = sortWidgetRows(childRows(agents, phases, now), false);
   return {
@@ -341,7 +342,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     leadEdits: panel.leadEdits,
     flockOn: panel.flockOn,
     autoApprove: panel.autoApprove,
-    children: rows.map(({ agent, snapshot, state }) => {
+    children: [...rows.map(({ agent, snapshot, state }) => {
       const { accepted, queued } = openOrders(agent);
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
@@ -364,7 +365,13 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         reminded: hasActiveReminder(agent.reminders),
         attention: ROW_ATTENTION[state],
       };
-    }),
+    }), ...closed.map(({ name, agent, cwd, intent, lastReport }) => {
+      const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
+      return {
+        name, closed: true, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false,
+        report: lastReport && badge ? { re: lastReport.re, chip: paint(badge.phase, `${badge.glyph} ${lastReport.chip}`), text: "" } : undefined,
+      };
+    })],
   };
 }
 

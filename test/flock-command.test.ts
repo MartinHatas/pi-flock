@@ -67,6 +67,7 @@ describe("/flock command (flock-command.ts)", async () => {
       setFlock: (_: any, on: boolean) => calls.push(`flock ${on}`),
       setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
       message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
+      reopen: async (_: any, name: string, order: string) => { calls.push(`reopen ${name}: ${order}`); },
       toggleTools: () => calls.push("tools"),
       backToLead: () => calls.push("lead"),
       leftBehind: () => [],
@@ -207,6 +208,47 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["u"]), ["dashboard", "auto true", "dashboard"]);
     assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
     assert.deepEqual(await run(["s"], ["scout — Read-only recon", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "editor:Task for scout (empty: wait for instructions)", "spawn scout: map auth", "dashboard"]);
+  });
+
+  it("lists closed children dimmed after the live ones; m reopens the selected one (U-3c)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const plainText = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+    const old = { name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: "/r/old", agent: "repo", intent: "fix-login", queued: [], questions: [], reminded: false, report: { re: "wo-4", chip: "✓ done · branch b@abc1234", text: "" } };
+    const data = dashboardData();
+    data.children.push(old);
+    const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data, () => {}, "old");
+    const raw = view.render(110);
+    const text = plainText(raw).join("\n");
+    // Below the live children, in the dim grey.
+    assert.match(text, /│ {3}\? ◆6 web +│[^]*│ › ○ old +│/);
+    assert.ok(raw.some((line: string) => line.includes(`${paletteModule.PALETTE.ready.ansi}○ old`)), "dimmed");
+    assert.match(text, /○ old  closed/);
+    assert.match(text, /cwd +\/r\/old/);
+    assert.match(text, /profile +repo/);
+    assert.match(text, /intent +fix-login/);
+    assert.match(text, /report +wo-4 ✓ done · branch b@abc1234/);
+    assert.match(text, /m reopens it in a new pane: same session, name and cwd\./);
+    const bar = plainText(raw).find((line: string) => line.includes("peek"))!;
+    assert.match(bar, /m reopen /);
+
+    // m → the order editor → host.reopen with its name; Esc or an empty editor reopens nothing.
+    const run = async (keys: string[], answers: unknown[]) => {
+      const h = harness({}, answers, [keys, []], data);
+      await h.run("");
+      return h.calls;
+    };
+    const down = [DOWN, DOWN];
+    assert.deepEqual(await run([...down, "m"], ["  check the login flow\n"]), [
+      "dashboard", "editor:Order for old (reopens its session in a new pane)", "reopen old: check the login flow", "dashboard",
+    ]);
+    assert.deepEqual(await run([...down, "m"], [undefined]), ["dashboard", "editor:Order for old (reopens its session in a new pane)", "dashboard"]);
+    assert.deepEqual(await run([...down, "m"], ["  "]), ["dashboard", "editor:Order for old (reopens its session in a new pane)", "dashboard"]);
+    // No pane: Enter, p, c, a and x do nothing on it.
+    for (const key of ["\r", "p", "c", "a", "x"]) assert.deepEqual(await run([...down, key], []), ["dashboard"], key);
+    // Opens on a live child, not the closed one.
+    const h = harness({}, [], [["p"]], data);
+    await h.run("");
+    assert.deepEqual(h.calls, ["dashboard", "peek api", "dashboard"]);
   });
 
   it("ignores keys that don't apply to the selection, and unknown keys", async () => {

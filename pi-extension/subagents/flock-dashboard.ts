@@ -15,6 +15,8 @@ import { displayPath } from "./display.ts";
 export type DashboardQuestion = { id: string; re?: string; audience?: string; question?: string; inPane?: boolean };
 export type DashboardChild = {
   name: string;
+  /** Closed in this session: listed dimmed after the live children; `m` reopens it. */
+  closed?: boolean;
   /** Painted state glyph (live spinner frame). */
   glyph: string;
   /** Painted badge and name, e.g. `◆5 api`. */
@@ -59,7 +61,7 @@ type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: 
 export const DASHBOARD_KEYS: Key[] = [
   { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
-  { key: "m", label: "m", action: "message", text: "send an order or info" },
+  { key: "m", label: "m", action: "message", text: "send an order or info; reopens a closed child" },
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
@@ -139,6 +141,8 @@ export function cancelTarget(child: DashboardChild | undefined): string | undefi
 
 /** Whether a key does something for this view and selection; unlit keys are ignored. */
 export function keyEnabled(action: Key["action"], view: DashboardView, child: DashboardChild | undefined): boolean {
+  // A closed child has no pane: only `m` (reopen) applies to it.
+  if (child?.closed && (action === "focus" || action === "peek" || action === "close")) return false;
   switch (action) {
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
@@ -215,7 +219,7 @@ export class FlockDashboard {
     const rightWidth = inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
-    const right = (this.help ? helpLines() : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
+    const right = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
       .flatMap((line) => (line ? wrapTextWithAnsi(line, rightWidth - 1) : [""]))
       .slice(0, bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) =>
@@ -253,14 +257,15 @@ export class FlockDashboard {
     const offset = Math.max(0, Math.min(index - height + 1, view.children.length - height));
     return view.children.slice(Math.max(0, offset), Math.max(0, offset) + height).map((item) => {
       const mark = item === child ? `${ACCENT}${BOLD}›${RESET}` : " ";
-      return truncateToWidth(` ${mark} ${item.glyph} ${item.identity}`, width, "…");
+      const label = item.closed ? dim(`${item.glyph} ${item.identity}`) : `${item.glyph} ${item.identity}`;
+      return truncateToWidth(` ${mark} ${label}`, width, "…");
     });
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
     const next = recommendedKey(child);
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
-      const word = ACTION_WORDS[action];
+      const word = action === "message" && child?.closed ? "reopen" : ACTION_WORDS[action];
       // The next step stands out: inverse in its state colour.
       if (action === next?.action) return `${PALETTE[next.phase].ansi}${INVERSE} ${label} ${word} ${RESET}`;
       return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
@@ -327,6 +332,21 @@ function detailLines(child: DashboardChild, width: number): string[] {
     lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
   }
   return lines;
+}
+
+/** A closed child: what it was, its last report chip, and how `m` reopens it. */
+function closedLines(child: DashboardChild): string[] {
+  const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+  return [
+    dim(`${child.glyph} ${child.identity}  closed`),
+    "",
+    ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
+    ...(child.agent ? [field("profile", child.agent)] : []),
+    ...(child.intent ? [field("intent", child.intent)] : []),
+    field("report", child.report ? `${child.report.re ? dim(`${child.report.re} `) : ""}${child.report.chip}` : dim("none")),
+    "",
+    `${ACCENT}${BOLD}m${RESET} reopens it in a new pane: same session, name and cwd.`,
+  ];
 }
 
 function emptyLines(view: DashboardView): string[] {

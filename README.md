@@ -125,7 +125,7 @@ An unmerged branch or uncommitted changes add `Git refuses this until the branch
 ### Reload, resume and reopen
 
 - **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects.
-- **Reopen a closed child.** Send it an order or answer by name. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview. A persistent child resumes as persistent.
+- **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview. A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
 ## Delegation details
@@ -208,16 +208,16 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 `/flock` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live while open.
 
 - **Top:** the goal, its acceptance checks, what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
-- **Left:** the children; move with ↑/↓.
+- **Left:** the children; move with ↑/↓. Children closed in this lead session follow the live ones, dimmed (`○ api`), as long as their session can still be reopened.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a failed or stalled child, a child to close; else the first child.
-- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
+- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.`
 - **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter`, `p` for a failed or stalled child, or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview |
 | `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
@@ -241,7 +241,7 @@ What to do when a child…
 | `✗` failed or stalled | `p` peeks at what broke; `Enter` focuses its pane |
 | `◉` working | Nothing; `p` peeks, `x` cancels the order |
 
-After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a dim note such as `You sent order wo-9 to "api": <first line>`, without a turn, so it knows on its next turn.
+After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a dim note such as `You sent order wo-9 to "api": <first line>` (`You reopened "api" with order wo-9: <first line>` for a closed child), without a turn, so it knows on its next turn.
 
 ### Colours
 
