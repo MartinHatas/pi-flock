@@ -30,6 +30,8 @@ export type DashboardChild = {
   /** Current (accepted) order, and the queued ones. */
   order?: string;
   queued: string[];
+  /** First line of each open order (orders.json `text`); missing for orders sent before it was stored. */
+  orderTexts?: Record<string, string>;
   snippet?: string;
   /** Scoped goal of the child's current order. */
   goal?: string;
@@ -134,9 +136,15 @@ const BOLD = "\x1b[1m";
 const INVERSE = "\x1b[1;7m";
 const dim = (text: string) => `${DIM}${text}${RESET}`;
 
-/** The order `x` cancels: the accepted one, else the first queued. */
-export function cancelTarget(child: DashboardChild | undefined): string | undefined {
-  return child?.order ?? child?.queued[0];
+/** The orders `x` can cancel, the running one first so it is the default pick. */
+export function cancelTargets(child: DashboardChild | undefined): string[] {
+  return child ? [...(child.order ? [child.order] : []), ...child.queued] : [];
+}
+
+/** `7 · working · <first line>`: an open order for the details pane and the cancel picker. */
+export function orderLine(child: Pick<DashboardChild, "order" | "orderTexts">, id: string): string {
+  const text = child.orderTexts?.[id];
+  return [humanIds(id).replace(/^order /, ""), id === child.order ? PALETTE.working.word : "queued", ...(text ? [oneLine(text)] : [])].join(" · ");
 }
 
 /** Whether a key does something for this view and selection; unlit keys are ignored. */
@@ -146,7 +154,7 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
   switch (action) {
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
-    case "cancel": return !!cancelTarget(child);
+    case "cancel": return cancelTargets(child).length > 0;
     case "spawn": case "auto": return view.flockOn;
     default: return true;
   }
@@ -313,8 +321,11 @@ function detailLines(child: DashboardChild, width: number): string[] {
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
     ...(child.branch ? [field("branch", child.branch)] : []),
     ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
-    field("order", [child.order ? humanIds(child.order) : "none", child.queued.length ? dim(`· queued ${child.queued.map(humanIds).join(", ")}`) : ""].filter(Boolean).join(" ")),
   ];
+  // One line per open order, cut to the pane so the list stays compact.
+  const open = cancelTargets(child);
+  if (!open.length) lines.push(field("orders", dim("none")));
+  open.forEach((id, i) => lines.push(truncateToWidth(field(i ? "" : "orders", orderLine(child, id)), width, "…")));
   if (child.goal) lines.push(field("goal", `◎ ${oneLine(child.goal)}`));
   lines.push(field("recap", child.recap ? `↳ ${child.recap.age ? dim(`${child.recap.age} · `) : ""}${oneLine(child.recap.text)}` : dim("↳ No recap yet")));
   if (child.snippet) lines.push(field("latest", dim(`↳ ${oneLine(child.snippet)}`)));
@@ -323,7 +334,8 @@ function detailLines(child: DashboardChild, width: number): string[] {
     lines.push("", `${PALETTE.question.ansi}${BOLD}Questions${RESET}`);
     for (const q of child.questions) {
       const to = q.audience === "user" ? ` ${PALETTE.question.ansi}${BOLD}→ YOU${RESET}` : "";
-      lines.push(` ${PALETTE.question.ansi}${humanIds(q.id)}${RESET}${q.re ? dim(` on ${humanIds(q.re)}`) : ""}${to}${q.question ? `  ${oneLine(q.question)}` : ""}`);
+      const first = q.question?.split("\n").find((line) => line.trim());
+      lines.push(` ${PALETTE.question.ansi}${humanIds(q.id)}${RESET}${q.re ? dim(` on ${humanIds(q.re)}`) : ""}${to}${first ? `  ${oneLine(first)}` : ""}`);
     }
   }
   if (child.report) {

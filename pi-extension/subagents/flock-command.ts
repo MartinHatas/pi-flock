@@ -1,7 +1,7 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
-import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
+import { answerable, cancelTargets, orderLine, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
@@ -232,8 +232,13 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       return;
     }
     case "cancel": {
-      const order = cancelTarget(child);
-      if (order && (await ctx.ui.confirm(`Cancel ${humanIds(order)} for ${name}?`, "The child stops the order and reports it as cancelled."))) host.message(ctx, name, "cancel", "", order);
+      // Several open orders: pick one; the running one is listed first, so Enter takes it.
+      const orders = cancelTargets(child);
+      const labels = orders.map((id) => orderLine(child!, id));
+      const order = orders[orders.length === 1 ? 0 : labels.indexOf((await ctx.ui.select(`Cancel which order of ${name}?`, labels)) ?? "")];
+      if (!order) return;
+      const text = child?.orderTexts?.[order];
+      if (await ctx.ui.confirm(`Cancel ${humanIds(order)} for ${name}?${text ? ` — ${text}` : ""}`, "The child stops the order and reports it as cancelled.")) host.message(ctx, name, "cancel", "", order);
       return;
     }
   }

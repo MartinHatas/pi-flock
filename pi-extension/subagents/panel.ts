@@ -363,6 +363,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         agent: agent.agent,
         order: accepted.at(-1),
         queued,
+        orderTexts: Object.fromEntries([...accepted, ...queued].flatMap((id) => agent.orderTexts?.has(id) ? [[id, agent.orderTexts.get(id)!]] : [])),
         snippet: agent.activity?.lastText,
         goal: currentOrderGoal(agent),
         recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },
