@@ -42,6 +42,7 @@ export const askQuestionTool = {
     "or you need information or confirmation you don't have. Prefer asking over guessing. " +
     "Set `audience: \"user\"` when only the human user can decide (preferences, approvals, product or risk calls): " +
     "a dialog opens in your own pane and the tool returns the user's answer (`User answered: …` or `User cancelled the question.`). " +
+    "Answers are recorded in your transcript, so never ask for secrets; for a secret, tell the user to put it in a file or env var themselves. " +
     "When the answer is a choice, pass `options` (up to 6, the user can still type their own) and `multiSelect` if several may apply. " +
     "The default `audience: \"orchestrator\"` returns a question id (`q-N`) at once; stop and wait, the reply arrives as your next message `[orchestrator answer re q-N]`. " +
     "Ask exactly one question per call; make separate calls for unrelated questions.",

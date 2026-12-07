@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
@@ -304,16 +304,16 @@ function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void
 /**
  * U-8: the child asks the user in its own pane. Track it for the panel and dashboard
  * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
- * display-only record of the question and, later, the answer.
+ * display-only record of the question and, later, whether it was answered or cancelled (never the answer, A2-2).
  */
 function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestionNote): void {
   if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
   else running.questions?.delete(payload.id);
   live.pi?.sendMessage({
     customType: "subagent_user_question",
-    content: `Sub-agent "${running.name}": ${payload.report}`,
+    content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
     display: true,
-    details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}) },
+    details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
   }, { triggerTurn: false });
   updateWidget();
 }

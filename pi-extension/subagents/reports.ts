@@ -54,11 +54,18 @@ export type OrderReport = {
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
 /**
  * Display-only notes about a `user` question the child asks in its own pane (U-8):
- * `asked-user` when the dialog opens, `user-answered` when it closes (`answer` absent = cancelled).
+ * `asked-user` when the dialog opens, `user-answered` when it closes. Never the answer itself (A2-2):
+ * it stays in the child's own transcript.
  */
 export type UserQuestionNote =
   | { v: 2; re?: string; state: "asked-user"; id: string; question: string; report: string }
-  | { v: 2; re?: string; state: "user-answered"; id: string; answer?: string; report: string };
+  | { v: 2; re?: string; state: "user-answered"; id: string; question: string; status: "answered" | "cancelled"; report: string };
+
+/** The note line, from the id, order, question and status only: any other field a child sends is ignored. */
+export function userQuestionLine(note: UserQuestionNote): string {
+  const what = note.state === "asked-user" ? "asks YOU in its pane" : note.status === "cancelled" ? "cancelled" : "answered";
+  return `${what} ${note.id}${note.re ? ` (re ${note.re})` : ""}: ${note.question}`;
+}
 export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
