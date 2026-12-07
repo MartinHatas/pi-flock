@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { frameBox, frameEdge } from "./frame.ts";
+import { humanIds } from "./display.ts";
 
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
 export type ProgressState = {
@@ -21,7 +22,7 @@ export type ProgressState = {
   attention?: boolean;
   /** Painted badge and name (`◆5 api`); falls back to `summary`. */
   identity?: string;
-  /** Current order id, e.g. `wo-7`. */
+  /** Current order id, e.g. `wo-7`; shown as `order 7`. */
   order?: string;
   /** Checkout shown on the card header's right side. */
   location?: string;
@@ -145,7 +146,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
           return state.attention && pulseOn ? theme.inverse(styled) : styled;
         };
         const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
-        const order = state.order ? theme.fg("muted", state.order) : "";
+        const order = state.order ? theme.fg("muted", humanIds(state.order)) : "";
         if (options.compact === "always" || (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width))) {
           // One framed line; the next step beats the goal.
           const tail = state.next ? stateColor(theme, state, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : "";

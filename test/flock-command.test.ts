@@ -193,15 +193,15 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["m"], [undefined]), ["dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "dashboard"], "Esc in the kind picker sends nothing");
     assert.deepEqual(await run(["m"], ["New order — new work for api, one report", "  "]), ["dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "dashboard"], "an empty editor sends nothing");
     // One open question: no picker, `re` is set.
-    assert.deepEqual(await run([DOWN, "a"], ["v2"]), ["dashboard", 'editor:Answer q-2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
+    assert.deepEqual(await run([DOWN, "a"], ["v2"]), ["dashboard", 'editor:Answer question 2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
     // Several: pick the q-N; the oldest is first.
     const two = dashboardData();
     two.children[1].questions.push({ id: "q-3", audience: "orchestrator", question: "port?" });
-    assert.deepEqual(await run([DOWN, "a"], ["re q-3 · port?", "8080"], {}, two), [
-      "dashboard", "select:Answer web [re q-2 → YOU · v1 or v2? | re q-3 · port?]", 'editor:Answer q-3 from web: "port?"', "message answer web re q-3: 8080", "dashboard",
+    assert.deepEqual(await run([DOWN, "a"], ["question 3 · port?", "8080"], {}, two), [
+      "dashboard", "select:Answer web [question 2 → YOU · v1 or v2? | question 3 · port?]", 'editor:Answer question 3 from web: "port?"', "message answer web re q-3: 8080", "dashboard",
     ]);
-    assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel wo-7 for api?", "message cancel api re wo-7: ", "dashboard"]);
-    assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel wo-7 for api?", "dashboard"]);
+    assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel order 7 for api?", "message cancel api re wo-7: ", "dashboard"]);
+    assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel order 7 for api?", "dashboard"]);
     assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
     assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
@@ -226,7 +226,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /cwd +\/r\/old/);
     assert.match(text, /profile +repo/);
     assert.match(text, /intent +fix-login/);
-    assert.match(text, /report +wo-4 ✓ done · branch b@abc1234/);
+    assert.match(text, /report +on order 4 ✓ done · branch b@abc1234/);
     assert.match(text, /m reopens it in a new pane: same session, name and cwd\./);
     const bar = plainText(raw).find((line: string) => line.includes("peek"))!;
     assert.match(bar, /m reopen /);
@@ -258,7 +258,7 @@ describe("/flock command (flock-command.ts)", async () => {
     data.children.push({ name: "web-docs", glyph: "✓", identity: "◆7 web-docs", status: "reported", cwd: "/r/web/.worktrees/docs", queued: [], questions: [], reminded: false });
     data.children.push({ name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: "/r/old", queued: [], questions: [], reminded: false });
     const prefill = "Goal: adopt the contract change reported by web.\n\nContract (verbatim from web's report on wo-2):\nGET /v2/odds returns price as a string\n";
-    const relay = "Relay contract from web (wo-2) — new order with its contract changes verbatim";
+    const relay = "Relay contract from web (order 2) — new order with its contract changes verbatim";
     const run = async (keys: string[], answers: unknown[]) => {
       const h = harness({}, answers, [keys, []], data);
       await h.run("");
@@ -305,7 +305,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ mode ● auto ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ flock ● auto ○ ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · checks 2/);
     assert.match(text, /• tests pass/);
     assert.match(text, /↳ 2m ago · merged api/);
@@ -315,13 +315,13 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /cwd +\/r\/web/);
     // The open question leads the details in an amber box that says which key answers it.
     const amber = paletteModule.PALETTE.question.ansi;
-    const banner = lines.findIndex((line) => line.includes("QUESTION FOR YOU · q-2"));
-    assert.match(lines[banner], /│ ╭─ QUESTION FOR YOU · q-2 ─+╮ │$/);
+    const banner = lines.findIndex((line) => line.includes("QUESTION 2 FOR YOU"));
+    assert.match(lines[banner], /│ ╭─ QUESTION 2 FOR YOU ─+╮ │$/);
     assert.match(lines[banner + 1], /│ │ v1 or v2\? +│ │$/);
     assert.match(lines[banner + 2], /│ │ Press a to answer +│ │$/);
     assert.match(lines[banner + 3], /│ ╰─+╯ │$/);
     assert.ok(raw[banner].includes(`${amber}╭─`), "amber box");
-    assert.match(text, /Report on wo-2  ◐ partial/);
+    assert.match(text, /Report on order 2  ◐ partial/);
     assert.match(text, / Changes: x/);
     data.children[1].report.text = "Status: done\n\x1b[2Jcleared\x07";
     assert.ok(!view.render(110).join("").includes("\x1b[2J"), "control sequences in child text never reach the overlay");
@@ -334,7 +334,7 @@ describe("/flock command (flock-command.ts)", async () => {
     // ↑ selects api: its order, queue, branch and snippet; then `?` shows key help without picking.
     view.handleInput("\x1b[A");
     const api = plainText(view.render(110)).join("\n");
-    assert.match(api, /order +wo-7 · queued wo-8/);
+    assert.match(api, /order +order 7 · queued order 8/);
     assert.match(api, /branch +pi-intent\/api-1/);
     assert.match(api, /latest +↳ running npm test/);
     view.handleInput("?");
@@ -389,12 +389,12 @@ describe("/flock command (flock-command.ts)", async () => {
 
     // A lead question gets the same banner, addressed to the lead.
     const lead = open([leadQ]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
-    assert.match(lead, /╭─ QUESTION FOR THE LEAD · q-5 ─+╮/);
+    assert.match(lead, /╭─ QUESTION 5 FOR THE LEAD ─+╮/);
     assert.match(lead, /│ Which port\? +│/);
     // Several questions: the user's leads the banner, all are listed.
     const both = open([kid("x", "question", [leadQ.questions[0], userQ.questions[0]])]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
-    assert.match(both, /QUESTION FOR YOU · q-1/);
-    assert.match(both, /Questions[\s\S]*q-5[\s\S]*q-1 → YOU/);
+    assert.match(both, /QUESTION 1 FOR YOU/);
+    assert.match(both, /Questions[\s\S]*question 5[\s\S]*question 1 → YOU/);
   });
 
   it("a question in the child's pane highlights Enter; a stays for questions to the lead (U-8)", async () => {
@@ -408,28 +408,28 @@ describe("/flock command (flock-command.ts)", async () => {
     const inverse = (label: string) => `${PALETTE.question.ansi}\x1b[1;7m ${label} \x1b[0m`;
     assert.ok(bar([inPane]).includes(inverse("Enter focus")), "Enter is the next step");
     assert.ok(bar([inPane]).includes(`${PALETTE.ready.ansi}a answer`), "a is unlit");
-    assert.match(render([inPane]).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n"), /QUESTION FOR YOU · q-1[\s\S]*Press Enter to answer in its pane/);
+    assert.match(render([inPane]).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n"), /QUESTION 1 FOR YOU[\s\S]*Press Enter to answer in its pane/);
     assert.ok(bar([inPane, toLead]).includes(inverse("Enter focus")), "the user's question leads");
     assert.ok(bar([toLead]).includes(inverse("a answer")));
     // `a` and `m` only offer the lead's question; with only a pane question, `a` does nothing.
     const data = dashboardData({ children: [{ ...dashboardData().children[1], questions: [inPane, toLead] }] });
     let h = harness({}, ["Port 80"], [["a"], []], data);
     await h.run("");
-    assert.deepEqual(h.calls, ["dashboard", 'editor:Answer q-2 from web: "Port?"', "message answer web re q-2: Port 80", "dashboard"]);
+    assert.deepEqual(h.calls, ["dashboard", 'editor:Answer question 2 from web: "Port?"', "message answer web re q-2: Port 80", "dashboard"]);
     h = harness({}, [undefined], [["m"], []], data);
     await h.run("");
-    assert.doesNotMatch(h.calls[1], /q-1/);
+    assert.doesNotMatch(h.calls[1], /question 1/);
     h = harness({}, [], [["a"]], dashboardData({ children: [{ ...dashboardData().children[1], questions: [inPane] }] }));
     await h.run("");
     assert.deepEqual(h.calls, ["dashboard"]);
   });
 
   it("m offers to answer an open question first and runs the answer flow; the editor names the question (U-4)", async () => {
-    const answerLabel = 'Answer q-2: "v1 or v2?" — reply to its question; it continues the current order';
+    const answerLabel = 'Answer question 2: "v1 or v2?" — reply to its question; it continues the current order';
     const menu = `select:Message web [${answerLabel} | New order — new work for web, one report | Info — context only, no turn, no report]`;
     let h = harness({}, [answerLabel, "v2"], [[DOWN, "m"], []]);
     await h.run("");
-    assert.deepEqual(h.calls, ["dashboard", menu, 'editor:Answer q-2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
+    assert.deepEqual(h.calls, ["dashboard", menu, 'editor:Answer question 2 from web: "v1 or v2?"', "message answer web re q-2: v2", "dashboard"]);
     // Still possible to send a new order on purpose.
     h = harness({}, ["New order — new work for web, one report", "next task"], [[DOWN, "m"], []]);
     await h.run("");
@@ -439,10 +439,10 @@ describe("/flock command (flock-command.ts)", async () => {
     data.children[1].questions[0].question = "word ".repeat(60);
     h = harness({}, [], [[DOWN, "m"], []], data);
     await h.run("");
-    assert.match(h.calls[1], /Answer q-2: "(word ){11}word…" — /);
+    assert.match(h.calls[1], /Answer question 2: "(word ){11}word…" — /);
     h = harness({}, ["x"], [[DOWN, "a"], []], data);
     await h.run("");
-    assert.match(h.calls[1], /^editor:Answer q-2 from web: "(word ){23}word…"$/);
+    assert.match(h.calls[1], /^editor:Answer question 2 from web: "(word ){23}word…"$/);
   });
 
   it("? explains what to do in each state, not just the keys (U-4)", async () => {
@@ -451,8 +451,8 @@ describe("/flock command (flock-command.ts)", async () => {
     view.handleInput("?");
     const text = view.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     assert.match(text, /What to do when a child…/);
-    assert.match(text, /\? asks YOU +Enter → answer the dialog in its pane/);
-    assert.match(text, /\? asks the lead +nothing: the lead answers; a answers it yourself/);
+    assert.match(text, /\? asking you +Enter → answer the dialog in its pane/);
+    assert.match(text, /\? asking the lead +nothing: the lead answers; a answers it yourself/);
     assert.match(text, /● reported +Enter → read the report in its pane/);
     assert.match(text, /✓ ready to close +c → close it/);
     assert.match(text, /Keys · unlit keys/);
@@ -469,7 +469,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const { PALETTE } = paletteModule;
     const lines: string[] = testApi.legendLines();
     for (const [phase, swatch] of Object.entries(PALETTE)) {
-      assert.ok(lines.some((line) => line.startsWith(swatch.ansi) && line.includes(phase) && line.includes(swatch.meaning)), phase);
+      assert.ok(lines.some((line) => line.startsWith(swatch.ansi) && line.includes(swatch.word) && line.includes(swatch.meaning)), phase);
     }
     const plain = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
     assert.ok(plain.some((line) => /◆1 .*identity/.test(line)));

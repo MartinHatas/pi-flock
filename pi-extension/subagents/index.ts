@@ -10,7 +10,7 @@ import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
-import { displayPath } from "./display.ts";
+import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
 import {
   isTmuxAvailable,
@@ -269,10 +269,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       details: [
         ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
         ...children.map((child, i) => {
-          const phase = live.childPhases.get(child.surface);
           const { accepted, queued } = openOrders(child);
-          const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
-          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
+          const orders = [...accepted.map((id) => `${humanIds(id)} accepted`), ...queued.map((id) => `${humanIds(id)} queued`)].join(", ");
+          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
         }),
       ],
     };
@@ -901,8 +900,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return {
         children: [...runningSubagents.values()].map((child) => {
           const state = childWidgetState(child, now);
-          const orders = openOrdersLabel(child);
-          return { name: child.name, label: [`${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`, WIDGET_STATE_NAMES[state] ?? state, orders].filter(Boolean).join(" · ") };
+          const orders = humanIds(openOrdersLabel(child));
+          return { name: child.name, label: [`${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`, WIDGET_STATE_NAMES[state], orders].filter(Boolean).join(" · ") };
         }),
         goal: readGoal(ctx),
         flockOn: isOrchestrating(),
@@ -970,7 +969,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         customType: "flock_user_message",
         content: `${reopened ? `You reopened "${name}" with order ${details.messageId}` : `You sent order ${details.messageId} to "${name}"`}: ${order.split("\n")[0]}`,
         display: true,
-        details: { name, kind: "order", id: details.messageId, reopened },
+        details: { name, kind: "order", id: details.messageId, reopened, text: order.split("\n")[0] },
       }, { triggerTurn: false });
     },
     spawn: (ctx, agentName, task) => {

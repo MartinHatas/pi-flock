@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Contract relay: a report whose `Contract changes:` is not `none`/`n/a`/empty shows the text verbatim on the lead's report card (`⇄ Contract changes · relay verbatim to …`), and the lead's model gets a note under the report to pass it verbatim into each consumer's work order, with the session's live and closed children in other repos as candidate consumers. Dashboard `m` offers `Relay contract from <child> (wo-N)`, a new order pre-filled with that text.
+- One word per child state on every surface, from `palette.ts`: `working`, `asking`, `needs approval`, `reported`, `ready to close`, `interrupted`, `failed`, `idle` (panel rows and counts, dashboard, Legend, `?` help, child card badges, pane border). Card `READY` is now `IDLE`, `WAITING FOR ANSWER` `ASKING`, `WAITING FOR APPROVAL` `NEEDS APPROVAL`, `REPORTED · REVIEW` `REPORTED`; panel `active`/`waiting` read `working`/`idle`. On screen, orders and questions read `order 7` and `question 2`, and message ids (`m-N`) are gone; what the models read keeps `wo-N`/`q-N`/`m-N`. The dashboard and panel switch `mode` is now `flock`.
 
 ## [0.1.0] - 2026-12-07
 

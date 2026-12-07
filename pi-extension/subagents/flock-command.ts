@@ -3,7 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
-import { displayPath } from "./display.ts";
+import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers } from "./reports.ts";
 
@@ -201,7 +201,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];
-      const relayKinds = relays.map((relay) => `Relay contract from ${relay.from}${relay.re ? ` (${relay.re})` : ""} — new order with its contract changes verbatim`);
+      const relayKinds = relays.map((relay) => `Relay contract from ${relay.from}${relay.re ? ` (${humanIds(relay.re)})` : ""} — new order with its contract changes verbatim`);
       if (child?.closed) {
         const kinds = [`New order — reopens ${name} in a new pane`, ...relayKinds];
         const index = relays.length ? kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "") : 0;
@@ -212,7 +212,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       }
       // An open question comes first, so a reply is not sent as a new order by mistake. Pane dialogs are answered there.
       const questions = answerable(child?.questions ?? []);
-      const answers = questions.map((q) => `Answer ${q.id}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);
+      const answers = questions.map((q) => `Answer ${humanIds(q.id)}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);
       const kinds = [...answers, `New order — new work for ${name}, one report`, ...relayKinds, "Info — context only, no turn, no report"];
       const index = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
       if (index < 0) return;
@@ -226,14 +226,14 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "answer": {
       const questions = answerable(child?.questions ?? []);
       // The oldest open question comes first, so Enter answers it.
-      const labels = questions.map((q) => `re ${q.id}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${shorten(q.question, 80)}` : ""}`);
+      const labels = questions.map((q) => `${humanIds(q.id)}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${shorten(q.question, 80)}` : ""}`);
       const index = questions.length === 1 ? 0 : labels.indexOf((await ctx.ui.select(`Answer ${name}`, labels)) ?? "");
       if (questions[index]) await answerQuestion(ctx, host, name, questions[index]);
       return;
     }
     case "cancel": {
       const order = cancelTarget(child);
-      if (order && (await ctx.ui.confirm(`Cancel ${order} for ${name}?`, "The child stops the order and reports it as cancelled."))) host.message(ctx, name, "cancel", "", order);
+      if (order && (await ctx.ui.confirm(`Cancel ${humanIds(order)} for ${name}?`, "The child stops the order and reports it as cancelled."))) host.message(ctx, name, "cancel", "", order);
       return;
     }
   }
@@ -261,7 +261,7 @@ const shorten = (text: string, max: number) => {
 
 /** The answer editor names the question, so the user sees what they are answering. */
 async function answerQuestion(ctx: ExtensionContext, host: FlockHost, name: string, question: DashboardQuestion): Promise<void> {
-  const title = `Answer ${question.id} from ${name}${question.question ? `: "${shorten(question.question, 120)}"` : ""}`;
+  const title = `Answer ${humanIds(question.id)} from ${name}${question.question ? `: "${shorten(question.question, 120)}"` : ""}`;
   const text = await ctx.ui.editor(title, "");
   if (text?.trim()) host.message(ctx, name, "answer", text.trim(), question.id);
 }

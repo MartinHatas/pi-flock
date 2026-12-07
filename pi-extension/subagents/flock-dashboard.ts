@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
-import { displayPath } from "./display.ts";
+import { displayPath, humanIds } from "./display.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -69,13 +69,13 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
   { key: "l", label: "l", action: "legend", text: "what the colours mean" },
-  { key: "o", label: "o", action: "flock", text: "flock mode on/off" },
+  { key: "o", label: "o", action: "flock", text: "flock mode on/off: on, the lead delegates to children; off, a plain pi session" },
   { key: "u", label: "u", action: "auto", text: "auto-approve launches on/off" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "flock", auto: "auto", help: "keys",
 };
 
 /** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
@@ -120,13 +120,13 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
 
 /** What to do for each state; the dashboard's `?` help and the README table say the same. */
 export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }> = [
-  { phase: "question", when: "asks YOU", todo: "Enter → answer the dialog in its pane" },
-  { phase: "question", when: "asks the lead", todo: "nothing: the lead answers; a answers it yourself" },
-  { phase: "approval", when: "asks approval", todo: "Enter → approve or cancel its launch in its pane" },
-  { phase: "review", when: "reported", todo: "Enter → read the report in its pane; m sends the next order" },
-  { phase: "done", when: "ready to close", todo: "c → close it" },
-  { phase: "failed", when: "failed/stalled", todo: "p → peek at what broke; Enter focuses its pane" },
-  { phase: "working", when: "working", todo: "nothing; p to peek, x to cancel the order" },
+  { phase: "question", when: `${PALETTE.question.word} you`, todo: "Enter → answer the dialog in its pane" },
+  { phase: "question", when: `${PALETTE.question.word} the lead`, todo: "nothing: the lead answers; a answers it yourself" },
+  { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
+  { phase: "review", when: PALETTE.review.word, todo: "Enter → read the report in its pane; m sends the next order" },
+  { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
+  { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },
+  { phase: "working", when: PALETTE.working.word, todo: "nothing; p to peek, x to cancel the order" },
 ];
 
 const DIM = PALETTE.ready.ansi;
@@ -208,7 +208,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split?: number) =>
       `${ACCENT}${left}${split === undefined ? "─".repeat(inner) : `${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}`}${right}${RESET}`;
 
-    const switches = `mode ${dot(view.flockOn)} auto ${dot(view.autoApprove)}`;
+    const switches = `flock ${dot(view.flockOn)} auto ${dot(view.autoApprove)}`;
     const title = ` ${view.title} `;
     const fill = Math.max(0, inner - visibleWidth(title) - visibleWidth(switches) - 2);
     const top = `${ACCENT}╭${RESET}${truncateToWidth(title, Math.max(0, inner - visibleWidth(switches) - 2), "…")}${ACCENT}${"─".repeat(fill)}${RESET} ${switches} ${ACCENT}╮${RESET}`;
@@ -293,7 +293,7 @@ const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x0
 export function questionBanner(q: DashboardQuestion, width: number): string[] {
   const amber = PALETTE.question.ansi;
   const w = Math.max(16, width);
-  const title = ` QUESTION ${q.audience === "user" ? "FOR YOU" : "FOR THE LEAD"} · ${q.id} `;
+  const title = ` ${humanIds(q.id).toUpperCase()} ${q.audience === "user" ? "FOR YOU" : "FOR THE LEAD"} `;
   const row = (text: string) => `${amber}│${RESET} ${text}${" ".repeat(Math.max(0, w - 4 - visibleWidth(text)))} ${amber}│${RESET}`;
   return [
     `${amber}╭─${BOLD}${truncateToWidth(title, w - 3)}${RESET}${amber}${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}╮${RESET}`,
@@ -313,7 +313,7 @@ function detailLines(child: DashboardChild, width: number): string[] {
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
     ...(child.branch ? [field("branch", child.branch)] : []),
     ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
-    field("order", [child.order ?? "none", child.queued.length ? dim(`· queued ${child.queued.join(", ")}`) : ""].filter(Boolean).join(" ")),
+    field("order", [child.order ? humanIds(child.order) : "none", child.queued.length ? dim(`· queued ${child.queued.map(humanIds).join(", ")}`) : ""].filter(Boolean).join(" ")),
   ];
   if (child.goal) lines.push(field("goal", `◎ ${oneLine(child.goal)}`));
   lines.push(field("recap", child.recap ? `↳ ${child.recap.age ? dim(`${child.recap.age} · `) : ""}${oneLine(child.recap.text)}` : dim("↳ No recap yet")));
@@ -323,12 +323,12 @@ function detailLines(child: DashboardChild, width: number): string[] {
     lines.push("", `${PALETTE.question.ansi}${BOLD}Questions${RESET}`);
     for (const q of child.questions) {
       const to = q.audience === "user" ? ` ${PALETTE.question.ansi}${BOLD}→ YOU${RESET}` : "";
-      lines.push(` ${PALETTE.question.ansi}${q.id}${RESET}${q.re ? dim(` re ${q.re}`) : ""}${to}${q.question ? `  ${oneLine(q.question)}` : ""}`);
+      lines.push(` ${PALETTE.question.ansi}${humanIds(q.id)}${RESET}${q.re ? dim(` on ${humanIds(q.re)}`) : ""}${to}${q.question ? `  ${oneLine(q.question)}` : ""}`);
     }
   }
   if (child.report) {
     const prose = child.report.text.split("\n").filter((line) => line.trim());
-    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${child.report.re}`) : ""}  ${child.report.chip}`);
+    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}`);
     lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
   }
   return lines;
@@ -343,7 +343,7 @@ function closedLines(child: DashboardChild): string[] {
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
     ...(child.agent ? [field("profile", child.agent)] : []),
     ...(child.intent ? [field("intent", child.intent)] : []),
-    field("report", child.report ? `${child.report.re ? dim(`${child.report.re} `) : ""}${child.report.chip}` : dim("none")),
+    field("report", child.report ? `${child.report.re ? dim(`on ${humanIds(child.report.re)} `) : ""}${child.report.chip}` : dim("none")),
     "",
     `${ACCENT}${BOLD}m${RESET} reopens it in a new pane: same session, name and cwd.`,
   ];

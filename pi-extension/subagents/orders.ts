@@ -7,6 +7,7 @@ import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
 import { forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
+import { humanIds } from "./display.ts";
 import {
   live,
   observeRunningSubagent,
@@ -216,7 +217,7 @@ export function sendUserMessage(params: { name: string; kind: MessageKind; messa
     customType: "flock_user_message",
     content: `You sent ${params.kind} ${details.messageId}${params.re ? ` re ${params.re}` : ""} to "${details.name}"${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
-    details: { name: details.name, kind: params.kind, id: details.messageId, ...(params.re ? { re: params.re } : {}) },
+    details: { name: details.name, kind: params.kind, id: details.messageId, ...(params.re ? { re: params.re } : {}), text: firstLine },
   }, { triggerTurn: false });
   return result;
 }
@@ -261,7 +262,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
     for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
       if (question && running.questions?.get(question)?.inPane) {
-        live.ctx?.ui.notify(`${line} Answer it in its pane: /flock → Enter.`, "warning");
+        live.ctx?.ui.notify(`${humanIds(line)} Answer it in its pane: /flock → Enter.`, "warning");
         ringBell(`${running.name} still waits for your answer in its pane`);
       } else lines.push(line);
     }

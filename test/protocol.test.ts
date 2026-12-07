@@ -624,7 +624,7 @@ describe("protocol nudges (P-9, P-10)", () => {
       assert.equal(testApi.openOrdersLabel(child), "wo-7");
       const renderer = registeredMessageRenderers.find(({ name }) => name === "subagent_takeover").renderer;
       const theme = { fg: (color: string, text: string) => `<${color}>${text}` };
-      assert.ok(renderer(sentMessages[0].message, {}, theme).render(80).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": User took over during wo-7`));
+      assert.ok(renderer(sentMessages[0].message, {}, theme).render(80).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": User took over during order 7`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -684,7 +684,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_question");
       const userRaw = renderer(user, { expanded: true }, theme).render(120).join("\n");
       const userBox = plain([userRaw]);
-      assert.match(userBox, /asks q-3 re wo-7 → user  YOU /);
+      assert.match(userBox, /asks question 3 on order 7 → user  YOU /);
       const amber = paletteModule.PALETTE.question.ansi;
       assert.ok(userRaw.includes(`${amber}?`) && userRaw.includes(`${amber} YOU `), "question icon and YOU tag are question amber");
       assert.match(userBox, /re: "q-3"/);
@@ -714,7 +714,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
 
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
     const collapsed = plain(renderer(withFields, { expanded: false }, theme).render(120));
-    assert.match(collapsed, /✓ api \(repo\) — reports wo-1 · done · contract changes · branch feat\/x@abc1234/);
+    assert.match(collapsed, /✓ api \(repo\) — reports order 1 · done · contract changes · branch feat\/x@abc1234/);
     assert.match(collapsed, /Contract changes: GET \/x/);
     assert.doesNotMatch(collapsed, /Sub-agent "api" reports/, "the content header is not repeated in the body");
     const long = { ...plainReport, content: `Sub-agent "api" reports:\n\n${Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\n")}` };

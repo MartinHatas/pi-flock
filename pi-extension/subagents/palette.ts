@@ -1,7 +1,8 @@
 /**
- * One colour per child state, shared by every surface: lead widget, child card,
- * tmux pane border, and messages in the lead. Identity (which child) stays the
- * pane badge colour in tmux.ts; this palette only says what state a child is in.
+ * One colour, glyph and word per child state, shared by every surface: lead panel,
+ * dashboard, child card, tmux pane border, and messages in the lead. Identity (which
+ * child) stays the pane badge colour in tmux.ts; this palette only says what state a child is in.
+ * The keys are the `@pi-child-phase` values; only `word` is shown to the user.
  */
 export type StatePhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
 
@@ -12,6 +13,8 @@ type Swatch = {
   ansi: string;
   /** Static state glyph used by every surface (working swaps in a spinner while motion is on). */
   glyph: string;
+  /** The one word the user sees for this state, everywhere (the card and the done border upper-case it). */
+  word: string;
   /** Short legend text. */
   meaning: string;
 };
@@ -19,14 +22,14 @@ type Swatch = {
 const fg = (n: number) => `\x1b[38;5;${n}m`;
 
 export const PALETTE: Record<StatePhase, Swatch> = {
-  working: { tmux: "colour39", ansi: fg(39), glyph: "◉", meaning: "working on an order" },
-  question: { tmux: "colour214", ansi: fg(214), glyph: "?", meaning: "waiting for your answer" },
-  approval: { tmux: "colour214", ansi: fg(214), glyph: "◆", meaning: "waiting for you to approve a launch in its pane" },
-  review: { tmux: "colour170", ansi: fg(170), glyph: "●", meaning: "reported, needs your review" },
-  done: { tmux: "colour42", ansi: fg(42), glyph: "✓", meaning: "done, ready to close" },
-  interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", meaning: "interrupted" },
-  failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", meaning: "failed or stalled" },
-  ready: { tmux: "colour244", ansi: fg(244), glyph: "○", meaning: "idle" },
+  working: { tmux: "colour39", ansi: fg(39), glyph: "◉", word: "working", meaning: "working on an order" },
+  question: { tmux: "colour214", ansi: fg(214), glyph: "?", word: "asking", meaning: "asked a question; waits for your answer or the lead's" },
+  approval: { tmux: "colour214", ansi: fg(214), glyph: "◆", word: "needs approval", meaning: "waits for you to approve a launch in its pane" },
+  review: { tmux: "colour170", ansi: fg(170), glyph: "●", word: "reported", meaning: "sent its report; read it, then reply or close" },
+  done: { tmux: "colour42", ansi: fg(42), glyph: "✓", word: "ready to close", meaning: "finished its order; close it" },
+  interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", word: "interrupted", meaning: "stopped mid-order; type in its pane to continue" },
+  failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "failed", meaning: "failed, or stalled (no activity for a while)" },
+  ready: { tmux: "colour244", ansi: fg(244), glyph: "○", word: "idle", meaning: "no order running; waits for the next one" },
 };
 
 export const RESET = "\x1b[0m";

@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { Editor, matchesKey, wrapTextWithAnsi, type EditorTheme } from "@earendil-works/pi-tui";
 import { frameBox, type FrameLine } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
+import { humanIds } from "./display.ts";
 
 /**
  * U-8: the dialog a child opens in its own pane for an `audience: "user"` question.
@@ -138,7 +139,7 @@ export class QuestionDialog {
     const hint = this.editing
       ? this.items.length ? "Enter save · Esc back" : "Enter send · Esc cancel"
       : this.multi ? "↑↓ move · Space toggle · Enter pick/submit · Esc cancel" : "↑↓ move · Enter pick · Esc cancel";
-    const title = `${BOLD}${AMBER}${PALETTE.question.glyph} QUESTION FOR YOU · ${this.q.id}${RESET}`;
+    const title = `${BOLD}${AMBER}${PALETTE.question.glyph} ${humanIds(this.q.id).toUpperCase()} FOR YOU${RESET}`;
     return frameBox({ title, body, hint: dim(hint) }, width, AMBER);
   }
 }

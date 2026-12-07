@@ -575,9 +575,9 @@ const LEGACY_BORDER_PREFIXES = [
 
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
-  // Current layout, then the right-aligned-zoom layout, each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
-  for (const zoomLeft of [true, false]) {
-    const [head, tail] = childBorderFormat("\0", zoomLeft).split("\0");
+  // Current layout, then the right-aligned-zoom layout (with today's and the previous phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
+  for (const words of [PHASE_WORDS, PREVIOUS_PHASE_WORDS]) for (const zoomLeft of [true, false]) {
+    const [head, tail] = childBorderFormat("\0", zoomLeft, words).split("\0");
     for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
       if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
     }
@@ -586,8 +586,13 @@ export function ourBorderFallback(format: string): string | undefined {
   return legacy === undefined ? undefined : format.slice(legacy.length, -1);
 }
 
-/** Phase word after the badge, in the state colour; the spinner only shows while working. */
-const PHASE_WORDS: Array<[StatePhase, string]> = [
+/** Phase word after the badge, in the state colour (the palette word; done stands out upper-cased); the spinner only shows while working. */
+const PHASE_WORDS: Array<[StatePhase, string]> = (Object.keys(PALETTE) as StatePhase[]).map((phase) => [phase,
+  phase === "working" ? `#{?@pi-child-spin,#{@pi-child-spin} ,}${PALETTE.working.word}`
+  : phase === "done" ? `${PALETTE.done.glyph} ${PALETTE.done.word.toUpperCase()}`
+  : PALETTE[phase].word]);
+/** Words the previous version wrote, so its borders are still recognised and upgraded. */
+const PREVIOUS_PHASE_WORDS: Array<[StatePhase, string]> = [
   ["working", "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],
   ["question", "question"],
   ["review", "review"],
@@ -620,8 +625,8 @@ const LEAD_ATTENTION = `#{?@pi-lead-attention,#[fg=${PALETTE.question.tmux}]#[re
  * child's `@pi-child-phase`; question/review reverse the label. The lead pane (`@pi-lead`)
  * reads `🦆 lead · <name>` without a close button, led by `● NEEDS YOU` while a dialog waits. Other panes keep `fallback`.
  */
-export function childBorderFormat(fallback: string, zoomLeft = true): string {
-  const word = PHASE_WORDS.reduceRight(
+export function childBorderFormat(fallback: string, zoomLeft = true, words: ReadonlyArray<readonly [StatePhase, string]> = PHASE_WORDS): string {
+  const word = words.reduceRight<string>(
     (rest, [phase, text]) => `#{?${phaseIs(phase)},#[fg=${PALETTE[phase].tmux}]${text},${rest}}`,
     "#{@pi-child-phase}",
   );
