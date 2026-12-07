@@ -6,10 +6,9 @@ import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransi
 import { formatElapsed } from "./renderers.ts";
 import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, userClosedNote, type ParentMessage } from "./orders.ts";
 import {
-  childPhases,
   CLOSE_ON_SHUTDOWN,
   getModuleAbortSignal,
-  latestPi,
+  live,
   observeRunningSubagent,
   PANE_CLOSED,
   refreshChildPhases,
@@ -97,7 +96,7 @@ export function startStatusRefresh(pi: ExtensionAPI) {
     if (now - lastReminderCheck >= REMINDER_CHECK_MS) {
       lastReminderCheck = now;
       refreshChildPhases();
-      sendDueReminders(pi, now, childPhases);
+      sendDueReminders(pi, now, live.childPhases);
     }
 
     if (transitionLines.length > 0) {
@@ -244,7 +243,7 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
  * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
  */
 export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
-  const pi = latestPi!;
+  const pi = live.pi!;
   running.abortController ??= new AbortController();
   watchSubagent(running, running.abortController.signal, opts.fromEntry)
     .then((raw) => {

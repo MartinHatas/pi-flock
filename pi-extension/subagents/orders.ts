@@ -8,8 +8,7 @@ import { allocateMessageId, getSessionId } from "./session.ts";
 import { forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
 import {
-  latestCtx,
-  latestPi,
+  live,
   observeRunningSubagent,
   PANE_CLOSED,
   runningSubagents,
@@ -213,7 +212,7 @@ export function sendUserMessage(params: { name: string; kind: MessageKind; messa
   const details = result.details as { error?: string; name?: string; messageId?: string };
   if (details.error) return result;
   const firstLine = params.message.trim().split("\n")[0];
-  latestPi?.sendMessage({
+  live.pi?.sendMessage({
     customType: "flock_user_message",
     content: `You sent ${params.kind} ${details.messageId}${params.re ? ` re ${params.re}` : ""} to "${details.name}"${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
@@ -262,7 +261,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
     for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
       if (question && running.questions?.get(question)?.inPane) {
-        latestCtx?.ui.notify(`${line} Answer it in its pane: /flock → Enter.`, "warning");
+        live.ctx?.ui.notify(`${line} Answer it in its pane: /flock → Enter.`, "warning");
         ringBell(`${running.name} still waits for your answer in its pane`);
       } else lines.push(line);
     }
@@ -277,7 +276,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
 
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */
 function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void {
-  latestPi?.sendMessage({
+  live.pi?.sendMessage({
     customType: "subagent_takeover",
     content: `Sub-agent "${running.name}": ${payload.report}`,
     display: true,
@@ -293,7 +292,7 @@ function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void
 function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestionNote): void {
   if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
   else running.questions?.delete(payload.id);
-  latestPi?.sendMessage({
+  live.pi?.sendMessage({
     customType: "subagent_user_question",
     content: `Sub-agent "${running.name}": ${payload.report}`,
     display: true,
@@ -319,8 +318,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
     (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
     const toUser = audience === "user";
     // A headless child routes the user's question here; tell the user where to answer, once per question.
-    if (toUser && fresh && latestCtx?.hasUI) {
-      latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
+    if (toUser && fresh && live.ctx?.hasUI) {
+      live.ctx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
     }
     const reply = `subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
@@ -329,7 +328,7 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       : "";
     const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
 
-    latestPi?.sendMessage(
+    live.pi?.sendMessage(
       {
         customType: "subagent_question",
         content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${replyHint}`,
@@ -354,7 +353,7 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
  * written by subagent-done.ts) to the orchestrator. The child keeps running.
  */
 export function deliverPendingReport(running: RunningSubagent): void {
-  if (!latestPi) return;
+  if (!live.pi) return;
   deliverReports(running.sessionFile, (payload) => {
     // Acks only move the order to accepted: no message, no turn.
     if (isOrderAck(payload)) {
@@ -371,7 +370,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
     const chip = fields ? ` [${formatReportChip(fields)}]` : "";
     running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
-    latestPi!.sendMessage({
+    live.pi!.sendMessage({
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,
       display: true,
