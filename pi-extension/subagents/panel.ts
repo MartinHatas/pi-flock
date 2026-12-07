@@ -226,7 +226,7 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
 }
 
 /** The next step a row state asks of the user. */
-const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", review: "review", ready: "done" };
+const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", review: "review", stalled: "failed", failed: "failed", ready: "done" };
 
 const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
 /** Second row line: what the child wants and where the user acts on it. */
@@ -250,6 +250,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>):
   const text = {
     question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
     review: `${name} reported${lastReport?.re ? ` on ${lastReport.re}` : ""} · /flock then Enter`,
+    failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
     done: `${name} is ready to close · /flock then c`,
   }[urgent.attention];
   return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;

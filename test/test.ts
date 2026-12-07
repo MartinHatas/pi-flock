@@ -2692,6 +2692,21 @@ describe("subagents widget rendering", () => {
     }
   });
 
+  it("names failed and stalled children in the panel hint, after reviews and before closes (UX-3)", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const hint = (agents: any[], phases: Map<string, string>) => subagentsModule.__test__.renderFlockPanelLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")).at(-1);
+      const stalled = { ...child(3, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "done"], ["s2", "failed"]])), /^╰ ✗ child-number-2 failed · \/flock then p ─+╯$/);
+      assert.match(hint([child(1, now), stalled], new Map([["s1", "done"]])), /^╰ ✗ child-number-3 is stalled · \/flock then p ─+╯$/);
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "review"], ["s2", "failed"]])), /^╰ ● child-number-1 reported · \/flock then Enter ─+╯$/);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   it("colours glyph, label, order tag and header count by state; the name stays bold in its badge colour", () => {
     const now = 1_200_000; // pulse off phase (floor(now / 700) is even)
     const originalNow = Date.now;
@@ -3475,11 +3490,12 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     const handlers = new Map<string, Function[]>();
     const tools = new Map<string, any>();
     const shortcuts = new Map<string, any>();
+    const commands = new Map<string, any>();
     const mod = await import("../pi-extension/subagents/subagent-done.ts");
     mod.default({
       on: (event: string, fn: Function) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
       registerShortcut: (key: string, shortcut: any) => shortcuts.set(key, shortcut),
-      registerCommand() {},
+      registerCommand: (name: string, command: any) => commands.set(name, command),
       registerTool: (tool: any) => tools.set(tool.name, tool),
       getAllTools: () => [],
     } as any);
@@ -3537,7 +3553,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
         restoreEnvVar("PI_SUBAGENT_SESSION", prev);
       }
     };
-    return { fire, ask, ctx, sessionFile, widgets, shortcuts, progressLines, rawProgressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
+    return { fire, ask, ctx, sessionFile, widgets, shortcuts, commands, progressLines, rawProgressLines, turn, takeReports, takeReport: () => takeReports()[0] ?? null };
   }
 
   it("still reports a work order when the human answers its pending question in the pane", async () => {
@@ -3571,7 +3587,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("session_start");
     child.turn("[orchestrator order] Goal: Rotate the staging certificate\nScope: infra", "Status: done", "extension");
     const lines = child.progressLines(120, { terminal: { rows: 40 } });
-    assert.equal(lines.length, 4, lines.join("\n"));
+    assert.equal(lines.length, 5, lines.join("\n"));
     assert.ok(lines.includes("◎ Rotate the staging certificate"), lines.join("\n"));
   });
 
@@ -3610,13 +3626,14 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     const child = await bootChild("repo");
     child.fire("session_start");
     child.turn("[orchestrator order] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
-    assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 4);
+    assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 5);
     for (const [rows, width] of [[14, 120], [40, 60], [12, 20], [12, 3]]) {
       const lines = child.progressLines(width, { terminal: { rows } });
       assert.equal(lines.length, 1, `${rows}x${width}`);
       assert.equal(visibleWidth(child.rawProgressLines(width, { terminal: { rows } })[0]), width, `${rows}x${width}: ${lines[0]}`);
     }
-    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a · Make child panes/);
+    // The next step beats the goal on the one-line card.
+    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a · \/quit to close · \/flock → lead$/);
     assert.equal(child.widgets.get("subagent-tools"), undefined);
     child.shortcuts.get("ctrl+alt+o").handler(child.ctx);
     assert.ok(child.widgets.get("subagent-tools"));
@@ -3647,6 +3664,115 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     // Answered: the step goes away.
     child.turn("nonprod", "Status: done");
     assert.doesNotMatch(child.progressLines(120, { terminal: { rows: 40 } }).join("\n"), /Waiting for an answer/);
+  });
+
+  it("names the next step on the card for review, done and failed (UX-2, UX-3)", async () => {
+    const child = await bootChild("repo");
+    child.fire("session_start");
+    const card = () => child.progressLines(120, { terminal: { rows: 40 } });
+    const compact = () => child.progressLines(60, { terminal: { rows: 14 } })[0];
+
+    child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
+    assert.equal(card()[3], "↪ Reported · read it above, then /flock → Back to lead to reply");
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.review.ansi} ↪ Reported`), "magenta");
+    assert.match(card()[4], /^read the report · \/flock → lead ─+ Ctrl\+Alt\+O tools$/);
+    assert.equal(compact(), "● svc-a · read the report · /flock → lead");
+
+    child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
+    assert.equal(card()[3], "↪ Done · /quit closes this pane, or /flock → Back to lead");
+    assert.match(card()[4], /^\/quit to close · \/flock → lead ─+ Ctrl\+Alt\+O tools$/);
+    assert.equal(compact(), "✓ svc-a · /quit to close · /flock → lead");
+
+    child.fire("input", { text: "[orchestrator order] Goal: Ship it", source: "extension" });
+    child.fire("agent_start");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }] });
+    assert.match(card()[0], /^svc-a · ✗ FAILED/);
+    assert.equal(card()[3], "↪ Failed · read the error above, retry here, or /flock → Back to lead");
+    // The footer key is highlighted: bold in the failed colour, like the other next steps.
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[4].includes(`${paletteModule.PALETTE.failed.ansi}see the error · /flock → lead`));
+    assert.equal(compact(), "✗ svc-a · see the error · /flock → lead");
+
+    // Idle and working have no step: the footer stays /flock.
+    child.fire("agent_start");
+    assert.ok(!card().some((line: string) => line.startsWith("↪")), card().join("\n"));
+    assert.match(card().at(-1)!, /^\/flock ─+ Ctrl\+Alt\+O tools$/);
+    // Stop the spinner and pulse timers this test started.
+    child.fire("session_shutdown");
+  });
+
+  it("keeps READY TO CLOSE through local turns until the next order arrives (UX-4)", async () => {
+    const child = await bootChild("repo");
+    child.fire("session_start");
+    child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+    child.takeReports();
+
+    // The human asks something in the pane: no report, the outcome stays.
+    child.turn("what did you change?", "three files");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+    assert.deepEqual(child.takeReports(), []);
+    // An interrupted local turn shows as such, then the outcome comes back.
+    child.fire("input", { text: "and the tests?", source: "interactive" });
+    child.fire("agent_start");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] });
+    assert.match(child.progressLines()[0], /Ⅱ INTERRUPTED/);
+    child.turn("go on", "all green");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+
+    // An answer from the lead is not an order: the outcome stays.
+    child.turn("[orchestrator answer re q-9] fine", "ok", "extension");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+
+    // The next order clears it: parked on a question, the card no longer claims the old outcome.
+    child.fire("input", { text: "[orchestrator order] Goal: More", source: "extension" });
+    child.fire("agent_start");
+    await child.ask("which env?");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    assert.match(child.progressLines()[0], /\? WAITING FOR ANSWER/);
+    // That order's own report decides from now on, through local turns too.
+    child.turn("dev", "Status: partial");
+    assert.match(child.progressLines()[0], /● REPORTED · REVIEW/);
+    child.turn("why partial?", "blocked on x");
+    assert.match(child.progressLines()[0], /● REPORTED · REVIEW/);
+    assert.deepEqual(child.takeReports().map(({ report }) => report), ["Status: partial"]);
+    child.fire("session_shutdown");
+  });
+
+  it("goes back to the lead from the child's /flock (UX-2)", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
+    const log = join(bin, "calls.log");
+    const fake = (panes: string) => writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> ${shellEscape(log)}\ncase "$1" in list-panes) printf '%b' '${panes}' ;; esac\n`, { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevPane = process.env.TMUX_PANE;
+    process.env.PATH = `${bin}:${prevPath}`;
+    try {
+      const child = await bootChild("repo");
+      const notes: string[] = [];
+      const selects: string[][] = [];
+      const ctx = { ...child.ctx, ui: { ...child.ctx.ui, notify: (text: string) => notes.push(text), select: async (_: string, items: string[]) => { selects.push(items); return items[0]; } } };
+      process.env.TMUX_PANE = "%42";
+      fake("%7 @2 1\\n%42 @2 \\n");
+      // The menu offers it first, so Enter takes it.
+      await child.commands.get("flock").handler("", ctx);
+      assert.deepEqual(selects[0], ["Back to lead", "Progress", "Tools list: hidden → show"]);
+      assert.match(readFileSync(log, "utf8"), /^select-window -t @2 ; select-pane -t %7$/m);
+      writeFileSync(log, "");
+      await child.commands.get("flock").handler("lead", ctx);
+      assert.match(readFileSync(log, "utf8"), /^list-panes -t %42 /m);
+      assert.match(readFileSync(log, "utf8"), /^select-window -t @2 ; select-pane -t %7$/m);
+      assert.deepEqual(notes, []);
+      // No lead in this window: the session is searched; none at all is a warning.
+      writeFileSync(log, "");
+      fake("%42 @2 \\n");
+      await child.commands.get("flock").handler("lead", ctx);
+      assert.match(readFileSync(log, "utf8"), /^list-panes -s -t %42 /m);
+      assert.doesNotMatch(readFileSync(log, "utf8"), /select-pane/);
+      assert.deepEqual(notes, ["No lead pane found in this tmux session."]);
+    } finally {
+      process.env.PATH = prevPath;
+      restoreEnvVar("TMUX_PANE", prevPane);
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("derives the pane phase from the turn outcome and the report's Status line", async () => {
@@ -3686,7 +3812,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
-        ["ready", "working", "done", "working", "review", "working", "review", "ready"]);
+        ["ready", "working", "done", "working", "review", "working", "review"], "turns without a new order keep the last report's phase (UX-4)");
       // Phase and border line colour in one tmux call.
       assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready ; set-option -p -t %42 pane-border-style fg=colour244$/m);
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase done ; set-option -p -t %42 pane-border-style fg=colour42$/m);
@@ -5038,14 +5164,15 @@ describe("/flock command (flock-command.ts)", async () => {
       setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
       message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
       toggleTools: () => calls.push("tools"),
+      backToLead: () => calls.push("lead"),
     };
     return { calls, screens, run: (args: string) => runFlock(args, ctx, host as any) };
   }
 
   it("offers only child items inside a child pane", () => {
     const labels = (inChild: any) => childMenuItems(inChild).map((item: any) => item.label);
-    assert.deepEqual(labels({ persistent: true, toolsShown: true }), ["Progress", "Tools list: shown → hide"]);
-    assert.deepEqual(labels({ persistent: false, toolsShown: false }), ["Tools list: hidden → show"]);
+    assert.deepEqual(labels({ persistent: true, toolsShown: true }), ["Back to lead", "Progress", "Tools list: shown → hide"]);
+    assert.deepEqual(labels({ persistent: false, toolsShown: false }), ["Back to lead", "Tools list: hidden → show"]);
   });
 
   it("builds the goal submenu from the goal state", () => {
@@ -5106,13 +5233,18 @@ describe("/flock command (flock-command.ts)", async () => {
   it("keeps the child menu inside child panes", async () => {
     let h = harness({ inChild: { persistent: true, toolsShown: false } }, ["Tools list: hidden → show"]);
     await h.run("");
-    assert.deepEqual(h.calls, ["select:🦆 Flock [Progress | Tools list: hidden → show]", "tools"]);
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Back to lead | Progress | Tools list: hidden → show]", "tools"]);
     h = harness({ inChild: { persistent: true, toolsShown: false } });
     await h.run("progress");
     assert.deepEqual(h.calls, ["progress"]);
     h = harness({ inChild: { persistent: false, toolsShown: false } }, [undefined]);
     await h.run("progress");
-    assert.deepEqual(h.calls, ["select:🦆 Flock [Tools list: hidden → show]"]);
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Back to lead | Tools list: hidden → show]"]);
+    // Back to lead: from the menu (first item, so Enter takes it) or directly.
+    h = harness({ inChild: { persistent: true, toolsShown: false } }, ["Back to lead"]);
+    await h.run("");
+    await h.run("lead");
+    assert.deepEqual(h.calls, ["select:🦆 Flock [Back to lead | Progress | Tools list: hidden → show]", "lead", "lead"]);
   });
 
   it("returns to the dashboard after each sub-dialog; Esc closes it", async () => {
@@ -5251,7 +5383,8 @@ describe("/flock command (flock-command.ts)", async () => {
     const leadQ = kid("lead-q", "question", [{ id: "q-5", audience: "orchestrator", question: "Which port?" }]);
     const review = kid("web", "review");
     const done = kid("docs", "done");
-    assert.deepEqual([userQ, review, done, leadQ, kid("api")].map(urgency), [3, 2, 1, 0, 0]);
+    const failed = kid("ci", "failed");
+    assert.deepEqual([userQ, review, failed, done, leadQ, kid("api")].map(urgency), [4, 3, 2, 1, 0, 0]);
     const open = (children: any[], selected?: string) => {
       const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children }), () => {}, selected);
       const raw = view.render(120);
@@ -5260,6 +5393,8 @@ describe("/flock command (flock-command.ts)", async () => {
     };
     assert.equal(open([kid("api"), done, leadQ, review, userQ]).selected, "smoke");
     assert.equal(open([kid("api"), done, leadQ, review]).selected, "web");
+    assert.equal(open([kid("api"), done, failed, review]).selected, "web");
+    assert.equal(open([kid("api"), leadQ, done, failed]).selected, "ci", "UX-3: a failure before a close");
     assert.equal(open([kid("api"), leadQ, done]).selected, "docs");
     assert.equal(open([kid("api"), leadQ]).selected, "api", "nothing urgent: the first child");
     assert.equal(open([kid("api"), userQ], "api").selected, "api", "reopening keeps the chosen child");
@@ -5270,6 +5405,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.ok(open([leadQ]).bar.includes(inverse("question", "a answer")));
     assert.ok(open([review]).bar.includes(inverse("review", "Enter focus")));
     assert.ok(open([done]).bar.includes(inverse("done", "c close")));
+    assert.ok(open([failed]).bar.includes(inverse("failed", "p peek")), "UX-3: peek at what broke");
     assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "no next step, no highlight");
 
     // A lead question gets the same banner, addressed to the lead.
@@ -5394,8 +5530,8 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
     assert.equal(complete("on "), null);
-    assert.deepEqual(complete("", { ...state, inChild: { persistent: true, toolsShown: false } }), ["progress|Goal, children and recap"]);
-    assert.equal(complete("", { ...state, inChild: { persistent: false, toolsShown: false } }), null);
+    assert.deepEqual(complete("", { ...state, inChild: { persistent: true, toolsShown: false } }), ["lead|Back to the lead's pane", "progress|Goal, children and recap"]);
+    assert.deepEqual(complete("", { ...state, inChild: { persistent: false, toolsShown: false } }), ["lead|Back to the lead's pane"]);
   });
 });
 

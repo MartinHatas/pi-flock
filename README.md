@@ -170,7 +170,7 @@ The lead shows one panel above its editor:
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `mode` is flock (orchestrator) mode: the spawning tools are on. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and the number of acceptance checks. No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
-- **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
+- **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - With no children and no goal the panel is one line: `🦆 FLOCK · no children · mode ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
@@ -192,9 +192,9 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 
 - **Top:** the goal, its acceptance checks, what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓.
-- **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a child to close; else the first child.
+- **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a failed or stalled child, a child to close; else the first child.
 - **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
-- **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter` or `c`); keys that don't apply to the selection are dim and do nothing.
+- **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter`, `p` for a failed or stalled child, or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
 | --- | --- |
@@ -219,7 +219,7 @@ What to do when a child…
 | `?` asks the lead | Nothing: the lead answers. `a` answers it yourself |
 | `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
 | `✓` ready to close | `c` closes it |
-| `✗` failed or stalled | `Enter` or `p`, look at its pane |
+| `✗` failed or stalled | `p` peeks at what broke; `Enter` focuses its pane |
 | `◉` working | Nothing; `p` peeks, `x` cancels the order |
 
 After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a dim note such as `You sent order wo-9 to "api": <first line>`, without a turn, so it knows on its next turn.
@@ -246,10 +246,12 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | `○ READY` | Idle, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
 | `? WAITING FOR ANSWER` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
-| `● REPORTED · REVIEW` | Reported anything other than `Status: done` |
-| `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued |
+| `● REPORTED · REVIEW` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (one-line card: `read the report · /flock → lead`) |
+| `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Done · /quit closes this pane, or /flock → Back to lead` (one-line card: `/quit to close · /flock → lead`) |
 | `Ⅱ INTERRUPTED` | Turn aborted |
-| `✗ FAILED` | Turn failed |
+| `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (one-line card: `see the error · /flock → lead`) |
+
+The last report's outcome (`REPORTED · REVIEW` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it.
 
 The card shrinks to one framed line in panes under 70 columns or 20 rows: `╭ ⠋ ◆5 api · wo-7 · <goal or next step> ─╮`. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
 
@@ -345,7 +347,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
 | `/flock auto on\|off` | Skip or restore launch approval. |
 
-Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
+Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
 
 ### Profiles
 

@@ -439,6 +439,22 @@ export function focusSurface(surface: string): void {
   execFileSync("tmux", ["select-pane", "-t", surface]);
 }
 
+/** UX-2: focus the lead's pane (`@pi-lead`) from a child, in this window first, else anywhere in the session. False when none is found. */
+export function focusLeadPane(pane = process.env.TMUX_PANE): boolean {
+  if (!pane || !/^%\d+$/.test(pane)) return false;
+  const leads = (scope: string[]) =>
+    execFileSync("tmux", ["list-panes", ...scope, "-t", pane, "-F", "#{pane_id} #{window_id} #{@pi-lead}"], { encoding: "utf8", timeout: 2000 })
+      .split("\n").map((line) => line.trim().split(" ")).filter(([, , lead]) => lead === "1");
+  try {
+    const [id, window] = leads([])[0] ?? leads(["-s"])[0] ?? [];
+    if (!id) return false;
+    execFileSync("tmux", ["select-window", "-t", window, ";", "select-pane", "-t", id], { stdio: "ignore", timeout: 2000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** User options are data; format expressions are fixed and never interpolate names. */
 function safeLabel(text: string): string {
   return text.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#[", "＃[");

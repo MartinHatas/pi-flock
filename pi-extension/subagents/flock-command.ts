@@ -36,10 +36,12 @@ export type FlockHost = {
   setFlock(ctx: ExtensionContext, on: boolean): void;
   setAuto(ctx: ExtensionContext, on: boolean): void;
   toggleTools?(ctx: ExtensionContext): void;
+  /** Child panes: focus the lead's pane. */
+  backToLead?(ctx: ExtensionContext): void;
 };
 
 type ChildVerb = "focus" | "peek" | "close";
-type MenuAction = "progress" | "tools";
+type MenuAction = "lead" | "progress" | "tools";
 export type MenuItem = { action: MenuAction; label: string };
 type GoalItem = { command: GoalCommand; label: string };
 
@@ -61,9 +63,13 @@ const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
 
-/** The `/flock` menu inside a child pane. */
+/** `/flock` actions inside a child pane. */
+const CHILD_ACTIONS = [{ name: "lead", description: "Back to the lead's pane" }, ACTIONS[0]];
+
+/** The `/flock` menu inside a child pane; Back to lead comes first, so Enter takes it. */
 export function childMenuItems(inChild: NonNullable<FlockState["inChild"]>): MenuItem[] {
   return [
+    { action: "lead", label: "Back to lead" },
     ...(inChild.persistent ? [{ action: "progress" as const, label: "Progress" }] : []),
     { action: "tools", label: `Tools list: ${inChild.toolsShown ? "shown → hide" : "hidden → show"}` },
   ];
@@ -94,7 +100,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     return hits.length ? hits : null;
   };
   if (!space) {
-    const actions = state.inChild ? (state.inChild.persistent ? ACTIONS.slice(0, 1) : []) : ACTIONS;
+    const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 2 : 1) : ACTIONS;
     return pick(actions.map((item) => ({ value: item.args ? `${item.name} ` : item.name, label: item.name, description: item.description })), action);
   }
   if (state.inChild || rest.includes(" ")) return null;
@@ -112,6 +118,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   const [, action = "", arg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
   const state = host.state(ctx);
   if (state.inChild) {
+    if (action === "lead") return host.backToLead?.(ctx);
     if (action === "progress" && state.inChild.persistent) return host.progress(ctx);
     return childMenu(ctx, host, state.inChild);
   }
@@ -146,7 +153,8 @@ async function childMenu(ctx: ExtensionContext, host: FlockHost, inChild: NonNul
   const items = childMenuItems(inChild);
   const choice = await ctx.ui.select("🦆 Flock", items.map((entry) => entry.label));
   const item = items.find((entry) => entry.label === choice);
-  if (item?.action === "progress") await host.progress(ctx);
+  if (item?.action === "lead") host.backToLead?.(ctx);
+  else if (item?.action === "progress") await host.progress(ctx);
   else if (item?.action === "tools") host.toggleTools?.(ctx);
 }
 

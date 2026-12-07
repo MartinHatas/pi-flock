@@ -37,7 +37,7 @@ export type DashboardChild = {
   report?: { re?: string; chip: string; text: string };
   questions: DashboardQuestion[];
   reminded: boolean;
-  /** Set when the child needs the user: asking, reported for review, or ready to close. */
+  /** Set when the child needs the user: asking, reported for review, failed or stalled, or ready to close. */
   attention?: Attention;
 };
 export type DashboardView = {
@@ -75,12 +75,15 @@ const ACTION_WORDS: Record<Key["action"], string> = {
   goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
 };
 
-export type Attention = "question" | "review" | "done";
+export type Attention = "question" | "review" | "failed" | "done";
 
-/** How urgently a child needs the user: a question for them, then a report to review, then a close. 0 = nothing to do. */
+// A question only for the lead asks nothing of the user.
+const ATTENTION_RANK: Record<Attention, number> = { question: 0, review: 3, failed: 2, done: 1 };
+
+/** How urgently a child needs the user: a question for them, a report to review, a failure or stall, then a close. 0 = nothing to do. */
 export function urgency(child: { attention?: Attention; questions: DashboardQuestion[] }): number {
-  if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 3;
-  return child.attention === "review" ? 2 : child.attention === "done" ? 1 : 0;
+  if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 4;
+  return child.attention ? ATTENTION_RANK[child.attention] : 0;
 }
 
 /** The child that most needs the user (first one on ties), if any. */
@@ -105,6 +108,8 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
   // A question in the child's pane is answered there: Enter focuses it.
   if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
   if (child?.attention === "review") return { action: "focus", phase: "review" };
+  // UX-3: first see what broke.
+  if (child?.attention === "failed") return { action: "peek", phase: "failed" };
   if (child?.attention === "done") return { action: "close", phase: "done" };
 }
 
@@ -114,7 +119,7 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }
   { phase: "question", when: "asks the lead", todo: "nothing: the lead answers; a answers it yourself" },
   { phase: "review", when: "reported", todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: "ready to close", todo: "c → close it" },
-  { phase: "failed", when: "failed/stalled", todo: "Enter or p → look at its pane" },
+  { phase: "failed", when: "failed/stalled", todo: "p → peek at what broke; Enter focuses its pane" },
   { phase: "working", when: "working", todo: "nothing; p to peek, x to cancel the order" },
 ];
 
