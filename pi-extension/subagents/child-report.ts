@@ -1,0 +1,168 @@
+/** Reading a finished child turn: its report text and fields, errors, and whether the session may exit. */
+import { REPORT_STATUSES, type ReportFields, type ReportStatus } from "./reports.ts";
+
+/**
+ * Number of child subagents this session itself still has in flight.
+ *
+ * When this extension is loaded inside a subagent that can spawn its own
+ * children (e.g. a worker delegating to scout/researcher), `index.ts` runs in
+ * the same process and publishes a live count through a shared process-global
+ * symbol. A subagent that spawns children and then writes a "waiting for
+ * results" message would otherwise auto-exit the instant that turn ends —
+ * killing the session before its children report back. Reading this count lets
+ * `agent_end` keep the session open until every child has finished and its
+ * result has been delivered.
+ *
+ * Returns 0 when the spawning tools aren't loaded (scout/researcher, or a
+ * standalone session), so those agents auto-exit exactly as before.
+ */
+export function runningChildrenCount(): number {
+  const fn = (globalThis as any)[Symbol.for("pi-subagents/running-children-count")];
+  if (typeof fn !== "function") return 0;
+  try {
+    const n = fn();
+    return typeof n === "number" && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function shouldAutoExitOnAgentEnd(messages: any[] | undefined): boolean {
+  // Manual input should not strand an auto-exit subagent. If the latest agent
+  // turn completed normally, close the session. Escape/abort still leaves it
+  // open for inspection or another prompt.
+  //
+  // stopReason: "error" (e.g. exhausted retries on a provider overload) also
+  // returns true — we want to shut down so the parent is woken up — but we
+  // pair this with findLatestAssistantError() so the parent learns it was an
+  // error, not a clean completion.
+  if (messages) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg?.role === "assistant") {
+        return msg.stopReason !== "aborted";
+      }
+    }
+  }
+
+  return true;
+}
+
+export interface SubagentErrorInfo {
+  errorMessage: string;
+  stopReason: "error";
+}
+
+/**
+ * If the last assistant message in the turn ended with `stopReason: "error"`
+ * (typically auto-retry exhausted on an overload / rate limit / server error),
+ * return its error info so the parent orchestrator can surface a clear
+ * failure instead of silently treating the run as completed.
+ *
+ * Returns `null` when the latest assistant turn completed normally or was
+ * aborted by the user (handled separately by shouldAutoExitOnAgentEnd).
+ */
+export function findLatestAssistantError(
+  messages: any[] | undefined,
+): SubagentErrorInfo | null {
+  if (!messages) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant") continue;
+    if (msg.stopReason !== "error") return null;
+    const raw = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "";
+    return {
+      errorMessage: raw || "Subagent agent loop ended with stopReason=error (no errorMessage field).",
+      stopReason: "error",
+    };
+  }
+  return null;
+}
+
+/** Text of the latest assistant message in an agent_end `messages` array. */
+export function lastAssistantText(messages: any[] | undefined): string {
+  if (!messages) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant") continue;
+    const content = msg.content;
+    if (typeof content === "string") return content.trim();
+    if (Array.isArray(content)) {
+      return content
+        .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+        .map((part: any) => part.text)
+        .join("\n")
+        .trim();
+    }
+    return "";
+  }
+  return "";
+}
+
+/** Read the scoped objective from a work order, not the parent's overall goal. */
+export function workOrderGoal(text: string): string {
+  const match = text.match(/^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?Goal(?::(?:\*\*)?|\*\*:)[ \t]*([^\r\n]+)/im);
+  return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
+}
+
+// Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
+const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+const NONE_VALUES = new Set(["none", "n/a", "na"]);
+// Words around a branch/commit value that are neither.
+const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a", "na", "read-only"]);
+
+/** Value without markdown wrapping; undefined for empty, "none" or "n/a". */
+function fieldValue(raw: string | undefined): string | undefined {
+  const value = (raw ?? "").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
+  const bare = value.replace(/^[`"']+|[`"'.]+$/g, "").toLowerCase();
+  // "none. If you want…" or "n/a (read-only)" still mean none.
+  const lead = bare.match(/^(none|n\/a|na)(?=$|[\s.,;:(—-])/)?.[1];
+  return value && !NONE_VALUES.has(bare) && !lead ? value : undefined;
+}
+
+/** Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`. */
+function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "commit"> {
+  const tokens = (value ?? "").split(/[\s,;@()`*]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
+  const commit = tokens.find((token) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token));
+  const branch = tokens.find((token) => token !== commit && !REF_FILLER.has(token.toLowerCase()) && /^[\w./-]+$/.test(token));
+  return { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
+}
+
+/**
+ * Structured fields from a report in the `repo` format (`Status:`, `Contract changes:`,
+ * `Branch/commit:`, `Open questions:`). Tolerates bold labels, bullets and quotes; a value
+ * continues on following lines until the next known label, a code fence, a heading, or a
+ * blank line after content. The first occurrence of a label wins.
+ */
+export function parseReportFields(report: string): ReportFields {
+  const values = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const line of report.split(/\r?\n/)) {
+    const label = line.match(REPORT_LABEL);
+    if (label) {
+      const key = label[1].toLowerCase().replace(/\s+/g, "");
+      current = values.has(key) ? undefined : [label[2]];
+      if (current) values.set(key, current);
+    } else if (/^\s*(```|#)/.test(line) || (!line.trim() && current?.some((part) => part.trim()))) {
+      current = undefined;
+    } else {
+      current?.push(line);
+    }
+  }
+  const get = (key: string) => fieldValue(values.get(key)?.join("\n"));
+  const word = (values.get("status")?.[0] ?? "").match(/^[a-z-]+/i)?.[0]?.toLowerCase();
+  const status: ReportStatus = (REPORT_STATUSES as readonly string[]).includes(word ?? "") ? word as ReportStatus : "unknown";
+  const contractChanges = get("contractchanges");
+  const openQuestions = get("openquestions");
+  return {
+    status,
+    ...(contractChanges ? { contractChanges } : {}),
+    ...parseRef(get("branch/commit")),
+    ...(openQuestions ? { openQuestions } : {}),
+  };
+}
+
+/** True when a report's first `Status:` line says done (markdown emphasis and list bullets tolerated). */
+export function reportSaysDone(report: string): boolean {
+  return parseReportFields(report).status === "done";
+}
