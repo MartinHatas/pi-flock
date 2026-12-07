@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 - Fixed: the child card no longer shows as a lone top edge. Auto-exit children (scout, reviewer, worker, …) get the full card, and small panes get a closed two-line card: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else hint> ─╯`.
 - Dashboard orders: `orders.json` stores each order's first line (`text`, up to 120 characters; older files still load). The details list every open order as `7 · working · <first line>` / `8 · queued · <first line>` under one `orders` label (was `order    order 7`), and listed questions show their first line. `x` with several open orders asks `Cancel which order of api?` (running one first), and the confirm reads `Cancel order 7 for api? — <first line>`.
 - Goal checks can be accepted: `/flock goal check <n>` accepts check `n`, `/flock goal uncheck <n>` undoes it, and the dashboard's `g` menu has **Accept or uncheck a check…**. The panel goal line and the dashboard top read `2/5 checks` (`no checks` without any); the dashboard and `/flock goal show` number the checks with `✓` for accepted ones. `/flock progress` shows the same, and the lead's goal prompt lists each check as `{text, accepted}`. Stored on the goal entry as `accepted`; older sessions show `0/total`.
