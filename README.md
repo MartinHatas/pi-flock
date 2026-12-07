@@ -238,10 +238,10 @@ Each child shows its own card above its editor, in the same frame as the lead's 
 ╭ ◆5 api · ⠋ WORKING · wo-7 ──────────────────────────────────────────── ~/workspace/api ╮
 │ ◎ Ship odds-api v2 contract                                                            │
 │ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
-╰ /flock ─────────────────────────────────────────────────────────── /flock → Tools list ╯
+╰ /flock → Tools list ───────────────────────────────────────────────────────────────────╯
 ```
 
-The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, else `/flock`.
+The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, with `/flock → Tools list` on the right; with no next step, `/flock → Tools list` alone.
 
 | Badge | Phase |
 | --- | --- |
@@ -250,7 +250,7 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | `? WAITING FOR ANSWER` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
 | `● REPORTED · REVIEW` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (one-line card: `read the report · /flock → lead`) |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Done · /quit closes this pane, or /flock → Back to lead` (one-line card: `/quit to close · /flock → lead`) |
-| `Ⅱ INTERRUPTED` | Turn aborted |
+| `Ⅱ INTERRUPTED` | Turn aborted. Next step: `Interrupted · type here to continue, or /flock → Back to lead` (one-line card: `type to continue · /flock → lead`) |
 | `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (one-line card: `see the error · /flock → lead`) |
 
 The last report's outcome (`REPORTED · REVIEW` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it.

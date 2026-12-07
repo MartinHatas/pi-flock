@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Child card: `INTERRUPTED` gets a next step (`Interrupted · type here to continue, or /flock → Back to lead`; one-line card `type to continue · /flock → lead`), and a card with no next step shows `/flock → Tools list` once in its footer instead of `/flock ─── /flock → Tools list`.
 - On-screen hints no longer suggest `Ctrl+Alt` shortcuts, which many terminals (Warp by default) never deliver: the child card and tools list point to `/flock` → **Tools list**. README: tmux mouse mode in the quick start, and troubleshooting for Option-as-Meta (Warp, iTerm2, Terminal.app) and unresponsive border buttons.
 - Child card: next-step lines for `REPORTED · REVIEW`, `READY TO CLOSE` and `FAILED`; `Back to lead` in the child's `/flock` (`/flock lead`); the last report's outcome survives turns typed in the pane until the next order. Lead dashboard and panel treat failed and stalled children as needing you: auto-selected after reviews, `p` highlighted, panel hint `<name> failed · /flock then p`.
 - A late report on an order that is already closed (e.g. an aborted report queued as the pane was killed, delivered after reopen) shows as a dim display-only note and no longer wakes the lead.
