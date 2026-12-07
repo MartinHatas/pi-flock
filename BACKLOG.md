@@ -29,7 +29,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | P-3 | `info` delivered without a turn or report (`deliverAs: "nextTurn"`) | done (57719dd) | F2 |
 | P-4 | No silent loss: undrained inbox / unreported orders on close reported to orchestrator; drain-then-delete only after successful send | done (460fb6c) | F4, F5 |
 | P-5 | No silent redirect: spawn/message landing in another child returns an error naming it | done (3dbd310) | F6 |
-| P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | todo | F7, F8 |
+| P-6 | `ask_question` ids `q-N` linked to order, `audience: orchestrator\|user` | done (protocol v2; q-N + audience shipped) | F7, F8 |
 | P-7 | Structured report fields `{re,status,contractChanges,branch,openQuestions}` extracted child-side | done (b2bbdc1) | F9; feeds 12, 16, 30 |
 | P-8 | One order per turn; answers/info may batch | done (57719dd) | F10, replaces B10 |
 | P-9 | Reminders: unanswered question >10 min, accepted order unreported while idle | done (29c6bf7) | F11 |
