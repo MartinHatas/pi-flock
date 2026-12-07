@@ -12,6 +12,7 @@ import { humanIds } from "./display.ts";
 import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./status.ts";
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
+import { inboxPending } from "./child-inbox.ts";
 import type { ClosedChild } from "./session.ts";
 import {
   live,
@@ -180,13 +181,13 @@ const FLOCK_PANEL = "flock-panel";
 const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
-/** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the two switches. */
-type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean; leadEdits?: string };
+/** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the three switches. */
+type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean; autoClose?: boolean; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)}`;
+const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)} close ${switchDot(!!panel.autoClose)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -347,6 +348,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     leadEdits: panel.leadEdits,
     flockOn: panel.flockOn,
     autoApprove: panel.autoApprove,
+    autoClose: !!panel.autoClose,
     children: [...rows.map(({ agent, snapshot, state }) => {
       const { accepted, queued } = openOrders(agent);
       const report = agent.lastReport;
@@ -466,6 +468,35 @@ export function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): P
   return Promise.all(reads);
 }
 
+/**
+ * Auto-close: a persistent child is finished when its last report is done, its
+ * phase is done (not working, asking or awaiting approval), nothing is open for
+ * it (orders, questions, inbox) and its worktree, if any, is merged.
+ */
+export function isFinished(agent: RunningSubagent, phase: string | undefined): boolean {
+  if (!agent.persistent || agent.lastReport?.status !== "done" || phase !== "done") return false;
+  if (agent.questions?.size) return false;
+  const { accepted, queued } = openOrders(agent);
+  if (accepted.length || queued.length) return false;
+  const worktree = !!agent.cwd && !!agent.sourceCwd && agent.cwd !== agent.sourceCwd;
+  if (worktree && !agent.merged) return false;
+  return !inboxPending(agent.sessionFile);
+}
+
+/** Closes a child the way dashboard `c` does; set by index.ts. */
+let closeChild: (agent: RunningSubagent) => void = () => {};
+export const setAutoCloser = (close: (agent: RunningSubagent) => void) => { closeChild = close; };
+
+/** With auto-close on, close each finished child once; runs on the slow widget tick. */
+export function closeFinishedChildren(agents: Iterable<RunningSubagent> = runningSubagents.values(), phases = live.childPhases): void {
+  if (!panelState.autoClose) return;
+  for (const agent of agents) {
+    if (agent.autoClosed || !isFinished(agent, phases.get(agent.surface))) continue;
+    agent.autoClosed = true;
+    closeChild(agent);
+  }
+}
+
 export function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
   return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), agent.merged);
 }
@@ -479,6 +510,7 @@ function widgetTick() {
       refreshChildPhases();
       refreshMergedChecks(now);
       void refreshRecaps(runningSubagents.values(), now);
+      closeFinishedChildren();
     }
     updateWidget();
   } else {

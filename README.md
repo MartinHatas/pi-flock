@@ -123,6 +123,8 @@ Focus the child (`/flock focus <name>`, or click the pane) and review its work t
 
 A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
 
+**Auto-close.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once it is finished: its last report says `Status: done` and its worktree branch is merged (the `ready to close · merged` row). A child without a worktree closes on the done report alone. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": done and merged.` (`Auto-closed "api": done.` without a worktree), followed by any left-behind lines, and its card says `auto-closed: done and merged` where a user close says `closed by the user`. Auto-close is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
+
 A child that ran in a pi-flock worktree leaves it behind. The close confirmation and the lead's close note say what is left and how to remove it:
 
 ```text
@@ -189,7 +191,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 The lead shows one panel above its editor:
 
 ```
-╭ 🦆·  FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close  flock ● auto ○ ╮
+╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ───── flock ● auto ○ close ○ ╮
 │ ◎ Ship odds-api v2 contract · checks 3                                               │
 │ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                     working │
 │ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                        asking · question 2 → YOU │
@@ -198,11 +200,11 @@ The lead shows one panel above its editor:
 ╰ ? web needs your answer · /flock then Enter ─────────────────────────────────────────╯
 ```
 
-- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `flock` is flock mode: on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
+- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `flock` is flock mode: on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. `close` is [auto-close](#close). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and how many acceptance checks you accepted, e.g. `◎ Ship odds-api v2 · 2/5 checks` (`no checks` without any). No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · flock ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · flock ● auto ○ close ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -242,6 +244,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
+| `d` | Auto-close on or off (see [Close](#close)) |
 | `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / auto-approve on or off. Turning flock off while children are open or auto-approve is on asks first, and says that open children keep working in their panes and can still report. |
 | `?` | What to do in each state, and the key help |
 | `Esc` | Close the dashboard |
@@ -386,6 +389,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. Needs flock mode on. |
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
 | `/flock auto on\|off` | Skip or restore launch approval. |
+| `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. |
 
 Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
 

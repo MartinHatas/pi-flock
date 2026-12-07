@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Added: `/flock autoclose on|off` (dashboard `d`, header `close ●/○`) closes a persistent child once its last report is done and its worktree is merged (a child without a worktree on the done report alone), never while it works or has an open order, question, approval or unread inbox. Same close as `c`; the quiet note reads `Auto-closed "api": done and merged.` Off at every session start.
 - Fixed: `/flock worktrees` no longer prunes a worktree with ignored files (`git worktree remove` deleted them) or with a regular file or directory named `node_modules`; the list names why it is kept. The close note and close confirmation drop the `rm -f …/node_modules && git worktree remove …` command and point to `/flock worktrees` (dashboard `w`).
 - Fixed: an answer you type in a child's pane no longer reaches the lead. The lead's note and the child's report sidecar carry only the question id, order, question and `answered`/`cancelled`; the answer stays in the child's tool result. `ask_question` now tells the child not to ask for secrets.
 - Fixed: a message the lead sent while the child was reading its inbox could vanish (the send still reported success). Each message is now its own file in `<session>.inbox.d/`, written to a temp name and renamed. A message a child took just before a restart is reported to the child and the lead as "may have been delivered already" instead of being run again.

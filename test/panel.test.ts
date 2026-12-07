@@ -2,7 +2,7 @@
 import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux, queuedInbox, setEnv } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -159,12 +159,12 @@ describe("subagents widget rendering", () => {
     const originalNow = Date.now;
     Date.now = () => now;
     try {
-      const lines = testApi.renderFlockPanelLines([child(1, now, activeTool(now)), child(2, now)], 42);
+      const lines = testApi.renderFlockPanelLines([child(1, now, activeTool(now)), child(2, now)], 50);
       const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
       assert.match(plain[0], /1 working · 1 starting/);
       assert.match(plain[1], /⠋ 00:30  child-number-1/);
       assert.match(plain[2], /↳ working · bash 5s/);
-      assert.ok(lines.every((line: string) => visibleWidth(line) === 42));
+      assert.ok(lines.every((line: string) => visibleWidth(line) === 50));
     } finally {
       Date.now = originalNow;
     }
@@ -510,12 +510,12 @@ describe("subagent display helpers", () => {
       const states = ["waiting", "asking", "waiting", "stalled", "ready"];
       const panel = { flockOn: true, autoApprove: false, goal: { objective: "x", criteria: [], status: "active" } };
       const header = (width: number) => strip(testApi.panelHeader(states, width, 0, panel));
-      assert.match(header(120), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ flock ● auto ○ ╮$/);
-      assert.match(header(90), /^╭ ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ flock ● auto ○ ╮$/);
-      assert.match(header(60), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ ╮$/);
-      assert.match(header(48), /^╭ 🦆 FLOCK · 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ ╮$/);
-      assert.match(header(34), /^╭ 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ ╮$/);
-      for (const width of [120, 90, 60, 48, 34, 24, 12, 3]) assert.equal(visibleWidth(testApi.panelHeader(states, width, 0, panel)), width);
+      assert.match(header(128), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ flock ● auto ○ close ○ ╮$/);
+      assert.match(header(98), /^╭ ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ flock ● auto ○ close ○ ╮$/);
+      assert.match(header(68), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ close ○ ╮$/);
+      assert.match(header(56), /^╭ 🦆 FLOCK · 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ close ○ ╮$/);
+      assert.match(header(42), /^╭ 1\? 2○ 1✗ 1✓ ─+ flock ● auto ○ close ○ ╮$/);
+      for (const width of [128, 98, 68, 56, 42, 24, 12, 3]) assert.equal(visibleWidth(testApi.panelHeader(states, width, 0, panel)), width);
     });
   });
 });
@@ -595,8 +595,8 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   }
 
   it("is one line with no children and no goal, one dim line with flock mode off", () => {
-    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), on)), ["🦆 FLOCK · no children · flock ● auto ○ · /flock"]);
-    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoApprove: true })), ["🦆 FLOCK · no children · flock ● auto ● · /flock"]);
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), on)), ["🦆 FLOCK · no children · flock ● auto ○ close ○ · /flock"]);
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoApprove: true })), ["🦆 FLOCK · no children · flock ● auto ● close ○ · /flock"]);
     const off = testApi.renderFlockPanelLines([makeChild("/tmp", "api", "%1")], 100, new Map(), { flockOn: false, autoApprove: false });
     assert.deepEqual(strip(off), ["🦆 flock off · /flock"]);
     assert.ok(off[0].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
@@ -606,7 +606,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   it("shows the goal badge and a goal line with the check count, with or without children", withLead(() => {
     const lines = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal }));
     assert.equal(lines.length, 3);
-    assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ flock ● auto ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ flock ● auto ○ close ○ ╮$/);
     assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · 0\/2 checks +│$/, "an old session without accepted states shows 0/total");
     assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
     const paused = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
@@ -628,7 +628,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const panel = (now: number, width = 120) => { Date.now = () => now; return testApi.renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
     const lines = strip(panel(1_000_000));
     assert.equal(lines.length, 7);
-    assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ flock ● auto ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ flock ● auto ○ close ○ ╮$/);
     assert.match(lines[1], /◎ Ship odds-api v2 contract · 0\/2 checks/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api order 7 \(\/|◆5 api order 7 /);
@@ -713,8 +713,8 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       const lines = testApi.renderFlockPanelLines(children, width, new Map(), { ...on, goal });
       assert.ok(lines.every((line: string) => visibleWidth(line) === width), `width ${width}`);
     }
-    assert.match(strip(testApi.renderFlockPanelLines(children, 31, new Map(), on))[0], /^╭ 3 starting ─+ flock ● auto ○ ╮$/);
-    assert.match(strip(testApi.renderFlockPanelLines(children, 27, new Map(), on))[0], /^╭ 3◌ ─+ flock ● auto ○ ╮$/);
+    assert.match(strip(testApi.renderFlockPanelLines(children, 39, new Map(), on))[0], /^╭ 3 starting ─+ flock ● auto ○ close ○ ╮$/);
+    assert.match(strip(testApi.renderFlockPanelLines(children, 35, new Map(), on))[0], /^╭ 3◌ ─+ flock ● auto ○ close ○ ╮$/);
   }));
 
   it("sends dashboard messages through the subagent_message path and leaves the lead a quiet note", withLead((dir) => {
@@ -1185,5 +1185,91 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     assert.ok(lines.some((line) => /│ +4 · queued · y+… *│/.test(line)), lines.join("\n"));
     assert.ok(!lines.some((line) => /order +order/.test(line)), "the label word is not repeated");
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("/flock autoclose", () => {
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("closes a finished child once through the dashboard close, only when on; resets at session start", async () => {
+    const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake-tmux,1,0" });
+    const { live } = await import("../pi-extension/subagents/state.ts");
+    const savedCtx = live.ctx;
+    const dir = createTestDir();
+    try {
+      const pi = createMockExtensionApi();
+      let active = ["read"];
+      pi.api.getActiveTools = () => active;
+      pi.api.setActiveTools = (tools: string[]) => { active = tools; };
+      (subagentsModule as any).default(pi.api);
+      const notes: string[] = [];
+      let panel: any;
+      const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget: (_: string, w: any) => { panel = w; }, setStatus() {} }, sessionManager: { getBranch: () => [] } };
+      const header = () => strip(panel(null, {}).render(100)[0]);
+      const flock = pi.registeredCommands.find((c) => c.name === "flock");
+
+      let n = 0;
+      // Persistent, last report done, phase done, nothing open; `extra` changes one thing.
+      const child = (extra: any = {}) => {
+        const name = `c${++n}`;
+        const agent = {
+          id: name, name, agent: "repo", task: "", surface: `%${n}`, startTime: 0, interactive: true, persistent: true,
+          sessionFile: join(dir, `${name}.jsonl`), statusState: createStatusState({ startTimeMs: 0 }), orders: new Map(),
+          cwd: join(dir, "repo", ".worktrees", name), sourceCwd: join(dir, "repo"), merged: true,
+          lastReport: { status: "done", chip: "done", text: "Status: done" },
+          ...extra,
+        };
+        runningMap.set(agent.id, agent);
+        return agent;
+      };
+      const killed = () => tmux.calls().filter((line) => line.startsWith("kill-pane")).map((line) => line.split(" ").at(-1));
+      const tick = (phases: Record<string, string>) => testApi.closeFinishedChildren(runningMap.values(), new Map(Object.entries(phases)));
+
+      pi.fire("session_start", {}, ctx);
+      assert.equal(header().endsWith("flock ● auto ○ close ○ · /flock"), true, header());
+      const finished = child();
+      tick({ "%1": "done" });
+      assert.deepEqual(killed(), [], "off by default");
+
+      await flock.handler("autoclose on", ctx);
+      assert.equal(notes.at(-1), "Auto-close on: a child closes once it reports done and its worktree is merged.");
+      assert.match(header(), /flock ● auto ○ close ● ╮$/);
+      const unmerged = child({ merged: false });
+      const plain = child({ cwd: join(dir, "plain"), sourceCwd: join(dir, "plain"), merged: undefined });
+      const asking = child({ questions: new Map([["q-1", { question: "?" }]]) });
+      const ordered = child({ orders: new Map([["wo-2", "accepted"]]) });
+      const working = child();
+      const unread = child();
+      mkdirSync(`${unread.sessionFile}.inbox.d`);
+      writeFileSync(`${unread.sessionFile}.inbox.d/1.json`, "{}\n");
+      const reviewed = child({ lastReport: { status: "blocked", chip: "blocked", text: "Status: blocked" } });
+      const phases = Object.fromEntries([...runningMap.values()].map((agent) => [agent.surface, agent === working ? "working" : "done"]));
+      tick(phases);
+      tick(phases);
+      assert.deepEqual(killed(), [finished.surface, plain.surface], "once each; unmerged, asking, ordered, working, unread and not-done children stay");
+      assert.deepEqual([unmerged, asking, ordered, working, unread, reviewed].map((agent) => agent.autoClosed), Array(6).fill(undefined));
+
+      // The close note says why, and stays display-only like a user close.
+      const result = { name: "", task: "", summary: "", exitCode: 0, elapsed: 5, errorMessage: "tmux pane closed" };
+      const note = testApi.completionMessage(finished, { ...result, name: finished.name, sessionFile: finished.sessionFile });
+      assert.equal(note.message.content, `Auto-closed "${finished.name}": done and merged.`);
+      assert.equal(note.message.details.autoClosed, "done and merged");
+      assert.equal(note.options.triggerTurn, false);
+      assert.equal(testApi.completionMessage(plain, { ...result, name: plain.name, sessionFile: plain.sessionFile }).message.content, `Auto-closed "${plain.name}": done.`);
+
+      // A new session starts with auto-close off.
+      runningMap.clear();
+      pi.fire("session_start", {}, ctx);
+      assert.equal(header().endsWith("flock ● auto ○ close ○ · /flock"), true, header());
+      const later = child();
+      tick({ [later.surface]: "done" });
+      assert.deepEqual(killed(), [finished.surface, plain.surface]);
+    } finally {
+      runningMap.clear();
+      live.ctx = savedCtx;
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
