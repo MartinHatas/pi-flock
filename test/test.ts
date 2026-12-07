@@ -6217,9 +6217,9 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
       ["bash", "cat > /r/web/file <<'EOF'\nx > /r/api/other\nEOF", ["redirect /r/web"]],
       ["bash", "cat > notes.md", ["redirect /r/api"]],
       ["bash", "echo x >> CHANGELOG.md", ["redirect /r/api"]],
-      ["bash", "git commit -m 'a; b > c'", ["commit /r/api"]],
-      ["bash", "cd /r/web && git push origin main", ["push /r/web"]],
-      ["bash", "git -C /r/web -c x=y tag v1", ["tag /r/web"]],
+      ["bash", "git commit -m 'a; b > c'", []],
+      ["bash", "cd /r/web && git apply /tmp/p.diff", ["apply /r/web"]],
+      ["bash", "git -C /r/web -c x=y apply /tmp/p.diff", ["apply /r/web"]],
       ["bash", "sed -i '' 's/a/b/' /r/web/x.ts", ["sed /r/web"]],
       ["bash", "cp /tmp/a /r/web/b", ["cp /r/web"]],
       ["bash", "mv a b", ["mv /r/api"]],
@@ -6251,9 +6251,50 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     }
   });
 
-  it("allows release bookkeeping and lead-may items", () => {
-    assert.equal(isAllowedChange({ action: "tag", repo: "/r/api" }), true);
+  it("counts real source edits, not the lead's own merge, cleanup and bookkeeping", () => {
+    const counted = (tool: string, input: any) =>
+      classifyLeadCall(tool, typeof input === "string" ? { command: input } : input, "/r/api", rootOf)
+        .filter((change: any) => !isAllowedChange(change))
+        .map(({ action, repo }: any) => `${action} ${repo}`);
+    const backlogScript = "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('BACKLOG.md')\np.write_text(p.read_text().replace('- [ ] UX-1', '- [x] UX-1'))\nEOF";
+    const table: Array<[string, any, string[]]> = [
+      ["bash", "git merge --no-ff nudge-scope -m 'Merge nudge-scope: lead nudge scope'", []],
+      ["bash", "git add BACKLOG.md CHANGELOG.md && git commit -m 'Log UX-1'", []],
+      ["bash", "git commit -F - <<'EOF'\nLog UX-1\n\nsee a.ts > b.ts\nEOF", []],
+      ["bash", "git push origin main", []],
+      ["bash", "git -C /r/web tag v0.2.0 && git -C /r/web push --tags", []],
+      ["bash", "git worktree remove .worktrees/nudge-scope-720b8df9 && git branch -d nudge-scope", []],
+      ["bash", "git worktree prune", []],
+      ["bash", "git checkout main && git pull --ff-only", []],
+      ["bash", "rm -f /r/api/.worktrees/nudge-scope-720b8df9/node_modules", []],
+      ["bash", "cd .worktrees/child-card-1 && rm -f node_modules", []],
+      ["bash", backlogScript, []],
+      ["bash", `python3 -c "open('BACKLOG.md', 'a').write('x')"`, []],
+      ["bash", "cat >> BACKLOG.md <<'EOF'\n- [x] UX-1\nEOF", []],
+      ["bash", "sed -i '' 's/\\[ \\]/[x]/' BACKLOG.md", []],
+      ["edit", { path: "/r/api/CHANGELOG.md" }, []],
+      ["write", { path: "/r/web/BACKLOG.md" }, []],
+      ["edit", { path: "/r/api/src/a.ts" }, ["edit /r/api"]],
+      ["write", { path: "/r/web/config.json" }, ["write /r/web"]],
+      ["bash", "sed -i 's/a/b/' src/a.ts", ["sed /r/api"]],
+      ["bash", "echo 'export {}' > src/a.ts", ["redirect /r/api"]],
+      ["bash", "git apply /tmp/fix.diff", ["apply /r/api"]],
+      ["bash", "git checkout -- src/a.ts", ["checkout /r/api"]],
+      ["bash", "git restore src/a.ts", ["restore /r/api"]],
+      ["bash", "rm src/old.ts", ["rm /r/api"]],
+      ["bash", "rm -rf node_modules", ["rm /r/api"]],
+      ["bash", backlogScript.replaceAll("BACKLOG.md", "src/a.ts"), ["python3 /r/api"]],
+      ["bash", "cd /r/web && node -e \"require('fs').writeFileSync('src/b.ts', '')\"", ["node /r/web"]],
+      ["bash", "python3 - <<'EOF'\nprint(open('src/a.ts').read())\nEOF", []],
+    ];
+    for (const [tool, input, expected] of table) assert.deepEqual(counted(tool, input), expected, `${tool} ${JSON.stringify(input)}`);
+  });
+
+  it("allows lead bookkeeping and lead-may items", () => {
     assert.equal(isAllowedChange({ action: "edit", repo: "/r/api", file: "/r/api/CHANGELOG.md" }), true);
+    assert.equal(isAllowedChange({ action: "redirect", repo: "/r/api", file: "/r/api/BACKLOG.md" }), true);
+    assert.equal(isAllowedChange({ action: "rm", repo: "/r/api/.worktrees/x", file: "/r/api/.worktrees/x/node_modules" }), true);
+    assert.equal(isAllowedChange({ action: "rm", repo: "/r/api/.worktrees/x", file: "/r/api/.worktrees/x/src/a.ts" }), false);
     assert.equal(isAllowedChange({ action: "push", repo: "/r/api" }), false);
     assert.equal(isAllowedChange({ action: "push", repo: "/r/api" }, ["Push"]), true);
     assert.equal(isAllowedChange({ action: "edit", repo: "/r/web", file: "/r/web/a.ts" }, ["web"]), true);
@@ -6266,12 +6307,12 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     assert.deepEqual(counter.record(edit("/r/api")), []);
     assert.deepEqual(counter.record(edit("/r/api")), []);
     assert.deepEqual(counter.record(edit("/r/web")), []);
-    assert.deepEqual(counter.record([{ action: "tag", repo: "/r/api" }, { action: "edit", repo: "/r/api", file: "/r/api/CHANGELOG.md" }]), []);
+    assert.deepEqual(counter.record([{ action: "edit", repo: "/r/api", file: "/r/api/BACKLOG.md" }, { action: "edit", repo: "/r/api", file: "/r/api/CHANGELOG.md" }]), []);
     assert.deepEqual(counter.record(edit("/r/api"), ["web"]), [{ repo: "/r/api", count: 3 }]);
     assert.deepEqual(counter.record(edit("/r/web"), ["web"]), []);
     assert.equal(counter.label(), "lead edits: api 3 · web 1");
     // One call with several changes in one repo counts once.
-    assert.deepEqual(counter.record([...edit("/r/api"), { action: "commit", repo: "/r/api" }]), []);
+    assert.deepEqual(counter.record([...edit("/r/api"), { action: "apply", repo: "/r/api" }]), []);
     counter.record(edit("/r/api"));
     assert.deepEqual(counter.record(edit("/r/api")), [{ repo: "/r/api", count: 6 }]);
     counter.reset();
