@@ -172,15 +172,15 @@ function writeRegistryEntry(artifactDir: string, registry: NameRegistry, name: s
 /**
  * Next protocol v2 id for child `name`: `wo-N` for orders, `m-N` for
  * answer/info/cancel. The counter lives in the registry entry so ids keep
- * increasing across reload and reopen. Null when `name` is not registered.
- * Throws when the registry can't be read or the new counter can't be saved:
- * an id handed out without it would be handed out again (A2-8).
+ * increasing across reload and reopen. Throws when `name` has no entry, or
+ * the registry can't be read or the new counter can't be saved: an id handed
+ * out without it would be handed out again (A2-8).
  */
-export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string | null {
+export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string {
   const p = nameRegistryPath(artifactDir);
   const registry: NameRegistry = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
   const entry = registry[name];
-  if (!entry || typeof entry.sessionFile !== "string") return null;
+  if (!entry || typeof entry.sessionFile !== "string") throw new Error(`no entry for "${name}" in the name registry`);
   const key = kind === "order" ? "lastOrder" : "lastMessage";
   const next = (Number(entry[key]) || 0) + 1;
   writeRegistryEntry(artifactDir, registry, name, { ...entry, [key]: next });

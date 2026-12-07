@@ -568,12 +568,17 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
   const on = { flockOn: true, autoApprove: false };
   const goal = { objective: "Ship odds-api v2 contract", criteria: ["provider tests", "consumer tests"], status: "active" };
-  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => ({
-    id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
-    sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
-    statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
-    ...extra,
-  });
+  /** A spawned child, registered in its lead's name registry as spawn does. */
+  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => {
+    const child = {
+      id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
+      sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
+      statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
+      ...extra,
+    };
+    if (child.registryDir && !readNameRegistry(child.registryDir)[name]) registerName(child.registryDir, name, { sessionFile: child.sessionFile, sessionId: null });
+    return child;
+  };
 
   /** Fake tmux, no TMUX_PANE and a fixed clock, so nothing touches real panes. */
   function withLead(run: (dir: string) => Promise<void> | void) {

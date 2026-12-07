@@ -858,6 +858,22 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-8 review: a registry-backed child without an entry gets no id (no second wo-1)", () => {
+    const dir = createTestDir("pi-v2-noentry-");
+    try {
+      const child = makeChild(dir);
+      registerName(child.registryDir, "other", { sessionFile: join(dir, "other.jsonl"), sessionId: null });
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const result = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      assert.match(result.details.error, /^Message not sent to "api": .*no entry for "api" in the name registry/);
+      assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("applies acks silently and sends terminal reports tagged with their order", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-acks-");
@@ -1002,10 +1018,11 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     runningMap.clear();
     try {
       const child = makeChild(dir);
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null });
       runningMap.set("c1", child);
       testApi.setOrderState(child, "wo-1", "reported");
       testApi.setOrderState(child, "wo-2", "accepted");
-      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1 by in-memory counter (no registry entry)
+      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1: the registry entry has no counter yet
       const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
       const note = testApi.closeNote(child, quiet, 7);
       assert.equal(note.message.customType, "subagent_undelivered");
@@ -1117,6 +1134,7 @@ describe("protocol nudges (P-9, P-10)", () => {
     startSession();
     try {
       const child = { ...makeChild(dir), surface: "%pi-test-nudge-q", registryDir: join(dir, "artifacts") };
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null });
       runningMap.clear();
       runningMap.set("c1", child);
       queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "a?" });

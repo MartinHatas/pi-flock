@@ -1158,8 +1158,8 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         }
       };
     }
-    /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys`. */
-    function launcher(keys: string[] = []) {
+    /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys` (a function runs while the dialog is open and returns the key). */
+    function launcher(keys: Array<string | (() => string)> = []) {
       const { api, registeredTools, registeredCommands } = createMockExtensionApi();
       api.getActiveTools = () => ["subagent"];
       (subagentsModule as any).default(api);
@@ -1176,7 +1176,8 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
           custom: (factory: Function) => new Promise((done) => {
             const component = factory({ terminal: { rows: 400 }, requestRender() {} }, {}, {}, done);
             dialogs.push(strip(component.render(120)[0]).replace(/─+╮$/, "╮"));
-            component.handleInput(keys.shift() ?? "\x1b");
+            const key = keys.shift() ?? "\x1b";
+            component.handleInput(typeof key === "function" ? key() : key);
             component.dispose();
           }),
         },
@@ -1259,6 +1260,18 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         (fs as any).renameSync = rename;
         syncBuiltinESMExports();
       }
+      assert.equal(splits(), 0, "no pane");
+    }));
+
+    it("A2-8 review: a reopen whose registry entry is gone by the time it gets its id opens no pane (no second wo-1)", withFakeTmux(async ({ splits }) => {
+      const registryDir = join(root, "sessions", "artifacts", "s");
+      const sessionFile = join(root, "svc-gone.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-gone" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(registryDir, "svc-gone", { sessionFile, sessionId: "svc-gone", lastOrder: 1 });
+      // The entry goes while the reopen waits for approval.
+      const lead = launcher([() => { writeFileSync(join(registryDir, "subagent-registry.json"), "{}"); return "\r"; }]);
+      assert.match(await lead.reopen("svc-gone"), /^Cannot reopen "svc-gone": .*no entry for "svc-gone" in the name registry/);
       assert.equal(splits(), 0, "no pane");
     }));
 

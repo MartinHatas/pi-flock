@@ -93,11 +93,10 @@ export function openOrdersLabel(running: Pick<RunningSubagent, "sessionFile" | "
   return [accepted.at(-1), queued.length ? `+${queued.length} queued` : ""].filter(Boolean).join(" ");
 }
 
-/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. Throws when the registry entry's counter can't be saved. */
+/** Next `wo-N` / `m-N` id for a child: from its registry entry, else (no registry) an in-memory counter. Throws when a registry-backed child has no entry or its counter can't be saved. */
 function nextMessageId(running: Pick<RunningSubagent, "name" | "registryDir" | "idSeq">, kind: MessageKind): string {
   const counter = kind === "order" ? "order" : "message";
-  const persisted = running.registryDir ? allocateMessageId(running.registryDir, running.name, counter) : null;
-  if (persisted) return persisted;
+  if (running.registryDir) return allocateMessageId(running.registryDir, running.name, counter);
   running.idSeq ??= { order: 0, message: 0 };
   return `${counter === "order" ? "wo" : "m"}-${++running.idSeq[counter]}`;
 }
