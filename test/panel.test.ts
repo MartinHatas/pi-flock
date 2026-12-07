@@ -1,0 +1,967 @@
+// panel.ts, renderers.ts and the dashboard: widget rows, flock panel, display helpers, frame.
+import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { writeFileSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { visibleWidth } from "@mariozechner/pi-tui";
+import { classifyStatus, createStatusState, observeStatus } from "../pi-extension/subagents/status.ts";
+import * as subagentsModule from "../pi-extension/subagents/index.ts";
+import * as paletteModule from "../pi-extension/subagents/palette.ts";
+
+describe("subagent status renderer", () => {
+  function createTheme() {
+    return {
+      fg(_color: string, text: string) {
+        return text;
+      },
+      bg(_color: string, text: string) {
+        return text;
+      },
+      bold(text: string) {
+        return text;
+      },
+    };
+  }
+
+  it("renders only capped lines plus overflow", () => {
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+
+    const rendererEntry = registeredMessageRenderers.find((entry) => entry.name === "subagent_status");
+    assert.ok(rendererEntry, "expected subagent_status renderer to be registered");
+
+    const visibleLines = [
+      "Worker running 5m, active (bash 2m).",
+      "Scout running 3m, waiting 1m.",
+      "Reviewer running 2m, active (streaming 30s).",
+      "Planner running 4m, waiting 2m.",
+    ];
+    const rendered = rendererEntry.renderer(
+      {
+        customType: "subagent_status",
+        content: "Subagent status:\n• Worker running 5m, active (bash 2m).",
+        details: {
+          lines: visibleLines,
+          overflow: 2,
+        },
+      },
+      { expanded: true },
+      createTheme(),
+    );
+    const output = rendered.render(80).join("\n");
+
+    assert.match(output, /Subagent status/);
+    for (const line of visibleLines) {
+      assert.match(output, new RegExp(line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+    assert.match(output, /\+2 more running\./);
+  });
+
+  it("stays within narrow widths", () => {
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+
+    const rendererEntry = registeredMessageRenderers.find((entry) => entry.name === "subagent_status");
+    assert.ok(rendererEntry, "expected subagent_status renderer to be registered");
+
+    const rendered = rendererEntry.renderer(
+      {
+        customType: "subagent_status",
+        content: "Subagent status:\n• Worker running 5m, active (bash 2m).",
+        details: { lines: ["Worker running 5m, active (bash 2m)."], overflow: 0 },
+      },
+      { expanded: true },
+      createTheme(),
+    );
+
+    for (const width of [4, 5, 6]) {
+      for (const line of rendered.render(width)) {
+        assert.ok(
+          visibleWidth(line) <= width,
+          `expected line width <= ${width}, got ${visibleWidth(line)} for ${JSON.stringify(line)}`,
+        );
+      }
+    }
+  });
+});
+
+describe("subagents widget rendering", () => {
+  it("keeps repo rows to one line: no checkout path, no repo profile name", () => {
+    const lines = testApi.renderFlockPanelLines([{
+      id: "repo-1", name: "orders", task: "", agent: "repo", cwd: "/tmp/repos/orders",
+      surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true,
+      statusState: createStatusState({ startTimeMs: Date.now() }),
+    }], 120);
+    assert.doesNotMatch(lines[1], /\/tmp\/repos\/orders/);
+    assert.doesNotMatch(lines[1], /\(repo\)/);
+  });
+
+  it("keeps every rendered line within a very narrow width", () => {
+    assert.ok(testApi, "expected subagents test helpers to be exported");
+    assert.equal(typeof testApi.renderFlockPanelLines, "function");
+
+    const originalNow = Date.now;
+    Date.now = () => 1_000_000;
+    try {
+      const lines = testApi.renderFlockPanelLines([
+        {
+          id: "a1",
+          name: "A",
+          task: "",
+          surface: "s1",
+          startTime: 1_000_000 - 13_000,
+          sessionFile: "sess1",
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 13_000 }),
+        },
+        {
+          id: "a2",
+          name: "B",
+          task: "",
+          surface: "s2",
+          startTime: 1_000_000 - 21_000,
+          sessionFile: "sess2",
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 21_000 }),
+        },
+        {
+          id: "a3",
+          name: "C",
+          task: "",
+          surface: "s3",
+          startTime: 1_000_000 - 27_000,
+          sessionFile: "sess3",
+          statusState: createStatusState({ startTimeMs: 1_000_000 - 27_000 }),
+        },
+      ], 16);
+
+      // Too narrow for status on the same row: each child gets a detail line.
+      assert.equal(lines.length, 2 + 3 * 2);
+      assert.ok(lines.every((line: string) => visibleWidth(line) === 16));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  const child = (i: number, now: number, observe?: Parameters<typeof observeStatus>[1]) => {
+    const base = createStatusState({ startTimeMs: now - 30_000 });
+    return {
+      id: `c${i}`, name: `child-number-${i}`, task: "", agent: "worker", surface: `s${i}`,
+      startTime: now - 30_000, sessionFile: `sess${i}`, interactive: false,
+      statusState: observe ? observeStatus(base, observe, now - 1000) : base,
+    };
+  };
+  const activeTool = (now: number) => ({ snapshot: "present", updatedAt: now - 1000, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: now - 5000, latestEvent: "tool_execution_start", activityLabel: "bash" }) as const;
+
+  it("shows state counts in the header and moves status to a detail line when narrow", () => {
+    const now = 1_200_000; // spinner frame 0
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const lines = testApi.renderFlockPanelLines([child(1, now, activeTool(now)), child(2, now)], 40);
+      const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+      assert.match(plain[0], /1 active · 1 starting/);
+      assert.match(plain[1], /⠋ 00:30  child-number-1/);
+      assert.match(plain[2], /↳ active · bash 5s/);
+      assert.ok(lines.every((line: string) => visibleWidth(line) === 40));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("collapses to one line per child beyond six and caps height with many children", () => {
+    const now = 1_000_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      for (const width of [24, 60, 200]) {
+        const seven = testApi.renderFlockPanelLines(Array.from({ length: 7 }, (_, i) => child(i, now, activeTool(now))), width);
+        assert.equal(seven.length, 7 + 2);
+        const many = Array.from({ length: 30 }, (_, i) => child(i, now, activeTool(now)));
+        many[29] = { ...child(29, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
+        const lines = testApi.renderFlockPanelLines(many, width);
+        assert.equal(lines.length, 12 + 2);
+        assert.ok(lines.every((line: string) => visibleWidth(line) <= width), `width ${width}`);
+        const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+        if (width < 60) continue;
+        assert.match(plain[1], /✗ 00:30  child-number-29/, "stalled child stays visible");
+        assert.match(plain[12], /\+19 more · 19 active/);
+      }
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("maps child phases to rows: done is a calm ready-to-close row sorted last, question/review pulse", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const agents = [child(1, now), child(2, now, activeTool(now)), child(3, now), child(4, now), { ...child(5, now), merged: true }];
+      const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "review"]]);
+      const at = (t: number) => { Date.now = () => t; return testApi.renderFlockPanelLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
+      const plain = at(now);
+      assert.match(plain[0], /1 active · 1 asking · 1 review · 2 ready to close/);
+      assert.match(plain[1], /child-number-2 .* active · bash 5s/);
+      assert.match(plain[2], /\? .*child-number-3 .* asking/);
+      assert.match(plain[3], /● .*child-number-4 .* review/);
+      assert.match(plain[4], /^│   ↳ reported · \/flock → Enter to review its pane +│$/);
+      assert.match(plain[5], /✓ .*child-number-1 .* ready to close · \/flock → c to close │/);
+      // Too wide for one line at 80 columns: the status moves to its own line.
+      assert.match(plain[6], /✓ .*child-number-5 \(worker\) +│$/);
+      assert.match(plain[7], /^│   ↳ ready to close · merged · \/flock → c to close +│$/);
+      // No question for the user: the report is the most urgent next step.
+      assert.match(plain[8], /^╰ ● child-number-4 reported · \/flock then Enter ─+╯$/);
+      const raw = (t: number) => { Date.now = () => t; return testApi.renderFlockPanelLines(agents, 80, phases); };
+      assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
+      assert.equal(raw(now)[5], raw(now + 500)[5], "ready to close is calm");
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("names failed and stalled children in the panel hint, after reviews and before closes (UX-3)", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const hint = (agents: any[], phases: Map<string, string>) => testApi.renderFlockPanelLines(agents, 80, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")).at(-1);
+      const stalled = { ...child(3, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "done"], ["s2", "failed"]])), /^╰ ✗ child-number-2 failed · \/flock then p ─+╯$/);
+      assert.match(hint([child(1, now), stalled], new Map([["s1", "done"]])), /^╰ ✗ child-number-3 is stalled · \/flock then p ─+╯$/);
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "review"], ["s2", "failed"]])), /^╰ ● child-number-1 reported · \/flock then Enter ─+╯$/);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("colours glyph, label, order tag and header count by state; the name stays bold in its badge colour", () => {
+    const now = 1_200_000; // pulse off phase (floor(now / 700) is even)
+    const originalNow = Date.now;
+    Date.now = () => now;
+    const saved = process.env.PI_FLOCK_REDUCED_MOTION;
+    delete process.env.PI_FLOCK_REDUCED_MOTION;
+    try {
+      const { PALETTE } = paletteModule;
+      const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, "accepted"]]) , phase });
+      const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "review")];
+      const phases = new Map(agents.map((a) => [a.surface, a.phase]));
+      const lines: string[] = testApi.renderFlockPanelLines(agents, 140, phases);
+      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["review", "●", "review"] } as const;
+      for (const [i, [phase, glyph, label]] of Object.entries(expect)) {
+        const row = lines.find((line) => line.includes(`child-number-${i}`))!;
+        const color = PALETTE[phase].ansi;
+        assert.ok(row.includes(`${color}${glyph}\x1b[0m`), `${phase} glyph`);
+        assert.ok(row.includes(`${color} ${label}`), `${phase} label`);
+        assert.ok(row.includes(`${color}wo-${i}\x1b[0m`), `${phase} order tag`);
+        assert.ok(row.includes(`\x1b[1m\x1b[38;5;`) && row.includes(`◆${i} child-number-${i}\x1b[0m`), "bold badge-coloured name");
+        assert.ok(lines[0].includes(`${color}1 ${label === "asking" ? "asking" : label}`), `${phase} header count`);
+      }
+    } finally {
+      Date.now = originalNow;
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", saved);
+    }
+  });
+
+  it("shows the latest assistant text inline when it fits, else as the detail line, unless a tool runs", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const talking = { ...child(1, now), activity: { toolActive: false, lastText: "Rebasing on main now" } };
+      const tooling = { ...child(2, now, activeTool(now)), activity: { toolActive: true, lastText: "hidden while bash runs" } };
+      const plain = (width: number) => testApi.renderFlockPanelLines([talking, tooling], width, new Map())
+        .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+      const wide = plain(100);
+      assert.match(wide[1], /child-number-1 \(worker\) ↳ Rebasing on main now +starting… │/);
+      assert.match(wide[2], /child-number-2/);
+      assert.doesNotMatch(wide.join("\n"), /hidden while bash runs/);
+      assert.equal(wide.length, 4);
+      const medium = plain(60);
+      assert.match(medium[1], /child-number-1 .* starting/);
+      assert.match(medium[2], /↳ Rebasing on main now/);
+      assert.equal(medium.length, 5);
+      const narrow = plain(44);
+      assert.match(narrow[2], /↳ starting… Rebasing on m/);
+      assert.ok(narrow.every((l: string) => visibleWidth(l) === 44));
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("keeps ready rows last and leads with attention rows only when overflowing", () => {
+    const { sortWidgetRows } = testApi;
+    const rows = ["ready", "active", "stalled", "waiting"].map((state) => ({ state }));
+    assert.deepEqual(sortWidgetRows(rows, false).map((r: any) => r.state), ["active", "stalled", "waiting", "ready"]);
+    assert.deepEqual(sortWidgetRows(rows, true).map((r: any) => r.state), ["stalled", "active", "waiting", "ready"]);
+    assert.equal(testApi.widgetTickMs(["ready", "waiting"]), 1000);
+    const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
+    assert.equal(testApi.widgetState(snapshot, "working", true), "working", "merged but still working is not ready");
+    assert.equal(testApi.widgetState(snapshot, "ready", true), "ready");
+    assert.equal(testApi.widgetState(snapshot, undefined, true), "ready");
+  });
+
+  describe("isWorktreeMerged", () => {
+    const fakeGit = (o: { status?: string; head?: string; reflog?: string; ancestor?: boolean }) => {
+      const calls: string[] = [];
+      const git = async (cwd: string, args: string[]) => {
+        calls.push(`${cwd} ${args.join(" ")}`);
+        if (args[0] === "status") return o.status ?? "";
+        if (args[0] === "rev-parse") return `${o.head ?? "h2"}\n`;
+        if (args[0] === "reflog") return o.reflog ?? "h2\nh1\n";
+        if (args[0] === "merge-base") { if (o.ancestor === false) throw new Error("exit 1"); return ""; }
+        throw new Error(`unexpected ${args}`);
+      };
+      return { git, calls };
+    };
+    const merged = (o: Parameters<typeof fakeGit>[0]) => testApi.isWorktreeMerged("/wt", "/src", fakeGit(o).git);
+
+    it("is merged when new commits are in the source HEAD and only a node_modules symlink is untracked", async () => {
+      const { git, calls } = fakeGit({ status: "?? node_modules\n" });
+      assert.equal(await testApi.isWorktreeMerged("/wt", "/src", git), true);
+      assert.ok(calls.includes("/src merge-base --is-ancestor h2 HEAD"));
+    });
+
+    it("is not merged when dirty, unmerged, without new commits, or on git errors", async () => {
+      assert.equal(await merged({ status: " M a.ts\n" }), false);
+      assert.equal(await merged({ status: "?? node_modules/\n" }), false);
+      assert.equal(await merged({ ancestor: false }), false);
+      assert.equal(await merged({ reflog: "h2\n" }), false);
+      assert.equal(await merged({ reflog: "" }), false);
+      assert.equal(await testApi.isWorktreeMerged("/wt", "/src", async () => { throw new Error("no git"); }), false);
+    });
+  });
+
+  it("truncates the right-hand status instead of overflowing when it alone is too wide", () => {
+    assert.ok(testApi, "expected subagents test helpers to be exported");
+    assert.equal(typeof testApi.borderLine, "function");
+
+    const line = testApi.borderLine(" A ", " 999 msgs (999.9KB) ", 16);
+    assert.equal(visibleWidth(line), 16);
+  });
+
+  it("handles ultra-narrow widths without exceeding the width contract", () => {
+    assert.ok(testApi, "expected subagents test helpers to be exported");
+    assert.equal(typeof testApi.renderFlockPanelLines, "function");
+
+    const widths = [0, 1, 2];
+    for (const width of widths) {
+      const startTime = Date.now() - 5_000;
+      const lines = testApi.renderFlockPanelLines([
+        {
+          id: "a1",
+          name: "A",
+          task: "",
+          surface: "s1",
+          startTime,
+          sessionFile: "sess1",
+          statusState: createStatusState({ startTimeMs: startTime }),
+        },
+      ], width);
+
+      for (const line of lines) {
+        assert.ok(
+          visibleWidth(line) <= width,
+          `expected line width <= ${width}, got ${visibleWidth(line)} for ${JSON.stringify(line)}`,
+        );
+      }
+    }
+  });
+});
+
+describe("subagent display helpers", () => {
+
+  describe("formatTokens", () => {
+    it("renders raw counts below 1k, 1 decimal below 10k, rounded k above", () => {
+      assert.equal(testApi.formatTokens(850), "850");
+      assert.equal(testApi.formatTokens(3200), "3.2k");
+      assert.equal(testApi.formatTokens(45000), "45k");
+    });
+  });
+
+  describe("contextWindowFor", () => {
+    it("maps known model families and returns undefined otherwise", () => {
+      assert.equal(testApi.contextWindowFor("claude-sonnet-4-6"), 200_000);
+      assert.equal(testApi.contextWindowFor("gemini-2.5-pro"), 1_000_000);
+      assert.equal(testApi.contextWindowFor("some-unknown-model"), undefined);
+      assert.equal(testApi.contextWindowFor(null), undefined);
+    });
+  });
+
+  describe("formatContextUsage", () => {
+    it("shows a percent gauge when the window is known", () => {
+      assert.equal(testApi.formatContextUsage(36_000, 200_000), "18.0%/200k");
+      assert.equal(testApi.formatContextUsage(500_000, 1_000_000), "50.0%/1.0M");
+    });
+
+    it("falls back to a window-less ctx label when unknown", () => {
+      assert.equal(testApi.formatContextUsage(37_000, undefined), "37k ctx");
+    });
+  });
+
+  describe("formatUsageSegments", () => {
+    it("emits arrow/cache/cost segments, skipping zero fields", () => {
+      const segs = testApi.formatUsageSegments({
+        model: "claude-sonnet-4-6",
+        toolCount: 3,
+        inputTokens: 3200,
+        outputTokens: 890,
+        cacheReadTokens: 45000,
+        cacheWriteTokens: 0,
+        contextTokens: 7000,
+        cost: 0.042,
+      });
+      assert.deepEqual(segs, ["↑3.2k", "↓890", "R45k", "$0.042"]);
+    });
+
+    it("returns an empty list when there is no usage", () => {
+      assert.deepEqual(
+        testApi.formatUsageSegments({
+          model: null,
+          toolCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          contextTokens: 0,
+          cost: 0,
+        }),
+        [],
+      );
+    });
+  });
+
+  describe("widgetIcon", () => {
+    const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+    it("spins a braille frame chosen by time for active and working children", () => {
+      assert.equal(strip(testApi.widgetIcon("active", 0)), "⠋");
+      assert.equal(strip(testApi.widgetIcon("active", 120)), "⠙");
+      assert.equal(strip(testApi.widgetIcon("working", 239)), "⠙");
+      assert.equal(strip(testApi.widgetIcon("active", 1200)), "⠋"); // 10 frames wrap
+    });
+
+    it("uses distinct static glyphs for waiting, starting, stalled and asking", () => {
+      assert.equal(strip(testApi.widgetIcon("waiting", 0)), "○");
+      assert.equal(strip(testApi.widgetIcon("starting", 0)), "◌");
+      assert.equal(strip(testApi.widgetIcon("stalled", 0)), "✗");
+      assert.equal(strip(testApi.widgetIcon("asking", 0)), "?");
+    });
+
+    it("pulses question and review between their colour and bold-inverse; failed and done stay steady", () => {
+      const { PALETTE, PULSE } = { PALETTE: paletteModule.PALETTE, PULSE: 700 };
+      for (const [state, phase] of [["asking", "question"], ["review", "review"]] as const) {
+        assert.equal(testApi.widgetIcon(state, 0, false), `${PALETTE[phase].ansi}${strip(testApi.widgetIcon(state, 0))}\x1b[0m`);
+        assert.ok(testApi.widgetIcon(state, PULSE, false).startsWith(`\x1b[1;7m${PALETTE[phase].ansi}`));
+        assert.equal(testApi.widgetIcon(state, PULSE * 2, false), testApi.widgetIcon(state, 0, false));
+      }
+      for (const state of ["stalled", "failed", "ready", "waiting"]) {
+        assert.equal(testApi.widgetIcon(state, 0, false), testApi.widgetIcon(state, PULSE, false), state);
+      }
+    });
+
+    it("paints every widget state in its palette colour", () => {
+      const expected: Record<string, string> = {
+        active: "working", working: "working", asking: "question", review: "review", waiting: "ready",
+        idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+      };
+      assert.deepEqual(testApi.WIDGET_PHASE, expected);
+      for (const [state, phase] of Object.entries(expected)) {
+        assert.ok(testApi.widgetIcon(state, 0, false).startsWith(paletteModule.PALETTE[phase as keyof typeof paletteModule.PALETTE].ansi), state);
+      }
+    });
+
+    it("reduced motion: static glyphs, no pulse, no fast tick", () => {
+      assert.equal(strip(testApi.widgetIcon("active", 0, true)), "◉");
+      assert.equal(testApi.widgetIcon("active", 0, true), testApi.widgetIcon("active", 120, true));
+      assert.equal(testApi.widgetIcon("asking", 0, true), testApi.widgetIcon("asking", 700, true));
+      assert.equal(testApi.widgetTickMs(["active", "asking"], true), 1000);
+      assert.equal(testApi.widgetTickMs([], true), null);
+    });
+  });
+
+  describe("widget ticking and header", () => {
+    it("ticks fast only while some row animates and not at all without children", () => {
+      assert.equal(testApi.widgetTickMs([]), null);
+      assert.equal(testApi.widgetTickMs(["waiting", "starting"]), 1000);
+      assert.equal(testApi.widgetTickMs(["waiting", "active"]), 120);
+      assert.equal(testApi.widgetTickMs(["stalled", "failed"]), 1000, "failed rows are steady");
+      assert.equal(testApi.widgetTickMs(["asking"]), 120);
+    });
+
+    it("counts children per state in a fixed order", () => {
+      assert.equal(testApi.formatStateCounts(["waiting", "active", "stalled", "active", "asking"]), "2 active · 1 asking · 1 waiting · 1 stalled");
+      assert.equal(testApi.formatStateCounts([]), "");
+    });
+
+    it("shows asking only from the published question phase", () => {
+      const state = createStatusState({ startTimeMs: 0 });
+      const asking = observeStatus(state, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "ask_question" }, 10);
+      const snapshot = classifyStatus(asking, 20);
+      assert.equal(testApi.widgetState(snapshot), "waiting");
+      assert.match(testApi.widgetRowLabel("asking", snapshot), /^ asking/);
+      assert.equal(testApi.widgetState(snapshot, "working"), "working");
+      assert.equal(testApi.widgetState(classifyStatus(state, 20), "question"), "asking");
+    });
+
+    it("drops the name, abbreviates counts to glyphs, then drops the goal badge, before truncating", () => {
+      const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+      const states = ["waiting", "asking", "waiting", "stalled", "ready"];
+      const panel = { flockOn: true, autoApprove: false, goal: { objective: "x", criteria: [], status: "active" } };
+      const header = (width: number) => strip(testApi.panelHeader(states, width, 0, panel));
+      assert.match(header(120), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1 asking · 2 waiting · 1 stalled · 1 ready to close ─+ mode ● auto ○ ╮$/);
+      assert.match(header(90), /^╭ ◉ IN PROGRESS · 1 asking · 2 waiting · 1 stalled · 1 ready to close ─+ mode ● auto ○ ╮$/);
+      assert.match(header(60), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      assert.match(header(48), /^╭ 🦆 FLOCK · 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      assert.match(header(34), /^╭ 1\? 2○ 1✗ 1✓ ─+ mode ● auto ○ ╮$/);
+      for (const width of [120, 90, 60, 48, 34, 24, 12, 3]) assert.equal(visibleWidth(testApi.panelHeader(states, width, 0, panel)), width);
+    });
+  });
+});
+
+it("prefers the published phase over activity data; activity only flags a stall", () => {
+  const start = createStatusState({ startTimeMs: 0 });
+  const waiting = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "waiting", active: false, waitingSince: 10, latestEvent: "agent_end" }, 10), 20);
+  const active = classifyStatus(observeStatus(start, { snapshot: "present", updatedAt: 10, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: 5, latestEvent: "tool_execution_start", activityLabel: "bash" }, 10), 20);
+  const stalled = classifyStatus(start, 61_000); // no activity snapshot for over a minute
+  assert.equal(waiting.kind, "waiting");
+  assert.equal(active.kind, "active");
+  assert.equal(stalled.kind, "stalled");
+  // Working phase: blue even between events; the tool label still shows; a stall turns it red.
+  assert.equal(testApi.widgetState(waiting, "working"), "working");
+  assert.equal(testApi.widgetRowLabel("working", waiting), " working ");
+  assert.equal(testApi.widgetState(active, "working"), "active");
+  assert.equal(testApi.widgetState(stalled, "working"), "stalled");
+  // Idle phase is grey idle whatever the activity says; other phases ignore a stall.
+  for (const snap of [waiting, active, stalled]) {
+    assert.equal(testApi.widgetState(snap, "ready"), "idle");
+    assert.equal(testApi.widgetState(snap, "review"), "review");
+  }
+  // No phase (older children): the activity file decides, including stalled.
+  assert.equal(testApi.widgetState(stalled), "stalled");
+  assert.equal(testApi.widgetState(waiting), "waiting");
+});
+
+it("uses one glyph set from the palette in the widget, legend and child card", () => {
+  const { PALETTE } = paletteModule;
+  assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.glyph])),
+    { working: "◉", question: "?", review: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
+  const legend = testApi.legendLines().map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  for (const [phase, swatch] of Object.entries(PALETTE)) assert.ok(legend.some((line: string) => line.startsWith(`${swatch.glyph} ${phase}`)), phase);
+  assert.equal(testApi.widgetGlyph("active", 0, false), "⠋", "working spins while motion is on");
+});
+
+describe("flock panel and dashboard in the lead (U-3)", () => {
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  const on = { flockOn: true, autoApprove: false };
+  const goal = { objective: "Ship odds-api v2 contract", criteria: ["provider tests", "consumer tests"], status: "active" };
+  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => ({
+    id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
+    sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
+    statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
+    ...extra,
+  });
+
+  /** Fake tmux, no TMUX_PANE and a fixed clock, so nothing touches real panes. */
+  function withLead(run: (dir: string) => Promise<void> | void) {
+    return async () => {
+      const tmux = fakeTmux({ pane: null, script: () => "exit 0" });
+      const { dir } = tmux;
+      const prev = { now: Date.now, motion: process.env.PI_FLOCK_REDUCED_MOTION };
+      delete process.env.PI_FLOCK_REDUCED_MOTION;
+      Date.now = () => 1_000_000;
+      try {
+        await run(dir);
+      } finally {
+        runningMap.clear();
+        Date.now = prev.now;
+        tmux.restore();
+        restoreEnvVar("PI_FLOCK_REDUCED_MOTION", prev.motion);
+      }
+    };
+  }
+
+  it("is one line with no children and no goal, one dim line with flock mode off", () => {
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), on)), ["🦆 FLOCK · no children · mode ● auto ○ · /flock"]);
+    assert.deepEqual(strip(testApi.renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoApprove: true })), ["🦆 FLOCK · no children · mode ● auto ● · /flock"]);
+    const off = testApi.renderFlockPanelLines([makeChild("/tmp", "api", "%1")], 100, new Map(), { flockOn: false, autoApprove: false });
+    assert.deepEqual(strip(off), ["🦆 flock off · /flock"]);
+    assert.ok(off[0].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
+    assert.equal(strip(testApi.renderFlockPanelLines([], 20, new Map(), on))[0], "🦆 FLOCK · no child…");
+  });
+
+  it("shows the goal badge and a goal line with the check count, with or without children", withLead(() => {
+    const lines = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal }));
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ mode ● auto ○ ╮$/);
+    assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · checks 2 +│$/);
+    assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
+    const paused = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
+    assert.match(paused[0], /Ⅱ PAUSED/);
+    // A long objective keeps the count.
+    const long = strip(testApi.renderFlockPanelLines([], 40, new Map(), { ...on, goal: { ...goal, objective: "x".repeat(100) } }));
+    assert.match(long[1], /^│ ◎ x+… · checks 2 │$/);
+  }));
+
+  it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {
+    const working = makeChild(dir, "api", "%5", { orders: new Map([["wo-7", "accepted"]]), activity: { toolActive: false, lastText: "running npm test" } });
+    const asking = makeChild(dir, "web", "%6", { questions: new Map([["q-2", { re: "wo-3", audience: "user", question: "v1?" }]]) });
+    const done = makeChild(dir, "docs", "%7", { merged: true });
+    const phases = new Map([["%5", "working"], ["%6", "question"], ["%7", "done"]]);
+    const panel = (now: number, width = 120) => { Date.now = () => now; return testApi.renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
+    const lines = strip(panel(1_000_000));
+    assert.equal(lines.length, 7);
+    assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ mode ● auto ○ ╮$/);
+    assert.match(lines[1], /◎ Ship odds-api v2 contract · checks 2/);
+    assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
+    assert.match(lines[2], /◆5 api wo-7 \(\/|◆5 api wo-7 /);
+    assert.match(lines[2], /↳ running npm test +working │$/);
+    assert.match(lines[3], /\? .*◆6 web .* asking · q-2 → YOU │$/);
+    assert.match(lines[4], /^│   ↳ asks YOU: "v1\?" · \/flock → a to answer +│$/);
+    assert.match(lines[5], /✓ .*◆7 docs .* ready to close · merged · \/flock → c to close │$/);
+    assert.match(lines[6], /^╰ \? web needs your answer · \/flock then a ─+╯$/);
+    // The duck waddles one frame per 400ms while a child works and stays still under reduced motion.
+    const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
+    assert.notEqual(duck(1_000_000), duck(1_000_400));
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    assert.match(strip(panel(1_000_400))[0], /^╭ 🦆 FLOCK ·/);
+    assert.equal(duck(1_000_000), duck(1_000_400));
+    // No one working: the duck sits still.
+    delete process.env.PI_FLOCK_REDUCED_MOTION;
+    assert.match(strip(testApi.renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 FLOCK · 1 ready to close/);
+  }));
+
+  it("tells the user the next step under each attention row and in the hint, most urgent first (U-4)", withLead((dir) => {
+    const { PALETTE } = paletteModule;
+    const userQ = makeChild(dir, "smoke", "%1", { questions: new Map([["q-1", { re: "wo-1", audience: "user", question: "Use the dev stack or nonprod? ".repeat(6) }]]) });
+    const leadQ = makeChild(dir, "lead-q", "%2", { questions: new Map([["q-5", { audience: "orchestrator", question: "Which port?" }]]) });
+    const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "partial", chip: "partial", text: "Status: partial" } });
+    const done = makeChild(dir, "docs", "%4");
+    const idle = makeChild(dir, "api", "%5");
+    const phases = new Map([["%1", "question"], ["%2", "question"], ["%3", "review"], ["%4", "done"], ["%5", "ready"]]);
+    const render = (agents: any[], width = 100) => testApi.renderFlockPanelLines(agents, width, phases, on);
+    const text = (agents: any[], width = 100) => strip(render(agents, width));
+
+    const all = text([idle, done, review, leadQ, userQ]);
+    // A long question is cut; the instruction after it stays.
+    const userGuide = all.find((line: string) => line.includes("asks YOU"))!;
+    assert.match(userGuide, /^│   ↳ asks YOU: "Use the dev stack or nonprod\? .*…" · \/flock → a to answer │$/);
+    assert.ok(all.some((line: string) => /^│   ↳ asks the lead: "Which port\?" +│$/.test(line)), "lead questions say who answers, no key");
+    assert.ok(all.some((line: string) => /^│   ↳ reported on wo-4 · \/flock → Enter to review its pane +│$/.test(line)));
+    assert.ok(all.some((line: string) => /docs .* ready to close · \/flock → c to close │$/.test(line)));
+    assert.ok(render([userQ]).some((line: string) => line.includes(`${PALETTE.question.ansi}   ↳ asks YOU`)), "question guide is amber");
+    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.review.ansi}   ↳ reported`)), "review guide is in the review colour");
+
+    // Hint priority: question for you > review > ready to close > generic. A lead question is not the user's step.
+    const hint = (agents: any[]) => text(agents).at(-1);
+    assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/flock then a ─+╯$/);
+    assert.match(hint([idle, done, leadQ, review])!, /^╰ ● web reported on wo-4 · \/flock then Enter ─+╯$/);
+    assert.match(hint([idle, leadQ, done])!, /^╰ ✓ docs is ready to close · \/flock then c ─+╯$/);
+    assert.match(hint([idle, leadQ])!, /^╰ \/flock to open the dashboard ─+╯$/);
+    // Bold, in the state's colour.
+    assert.ok(render([userQ]).at(-1)!.includes(`\x1b[1m${PALETTE.question.ansi}? smoke needs your answer`));
+    assert.ok(render([done]).at(-1)!.includes(`\x1b[1m${PALETTE.done.ansi}✓ docs is ready to close`));
+    // Narrow panels stay in bounds.
+    for (const width of [60, 30, 12]) assert.ok(render([userQ, review, done], width).every((line: string) => visibleWidth(line) === width), `width ${width}`);
+
+    // The dashboard view carries the same attention, so it can pick the same child.
+    const view = testApi.dashboardView([idle, done, review, userQ], on, phases);
+    assert.deepEqual(view.children.map((c: any) => [c.name, c.attention]), [["api", undefined], ["web", "review"], ["smoke", "question"], ["docs", "done"]]);
+  }));
+
+  it("stays within narrow widths, falling back to glyph counts", withLead((dir) => {
+    const children = ["a", "b", "c"].map((name, i) => makeChild(dir, name, `%${i + 1}`, { activity: { toolActive: false, lastText: "some text" } }));
+    for (const width of [50, 30, 16, 3]) {
+      const lines = testApi.renderFlockPanelLines(children, width, new Map(), { ...on, goal });
+      assert.ok(lines.every((line: string) => visibleWidth(line) === width), `width ${width}`);
+    }
+    assert.match(strip(testApi.renderFlockPanelLines(children, 30, new Map(), on))[0], /^╭ 3 starting ─+ mode ● auto ○ ╮$/);
+    assert.match(strip(testApi.renderFlockPanelLines(children, 26, new Map(), on))[0], /^╭ 3◌ ─+ mode ● auto ○ ╮$/);
+  }));
+
+  it("sends dashboard messages through the subagent_message path and leaves the lead a quiet note", withLead((dir) => {
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir, "api", "%5", { questions: new Map([["q-1", { re: "wo-1" }], ["q-2", { re: "wo-1" }]]) });
+    runningMap.set(child.id, child);
+    const send = (kind: string, message: string, re?: string) => testApi.sendUserMessage({ name: "api", kind, message, re });
+    send("order", "Run the e2e suite\nthen report");
+    send("info", "heads-up");
+    send("answer", "use v2", "q-1");
+    send("cancel", "", "wo-1");
+    const inbox = readFileSync(`${child.sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(inbox, [
+      { v: 2, id: "wo-1", kind: "order", text: "Run the e2e suite\nthen report" },
+      { v: 2, id: "m-1", kind: "info", text: "heads-up" },
+      { v: 2, id: "m-2", kind: "answer", re: "q-1", text: "use v2" },
+      { v: 2, id: "m-3", kind: "cancel", re: "wo-1", text: "" },
+    ]);
+    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": "queued" });
+    assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+      ["flock_user_message", 'You sent order wo-1 to "api": Run the e2e suite', { triggerTurn: false }],
+      ["flock_user_message", 'You sent info m-1 to "api": heads-up', { triggerTurn: false }],
+      ["flock_user_message", 'You sent answer m-2 re q-1 to "api": use v2', { triggerTurn: false }],
+      ["flock_user_message", 'You sent cancel m-3 re wo-1 to "api"', { triggerTurn: false }],
+    ]);
+    // The answer settled q-1 like the tool does; the cancel then settled the rest.
+    assert.equal(child.questions.size, 0);
+    // A failed send leaves no note.
+    sentMessages.length = 0;
+    const failed = testApi.sendUserMessage({ name: "nobody", kind: "order", message: "x" });
+    assert.ok(failed.details.error);
+    assert.deepEqual(sentMessages, []);
+  }));
+
+  it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
+    const { queueQuestion, queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { api, sentMessages, registeredCommands, registeredMessageRenderers } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    (subagentsModule as any).default(api);
+    const child = makeChild(dir, "api", "%5", { cwd: "/r/api" });
+    runningMap.set(child.id, child);
+    queueQuestion(child.sessionFile, { v: 2, id: "q-4", re: "wo-1", audience: "user", name: "api", agent: "repo", question: "Ship Friday?" });
+    testApi.deliverPendingQuestion(child);
+    queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: partial\nChanges: a", aborted: false, fields: { status: "partial" } } as any);
+    testApi.deliverPendingReport(child);
+    sentMessages.length = 0;
+
+    const answers: unknown[] = ["New order — new work for api, one report", "Bump the version"];
+    const selects: string[][] = [];
+    const opened: any[] = [];
+    let screen: string[] = [];
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
+      notify() {},
+      select: async (_title: string, options: string[]) => { selects.push(options); return answers.shift(); },
+      editor: async () => answers.shift(),
+      custom: (factory: Function, options: any) => new Promise((done) => {
+        opened.push(options);
+        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+        if (opened.length === 1) screen = strip(view.render(120));
+        view.handleInput(opened.length === 1 ? "m" : "\x1b");
+      }),
+    } };
+    await registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
+    assert.deepEqual(opened[0], { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    assert.equal(opened.length, 2, "the dashboard reopens after the editor");
+    const text = screen.join("\n");
+    assert.match(text, /QUESTION FOR YOU · q-4/);
+    // m with an open question offers the answer first; a new order is still one choice away.
+    assert.deepEqual(selects[0], [
+      'Answer q-4: "Ship Friday?" — reply to its question; it continues the current order',
+      "New order — new work for api, one report",
+      "Info — context only, no turn, no report",
+    ]);
+    assert.match(text, /Report on wo-1  ◐ partial/);
+    assert.match(text, /cwd +\/r\/api/);
+    assert.equal(sentMessages.length, 1);
+    const note = sentMessages[0];
+    assert.equal(note.message.content, 'You sent order wo-1 to "api": Bump the version');
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "flock_user_message");
+    const rendered = renderer(note.message, { expanded: false }, {}).render(80);
+    assert.ok(rendered[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
+  }));
+});
+
+describe("home-relative display paths (U-6)", () => {
+  const home = homedir();
+  const repo = join(home, "workspace", "pi-flock");
+  const plain = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+
+  it("displayPath shortens only paths under home, on a path boundary", async () => {
+    const { displayPath } = await import("../pi-extension/subagents/display.ts");
+    const h = "/Users/someone";
+    assert.equal(displayPath("/Users/someone", h), "~");
+    assert.equal(displayPath("/Users/someone/", h), "~");
+    assert.equal(displayPath("/Users/someone/workspace/pi-flock", h), "~/workspace/pi-flock");
+    assert.equal(displayPath("/Users/someone/workspace/pi-flock/", h), "~/workspace/pi-flock/");
+    assert.equal(displayPath("/Users/someone/x", `${h}/`), "~/x", "trailing slash on home");
+    assert.equal(displayPath("/Users/someone2/x", h), "/Users/someone2/x", "sibling prefix");
+    assert.equal(displayPath("/Users/someone2", h), "/Users/someone2");
+    assert.equal(displayPath("/tmp/repo", h), "/tmp/repo");
+    assert.equal(displayPath("workspace/pi-flock", h), "workspace/pi-flock", "relative path");
+    assert.equal(displayPath("/x", "/"), "/x", "root home never shortens");
+    assert.equal(displayPath(repo), "~/workspace/pi-flock", "defaults to os.homedir()");
+  });
+
+  const child = { id: "repo-1", name: "orders", task: "", agent: "repo", cwd: repo, intent: "fix", surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true, persistent: true };
+
+  it("panel row, dashboard and border label show ~/…", async () => {
+    const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120));
+    assert.match(lines[1], /\(fix\)/);
+    assert.ok(!lines.join("\n").includes(home));
+
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const data = { title: "t", flockOn: true, autoApprove: false, children: [{ name: "orders", glyph: "○", identity: "◆5 orders", status: "idle", cwd: repo, queued: [], questions: [], reminded: false }] };
+    const text = plain(new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data as any, () => {}, "orders").render(110)).join("\n");
+    assert.match(text, /cwd +~\/workspace\/pi-flock/);
+    assert.ok(!text.includes(home));
+
+    assert.equal(testApi.childPaneLabel(child), "orders · fix");
+    assert.equal(testApi.childPaneLabel({ ...child, agent: "ops" }), "orders · fix");
+    assert.equal(testApi.childPaneLabel({ ...child, agent: "scout", persistent: false }), "orders");
+  });
+
+  it("panel tag shows a persistent profile's intent, else its name unless it is repo", () => {
+    const row = (extra: object) => plain(testApi.renderFlockPanelLines([{ ...child, ...extra, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120))[1];
+    assert.match(row({ agent: "ops", intent: undefined }), /orders \(ops\)/);
+    assert.match(row({ agent: "ops" }), /\(fix\)/);
+    assert.doesNotMatch(row({ agent: "repo", intent: undefined }), /\(repo\)/);
+    assert.match(row({ agent: "scout", intent: undefined, persistent: false }), /\(scout\)/);
+  });
+
+  it("lead message content and tool result text keep the absolute path", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-home-paths-");
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const running = { ...child, sessionFile: join(dir, "orders.jsonl"), persistent: true, statusState: createStatusState({ startTimeMs: 0 }) };
+      queueReport(running.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false } as any);
+      testApi.deliverPendingReport(running);
+      assert.equal(sentMessages.at(-1).message.content, `Sub-agent "orders" (fix) [${repo}] reports on wo-1:\n\nStatus: done`);
+      const occupied = testApi.handleOccupiedSpawn({ name: "other", task: "x" }, { name: "orders" }, repo);
+      assert.ok(occupied.content[0].text.startsWith(`Directory ${repo} already has`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("frame: every line is exactly the width, ANSI-safe, cut with …", async () => {
+    const { frameBox, frameRow } = await import("../pi-extension/subagents/frame.ts");
+    const coloured = `${paletteModule.PALETTE.working.ansi}a coloured title that is long${paletteModule.RESET}`;
+    for (const width of [1, 2, 3, 4, 5, 10, 20, 47, 120]) {
+      const lines = frameBox({ title: coloured, right: "~/workspace/api", body: [" ◎ a goal that is far too long to fit in a narrow pane", [" left", "right "], ""], hint: "/flock", hintRight: "tools" }, width);
+      assert.equal(lines.length, 5, `width ${width}`);
+      for (const line of lines) assert.equal(visibleWidth(line), width, `width ${width}: ${JSON.stringify(strip(line))}`);
+    }
+    const twenty = frameBox({ title: "title", body: [" ◎ a goal that is far too long"], hint: "/flock" }, 20).map(strip);
+    assert.deepEqual(twenty, ["╭ title ───────────╮", "│ ◎ a goal that is…│", "╰ /flock ──────────╯"]);
+    assert.deepEqual(frameBox({ title: "x", body: ["y"] }, 3).map(strip), ["╭─╮", "│y│", "╰─╯"]);
+    assert.equal(frameBox({ title: "x", body: [] }, 0).length, 0);
+    assert.equal(strip(frameRow("left", "right", 3)), "│…│", "right alone too wide is cut with …");
+  });
+
+  it("child card: framed full and compact card in every phase, with goal, recap and next step", async () => {
+    const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
+    const { PALETTE } = paletteModule;
+    const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
+    const recap = { type: "custom", customType: "ac-recap", timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), data: { text: "Frame shared, tests green" } };
+    const saved = process.env.PI_FLOCK_REDUCED_MOTION;
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    try {
+      for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
+        for (const withRecap of [true, false]) {
+          const { api, fire } = createMockExtensionApi();
+          let widget: any;
+          const tui = { terminal: { rows: 40 }, requestRender() {} };
+          const next = phase === "question" ? { full: "Waiting for an answer · type it here", short: "answer here" } : undefined;
+          registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: PALETTE[phase].glyph, color: "accent", phase, identity: "◆5 api", order: "wo-7", location: "~/workspace/api", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }), { compact: "auto" });
+          fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => (withRecap ? [recap] : []) }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } });
+          const full = widget.render(100);
+          const plain = full.map(strip);
+          assert.ok(full.every((line: string) => visibleWidth(line) === 100), phase);
+          assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · wo-7 ─+ ~/workspace/api ╮$`), phase);
+          assert.ok(full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
+          assert.match(plain[1], /^│ ◎ Ship the frame +│$/);
+          assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/recap +│$/);
+          if (next) assert.match(plain[3], /^│ ↪ Waiting for an answer · type it here +│$/);
+          assert.match(plain.at(-1), next ? /^╰ answer here ─+╯$/ : /^╰ \/flock ─+╯$/);
+          assert.equal(plain.length, next ? 5 : 4);
+          assert.ok(!full.join("").includes("toolPendingBg"));
+
+          tui.terminal.rows = 12;
+          const compact = widget.render(60);
+          assert.equal(compact.length, 1);
+          assert.equal(visibleWidth(compact[0]), 60);
+          assert.match(strip(compact[0]), next ? /^╭ \? ◆5 api · wo-7 · answer here ─+╮$/ : new RegExp(`^╭ \\${PALETTE[phase].glyph} ◆5 api · wo-7 · Ship the frame ─+╮$`), phase);
+          for (const width of [3, 20]) assert.equal(visibleWidth(widget.render(width)[0]), width);
+          fire("session_shutdown", {}, {});
+        }
+      }
+    } finally {
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", saved);
+    }
+  });
+
+  it("recap reader: picks the last ac-recap entry, reads only new bytes, and is throttled to 10s per child", async () => {
+    const { readRecapUpdate } = await import("../pi-extension/subagents/progress.ts");
+    const dir = createTestDir("recap-");
+    const file = join(dir, "child.jsonl");
+    const entry = (text: string, minute: number) => JSON.stringify({ type: "custom", customType: "ac-recap", timestamp: new Date(minute * 60_000).toISOString(), data: { text } }) + "\n";
+    const other = JSON.stringify({ type: "message", message: { role: "user", content: "\"ac-recap\" mentioned in text" } }) + "\n";
+    writeFileSync(file, entry("first", 1) + other + entry("second", 2) + other);
+    let cursor = await readRecapUpdate(file);
+    assert.equal(cursor.recap?.text, "second");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("third", 3).slice(0, 20));
+    cursor = await readRecapUpdate(file, cursor);
+    assert.equal(cursor.recap?.text, "second", "a half-written line waits");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("third", 3).slice(20) + other);
+    cursor = await readRecapUpdate(file, cursor);
+    assert.equal(cursor.recap?.text, "third");
+
+    const agent: any = { sessionFile: file };
+    await testApi.refreshRecaps([agent], 100_000);
+    assert.equal(agent.recapCursor.recap.text, "third");
+    writeFileSync(file, readFileSync(file, "utf8") + entry("fourth", 4));
+    await testApi.refreshRecaps([agent], 109_999);
+    assert.equal(agent.recapCursor.recap.text, "third", "throttled");
+    await testApi.refreshRecaps([agent], 110_000);
+    assert.equal(agent.recapCursor.recap.text, "fourth");
+    // A missing file never throws.
+    await testApi.refreshRecaps([{ sessionFile: join(dir, "missing.jsonl") }], 0);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("dashboard: the selected child shows its goal (surviving a reload via orders.json) and recap", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const dir = createTestDir("dash-goal-");
+    const sessionFile = join(dir, "api.jsonl");
+    const now = Date.now();
+    const make = () => ({ id: "c1", name: "api", task: "", agent: "repo", surface: "%5", cwd: "/tmp/api", startTime: now, sessionFile, interactive: true, statusState: createStatusState({ startTimeMs: now }) });
+    const first = make();
+    testApi.setOrderState(first, "wo-1", "queued", "Goal: Find the test command\nScope: read only");
+    testApi.setOrderState(first, "wo-1", "accepted");
+    testApi.setOrderState(first, "wo-1", "reported");
+    testApi.setOrderState(first, "wo-2", "queued", "[orchestrator order wo-2]\nGoal: Ship the frame\nContext: x");
+    // Queued orders are not the child's goal yet.
+    assert.equal(testApi.dashboardView([first], { flockOn: true, autoApprove: false }, new Map()).children[0].goal, "Find the test command");
+    testApi.setOrderState(first, "wo-2", "accepted");
+    testApi.setOrderState(first, "wo-3", "queued", "no goal line");
+    testApi.setOrderState(first, "wo-3", "accepted");
+    const saved = JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8"));
+    assert.deepEqual(saved, { "wo-1": { state: "reported", goal: "Find the test command" }, "wo-2": { state: "accepted", goal: "Ship the frame" }, "wo-3": "accepted" });
+
+    // Reload: a fresh RunningSubagent restores orders and goals from orders.json.
+    const reloaded: any = make();
+    writeFileSync(sessionFile, JSON.stringify({ type: "custom", customType: "ac-recap", timestamp: new Date(now - 3 * 60_000).toISOString(), data: { text: "Card framed; dashboard next" } }) + "\n");
+    await testApi.refreshRecaps([reloaded], now);
+    const view = testApi.dashboardView([reloaded], { flockOn: true, autoApprove: false }, new Map());
+    assert.equal(view.children[0].goal, "Ship the frame");
+    assert.deepEqual(view.children[0].recap, { text: "Card framed; dashboard next", age: "3m ago" });
+    assert.equal(view.children[0].order, "wo-3");
+
+    const dashboard = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {});
+    const lines = dashboard.render(120).map(strip);
+    assert.ok(lines.some((line) => /goal +◎ Ship the frame/.test(line)), lines.join("\n"));
+    assert.ok(lines.some((line) => /recap +↳ 3m ago · Card framed; dashboard next/.test(line)), lines.join("\n"));
+    const bare = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, children: [{ ...view.children[0], goal: undefined, recap: undefined }] }), () => {});
+    const bareLines = bare.render(120).map(strip).join("\n");
+    assert.doesNotMatch(bareLines, /goal +◎/);
+    assert.match(bareLines, /recap +↳ No recap yet/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads older orders.json files that store bare states", () => {
+    const dir = createTestDir("orders-old-");
+    const sessionFile = join(dir, "s.jsonl");
+    writeFileSync(`${sessionFile}.orders.json`, JSON.stringify({ "wo-1": "reported", "wo-2": "accepted", "wo-3": "bogus" }));
+    const running: any = { sessionFile };
+    assert.deepEqual([...testApi.childOrders(running)], [["wo-1", "reported"], ["wo-2", "accepted"]]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

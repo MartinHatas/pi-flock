@@ -1,0 +1,276 @@
+// tmux.ts: exit sidecar, escaping, column layout and pane chrome.
+import { fakeTmux } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { readFileSync, existsSync } from "node:fs";
+import { shellEscape, __pollForExitTest__ } from "../pi-extension/subagents/tmux.ts";
+
+describe("tmux.ts interpretExitSidecar", () => {
+  const { interpretExitSidecar } = __pollForExitTest__;
+
+  it("no longer decodes ping payloads (ask_question keeps the session open instead)", () => {
+    // ask_question writes a `.ask` signal, not a `.exit` ping sidecar, so an
+    // unknown `type: "ping"` payload now falls through to a clean done.
+    assert.deepEqual(
+      interpretExitSidecar({ type: "ping", name: "Worker", message: "need help" }),
+      { reason: "done", exitCode: 0 },
+    );
+  });
+
+  it("decodes done payloads", () => {
+    assert.deepEqual(interpretExitSidecar({ type: "done" }), {
+      reason: "done",
+      exitCode: 0,
+    });
+  });
+
+  it("decodes error payloads and propagates the message with a non-zero exit code", () => {
+    assert.deepEqual(
+      interpretExitSidecar({
+        type: "error",
+        errorMessage: "Anthropic 529 Overloaded after 3 retries",
+        stopReason: "error",
+      }),
+      {
+        reason: "error",
+        exitCode: 1,
+        errorMessage: "Anthropic 529 Overloaded after 3 retries",
+      },
+    );
+  });
+
+  it("falls back to a placeholder when error payload has no errorMessage", () => {
+    const result = interpretExitSidecar({ type: "error" });
+    assert.equal(result.reason, "error");
+    assert.equal(result.exitCode, 1);
+    assert.match(result.errorMessage ?? "", /no errorMessage/);
+  });
+
+  it("treats unknown payload shapes as done", () => {
+    assert.deepEqual(interpretExitSidecar({}), { reason: "done", exitCode: 0 });
+    assert.deepEqual(interpretExitSidecar(null), { reason: "done", exitCode: 0 });
+  });
+});
+
+describe("tmux.ts", () => {
+  describe("shellEscape", () => {
+    it("wraps in single quotes", () => {
+      assert.equal(shellEscape("hello"), "'hello'");
+    });
+
+    it("escapes single quotes", () => {
+      assert.equal(shellEscape("it's"), "'it'\\''s'");
+    });
+
+    it("handles empty string", () => {
+      assert.equal(shellEscape(""), "''");
+    });
+
+    it("handles special characters", () => {
+      const input = 'echo "hello $world" && rm -rf /';
+      const escaped = shellEscape(input);
+      assert.ok(escaped.startsWith("'"));
+      assert.ok(escaped.endsWith("'"));
+      // Inside single quotes, everything is literal
+      assert.ok(escaped.includes("$world"));
+    });
+  });
+});
+
+describe("tmux column layout", () => {
+  it("groups panes into columns and fills each up to two before opening a new one", async () => {
+    const { groupPanesIntoColumns, chooseSubagentSplit } = await import("../pi-extension/subagents/tmux.ts");
+    const pane = (id: string, left: number, top: number) => ({ id, left, top });
+
+    // Only the orchestrator → new column.
+    assert.deepEqual(chooseSubagentSplit(groupPanesIntoColumns([pane("%0", 0, 0)]), 0), { direction: "new-column" });
+
+    // One child in column 1 → stack below it.
+    const one = groupPanesIntoColumns([pane("%0", 0, 0), pane("%1", 80, 0)]);
+    assert.deepEqual(chooseSubagentSplit(one, 0), { direction: "down", from: "%1" });
+
+    // Column 1 full → new column.
+    const two = groupPanesIntoColumns([pane("%0", 0, 0), pane("%2", 80, 25), pane("%1", 80, 0)]);
+    assert.deepEqual(two[1].map((p) => p.id), ["%1", "%2"]);
+    assert.deepEqual(chooseSubagentSplit(two, 0), { direction: "new-column" });
+
+    // A pane closed in column 1 → refill it before using column 2's slot.
+    const gap = groupPanesIntoColumns([pane("%0", 0, 0), pane("%2", 60, 0), pane("%3", 120, 0), pane("%4", 120, 25)]);
+    assert.deepEqual(chooseSubagentSplit(gap, 0), { direction: "down", from: "%2" });
+  });
+
+  it("places children 1-6 two per column right of the lead", async () => {
+    const { groupPanesIntoColumns, chooseSubagentSplit } = await import("../pi-extension/subagents/tmux.ts");
+    // Simulate tmux: "down" stacks under the column's top pane, "new-column" opens at the right edge.
+    let panes = [{ id: "%0", left: 0, top: 0 }];
+    const choices: string[] = [];
+    for (let n = 1; n <= 6; n++) {
+      const choice = chooseSubagentSplit(groupPanesIntoColumns(panes), 0);
+      choices.push(choice.direction === "down" ? `down:${choice.from}` : "new-column");
+      const id = `%${n}`;
+      if (choice.direction === "down") panes.push({ id, left: panes.find((p) => p.id === choice.from)!.left, top: 20 });
+      else panes.push({ id, left: Math.max(...panes.map((p) => p.left)) + 10, top: 0 });
+    }
+    assert.deepEqual(choices, ["new-column", "down:%1", "new-column", "down:%3", "new-column", "down:%5"]);
+    const columns = groupPanesIntoColumns(panes).map((column) => column.map((p) => p.id));
+    assert.deepEqual(columns, [["%0"], ["%1", "%2"], ["%3", "%4"], ["%5", "%6"]]);
+  });
+
+  it("splits width and height equally (160x40, lead + 5 children)", async () => {
+    const { equalSplit } = await import("../pi-extension/subagents/tmux.ts");
+    // Columns: lead, 2, 2, 1 → 4 columns with 3 separators; tmux hands leftovers to the last.
+    assert.equal(equalSplit(160, 4), 39);
+    assert.equal(equalSplit(40, 2), 19);
+    assert.equal(equalSplit(40, 1), 40);
+    assert.equal(equalSplit(120, 3), 39);
+  });
+
+  it("never resizes panes on phase or state changes", async () => {
+    const tmux = await import("../pi-extension/subagents/tmux.ts");
+    assert.equal((tmux as any).updateSurfaceWeight, undefined);
+    assert.equal((tmux as any).flagSurfaceAttention, undefined);
+    const fake = fakeTmux({ pane: "%0", tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\ncase "$1" in list-panes) echo "%0 0 0 160 40"; echo "%1 81 0 160 40";; esac` });
+    const { log } = fake;
+    try {
+      // Phase changes are only read, never acted on with a resize.
+      tmux.readChildPhases();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.ok(!existsSync(log) || !readFileSync(log, "utf8").includes("resize-pane"));
+      // Close still rebalances (positive control).
+      tmux.closeSurface("%2");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.match(readFileSync(log, "utf8"), /resize-pane -t %0 -x 79/);
+    } finally {
+      fake.restore();
+    }
+  });
+});
+
+describe("tmux pane chrome", () => {
+  it("peek popup needs tmux 3.2 and non-flock panes keep a custom fallback", async () => {
+    const { supportsPopup, childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
+    assert.deepEqual(["tmux 3.1c", "tmux 3.2a", "tmux 3.8", "tmux next-3.4", "tmux master", "tmux 2.9"].map(supportsPopup), [false, true, true, true, true, false]);
+    assert.ok(childBorderFormat("#{pane_title}").endsWith(",#{pane_title}}}"));
+  });
+
+  /**
+   * Minimal tmux format evaluator for the constructs our border uses:
+   * #{?cond,a,b}, #{==:a,b}, #{||:a,b}, #{name}, `@option` conditions.
+   */
+  function renderBorder(format: string, vars: Record<string, string>): string {
+    let i = 0;
+    const value = (name: string) => vars[name] ?? "";
+    function parseUntil(stops: string[]): string {
+      let out = "";
+      let depth = 0;
+      while (i < format.length) {
+        if (format.startsWith("#{", i)) { out += expr(); continue; }
+        const ch = format[i];
+        if (ch === "[" && format[i - 1] === "#") depth++;
+        if (ch === "]" && depth) depth--;
+        if (!depth && stops.includes(ch)) return out;
+        out += ch;
+        i++;
+      }
+      return out;
+    }
+    function expr(): string {
+      i += 2;
+      if (format[i] === "?") {
+        i++;
+        const cond = format.startsWith("#{", i) ? expr() : value(parseUntil([","]));
+        i++;
+        const yes = parseUntil([","]);
+        i++;
+        const no = parseUntil(["}"]);
+        i++;
+        return cond && cond !== "0" ? yes : no;
+      }
+      for (const op of ["==:", "||:"]) {
+        if (format.startsWith(op, i)) {
+          i += op.length;
+          const left = parseUntil([","]);
+          i++;
+          const right = parseUntil(["}"]);
+          i++;
+          if (op === "==:") return left === right ? "1" : "0";
+          return (left && left !== "0") || (right && right !== "0") ? "1" : "0";
+        }
+      }
+      const name = parseUntil(["}"]);
+      i++;
+      return value(name);
+    }
+    return parseUntil([]);
+  }
+  const plain = (text: string) => text.replace(/#\[[^\]]*\]/g, "");
+
+  it("border format labels phases, buttons, the lead pane and other panes", async () => {
+    const { childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
+    const { PALETTE } = await import("../pi-extension/subagents/palette.ts");
+    const fallback = '#{pane_index} "#{pane_title}"';
+    const format = childBorderFormat(fallback);
+    const child = { "@pi-child-label": "◆5 api", "@pi-child-color": "colour81", mouse: "1" };
+    const expected: Record<string, string> = {
+      working: "◆5 api · ⠹ working",
+      question: "● ◆5 api · question",
+      review: "● ◆5 api · review",
+      done: "◆5 api · ✓ READY TO CLOSE",
+      failed: "◆5 api · failed",
+      ready: "◆5 api · idle",
+      interrupted: "◆5 api · interrupted",
+    };
+    for (const [phase, label] of Object.entries(expected)) {
+      const out = renderBorder(format, { ...child, "@pi-child-phase": phase, "@pi-child-spin": phase === "working" ? "⠹" : "" });
+      // Zoom sits at the left edge so a long label never pushes it off.
+      assert.equal(plain(out).trim(), `[⤢] ${label} [⧉ float] [✕ close]`, phase);
+      assert.ok(out.includes(`#[fg=${PALETTE[phase as keyof typeof PALETTE].tmux}]`), phase);
+    }
+    // No spinner yet: no stray space before the word.
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", mouse: "" })).trim(), "◆5 api · working");
+    // Phase-less children are no longer supported: the old attention flag does nothing.
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-attention": "1", mouse: "" })).trim(), "◆5 api");
+    // Toggled buttons, dimmed, same control ranges as tmux's defaults.
+    const toggled = renderBorder(format, { ...child, "@pi-child-phase": "ready", window_zoomed_flag: "1", pane_floating_flag: "1" });
+    assert.ok(plain(toggled).startsWith("[⤡] ") && plain(toggled).endsWith("[⧉ dock] [✕ close]"));
+    assert.ok(toggled.includes("#[fg=colour244]#[range=control|8]") && toggled.includes("#[range=control|7]") && toggled.includes("#[range=control|9]"));
+
+    // Lead pane: labelled, buttons but no close.
+    const lead = renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "pi-flock", mouse: "1", pane_index: "0", pane_title: "host" });
+    assert.equal(plain(lead).trim(), "🦆 lead · pi-flock [⤢ zoom] [⧉ float]");
+    assert.equal(plain(renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x" })).trim(), "🦆 lead · x");
+    // UX-1: a lead dialog waiting on the user leads the label with NEEDS YOU in the attention colour.
+    const needsYou = renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x", "@pi-lead-attention": "1" });
+    assert.equal(plain(needsYou).trim(), "● NEEDS YOU  🦆 lead · x");
+    assert.ok(needsYou.includes(`#[fg=${PALETTE.question.tmux}]#[reverse] ● NEEDS YOU`));
+    // Any other pane keeps the user's format untouched.
+    assert.equal(renderBorder(format, { mouse: "1", pane_index: "2", pane_title: "vim" }), '2 "vim"');
+
+    // Balanced braces, so tmux parses the nested conditionals.
+    let depth = 0;
+    for (const ch of format.replaceAll("#{", "{")) {
+      if (ch === "{") depth++;
+      if (ch === "}") depth--;
+      assert.ok(depth >= 0);
+    }
+    assert.equal(depth, 0);
+  });
+
+  it("upgrades every earlier pi-flock border format and leaves custom ones alone", async () => {
+    const { childBorderFormat, ourBorderFallback } = await import("../pi-extension/subagents/tmux.ts");
+    const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
+    const earlier = [
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
+      `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold] 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
+      // Before the lead's NEEDS YOU (UX-1).
+      childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
+      childBorderFormat(user),
+    ];
+    assert.notEqual(earlier.at(-2), earlier.at(-1));
+    for (const format of earlier) assert.equal(ourBorderFallback(format), user);
+    assert.equal(ourBorderFallback(user), undefined);
+    assert.equal(ourBorderFallback("#{?@pi-child-label,mine,#{pane_title}}"), undefined);
+  });
+
+});

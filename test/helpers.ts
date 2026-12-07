@@ -1,0 +1,243 @@
+// Shared test harness: temp dirs, env, a fake pi, a fake tmux and the child extension.
+// Imported first by every test file, so hermetic-env runs before any extension module.
+import "./hermetic-env.ts";
+import { afterEach } from "node:test";
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import * as subagentsModule from "../pi-extension/subagents/index.ts";
+
+/** The lead extension's internals (index.ts `__test__`). */
+export const testApi = (subagentsModule as any).__test__;
+
+export function createTestDir(prefix = "subagents-test-"): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+export function createSessionFile(dir: string, entries: object[]): string {
+  const file = join(dir, "test-session.jsonl");
+  const content = entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
+  writeFileSync(file, content);
+  return file;
+}
+
+export function withTempDir(run: (dir: string) => void) {
+  const dir = createTestDir();
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function restoreEnvVar(name: string, value: string | undefined) {
+  if (value === undefined) {
+    delete process.env[name];
+    return;
+  }
+  process.env[name] = value;
+}
+
+/** Sets (or, for `undefined`, deletes) env vars; the returned function restores the previous values. */
+export function setEnv(vars: Record<string, string | undefined>): () => void {
+  const saved = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(vars)) restoreEnvVar(key, value);
+  return () => {
+    for (const [key, value] of Object.entries(saved)) restoreEnvVar(key, value);
+  };
+}
+
+export function withMockedNow<T>(now: number, fn: () => T): T {
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    return fn();
+  } finally {
+    Date.now = originalNow;
+  }
+}
+
+/** Lets pending promise chains run: ten turns of the event loop. */
+export const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+export function writeAgentFile(
+  agentsDir: string,
+  name: string,
+  frontmatter: string,
+  body = "You are a test agent.",
+) {
+  mkdirSync(agentsDir, { recursive: true });
+  writeFileSync(join(agentsDir, `${name}.md`), `---\n${frontmatter}\n---\n\n${body}\n`);
+}
+
+export async function withIsolatedAgentEnv(
+  fn: (paths: {
+    projectDir: string;
+    projectAgentsDir: string;
+    globalDir: string;
+    globalAgentsDir: string;
+  }) => Promise<void> | void,
+) {
+  const root = createTestDir();
+  const previousCwd = process.cwd();
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const projectDir = join(root, "project");
+  const projectAgentsDir = join(projectDir, ".pi", "agents");
+  const globalDir = join(root, "global");
+  const globalAgentsDir = join(globalDir, "agents");
+
+  mkdirSync(projectAgentsDir, { recursive: true });
+  mkdirSync(globalAgentsDir, { recursive: true });
+  process.chdir(projectDir);
+  process.env.PI_CODING_AGENT_DIR = globalDir;
+
+  try {
+    await fn({ projectDir, projectAgentsDir, globalDir, globalAgentsDir });
+  } finally {
+    process.chdir(previousCwd);
+    restoreEnvVar("PI_CODING_AGENT_DIR", previousAgentDir);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A fake pi ExtensionAPI that records what an extension registers and sends.
+ * `handlers` keeps every `on()` handler per event; `fire` runs them all, as pi does.
+ */
+export function createMockExtensionApi() {
+  const handlers = new Map<string, Function[]>();
+  const registeredTools: Array<any> = [];
+  const registeredCommands: Array<any> = [];
+  const registeredShortcuts = new Map<string, any>();
+  const registeredMessageRenderers: Array<any> = [];
+  const sentUserMessages: string[] = [];
+  const sentMessages: Array<any> = [];
+  return {
+    handlers,
+    fire: (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
+    registeredTools,
+    registeredCommands,
+    registeredShortcuts,
+    registeredMessageRenderers,
+    sentUserMessages,
+    sentMessages,
+    api: {
+      on(event: string, handler: Function) {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+      },
+      registerTool(tool: any) {
+        registeredTools.push(tool);
+      },
+      registerCommand(name: string, command: any) {
+        registeredCommands.push({ name, ...command });
+      },
+      registerMessageRenderer(name: string, renderer: any) {
+        registeredMessageRenderers.push({ name, renderer });
+      },
+      registerShortcut(key: string, shortcut: any) {
+        registeredShortcuts.set(key, shortcut);
+      },
+      sendUserMessage(message: string) {
+        sentUserMessages.push(message);
+      },
+      sendMessage(message: any, options?: any) {
+        sentMessages.push({ message, options });
+      },
+      getAllTools() {
+        return [];
+      },
+      getActiveTools() {
+        return [];
+      },
+      setActiveTools() {},
+    } as any,
+  };
+}
+
+// Child extensions loaded by any test; each is shut down after its test so no card timer outlives it.
+const openChildren = new Set<() => void>();
+afterEach(() => {
+  for (const shutdown of [...openChildren]) shutdown();
+});
+
+/**
+ * Loads the child extension (subagent-done.ts) into a fake pi, with whatever PI_SUBAGENT_* env the caller set.
+ * `shutdown(fire)` registers how to fire session_shutdown; it runs after the test unless the test fired it.
+ */
+export async function loadChildExtension(configure: (api: any) => void = () => {}) {
+  const pi = createMockExtensionApi();
+  configure(pi.api);
+  const mod = await import("../pi-extension/subagents/subagent-done.ts");
+  mod.default(pi.api);
+  let shutdown = () => {};
+  let closed = false;
+  // session_shutdown fired by the test or by the harness counts once.
+  pi.api.on("session_shutdown", () => {
+    closed = true;
+    openChildren.delete(shutdown);
+  });
+  return {
+    ...pi,
+    tools: new Map<string, any>(pi.registeredTools.map((tool) => [tool.name, tool])),
+    commands: new Map<string, any>(pi.registeredCommands.map((command) => [command.name, command])),
+    shortcuts: pi.registeredShortcuts,
+    /** `fireShutdown` fires session_shutdown the way this harness fires events. */
+    closeAfterTest(fireShutdown: () => void) {
+      shutdown = () => {
+        openChildren.delete(shutdown);
+        if (!closed) fireShutdown();
+      };
+      openChildren.add(shutdown);
+    },
+  };
+}
+
+/** Waits until every child process this test process spawned (async `execFile` tmux calls) has exited. */
+export async function tmuxIdle(timeoutMs = 10_000) {
+  const started = Date.now();
+  while (process.getActiveResourcesInfo().includes("ProcessWrap")) {
+    if (Date.now() - started > timeoutMs) throw new Error("tmux calls still running");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const WARMUP = "FAKE_TMUX_WARMUP";
+
+/**
+ * A fake `tmux` first on PATH. By default it logs each call's arguments, one line per call, to `log`;
+ * `script` replaces that body (shell, `$1` is the subcommand; `LOG_ARGS` is the logging line).
+ * `pane`: TMUX_PANE to set, `null` to unset. `tmux`: TMUX to set.
+ * `restore()` puts PATH, TMUX_PANE and TMUX back and deletes the dir.
+ *
+ * macOS checks a new executable on its first exec, which can take seconds on a loaded machine and
+ * outlast the extension's 2s tmux timeouts. The script is run once here, so that cost is paid up front;
+ * `write()` rewrites it in place, which keeps it checked.
+ */
+export function fakeTmux(opts: { script?: (LOG_ARGS: string) => string; pane?: string | null; tmux?: string } = {}) {
+  const dir = createTestDir("fake-tmux-");
+  const bin = join(dir, "tmux");
+  const log = join(dir, "tmux.log");
+  const LOG_ARGS = `echo "$*" >> '${log}'`;
+  const write = (script = opts.script) => writeFileSync(bin, `#!/bin/sh\n[ -n "$${WARMUP}" ] && exit 0\n${script ? script(LOG_ARGS) : LOG_ARGS}\n`, { mode: 0o755 });
+  write();
+  execFileSync(bin, [], { env: { ...process.env, [WARMUP]: "1" }, stdio: "ignore" });
+  const restoreEnv = setEnv({
+    PATH: `${dir}:${process.env.PATH}`,
+    ...(opts.pane !== undefined ? { TMUX_PANE: opts.pane ?? undefined } : {}),
+    ...(opts.tmux !== undefined ? { TMUX: opts.tmux } : {}),
+  });
+  const text = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+  return {
+    dir,
+    log,
+    /** Replace the script, in place, as with `opts.script`. */
+    write,
+    text,
+    calls: () => text().split("\n").filter(Boolean),
+    restore() {
+      restoreEnv();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
