@@ -1,0 +1,160 @@
+import { stripVTControlCharacters } from "node:util";
+import { Editor, matchesKey, wrapTextWithAnsi, type EditorTheme } from "@mariozechner/pi-tui";
+import { frameBox, type FrameLine } from "./frame.ts";
+import { PALETTE, RESET } from "./palette.ts";
+
+/**
+ * U-8: the dialog a child opens in its own pane for an `audience: "user"` question.
+ * Ported from the user's ask-user-question extension: free text, single choice,
+ * multi choice with checkboxes, "Other…" typed answer; Esc cancels. Drawn in the
+ * flock frame in question amber so it matches the child card above it.
+ */
+
+export type QuestionOption = { label: string; description?: string };
+export type DialogQuestion = { id: string; question: string; options?: QuestionOption[]; multiSelect?: boolean };
+
+type Tui = { requestRender(): void; terminal: { rows: number } };
+type Item = { label: string; description?: string; kind: "option" | "other" | "submit" };
+
+const AMBER = PALETTE.question.ansi;
+const GREEN = PALETTE.done.ansi;
+const DIM = PALETTE.ready.ansi;
+const BOLD = "\x1b[1m";
+const amber = (text: string) => `${AMBER}${text}${RESET}`;
+const dim = (text: string) => `${DIM}${text}${RESET}`;
+const clean = (text: string) => stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
+
+const editorTheme: EditorTheme = {
+  borderColor: amber,
+  selectList: { selectedPrefix: amber, selectedText: amber, description: dim, scrollInfo: dim, noMatch: amber },
+};
+
+/** Dialog component: `done(answer)` with the answer text, or `done(undefined)` on Esc. */
+export class QuestionDialog {
+  private readonly items: Item[];
+  private readonly multi: boolean;
+  private readonly editor: Editor;
+  private cursor = 0;
+  /** Typing the free-text answer: always for a question without options, else after picking "Other…". */
+  private editing: boolean;
+  private readonly picked = new Set<number>();
+  private other = "";
+  private readonly tui: Tui;
+  private readonly q: DialogQuestion;
+  private readonly done: (answer: string | undefined) => void;
+
+  constructor(tui: Tui, q: DialogQuestion, done: (answer: string | undefined) => void) {
+    this.tui = tui;
+    this.q = q;
+    this.done = done;
+    const options = (q.options ?? []).filter((o) => o.label.trim());
+    this.multi = !!q.multiSelect && options.length > 0;
+    this.items = options.length
+      ? [
+        ...options.map((o) => ({ label: o.label.trim(), description: o.description?.trim() || undefined, kind: "option" as const })),
+        { label: "Other…", kind: "other" },
+        ...(this.multi ? [{ label: "Submit", kind: "submit" as const }] : []),
+      ]
+      : [];
+    this.editing = !this.items.length;
+    this.editor = new Editor(tui, editorTheme);
+    this.editor.onSubmit = (value) => this.submitText(value.trim());
+  }
+
+  invalidate() {}
+
+  private submitText(text: string) {
+    if (!text) return;
+    if (!this.multi) return this.done(text);
+    this.other = text;
+    this.editing = false;
+    this.tui.requestRender();
+  }
+
+  /** Multi-select answer: picked labels in option order, then the typed one, joined with `, `. */
+  private multiAnswer(): string {
+    const labels = this.items.filter((item, i) => item.kind === "option" && this.picked.has(i)).map((item) => item.label);
+    return [...labels, ...(this.other ? [this.other] : [])].join(", ");
+  }
+
+  handleInput(data: string) {
+    if (this.editing) {
+      if (matchesKey(data, "escape")) {
+        // Without options Esc cancels; after "Other…" it goes back to the list.
+        if (!this.items.length) return this.done(undefined);
+        this.editing = false;
+      } else this.editor.handleInput(data);
+      return this.tui.requestRender();
+    }
+    if (matchesKey(data, "escape")) return this.done(undefined);
+    if (matchesKey(data, "up") || matchesKey(data, "down")) {
+      this.cursor = Math.max(0, Math.min(this.items.length - 1, this.cursor + (matchesKey(data, "up") ? -1 : 1)));
+      return this.tui.requestRender();
+    }
+    const item = this.items[this.cursor];
+    const enter = matchesKey(data, "enter");
+    if (!enter && !(this.multi && matchesKey(data, "space"))) return;
+    if (item.kind === "other") {
+      // Space on a typed Other clears it; Enter (or Space on an empty one) edits it.
+      if (!enter && this.other) this.other = "";
+      else {
+        this.editing = true;
+        this.editor.setText(this.other);
+      }
+    } else if (item.kind === "submit") {
+      if (enter && (this.picked.size || this.other)) return this.done(this.multiAnswer());
+    } else if (!this.multi) {
+      return this.done(item.label);
+    } else if (!this.picked.delete(this.cursor)) this.picked.add(this.cursor);
+    this.tui.requestRender();
+  }
+
+  render(width: number): string[] {
+    if (width < 4) return [];
+    const inner = width - 4;
+    const wrap = (text: string, indent = "") => wrapTextWithAnsi(text, Math.max(1, inner - indent.length)).map((line) => ` ${indent}${line}`);
+    const body: FrameLine[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ""];
+    this.items.forEach((item, i) => {
+      const here = i === this.cursor && !this.editing;
+      const mark = here ? amber("›") : " ";
+      let label: string;
+      if (item.kind === "submit") {
+        const count = this.picked.size + (this.other ? 1 : 0);
+        label = count ? `${GREEN}✓ Submit (${count} selected)${RESET}` : dim("○ Submit");
+      } else {
+        const checked = item.kind === "option" ? this.picked.has(i) : !!this.other;
+        const box = this.multi ? `${checked ? `${GREEN}[x]${RESET}` : "[ ]"} ` : "";
+        const number = item.kind === "option" ? `${i + 1}. ` : "";
+        const typed = item.kind === "other" && this.other ? dim(` — ${clean(this.other)}`) : "";
+        label = `${box}${number}${clean(item.label)}${typed}`;
+      }
+      body.push(` ${mark} ${here ? `${BOLD}${AMBER}${stripVTControlCharacters(label)}${RESET}` : label}`);
+      if (item.description) body.push(...wrap(dim(clean(item.description)), "     "));
+    });
+    if (this.editing) {
+      if (this.items.length) body.push("", dim(" Your answer:"));
+      body.push(...this.editor.render(Math.max(1, inner)).map((line) => ` ${line}`));
+    }
+    const hint = this.editing
+      ? this.items.length ? "Enter save · Esc back" : "Enter send · Esc cancel"
+      : this.multi ? "↑↓ move · Space toggle · Enter pick/submit · Esc cancel" : "↑↓ move · Enter pick · Esc cancel";
+    const title = `${BOLD}${AMBER}${PALETTE.question.glyph} QUESTION FOR YOU · ${this.q.id}${RESET}`;
+    return frameBox({ title, body, hint: dim(hint) }, width, AMBER);
+  }
+}
+
+// One dialog at a time: parallel ask_question calls wait their turn (pi shows one custom component).
+let lock: Promise<unknown> = Promise.resolve();
+
+type DialogUI = { custom<T>(factory: (tui: any, theme: any, keys: any, done: (result: T) => void) => any): Promise<T> };
+
+/** Show the dialog in this pane; resolves with the answer, or undefined when cancelled (Esc or `signal`). */
+export function askInPane(ui: DialogUI, q: DialogQuestion, signal?: AbortSignal): Promise<string | undefined> {
+  const run = () => signal?.aborted ? Promise.resolve(undefined) : ui.custom<string | undefined>((tui, _theme, _keys, done) => {
+    signal?.addEventListener("abort", () => done(undefined), { once: true });
+    return new QuestionDialog(tui, q, done);
+  });
+  const result = lock.then(run, run);
+  lock = result.catch(() => {});
+  return result;
+}

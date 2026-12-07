@@ -11,7 +11,8 @@ import { displayPath } from "./display.ts";
  * reopens the dashboard on the same child.
  */
 
-export type DashboardQuestion = { id: string; re?: string; audience?: string; question?: string };
+/** `inPane`: the child asks the user in a dialog in its own pane (U-8); answer there, not with `a`. */
+export type DashboardQuestion = { id: string; re?: string; audience?: string; question?: string; inPane?: boolean };
 export type DashboardChild = {
   name: string;
   /** Painted state glyph (live spinner frame). */
@@ -57,7 +58,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
   { key: "m", label: "m", action: "message", text: "send an order or info" },
-  { key: "a", label: "a", action: "answer", text: "answer the child's question" },
+  { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
@@ -92,16 +93,22 @@ export function firstQuestion<T extends { audience?: string }>(questions: T[]): 
   return questions.find((q) => q.audience === "user") ?? questions[0];
 }
 
+/** Questions `a` answers: those routed through the lead, not dialogs open in the child's pane. */
+export function answerable<T extends { inPane?: boolean }>(questions: T[]): T[] {
+  return questions.filter((q) => !q.inPane);
+}
+
 /** The key that is this child's next step, and the state colour it lights up in. */
 export function recommendedKey(child: DashboardChild | undefined): { action: DashboardAction; phase: StatePhase } | undefined {
-  if (child?.questions.length) return { action: "answer", phase: "question" };
+  // A question in the child's pane is answered there: Enter focuses it.
+  if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
   if (child?.attention === "review") return { action: "focus", phase: "review" };
   if (child?.attention === "done") return { action: "close", phase: "done" };
 }
 
 /** What to do for each state; the dashboard's `?` help and the README table say the same. */
 export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }> = [
-  { phase: "question", when: "asks YOU", todo: "a → write the answer (or type it in the child's pane)" },
+  { phase: "question", when: "asks YOU", todo: "Enter → answer the dialog in its pane" },
   { phase: "question", when: "asks the lead", todo: "nothing: the lead answers; a answers it yourself" },
   { phase: "review", when: "reported", todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: "ready to close", todo: "c → close it" },
@@ -123,7 +130,7 @@ export function cancelTarget(child: DashboardChild | undefined): string | undefi
 export function keyEnabled(action: Key["action"], view: DashboardView, child: DashboardChild | undefined): boolean {
   switch (action) {
     case "focus": case "peek": case "message": case "close": return !!child;
-    case "answer": return !!child?.questions.length;
+    case "answer": return !!child && answerable(child.questions).length > 0;
     case "cancel": return !!cancelTarget(child);
     case "spawn": case "auto": return view.flockOn;
     default: return true;
@@ -273,7 +280,7 @@ export function questionBanner(q: DashboardQuestion, width: number): string[] {
   return [
     `${amber}╭─${BOLD}${truncateToWidth(title, w - 3)}${RESET}${amber}${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}╮${RESET}`,
     ...wrapTextWithAnsi(oneLine(q.question ?? "") || "(no question text)", w - 4).map(row),
-    row(`${amber}${BOLD}Press a to answer${RESET}`),
+    row(`${amber}${BOLD}${q.inPane ? "Press Enter to answer in its pane" : "Press a to answer"}${RESET}`),
     `${amber}╰${"─".repeat(w - 2)}╯${RESET}`,
   ];
 }

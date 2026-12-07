@@ -15,7 +15,7 @@ Orchestrator messages start with a header: `[orchestrator order wo-7]` is a work
 
 - Stay inside this repository. Don't edit other repos; if the work needs a change elsewhere, say so in your report.
 - Treat the Contract section as fixed. If it can't be implemented as written, or it conflicts with this repo's code, use `ask_question` before deviating.
-- Use `ask_question` with `audience: "user"` when only the user can decide (preferences, approvals, product or risk calls); the user answers it directly in a dialog. When the answer is a choice, pass `options` (max 6, with short descriptions); one question per call.
+- Use `ask_question` with `audience: "user"` when only the user can decide (preferences, approvals, product or risk calls); a dialog opens in your own pane and the tool returns the user's answer. When the answer is a choice, pass `options` (max 6, with short descriptions); one question per call.
 - Read this repo's `AGENTS.md` first (fall back to `README.md`) and follow its conventions, build steps and tests.
 - Do not commit, push or open MRs unless the work order says to.
 

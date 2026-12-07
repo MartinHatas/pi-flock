@@ -444,6 +444,14 @@ function safeLabel(text: string): string {
   return text.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#[", "＃[");
 }
 
+/** Ring the terminal bell from this pane once and flash `message` in tmux's status line. Best effort. */
+export function ringBell(message: string, pane = process.env.TMUX_PANE): void {
+  if (process.stdout.isTTY) process.stdout.write("\x07");
+  if (!pane) return;
+  // display-message expands formats: `#` must be doubled.
+  execFile("tmux", ["display-message", "-t", pane, message.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#", "##")], { timeout: 2000 }, () => {});
+}
+
 export function markChildPane(surface: string, metadata: string, name: string): void {
   const badge = paneBadge(surface);
   if (!badge) return;
