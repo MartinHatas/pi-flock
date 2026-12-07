@@ -3853,12 +3853,15 @@ it("scrolls long launch previews and requires approval again after editing", asy
       const component = factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done);
       previews++;
       const first = component.render(64);
-      assert.match(first[0], /APPROVAL REQUIRED/);
-      assert.ok(first[0].includes("48;5;221m"));
-      assert.ok(first[1].includes("48;5;23m"));
-      assert.ok(first.at(-1).includes("48;5;221m"));
+      // Same rounded frame as the flock panel, in amber because it waits for the user.
+      const bare = first.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+      // Position and scroll keys only when the work order needs scrolling (first preview, not the edited one).
+      assert.match(bare[0], previews === 1 ? /^╭ ◆ APPROVE · Launch child ─+ 1–\d+ of \d+ ╮$/ : /^╭ ◆ APPROVE · Launch child ─+╮$/);
+      assert.match(bare.at(-1), previews === 1 ? /^╰ Enter approve · E edit · ↑↓ PgUp\/Dn · Esc cancel ─+╯$/ : /^╰ Enter approve · E edit · Esc cancel ─+╯$/);
+      assert.ok(bare.slice(1, -1).every((line: string) => line.startsWith("│") && line.endsWith("│")));
+      assert.ok(first[0].includes(paletteModule.PALETTE.question.ansi));
       assert.ok(first.length <= 18);
-      assert.ok(first.every((line: string) => visibleWidth(line) <= 64));
+      assert.ok(first.every((line: string) => visibleWidth(line) === 64));
       if (previews === 1) {
         assert.doesNotMatch(first.join("\n"), /Line 60/);
         component.handleInput("\x1b[6~");

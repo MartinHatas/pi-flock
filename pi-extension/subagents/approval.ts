@@ -1,20 +1,22 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
+import { matchesKey, wrapTextWithAnsi } from "@mariozechner/pi-tui";
 import { stripVTControlCharacters } from "node:util";
+import { frameBox } from "./frame.ts";
+import { PALETTE, RESET } from "./palette.ts";
 
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 type Action = "approve" | "edit" | "cancel";
-// Keep permission prompts distinct from ordinary output, regardless of the Pi theme.
-const BANNER = "\x1b[1;38;5;234;48;5;221m";
-const BODY = "\x1b[38;5;255;48;5;23m";
-const RESET = "\x1b[0m";
+// Same frame as the flock panel and the question dialog; amber because it waits for the user.
+const AMBER = PALETTE.question.ansi;
+const BOLD = "\x1b[1m";
+const DIM = PALETTE.ready.ansi;
 let approvalQueue: Promise<unknown> = Promise.resolve();
 
 function displayText(text: string): string {
   return stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/\t/g, "    ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], task: string) {
+function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: string, details: string[], task: string) {
   return ctx.ui.custom<Action>((tui, _theme, _keys, done) => {
     let offset = 0;
     let total = 0;
@@ -27,28 +29,28 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: s
     };
     const abort = () => finish("cancel");
     signal?.addEventListener("abort", abort, { once: true });
-    const body = displayText([...details, "", "WORK ORDER", task].join("\n"));
+    const details_ = displayText(details.join("\n"));
+    const order = displayText(task);
     return {
       invalidate() {},
       dispose() { signal?.removeEventListener("abort", abort); },
       render(width: number) {
         if (width <= 0) return [];
-        const lines = wrapTextWithAnsi(body, Math.max(1, width - 2));
+        const inner = Math.max(1, width - 4);
+        const lines = [
+          ...wrapTextWithAnsi(details_, inner),
+          "",
+          `${BOLD}Work order${RESET}`,
+          ...wrapTextWithAnsi(order, inner),
+        ];
         total = lines.length;
-        const height = Math.max(1, Math.min(20, tui.terminal.rows - 6));
-        page = Math.max(1, height - 3);
+        const height = Math.max(3, Math.min(20, tui.terminal.rows - 6));
+        page = Math.max(1, height - 2);
         offset = Math.max(0, Math.min(offset, total - page));
-        const footer = "↑↓ PgUp/Dn · E edit · Enter approve · Esc cancel";
-        const header = `◆ APPROVAL REQUIRED · ${displayText(title)}`;
-        const position = `Lines ${offset + 1}–${Math.min(offset + page, total)} of ${total}`;
-        const content = lines.slice(offset, offset + page).map((line) => `  ${line}`);
-        const rows = [header, ...content, position, footer].slice(0, height);
-        return rows.map((line, index) => {
-          const clipped = truncateToWidth(line, width, "…");
-          const padded = clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
-          const style = index === 0 || (index === rows.length - 1 && line === footer) ? BANNER : BODY;
-          return `${style}${padded}${RESET}`;
-        });
+        const title = `${BOLD}${AMBER}◆ APPROVE · ${displayText(title_)}${RESET}`;
+        const position = total > page ? `${DIM}${offset + 1}–${Math.min(offset + page, total)} of ${total}${RESET}` : "";
+        const hint = `${BOLD}${AMBER}Enter approve${RESET}${DIM} · E edit · ${total > page ? "↑↓ PgUp/Dn · " : ""}Esc cancel${RESET}`;
+        return frameBox({ title, right: position, body: lines.slice(offset, offset + page).map((line) => ` ${line}`), hint }, width, AMBER);
       },
       handleInput(data: string) {
         if (matchesKey(data, "escape")) return finish("cancel");
@@ -64,7 +66,7 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: s
         tui.requestRender();
       },
     };
-  }, { blocked: { kind: "permission", message: title } });
+  }, { blocked: { kind: "permission", message: title_ } });
 }
 
 export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], initialTask: string, autoApprove = false): Promise<string | undefined> {

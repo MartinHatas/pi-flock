@@ -111,7 +111,7 @@ A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child c
 
 ### Launch approval
 
-Before Pi opens or reopens a pane, it shows a scrollable preview with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order, Enter to approve, Esc to cancel.
+Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll, `E` to edit the work order, Enter to approve, Esc to cancel.
 
 `/flock auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
 
