@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- LIVE BUG fixed (7d54cab): one-shot children (reviewer etc.) showed a lone top frame edge as their card (compact "always"). Now every child gets the full card; small panes (<70 cols or <20 rows) get a closed 2-line frame (bottom: next ?? goal ?? hint ?? /flock). Sweep test: no size renders a lone top edge. 340/340.
 - U-3b follow-up (6f10a00): lead goal prompt JSON `criteria: [{text, accepted}]`; `/flock progress` shows `Goal: … · n/total checks` + numbered ✓/• checks. 340/340.
 - U-3b merged (36b6def): `/flock goal check <n>` / `uncheck <n>` (user only; no model tool), `accepted: boolean[]` in the goal entry; panel `◎ … · 2/5 checks`, dashboard ✓/• numbered list, `g` menu toggle. Gap: accepted states not yet in the lead's `orchestrator_goal` prompt or `/flock progress`. 340/340.
 - UX-7 + 16 merged (b6bfc57): orders.json entries `{state, goal?, text?}` (first line ≤120 chars; old formats read); `x` picks among open orders (running first), confirm `Cancel order 7 for api? — <first line>`; details list each open order `7 · working · <first line>` under `orders` (fixes `order order 7`). 339/339.
