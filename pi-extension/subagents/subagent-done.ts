@@ -293,9 +293,9 @@ export default function (pi: ExtensionAPI) {
     // Pi can run queued follow-ups inside the same agent loop: wait for the
     // previous order's report so each persistent work order gets its own.
     const canStartOrder = autoExit || (initialTurnEnded && idle && !reportPending);
-    if (!inboxHasWork(sessionFile, canStartOrder)) return;
-    // A scan cut short by a read error may hide the cancel of an order: start none this tick.
-    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages, complete) => pickInbox(messages, canStartOrder && complete));
+    if (!inboxHasWork(sessionFile, canStartOrder, openOrderId)) return;
+    // A scan cut short by a read error may hide an order's cancel, or a cancel's order: see pickInbox.
+    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages, complete) => pickInbox(messages, canStartOrder, complete, openOrderId));
   }
 
   // P-10: orders the human already took over; the orchestrator hears once per order.
