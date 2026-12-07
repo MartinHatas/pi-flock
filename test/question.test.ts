@@ -207,7 +207,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.deepEqual(out.details, { id: "q-1", re: "wo-7", audience: "user", question: "Ship v1 or v2?", answer: "v2" });
         assert.deepEqual(child.phases(), ["ready", "working", "question", "working"], "back to the phase before the dialog");
         assert.doesNotMatch(child.card(), /answer the question below/);
-        assert.deepEqual(child.reports(), [{ v: 2, re: "wo-7", state: "user-answered", id: "q-1", answer: "v2", report: "answered q-1: v2" }]);
+        assert.deepEqual(child.reports(), [{ v: 2, re: "wo-7", state: "user-answered", id: "q-1", question: "Ship v1 or v2?", status: "answered", report: "answered q-1 (re wo-7): Ship v1 or v2?" }]);
 
         // Esc: the tool says so, and the lead's note records the cancel.
         const cancelled = child.ask({ question: "Free text?", audience: "user" });
@@ -216,8 +216,29 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.equal((await cancelled).content[0].text, "User cancelled the question.");
         assert.deepEqual(child.reports().map(({ state, id, report }) => [state, id, report]), [
           ["asked-user", "q-2", "asks YOU in its pane q-2 (re wo-7): Free text?"],
-          ["user-answered", "q-2", "q-2 cancelled by the user"],
+          ["user-answered", "q-2", "cancelled q-2 (re wo-7): Free text?"],
         ]);
+      } finally {
+        child.cleanup();
+      }
+    });
+
+    it("A2-2: the answer reaches the child's tool result only, never the sidecar for the lead", async () => {
+      const child = await bootUiChild();
+      try {
+        const SECRET = "s3cr3t-XYZ";
+        const pending = child.ask({ question: "Token?", audience: "user" });
+        await settle();
+        for (const ch of SECRET) child.dialogs[0].component.handleInput(ch);
+        child.dialogs[0].component.handleInput("\r");
+        const out = await pending;
+        assert.equal(out.content[0].text, `User answered: ${SECRET}`, "the child model still gets the answer");
+        assert.equal(out.details.answer, SECRET);
+        const files = readdirSync(child.dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+        assert.ok(files.some((file) => file.includes("child.jsonl.reports")), "the notes were written");
+        for (const file of files) assert.ok(!readFileSync(file, "utf8").includes(SECRET), `${file} holds the answer`);
+        const notes = child.reports().filter((r) => r.state === "user-answered");
+        assert.deepEqual(notes, [{ v: 2, re: "wo-7", state: "user-answered", id: "q-1", question: "Token?", status: "answered", report: "answered q-1 (re wo-7): Token?" }]);
       } finally {
         child.cleanup();
       }
@@ -328,12 +349,38 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.deepEqual(row.questions, [{ id: "q-3", re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]);
 
       sentMessages.length = 0;
-      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", answer: "v2", report: "answered q-3: v2" });
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", question: "Ship v1 or v2?", status: "answered", report: "answered q-3 (re wo-7): Ship v1 or v2?" });
       testApi.deliverPendingReport(child);
-      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
-        ["subagent_user_question", 'Sub-agent "api": answered q-3: v2', { triggerTurn: false }],
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, message.details, options]), [
+        ["subagent_user_question", 'Sub-agent "api": answered q-3 (re wo-7): Ship v1 or v2?', { name: "api", agent: "repo", id: "q-3", state: "user-answered", re: "wo-7", question: "Ship v1 or v2?", status: "answered" }, { triggerTurn: false }],
       ]);
       assert.equal(child.questions.size, 0);
+    }));
+
+    it("A2-2: the lead's note never carries an answer, even from a child that still sends one", withLead(async ({ dir, sentMessages, renderers }) => {
+      const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+      const SECRET = "s3cr3t-XYZ";
+      const child: any = makeChild(dir);
+      runningMap.set(child.id, child);
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "asked-user", id: "q-3", question: "Token?", report: "asks YOU in its pane q-3 (re wo-7): Token?" });
+      // The shape an older child sent: the answer in `answer` and in `report`.
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", question: "Token?", answer: SECRET, report: `answered q-3: ${SECRET}` } as any);
+      queueReport(child.sessionFile, { v: 2, state: "asked-user", id: "q-4", question: "Other?", report: "asks YOU in its pane q-4: Other?" });
+      queueReport(child.sessionFile, { v: 2, state: "user-answered", id: "q-4", question: "Other?", status: "cancelled", report: "cancelled q-4: Other?" });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(sentMessages.map(({ message }) => message.content), [
+        'Sub-agent "api": asks YOU in its pane q-3 (re wo-7): Token?',
+        'Sub-agent "api": answered q-3 (re wo-7): Token?',
+        'Sub-agent "api": asks YOU in its pane q-4: Other?',
+        'Sub-agent "api": cancelled q-4: Other?',
+      ]);
+      assert.deepEqual(sentMessages.map(({ message }) => message.details.status), [undefined, "answered", undefined, "cancelled"]);
+      assert.ok(!JSON.stringify(sentMessages).includes(SECRET), "no answer in lead messages or details");
+      const { renderer } = renderers.find((entry: any) => entry.name === "subagent_user_question");
+      assert.ok(sentMessages.every(({ message }) => !renderer(message, {}, {}).render(200).join("").includes(SECRET)));
+      const lines = strip(testApi.renderFlockPanelLines([child], 120, new Map([[child.surface, "working"]]), { flockOn: true, autoApprove: false }));
+      assert.ok(!lines.join("\n").includes(SECRET));
+      assert.ok(!JSON.stringify(testApi.dashboardView([child], { flockOn: true, autoApprove: false }, new Map()).children).includes(SECRET));
     }));
 
     it("a question still open in the pane gets a toast and a bell in the lead, never a model steer", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {

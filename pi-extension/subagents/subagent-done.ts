@@ -22,6 +22,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import {
   queueQuestion,
   queueReport,
+  userQuestionLine,
   type InboxMessage,
   type OrderReport,
   type QueuedQuestion,
@@ -487,9 +488,10 @@ export default function (pi: ExtensionAPI) {
    */
   async function askUserInPane(ui: any, sessionFile: string, question: QueuedQuestion, signal?: AbortSignal) {
     const { id, re } = question;
-    const note = (payload: Omit<UserQuestionNote, "v">) => {
+    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled" }) => {
       try {
-        queueReport(sessionFile, { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote);
+        const full = { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote;
+        queueReport(sessionFile, { ...full, report: userQuestionLine(full) });
       } catch {} // Notice only: the dialog must still open.
     };
     if (!dialogsOpen++) phaseBeforeDialog = goalState;
@@ -497,7 +499,7 @@ export default function (pi: ExtensionAPI) {
     publishPhase();
     refreshProgress();
     ringBell(`${question.name} asks you: ${oneLine(question.question).slice(0, 120)}`);
-    note({ state: "asked-user", id, question: question.question, report: `asks YOU in its pane ${id}${re ? ` (re ${re})` : ""}: ${question.question}` });
+    note({ state: "asked-user", id, question: question.question });
     let answer: string | undefined;
     try {
       answer = await askInPane(ui, question, signal);
@@ -505,7 +507,8 @@ export default function (pi: ExtensionAPI) {
       if (!--dialogsOpen) goalState = phaseBeforeDialog;
       publishPhase();
       refreshProgress();
-      note({ state: "user-answered", id, ...(answer !== undefined ? { answer } : {}), report: answer !== undefined ? `answered ${id}: ${oneLine(answer).slice(0, 200)}` : `${id} cancelled by the user` });
+      // Status only: the answer stays in this child's tool result (A2-2).
+      note({ state: "user-answered", id, question: question.question, status: answer !== undefined ? "answered" : "cancelled" });
     }
     return {
       content: [{ type: "text" as const, text: answer !== undefined ? `User answered: ${answer}` : "User cancelled the question." }],

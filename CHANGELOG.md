@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed: an answer you type in a child's pane no longer reaches the lead. The lead's note and the child's report sidecar carry only the question id, order, question and `answered`/`cancelled`; the answer stays in the child's tool result. `ask_question` now tells the child not to ask for secrets.
+
 ## [0.2.0] - 2026-12-07
 
 - Fixed: the child card no longer shows as a lone top edge. Auto-exit children (scout, reviewer, worker, …) get the full card, and small panes get a closed two-line card: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else hint> ─╯`.
