@@ -551,9 +551,15 @@ export async function resumeSubagent(
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
     }
     message = approvedTask;
-    surface = createSurface(name, loadout.cwd ?? ctx.cwd);
     // The reopen message is the child's next order (an answer to a closed child reopens it as one).
-    orderId = allocateMessageId(parentArtifactDir, name, "order") ?? FIRST_ORDER;
+    // Allocated before the pane: an id that can't be saved fails the reopen (A2-8).
+    try {
+      orderId = allocateMessageId(parentArtifactDir, name, "order") ?? FIRST_ORDER;
+    } catch (error: any) {
+      const err = `Cannot reopen "${name}": could not save its order id in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). Retry.`;
+      return { content: [{ type: "text", text: err }], details: { error: err } };
+    }
+    surface = createSurface(name, loadout.cwd ?? ctx.cwd);
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   } finally {
     if (resumeCwd) launchingDirectories.delete(resumeCwd);

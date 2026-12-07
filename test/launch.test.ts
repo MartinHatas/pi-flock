@@ -1216,6 +1216,30 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.equal(splits(), 1);
     }));
 
+    it("A2-8: a reopen whose order id can't be saved opens no pane", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      const sessionFile = join(root, "svc-save.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-save" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(join(lead.sessionDir, "artifacts", "s"), "svc-save", { sessionFile, sessionId: "svc-save", lastOrder: 1 });
+      await lead.flock("auto on");
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.match(await lead.reopen("svc-save"), /^Cannot reopen "svc-save": could not save its order id in .* \(EROFS\)\. Retry\.$/);
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+      }
+      assert.equal(splits(), 0, "no pane");
+    }));
+
     it("3 parallel launches show exactly one dialog: Enter launches all 3, Esc launches none", withFakeTmux(async ({ splits }) => {
       const approve = launcher(["\r"]);
       assert.deepEqual(await Promise.all(["a", "b", "c"].map(approve.launch)), ["launched", "launched", "launched"]);

@@ -93,7 +93,7 @@ export function openOrdersLabel(running: Pick<RunningSubagent, "sessionFile" | "
   return [accepted.at(-1), queued.length ? `+${queued.length} queued` : ""].filter(Boolean).join(" ");
 }
 
-/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. */
+/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. Throws when the registry entry's counter can't be saved. */
 function nextMessageId(running: Pick<RunningSubagent, "name" | "registryDir" | "idSeq">, kind: MessageKind): string {
   const counter = kind === "order" ? "order" : "message";
   const persisted = running.registryDir ? allocateMessageId(running.registryDir, running.name, counter) : null;
@@ -196,7 +196,14 @@ export function handleSubagentSteer(
   const now = Date.now();
   observeRunningSubagent(running, now);
 
-  const messageId = nextMessageId(running, kind);
+  let messageId: string;
+  try {
+    messageId = nextMessageId(running, kind);
+  } catch (error: any) {
+    // A2-8: an id that wasn't saved would be handed out again; nothing is sent.
+    const text = `Message not sent to "${running.name}": could not save its id in ${running.registryDir} (${error?.code ?? error?.message ?? error}). Retry.`;
+    return { content: [{ type: "text" as const, text }], details: { error: text, id: running.id, name: running.name } };
+  }
   const steer = steerSubagent(running, message, send, { id: messageId, kind, re });
   if ("error" in steer) {
     return {

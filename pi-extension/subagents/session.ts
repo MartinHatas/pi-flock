@@ -6,6 +6,7 @@ import {
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -146,16 +147,25 @@ export function registerName(
   entry: NameRegistryEntry,
 ): void {
   try {
-    mkdirSync(artifactDir, { recursive: true });
-    const registry = readNameRegistry(artifactDir);
-    registry[name] = entry;
-    const p = nameRegistryPath(artifactDir);
-    const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-    writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
-    renameSync(tmp, p);
+    writeRegistryEntry(artifactDir, readNameRegistry(artifactDir), name, entry);
   } catch {
     // Best-effort: a failed registration only means resume-by-name won't find
     // this subagent later; it never breaks the spawn itself.
+  }
+}
+
+/** Write `registry` with `name` set to `entry`; throws when it can't be saved. */
+function writeRegistryEntry(artifactDir: string, registry: NameRegistry, name: string, entry: NameRegistryEntry): void {
+  mkdirSync(artifactDir, { recursive: true });
+  registry[name] = entry;
+  const p = nameRegistryPath(artifactDir);
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
+    renameSync(tmp, p);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
   }
 }
 
@@ -163,14 +173,17 @@ export function registerName(
  * Next protocol v2 id for child `name`: `wo-N` for orders, `m-N` for
  * answer/info/cancel. The counter lives in the registry entry so ids keep
  * increasing across reload and reopen. Null when `name` is not registered.
+ * Throws when the registry can't be read or the new counter can't be saved:
+ * an id handed out without it would be handed out again (A2-8).
  */
 export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string | null {
-  const registry = readNameRegistry(artifactDir);
+  const p = nameRegistryPath(artifactDir);
+  const registry: NameRegistry = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
   const entry = registry[name];
   if (!entry || typeof entry.sessionFile !== "string") return null;
   const key = kind === "order" ? "lastOrder" : "lastMessage";
   const next = (Number(entry[key]) || 0) + 1;
-  registerName(artifactDir, name, { ...entry, [key]: next });
+  writeRegistryEntry(artifactDir, registry, name, { ...entry, [key]: next });
   return `${kind === "order" ? "wo" : "m"}-${next}`;
 }
 

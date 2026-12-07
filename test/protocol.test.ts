@@ -831,6 +831,33 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-8: a message whose id can't be saved is not sent, and the id is not handed out twice", () => {
+    const dir = createTestDir("pi-v2-idsave-");
+    try {
+      const child = makeChild(dir);
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null, lastOrder: 1 });
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const fail = failFs("renameSync", (path) => path.includes("subagent-registry.json.tmp"), "ENOSPC");
+      let failed: any;
+      try {
+        failed = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      } finally {
+        fail.restore();
+      }
+      assert.equal(fail.failures(), 1);
+      assert.match(failed.details.error, /^Message not sent to "api": could not save its id in .* \(ENOSPC\)\. Retry\.$/);
+      assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
+      assert.deepEqual([...testApi.childOrders(child)], [], "no order tracked");
+      assert.deepEqual(readdirSync(child.registryDir).filter((name) => name.includes(".tmp")), [], "no temp file left");
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: x" }).content[0].text, /^Order wo-2 queued/);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: y" }).content[0].text, /^Order wo-3 queued/);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("applies acks silently and sends terminal reports tagged with their order", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-acks-");
