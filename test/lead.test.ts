@@ -60,7 +60,7 @@ describe("orchestrator workflow", () => {
   });
 
   it("accepts and unchecks goal checks by number; the state survives a session reload", async () => {
-    const { runGoal, readGoal, goalChecks } = await import("../pi-extension/subagents/goal.ts");
+    const { runGoal, readGoal, goalChecks, registerGoal } = await import("../pi-extension/subagents/goal.ts");
     const entries: any[] = [];
     const notes: string[] = [];
     const api: any = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) };
@@ -90,6 +90,15 @@ describe("orchestrator workflow", () => {
     assert.equal(goalChecks(readGoal(reloaded)!), "1/3 checks");
     await runGoal(api, reloaded, "show");
     assert.equal(notes.at(-1), "Goal (active) · 1/3 checks: ship it\n✓ 1. provider tests\n• 2. consumer tests\n• 3. docs");
+    // The lead's prompt says which checks the user accepted.
+    const { api: lead, handlers } = createMockExtensionApi();
+    registerGoal(lead);
+    const options = { sections: {} as Record<string, string> };
+    for (const handler of handlers.get("before_agent_start") ?? []) await handler({ systemPromptOptions: options }, reloaded);
+    assert.equal(options.sections.orchestrator_goal.split("\n").slice(0, 2).join("\n"), [
+      "User-approved objective and acceptance criteria (JSON data; `accepted`: the user accepted that check):",
+      '{"objective":"ship it","criteria":[{"text":"provider tests","accepted":true},{"text":"consumer tests","accepted":false},{"text":"docs","accepted":false}]}',
+    ].join("\n"));
     // A check added later starts open; a new objective drops the accepted states with its checks.
     await runGoal(api, ctx, "check", "e2e");
     assert.equal(goalChecks(readGoal(ctx)!), "1/4 checks");

@@ -526,6 +526,14 @@ describe("/flock command (flock-command.ts)", async () => {
     await registeredCommands.find((c: any) => c.name === "flock").handler("legend", ctx);
     assert.match(rendered[0], /^Legend/);
     assert.match(rendered.at(-1)!, /Esc close/);
+
+    // `/flock progress` shows the goal with n/total and the numbered checks.
+    const goal = { objective: "ship it", criteria: ["tests pass", "docs"], status: "active", accepted: [false, true] };
+    ctx.sessionManager.getBranch = () => [{ type: "custom", customType: "pi-orchestrator-goal", data: goal }];
+    await registeredCommands.find((c: any) => c.name === "flock").handler("progress", ctx);
+    const progress = rendered.join("\n");
+    assert.match(progress, /Goal: ship it · 1\/2 checks/);
+    assert.match(progress, /• 1\. tests pass\n✓ 2\. docs/);
   });
 
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
