@@ -130,6 +130,11 @@ export let latestPi: ExtensionAPI | null = null;
 export const setLatestCtx = (ctx: ExtensionContext) => { latestCtx = ctx; };
 export const setLatestPi = (pi: ExtensionAPI) => { latestPi = pi; };
 
+/** Panel refresh hook: index.ts installs the panel's updateWidget, so modules below the panel can refresh it. */
+let widgetRefresh = () => {};
+export const onWidgetRefresh = (refresh: () => void) => { widgetRefresh = refresh; };
+export const updateWidget = () => widgetRefresh();
+
 function activityLabel(activity: SubagentActivityState): string | undefined {
   if (activity.phase !== "active") return undefined;
   if (activity.activeScope === "tool") return activity.toolName ?? "tool";
