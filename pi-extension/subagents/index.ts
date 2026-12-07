@@ -5,7 +5,7 @@ import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
 import { frameRow } from "./frame.ts";
-import { goalBadges, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
@@ -263,11 +263,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const counts = formatStateCounts(states);
     const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
     return {
-      title: badge.label, color: badge.color, objective: goal?.objective,
+      title: badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
       spinning: snapshots.some(({ kind }) => kind === "active"),
       summary: counts || "No open children",
       details: [
-        ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
+        ...(goal ? checkLines(goal) : []),
         ...children.map((child, i) => {
           const { accepted, queued } = openOrders(child);
           const orders = [...accepted.map((id) => `${humanIds(id)} accepted`), ...queued.map((id) => `${humanIds(id)} queued`)].join(", ");

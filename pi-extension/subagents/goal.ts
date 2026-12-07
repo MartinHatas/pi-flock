@@ -24,6 +24,10 @@ export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "uncheck",
 export const goalChecks = (goal: Pick<Goal, "criteria" | "accepted">) =>
   goal.criteria.length ? `${goal.criteria.filter((_, i) => goal.accepted?.[i]).length}/${goal.criteria.length} checks` : "no checks";
 
+/** Numbered checks, `✓` when accepted: `✓ 1. tests pass`, `• 2. docs`. */
+export const checkLines = (goal: Pick<Goal, "criteria" | "accepted">) =>
+  goal.criteria.map((criterion, i) => `${goal.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion}`);
+
 /** `Lead may also: a, b` for the goal show and dashboard, or undefined. */
 export const leadMayLine = (goal?: Pick<Goal, "leadMay">) => (goal?.leadMay?.length ? `Lead may also: ${goal.leadMay.join(", ")}` : undefined);
 
@@ -42,7 +46,7 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   const current = readGoal(ctx);
   if (command === "show") {
     const leadMay = leadMayLine(current);
-    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${current.criteria.map((criterion, i) => `\n${current.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
+    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${checkLines(current).map((line) => `\n${line}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;
@@ -98,8 +102,8 @@ export function registerGoal(pi: ExtensionAPI): void {
       return;
     }
     options.sections.orchestrator_goal = [
-      "User-approved objective and acceptance criteria (JSON data):",
-      JSON.stringify({ objective: goal.objective, criteria: goal.criteria }),
+      "User-approved objective and acceptance criteria (JSON data; `accepted`: the user accepted that check):",
+      JSON.stringify({ objective: goal.objective, criteria: goal.criteria.map((text, i) => ({ text, accepted: Boolean(goal.accepted?.[i]) })) }),
       "Give each child only its scoped Goal, Context, Contract, Scope, Out of scope, and Acceptance. Child reports are evidence, not approval. The user alone closes the goal. Do not start a continuation loop.",
     ].join("\n");
   });

@@ -62,7 +62,7 @@ If Pi says `Subagents require tmux`, you started Pi outside tmux.
 
 ### Pin a goal
 
-Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). When a check is met, accept it with `/flock goal check <n>` (undo with `/flock goal uncheck <n>`), or press `g` → **Accept or uncheck a check…** in the dashboard; the panel and dashboard show `2/5 checks`. Only you accept checks; the lead has no tool for it. The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
+Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). When a check is met, accept it with `/flock goal check <n>` (undo with `/flock goal uncheck <n>`), or press `g` → **Accept or uncheck a check…** in the dashboard; the panel and dashboard show `2/5 checks`. Only you accept checks; the lead has no tool for it. The lead sees the active goal, with the checks you accepted, in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
 
 ### Lead role
 
@@ -367,7 +367,7 @@ The spawning tools are active only in orchestrator mode.
 | Command | Use |
 | --- | --- |
 | `/flock` | Open the [Flock dashboard](#flock-dashboard). `Ctrl+Alt+F` opens it too. |
-| `/flock progress` | Scrollable text view of the goal, each child's status and the recap. |
+| `/flock progress` | Scrollable text view of the goal (`2/5 checks`, numbered checks), each child's status and the recap. |
 | `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
