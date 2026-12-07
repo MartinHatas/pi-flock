@@ -143,6 +143,7 @@ import {
   resumeSubagent,
   slug,
   stamp,
+  takenNameError,
   uniqueRunningName,
 } from "./launch.ts";
 
@@ -170,6 +171,13 @@ function muxUnavailableResult() {
     ],
     details: { error: "tmux not available" },
   };
+}
+
+/** Names in this session's child registry: running and closed children. */
+function registryNames(ctx: ExtensionContext): string[] {
+  const sessionDir = ctx.sessionManager.getSessionDir?.();
+  const sessionId = ctx.sessionManager.getSessionId?.();
+  return sessionDir && sessionId ? Object.keys(readNameRegistry(getArtifactDir(sessionDir, sessionId))) : [];
 }
 
 /** Directories of running children: this session's, and every flock child pane on the tmux server (any lead, window or session). */
@@ -205,6 +213,7 @@ export const __test__ = {
   shouldCloseAfterWatchError,
   CLOSE_ON_SHUTDOWN,
   uniqueRunningName,
+  takenNameError,
   reservedNames,
   steerSubagent,
   handleSubagentSteer,
@@ -549,9 +558,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           // Reserve explicit names too: a subagent_message in the same parallel
           // batch waits on the reservation instead of failing during launch.
           reservedName = params.name.trim();
-          if (reservedNames.has(reservedName) || [...runningSubagents.values()].some((r) => r.name === reservedName)) {
-            return { content: [{ type: "text", text: `A child already uses the name ${reservedName}.` }], details: { error: "child name in use" } };
-          }
+          const taken = takenNameError(reservedName, Object.keys(readNameRegistry(parentArtifactDir)));
+          if (taken) return { content: [{ type: "text", text: taken }], details: { error: "child name in use" } };
           params.name = reservedName;
           reservedNames.add(reservedName);
         }
@@ -972,14 +980,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         details: { name, kind: "order", id: details.messageId, reopened, text: order.split("\n")[0] },
       }, { triggerTurn: false });
     },
-    spawn: (ctx, agentName, task) => {
+    defaultName: (ctx, profile) => uniqueRunningName(profile, new Set(registryNames(ctx))),
+    nameTaken: (ctx, name) => takenNameError(name, registryNames(ctx)),
+    spawn: (ctx, agentName, task, name) => {
       if (!loadAgentDefaults(agentName)) {
         ctx.ui.notify(`Agent "${agentName}" not found in ~/.pi/agent/agents/ or .pi/agents/`, "error");
         return;
       }
       const taskText = task || `You are the ${agentName} agent. Wait for instructions.`;
-      const displayName = agentName[0].toUpperCase() + agentName.slice(1);
-      pi.sendUserMessage(`Use subagent with agent: "${agentName}", name: "${displayName}", task: ${JSON.stringify(taskText)}`);
+      const childName = name || uniqueRunningName(agentName, new Set(registryNames(ctx)));
+      pi.sendUserMessage(`Use subagent with agent: "${agentName}", name: "${childName}", task: ${JSON.stringify(taskText)}`);
     },
     setFlock: (ctx, on) => {
       setOrchestrating(on, true);

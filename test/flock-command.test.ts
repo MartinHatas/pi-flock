@@ -63,7 +63,9 @@ describe("/flock command (flock-command.ts)", async () => {
       peek: async (_: any, name: string) => { calls.push(`peek ${name}`); },
       close: (_: any, name: string) => calls.push(`close ${name}`),
       goal: async (_: any, command: string, text = "") => { calls.push(`goal ${command}${text ? ` ${text}` : ""}`); },
-      spawn: (_: any, profile: string, task: string) => calls.push(`spawn ${profile}: ${task}`),
+      defaultName: (_: any, profile: string) => `${profile}-2`,
+      nameTaken: (_: any, name: string) => (name.toLowerCase() === "api" ? `A closed child is already named "api".` : undefined),
+      spawn: (_: any, profile: string, task: string, name?: string) => calls.push(`spawn ${profile}${name ? ` as ${name}` : ""}: ${task}`),
       setFlock: (_: any, on: boolean) => calls.push(`flock ${on}`),
       setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
       message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
@@ -132,13 +134,18 @@ describe("/flock command (flock-command.ts)", async () => {
     await h.run("goal");
     assert.equal(h.calls.at(-1), "goal show");
 
-    h = harness({}, ["scout — Read-only recon", ""]);
+    h = harness({}, ["scout — Read-only recon", "", ""]);
     await h.run("spawn nope");
-    assert.deepEqual(h.calls, ["select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "editor:Task for scout (empty: wait for instructions)", "spawn scout: "]);
+    assert.deepEqual(h.calls, ["select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "input:Name for the scout child (lowercase; empty: scout-2)", "editor:Task for scout (empty: wait for instructions)", "spawn scout as scout-2: "]);
 
-    h = harness({}, ["do it"]);
+    h = harness({}, ["", "do it"]);
     await h.run("spawn repo");
-    assert.deepEqual(h.calls, ["editor:Task for repo (empty: wait for instructions)", "spawn repo: do it"]);
+    assert.deepEqual(h.calls, ["input:Name for the repo child (lowercase; empty: repo-2)", "editor:Task for repo (empty: wait for instructions)", "spawn repo as repo-2: do it"]);
+
+    // A name a live or closed child has (ignoring case) is refused and asked again (UX2-04).
+    h = harness({}, ["API", "billing", "do it"]);
+    await h.run("spawn repo");
+    assert.deepEqual(h.calls, ["input:Name for the repo child (lowercase; empty: repo-2)", `notify:A closed child is already named "api".`, "input:Name for the repo child (lowercase; empty: repo-2)", "editor:Task for repo (empty: wait for instructions)", "spawn repo as billing: do it"]);
 
     h = harness({}, []);
     await h.run("focus");
@@ -171,10 +178,10 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("returns to the dashboard after each sub-dialog; Esc closes it", async () => {
     // g → Goal → Esc → dashboard → s → profile → Esc in editor → profile list → Esc → dashboard → Esc.
-    const h = harness({}, [undefined, "repo — Per-repo agent", undefined, undefined], [["g"], ["s"], []]);
+    const h = harness({}, [undefined, "repo — Per-repo agent", "", undefined, undefined], [["g"], ["s"], []]);
     await h.run("");
     assert.deepEqual(h.calls.map((call) => call.replace(/ \[.*\]$/, "")), [
-      "dashboard", "select:Goal", "dashboard", "select:Spawn agent", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "dashboard",
+      "dashboard", "select:Goal", "dashboard", "select:Spawn agent", "input:Name for the repo child (lowercase; empty: repo-2)", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "dashboard",
     ]);
   });
 
@@ -230,7 +237,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
     assert.deepEqual(await run(["u"]), ["dashboard", "auto true", "dashboard"]);
     assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
-    assert.deepEqual(await run(["s"], ["scout — Read-only recon", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "editor:Task for scout (empty: wait for instructions)", "spawn scout: map auth", "dashboard"]);
+    assert.deepEqual(await run(["s"], ["scout — Read-only recon", "", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "input:Name for the scout child (lowercase; empty: scout-2)", "editor:Task for scout (empty: wait for instructions)", "spawn scout as scout-2: map auth", "dashboard"]);
   });
 
   it("lists closed children dimmed after the live ones; m reopens the selected one (U-3c)", async () => {

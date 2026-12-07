@@ -245,7 +245,7 @@ describe("subagent discovery", () => {
           cwd: null,
           agentDir: null,
         },
-        { artifactDir: d, name: "worker" },
+        { artifactDir: d, name: "worker", id: "w1" },
       );
       const joined = parts.join(" ");
       // Model with thinking suffix.
@@ -282,7 +282,7 @@ describe("subagent discovery", () => {
           cwd: null,
           agentDir: null,
         },
-        { artifactDir: d, name: "bare" },
+        { artifactDir: d, name: "bare", id: "b1" },
       );
       assert.deepEqual(parts, []);
     });
