@@ -43,6 +43,8 @@ pi install npm:pi-flock
 tmux new -A -s pi 'pi'
 ```
 
+Turn on tmux mouse mode so the [pane border buttons](#pane-borders) take clicks: add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on` in the running server.
+
 Then ask the lead session for a first child:
 
 > Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and find the test command without editing files.
@@ -236,7 +238,7 @@ Each child shows its own card above its editor, in the same frame as the lead's 
 ╭ ◆5 api · ⠋ WORKING · wo-7 ──────────────────────────────────────────── ~/workspace/api ╮
 │ ◎ Ship odds-api v2 contract                                                            │
 │ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
-╰ /flock ────────────────────────────────────────────────────────────── Ctrl+Alt+O tools ╯
+╰ /flock ─────────────────────────────────────────────────────────── /flock → Tools list ╯
 ```
 
 The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, else `/flock`.
@@ -253,7 +255,7 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 
 The last report's outcome (`REPORTED · REVIEW` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it.
 
-The card shrinks to one framed line in panes under 70 columns or 20 rows: `╭ ⠋ ◆5 api · wo-7 · <goal or next step> ─╮`. Auto-exit children always use the one-line card. The tools list stays hidden; press `Ctrl+Alt+O` in the child to expand it.
+The card shrinks to one framed line in panes under 70 columns or 20 rows: `╭ ⠋ ◆5 api · wo-7 · <goal or next step> ─╮`. Auto-exit children always use the one-line card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
 
 ### Pane borders
 
@@ -434,6 +436,8 @@ Every report, question to the lead and result starts a turn in the lead; acks an
 | A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
 | A bundled profile fails at once with a provider or model error | You haven't configured its provider (`github-copilot` or `openai-codex`). Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
+| `Ctrl+Alt+F` / `Ctrl+Alt+O` do nothing (common in Warp) | The terminal sends Option as a character, not Meta, so Pi never sees the shortcut. Use `/flock` instead; in a child pane, `/flock` → **Tools list** replaces `Ctrl+Alt+O`. To get the shortcuts, make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
+| Pane border buttons (`[⤢ zoom]`, `[⧉ float]`, `[✕ close]`) don't react to clicks | tmux mouse mode is off. Add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on`. |
 
 ## Development
 
