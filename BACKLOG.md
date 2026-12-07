@@ -64,7 +64,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | done (8 merged 66e54aa; 9 won't do) | M |
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
-| UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | todo | S |
+| UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | done (fdb9089) | S |
 | UX-10 | Closed children in dashboard with reopen (= U-3c) | todo | M |
 | UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
 
@@ -135,13 +135,14 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | 18 | Worktree `branch` param (e.g. `feature/ABC-1234`) | todo | work `type/JIRA-ID` |
-| 19 | `/orchestrate worktrees` list + prune merged | todo | |
+| 19 | `/orchestrate worktrees` list + prune merged | done (fdb9089) | |
 | 20 | Jira key on goal, propagated into work orders, branch, report | todo | |
 | 21 | Optional repo name → path map (repos.md) | todo | |
 | 22 | Migrate to `@earendil-works/*`, fix `package.json` metadata | done (7a12ac5) | |
 
 ## Log
 
+- UX-9 + 19 merged (fdb9089): close notes/confirm show `Left behind: worktree … on branch … (merged · clean)` + exact cleanup command; `/flock worktrees` / dashboard `w` lists and prunes merged+clean+not-live after one confirm (node_modules link, worktree remove, branch -d; never force). Liveness = this session's children + child panes server-wide (`list-panes -a`); re-checked at prune; tmux error → keep. Not seen: other tmux sockets. 330/330.
 - Item 22 merged (7a12ac5): all imports `@earendil-works/pi-*` + `typebox` (Pi 1.8 docs; legacy names only work via Pi's virtualModules/jiti aliases). devDeps `@earendil-works/* ^1.8.0`, `typebox 1.3.27` pinned (caret pulled a 2nd copy). `npm pack --dry-run` 48 files / 152 kB. npm audit: 4 issues from Pi's own deps (zod). Not tried: real `pi install` from the tarball. 327/327.
 - P1-9 dropped (user): auto-approve keeps resetting to manual at session start; no persistence.
 - P1-7/8 merged (0eed6ac): lead publishes `@pi-lead-auto`; children get `PI_SUBAGENT_LEAD_PANE` and read it per launch (live; doubt → manual). New `approval` phase: child card `◆ WAITING FOR APPROVAL`, bell, lead row `waiting · approval`. Launches within 100 ms share one `◆ APPROVE · N launches` dialog (Enter all · R one by one · Esc all). Known: `repo:` clone launches can miss the window (shortcut); border word `approval` not amber; one unexplained integration tmux-surface failure (1 of 2 runs). 327/327.
