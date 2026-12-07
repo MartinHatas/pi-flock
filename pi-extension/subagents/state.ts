@@ -135,12 +135,18 @@ export const runningSubagents = new Map<string, RunningSubagent>();
 const RUNNING_CHILDREN_COUNT_KEY = Symbol.for("pi-subagents/running-children-count");
 (globalThis as any)[RUNNING_CHILDREN_COUNT_KEY] = () => runningSubagents.size;
 
-/** Latest ExtensionContext from session_start, used for widget updates. */
-export let latestCtx: ExtensionContext | null = null;
-/** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
-export let latestPi: ExtensionAPI | null = null;
-export const setLatestCtx = (ctx: ExtensionContext) => { latestCtx = ctx; };
-export const setLatestPi = (pi: ExtensionAPI) => { latestPi = pi; };
+/**
+ * Mutable state shared across modules. Fields of one object, never `export let`:
+ * Pi's extension loader (jiti interopDefault) memoizes each imported binding on first read.
+ */
+export const live = {
+  /** Latest ExtensionContext from session_start, used for widget updates. */
+  ctx: null as ExtensionContext | null,
+  /** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
+  pi: null as ExtensionAPI | null,
+  /** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
+  childPhases: new Map<string, string>(),
+};
 
 /** Panel refresh hook: index.ts installs the panel's updateWidget, so modules below the panel can refresh it. */
 let widgetRefresh = () => {};
@@ -188,9 +194,6 @@ export function observeRunningSubagent(running: RunningSubagent, observedAt = Da
   }, observedAt);
 }
 
-/** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
-export let childPhases = new Map<string, string>();
-
 /** Pane phases for the widget; a tmux failure must never break rendering. */
 function readPanePhases(): Map<string, string> {
   try {
@@ -200,7 +203,7 @@ function readPanePhases(): Map<string, string> {
   }
 }
 
-/** Re-read `childPhases` from tmux; the panel tick and the status tick both refresh it. */
+/** Re-read `live.childPhases` from tmux; the panel tick and the status tick both refresh it. */
 export function refreshChildPhases(): void {
-  childPhases = readPanePhases();
+  live.childPhases = readPanePhases();
 }

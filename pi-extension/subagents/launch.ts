@@ -19,7 +19,7 @@ import {
   buildSubagentToolAllowlist,
   type SubagentParams,
 } from "./agents.ts";
-import { latestCtx, runningSubagents, type RunningSubagent } from "./state.ts";
+import { live, runningSubagents, type RunningSubagent } from "./state.ts";
 import { setOrderState } from "./orders.ts";
 import { reportWhenDone, startStatusRefresh } from "./watch.ts";
 import { startWidgetRefresh } from "./panel.ts";
@@ -450,7 +450,7 @@ export function labelChild(running: RunningSubagent, owner: string): void {
   try {
     markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive }), childPaneLabel(running));
   } catch {
-    latestCtx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
+    live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }
 }
 

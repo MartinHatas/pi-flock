@@ -5902,8 +5902,10 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.deepEqual(sentMessages, [], "no steer to the model");
       assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to q-1 (re wo-7). Answer it in its pane: /flock → Enter.']);
       assert.equal(bells(), 1, "one bell");
-      for (let i = 0; i < 50 && !tmuxLog().includes("display-message"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
+      // Wait for this message itself: a leaked child-card pulse may also log `display-message -p` focus probes.
+      const waits = /display-message -t %98 api still waits for your answer in its pane/;
+      for (let i = 0; i < 50 && !waits.test(tmuxLog()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.match(tmuxLog(), waits);
     }));
 
     it("orchestrator questions still steer the lead model, and so does a headless child's user question", withLead(async ({ dir, sentMessages, notes }) => {
@@ -6553,5 +6555,58 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     assert.match(notices.at(-1)!, new RegExp(`Notes: ${notes.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`));
     await runGoal(api, ctx, "pause");
     assert.deepEqual(goalNotes(ctx), [], "only an active goal adds notes");
+  });
+});
+
+describe("Pi extension loader", () => {
+  const extensionDir = fileURLToPath(new URL("../pi-extension/subagents/", import.meta.url));
+
+  it("no cross-module `export let` under pi-extension/subagents", () => {
+    // Pi's loader (jiti interopDefault) memoizes imported bindings on first read, so `export let` writes never reach importers.
+    const offenders = readdirSync(extensionDir, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts"))
+      .flatMap((file) => readFileSync(join(extensionDir, file), "utf8").split("\n")
+        .map((line, i) => (/^\s*export\s+(let|var)\s/.test(line) ? `${file}:${i + 1}: ${line.trim()}` : null))
+        .filter((hit): hit is string => hit !== null));
+    assert.deepEqual(offenders, []);
+  });
+
+  // Pi's bundled install, if any: the loader under test lives there, not in node_modules.
+  const piBundle = (() => {
+    try {
+      const install = join(homedir(), ".pi", "agent", "install");
+      const version = readFileSync(join(install, "current-version"), "utf8").trim();
+      const bundle = join(install, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "index.js");
+      return existsSync(bundle) ? bundle : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  it("session_start sets the flock-panel widget when loaded through Pi's own loader", { skip: piBundle ? false : "no bundled Pi install under ~/.pi/agent/install" }, () => {
+    // A subprocess, so the second module copy cannot take over this process's globals (poll abort, child count).
+    const script = `
+      const { discoverAndLoadExtensions } = await import(${JSON.stringify(piBundle)});
+      const [extensionPath, cwd, agentDir] = process.argv.slice(1);
+      const { extensions, errors, runtime } = await discoverAndLoadExtensions([extensionPath], cwd, agentDir);
+      if (errors.length) throw new Error(JSON.stringify(errors));
+      let active = ["read"];
+      Object.assign(runtime, { getActiveTools: () => active, setActiveTools: (names) => { active = names; }, getAllTools: () => [], appendEntry() {}, sendMessage() {} });
+      const widgets = [];
+      const ctx = { hasUI: true, cwd, ui: { setStatus() {}, setWidget: (key, widget) => widget && widgets.push(key), notify() {} }, sessionManager: { getBranch: () => [] } };
+      for (const handler of extensions[0].handlers.get("session_start")) await handler({ type: "session_start" }, ctx);
+      console.log(JSON.stringify(widgets));
+      process.exit(0);
+    `;
+    const cwd = createTestDir();
+    try {
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", script, join(extensionDir, "index.ts"), cwd, join(cwd, "agent")], {
+        cwd, encoding: "utf8", timeout: 60_000, env: { ...process.env, PI_CODING_AGENT_DIR: join(cwd, "agent") },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").at(-1)!), ["flock-panel"]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });

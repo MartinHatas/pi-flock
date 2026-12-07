@@ -12,8 +12,7 @@ import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./st
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import {
-  childPhases,
-  latestCtx,
+  live,
   refreshChildPhases,
   runningSubagents,
   statusConfig,
@@ -264,7 +263,7 @@ function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: 
 }
 
 /** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
-export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = childPhases, panel: PanelState = { flockOn: true, autoApprove: false }): string[] {
+export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoApprove: false }): string[] {
   if (width <= 0) return [];
   if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
   const now = Date.now();
@@ -327,7 +326,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
 }
 
 /** Dashboard data: the same rows, colours and labels as the panel, plus each child's details. */
-export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = childPhases): DashboardView {
+export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases): DashboardView {
   const now = Date.now();
   const rows = sortWidgetRows(childRows(agents, phases, now), false);
   return {
@@ -366,29 +365,31 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
 
 /** Panel state cached once per slow tick and on goal or mode changes; frames in between only re-render. */
 let panelState: PanelState = { flockOn: false, autoApprove: false };
-export let panelStateAt = 0;
+let panelStateStampedAt = 0;
+export const panelStateAt = () => panelStateStampedAt;
 let readPanelState: () => PanelState = () => panelState;
 export const setPanelStateReader = (read: () => PanelState) => { readPanelState = read; };
 
 export function updateWidget() {
-  if (!latestCtx?.hasUI) return;
+  const ctx = live.ctx;
+  if (!ctx?.hasUI) return;
 
   if (runningSubagents.size === 0 && widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
   // A child keeps its own card; it shows the panel only while it runs children of its own.
   if (process.env.PI_SUBAGENT_SESSION && runningSubagents.size === 0) {
-    latestCtx.ui.setWidget(FLOCK_PANEL, undefined);
+    ctx.ui.setWidget(FLOCK_PANEL, undefined);
     widgetTui = null;
     return;
   }
 
   const panel = (panelState = readPanelState());
-  panelStateAt = Date.now();
-  latestCtx.ui.setWidget(FLOCK_PANEL, (tui) => {
+  panelStateStampedAt = Date.now();
+  ctx.ui.setWidget(FLOCK_PANEL, (tui) => {
     widgetTui = tui;
     return {
       invalidate() {},
       render(width: number) {
-        return renderFlockPanelLines([...runningSubagents.values()], width, childPhases, panel);
+        return renderFlockPanelLines([...runningSubagents.values()], width, live.childPhases, panel);
       },
     };
   }, { placement: "aboveEditor" });
@@ -446,7 +447,7 @@ export function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): P
 }
 
 export function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
-  return widgetState(classifyStatus(agent.statusState, now), childPhases.get(agent.surface), agent.merged);
+  return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), agent.merged);
 }
 
 function widgetTick() {

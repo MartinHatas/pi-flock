@@ -49,13 +49,10 @@ import {
 } from "./agents.ts";
 
 import {
-  childPhases,
   CLOSE_ON_SHUTDOWN,
-  latestCtx,
+  live,
   POLL_ABORT_KEY,
   runningSubagents,
-  setLatestCtx,
-  setLatestPi,
   onWidgetRefresh,
   type RunningSubagent,
 } from "./state.ts";
@@ -243,7 +240,7 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
 }
 
 export default function subagentsExtension(pi: ExtensionAPI) {
-  setLatestPi(pi);
+  live.pi = pi;
   registerGoal(pi);
   function progressState(ctx: ExtensionContext): ProgressState {
     const goal = readGoal(ctx);
@@ -260,7 +257,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       details: [
         ...(goal?.criteria.map((criterion) => `Acceptance: ${criterion}`) ?? []),
         ...children.map((child, i) => {
-          const phase = childPhases.get(child.surface);
+          const phase = live.childPhases.get(child.surface);
           const { accepted, queued } = openOrders(child);
           const orders = [...accepted.map((id) => `${id} accepted`), ...queued.map((id) => `${id} queued`)].join(", ");
           return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${phase ? ` · phase ${phase}` : ""}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
@@ -273,9 +270,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
-    const recap = latestCtx ? latestRecap(latestCtx) : undefined;
+    const ctx = live.ctx;
+    const recap = ctx ? latestRecap(ctx) : undefined;
     return {
-      goal: latestCtx ? readGoal(latestCtx) : undefined,
+      goal: ctx ? readGoal(ctx) : undefined,
       recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
       flockOn: isOrchestrating(),
       autoApprove,
@@ -295,7 +293,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Capture the UI context for widget updates
   pi.on("session_start", (_event, ctx) => {
-    setLatestCtx(ctx);
+    live.ctx = ctx;
     autoApprove = false;
     // Restore flock mode persisted in this session branch.
     let orchestrate: boolean | undefined;
@@ -890,7 +888,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
     dashboard: () => {
-      if (Date.now() - panelStateAt >= SLOW_WIDGET_TICK_MS) updateWidget();
+      if (Date.now() - panelStateAt() >= SLOW_WIDGET_TICK_MS) updateWidget();
       return dashboardView();
     },
     message: (ctx, name, kind, text, re) => {
@@ -924,7 +922,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_SESSION) {
     pi.registerCommand("flock", {
       description: "Flock dashboard: children, messages, goal, spawn, modes",
-      getArgumentCompletions: (prefix) => latestCtx ? flockCompletions(prefix, flockHost.state(latestCtx), flockHost.profiles) : null,
+      getArgumentCompletions: (prefix) => live.ctx ? flockCompletions(prefix, flockHost.state(live.ctx), flockHost.profiles) : null,
       handler: (args, ctx) => runFlock(args, ctx, flockHost),
     });
     pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the flock dashboard", handler: (ctx) => runFlock("", ctx, flockHost) });
