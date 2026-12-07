@@ -5252,7 +5252,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
-    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
     assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
@@ -6471,5 +6471,28 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" });
     assert.match(result.content[0].text, /not approved/);
     assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}`), previews[0]);
+  });
+
+  it("/flock goal notes stores a readable notes file on the goal", async () => {
+    const { runGoal, goalNotes } = await import("../pi-extension/subagents/goal.ts");
+    const { api } = createMockExtensionApi();
+    const entries: unknown[] = [];
+    api.appendEntry = (customType: string, data: unknown) => entries.push({ type: "custom", customType, data });
+    const notices: string[] = [];
+    const ctx = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notices.push(text) } } as any;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    await runGoal(api, ctx, "notes", notes);
+    assert.match(notices.at(-1)!, /No goal/);
+    await runGoal(api, ctx, "set", "ship it");
+    await runGoal(api, ctx, "notes", join(root, "missing.md"));
+    assert.match(notices.at(-1)!, /Usage: \/flock goal notes/);
+    await runGoal(api, ctx, "notes", notes);
+    assert.deepEqual((entries.at(-1) as any).data, { objective: "ship it", criteria: [], status: "active", notes });
+    assert.deepEqual(goalNotes(ctx), [notes]);
+    await runGoal(api, ctx, "show");
+    assert.match(notices.at(-1)!, new RegExp(`Notes: ${notes.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`));
+    await runGoal(api, ctx, "pause");
+    assert.deepEqual(goalNotes(ctx), [], "only an active goal adds notes");
   });
 });

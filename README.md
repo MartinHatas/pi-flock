@@ -336,6 +336,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock goal set <objective>` | Pin a goal (up to 2000 characters). |
 | `/flock goal check <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
 | `/flock goal lead-may <list>` | What the lead may also do itself, comma-separated, or `none` (see [Lead role](#lead-role)). |
+| `/flock goal notes <path>` | Attach a lead notes file; its path goes under `Read these first:` in every new work order. |
 | `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. |
