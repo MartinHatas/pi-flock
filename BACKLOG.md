@@ -44,10 +44,10 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
 | U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
-| U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | done (f7e47c5) | user request |
+| U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | replaced by U-8 (a36d4db) | user request |
 | U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
 | U-7 | One framed card style (shared frame module) for lead panel and child card with goal + recap; dashboard shows each child's goal and recap | done (82ec856) | user request |
-| U-8 | Children ask the user in their own pane (flock port of ask-user-question dialog), blinking + bell; lead gets display-only notes; lead-side U-5 dialog removed; orchestrator questions still routed | in-progress (local-ask) | user request |
+| U-8 | Children ask the user in their own pane (flock port of ask-user-question dialog), blinking + bell; lead gets display-only notes; lead-side U-5 dialog removed; orchestrator questions still routed | done (a36d4db) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
@@ -130,6 +130,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-8 merged (a36d4db): `ask_question` audience user opens a flock dialog (port of ask-user-question) in the child's pane, blinks + bell; lead gets dim `asked-user`/`user-answered` notes; U-5 lead dialog deleted; orchestrator questions still routed. +674/−415. 280/280.
 - Fixed per user: checkout stays on the child card, removed from tmux border labels and lead panel rows (one line per child). U-8 started (local-ask).
 - AG-1 merged: 8 bundled profiles (repo opus-5.5; worker gpt-6.2-sol; delegate default; scout haiku-4.5; researcher sonnet-5.5; evidence-auditor/reviewer/oracle gpt-6.2-astra), ported from pi-subagents (MIT); external-CLI profiles skipped. User's global scout/researcher/worker overrides moved to backup so bundled ones apply.
 - npm prep for pi.dev gallery (catalog lists npm packages with keyword `pi-package`): version 0.1.0, `files` whitelist (29 files, 124 kB, no tests/backlog), peerDependencies on `@earendil-works/*` + `typebox` per Pi docs, CHANGELOG.md, README installs `npm:pi-flock`. Publishing needs the owner's `npm login`.
