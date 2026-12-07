@@ -60,7 +60,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-2 | Child card next-step lines for review/done/failed; `Back to lead` in child `/flock` | done (03aa32e) | S |
 | UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | done (03aa32e) | S |
 | UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | done (03aa32e) | S, bug-like |
-| UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | todo | S |
+| UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | done (1f8f469) | S |
 | UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | todo | M |
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX-5 merged (1f8f469): README quick start has `set -g mouse on`; troubleshooting rows for Option-as-Meta (Warp/iTerm2/Terminal.app, paths unverified) and border buttons; on-screen Ctrl+Alt+O hints → `/flock → Tools list` (shortcuts kept). Child footer with no next step now reads `/flock ─── /flock → Tools list` (repeat). Tests flaked under machine load ~16 (UX-1 waits, pending promises): S-G is on it. 314/314.
 - S-H merged (6f1b569): integration harness sends `/flock auto on` before the task; test agents rewritten to TEST_MODEL. `PI_TEST_MODEL=github-copilot/claude-haiku-4.5 npm run test:integration` → 11/11, ~3 min, needs tmux + pi + model creds. Kept (only real-tmux + end-to-end coverage). Flaky tests to fix under S-G: pulse-timer leak, UX-1 approval-border test (saw [SET] without UNSET once in 10).
 - UX-2/3/4 merged (03aa32e): next-step lines for review/done/failed (`nextStep()`), child `/flock` → Back to lead (first item, `/flock lead`, `focusLeadPane`), dashboard Attention gains failed (urgency question>review>failed>done, key `p` highlighted), panel counts stalled/failed; last report outcome kept across local turns until next order. INTERRUPTED has no next step yet. Back to lead not tried in real tmux. 314/314.
 - Nudge scope merged (ca6a30a): git merge/commit/push/tag/worktree/branch no longer counted; git apply/am/restore/cherry-pick/revert/rm/mv/checkout -- counted; python/node scripts that write count quoted file literals (shortcut: reads count too); allow list CHANGELOG.md, BACKLOG.md, rm of .worktrees/*/node_modules. Not covered: perl -pi, bash -c, git reset/stash. 310/310.
