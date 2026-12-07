@@ -80,7 +80,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | done (9b3243f) | needs approvals |
 | S-E | Wave 2: drop v1/legacy compat (#13) | done (eb89844) | needs confirmation no pre-v2 panes open |
 | S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | split done (22d12ce); shared row builder (#14) still open | L |
-| S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
+| S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | done (f34d287) | M |
 | S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | done (6f1b569) | found by simplify-a |
 
 ## Lead delegation (incident 2026-12-07, docs/incidents/2026-12-07-lead-did-the-work.md)
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- S-G merged (f34d287): test.ts (6.9k) → 12 `test/*.test.ts` (max 1053 lines) + `test/helpers.ts` (one fake pi, one fakeTmux, loadChildExtension). Flakes fixed: harness fires session_shutdown for loaded children (pulse leak); fake tmux pre-run so macOS first-exec check can't hit the 2s execFileSync timeout; fixed sleeps → tmuxIdle(). All 313 old test names kept + 2 regression checks; 316 tests; 20/20 serial and 30 parallel-load runs green.
 - UX-5 merged (1f8f469): README quick start has `set -g mouse on`; troubleshooting rows for Option-as-Meta (Warp/iTerm2/Terminal.app, paths unverified) and border buttons; on-screen Ctrl+Alt+O hints → `/flock → Tools list` (shortcuts kept). Child footer with no next step now reads `/flock ─── /flock → Tools list` (repeat). Tests flaked under machine load ~16 (UX-1 waits, pending promises): S-G is on it. 314/314.
 - S-H merged (6f1b569): integration harness sends `/flock auto on` before the task; test agents rewritten to TEST_MODEL. `PI_TEST_MODEL=github-copilot/claude-haiku-4.5 npm run test:integration` → 11/11, ~3 min, needs tmux + pi + model creds. Kept (only real-tmux + end-to-end coverage). Flaky tests to fix under S-G: pulse-timer leak, UX-1 approval-border test (saw [SET] without UNSET once in 10).
 - UX-2/3/4 merged (03aa32e): next-step lines for review/done/failed (`nextStep()`), child `/flock` → Back to lead (first item, `/flock lead`, `focusLeadPane`), dashboard Attention gains failed (urgency question>review>failed>done, key `p` highlighted), panel counts stalled/failed; last report outcome kept across local turns until next order. INTERRUPTED has no next step yet. Back to lead not tried in real tmux. 314/314.
