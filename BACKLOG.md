@@ -164,6 +164,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-17 | P2 | Ids leak: `[orchestrator info m-N]` in child, `wo-N` in relay editor heading (UX2-11); README quick start assumes the Copilot model (UX2-10) | todo | S |
 | A2-18 | P2 | Simplify (~160–230 lines): test-only exports/`export *` (S2-04), write-only activity fields (S2-05), pane-typing transport (S2-06), one order record (S2-07), card modes (S2-08), `oneLine` copies + frameBox tuples (S2-09), duplicate phase tests (S2-10) | todo | M |
 | A2-19 | P2 | Flaky under load (~15–18): UX-1 test sees SET without UNSET — `setLeadAttention` execFileSync 2 s timeout expires on the fake tmux (test ran 2.6 s), error swallowed. Same in prod under load: border can stay `NEEDS YOU`. Fix root cause (no silent drop: async with retry or longer timeout for unset), not the test | done (7f817b8) | S |
+| A2-20 | P2 | Contract relay candidate list is unbounded and includes stale closed children whose cwd no longer exists (seen live: 23 old `pi-interactive-subagents` worktrees listed for an internal-only contract change). Filter to existing cwds, cap ~5, and skip when the provider says the contract is internal to its repo | todo | S |
 
 ## Log
 
