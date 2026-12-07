@@ -44,7 +44,12 @@ export type FlockHost = {
   /** Remove one merged, clean worktree of a closed child; returns why it was kept, or undefined once removed. */
   pruneWorktree(ctx: ExtensionContext, worktree: FlockWorktree): string | undefined;
   goal(ctx: ExtensionContext, command: GoalCommand, text?: string): Promise<void>;
-  spawn(ctx: ExtensionContext, profile: string, task: string): void;
+  /** Unique default name for a new child of `profile` (the profile name, `-2`, `-3`, … when taken). */
+  defaultName(ctx: ExtensionContext, profile: string): string;
+  /** Why no new child can be called `name` (a live or closed child has it, ignoring case), or undefined. */
+  nameTaken(ctx: ExtensionContext, name: string): string | undefined;
+  /** Spawn `profile`; `name` defaults to `defaultName`. */
+  spawn(ctx: ExtensionContext, profile: string, task: string, name?: string): void;
   setFlock(ctx: ExtensionContext, on: boolean): void;
   setAuto(ctx: ExtensionContext, on: boolean): void;
   toggleTools?(ctx: ExtensionContext): void;
@@ -330,6 +335,19 @@ async function goalPrompt(ctx: ExtensionContext, host: FlockHost, command: "set"
   return true;
 }
 
+/** The new child's name: empty takes the unique default; a name a live or closed child has is refused and asked again. */
+async function askName(ctx: ExtensionContext, host: FlockHost, profile: string): Promise<string | undefined> {
+  const suggested = host.defaultName(ctx, profile);
+  for (;;) {
+    const typed = await ctx.ui.input(`Name for the ${profile} child (lowercase; empty: ${suggested})`, suggested);
+    if (typed === undefined) return undefined;
+    const name = typed.trim() || suggested;
+    const taken = host.nameTaken(ctx, name);
+    if (!taken) return name;
+    ctx.ui.notify(taken, "warning");
+  }
+}
+
 async function spawnFlow(ctx: ExtensionContext, host: FlockHost, preset?: string): Promise<boolean> {
   for (let profile = preset; ;) {
     if (!profile) {
@@ -339,9 +357,10 @@ async function spawnFlow(ctx: ExtensionContext, host: FlockHost, preset?: string
       if (index < 0) return false;
       profile = profiles[index].name;
     }
-    const task = await ctx.ui.editor(`Task for ${profile} (empty: wait for instructions)`, "");
+    const name = await askName(ctx, host, profile);
+    const task = name === undefined ? undefined : await ctx.ui.editor(`Task for ${profile} (empty: wait for instructions)`, "");
     if (task !== undefined) {
-      host.spawn(ctx, profile, task.trim());
+      host.spawn(ctx, profile, task.trim(), name);
       return true;
     }
     profile = undefined;

@@ -52,20 +52,27 @@ export function planClone(url: string, cwd?: string): { path: string; cwd: strin
   const inside = relative(path, target);
   if (inside === ".." || inside.startsWith("../") || isAbsolute(inside)) throw new Error(`cwd ${cwd} must be ${path} or lie inside it (the clone of ${url}).`);
   const exists = existsSync(path);
-  if (exists) {
-    let origin: string;
-    // The clone's own origin, not that of a repo the folder happens to sit in.
-    try { origin = canonicalDir(git(path, "rev-parse", "--show-toplevel")) === canonicalDir(path) ? git(path, "remote", "get-url", "origin") : ""; }
-    catch { origin = ""; }
-    if (!origin) throw new Error(`${path} exists but is not a Git clone with an origin. Move it, or pass its path as cwd without repo.`);
-    if (sameRemote(origin) !== sameRemote(url)) throw new Error(`${path} is a clone of ${origin}, not ${url}. Remove or rename it, or set PI_FLOCK_WORKSPACE.`);
-  }
+  if (exists) checkClone(url, path);
   return { path, cwd: target, exists };
 }
 
-/** Clone `url` into `path`, or fetch an existing clone (its origin was checked by `planClone`). Rejects with a readable error. */
+/** Throw unless `path` is the root of a Git clone whose `origin` is `url`. */
+function checkClone(url: string, path: string): void {
+  let origin: string;
+  // The clone's own origin, not that of a repo the folder happens to sit in.
+  try { origin = canonicalDir(git(path, "rev-parse", "--show-toplevel")) === canonicalDir(path) ? git(path, "remote", "get-url", "origin") : ""; }
+  catch { origin = ""; }
+  if (!origin) throw new Error(`${path} exists but is not a Git clone with an origin. Move it, or pass its path as cwd without repo.`);
+  if (sameRemote(origin) !== sameRemote(url)) throw new Error(`${path} is a clone of ${origin}, not ${url}. Remove or rename it, or set PI_FLOCK_WORKSPACE.`);
+}
+
+/**
+ * Clone `url` into `path`, or fetch an existing clone. The checkout is checked again here, not only in `planClone`:
+ * it may have appeared or changed while the launch waited for approval (A1-09). Rejects with a readable error.
+ */
 export async function ensureClone(url: string, path: string): Promise<"cloned" | "fetched"> {
   const exists = existsSync(path);
+  if (exists) checkClone(url, path);
   try {
     if (exists) {
       await gitAsync(path, "fetch", "--quiet", "origin");

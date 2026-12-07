@@ -739,9 +739,9 @@ describe("multi-repo orchestration", () => {
         const spawn = build(dir, false);
         const resume = build(dir, true);
         assert.equal(spawn.script.scriptPath, join(dir, "subagent-scripts", "svc-s1.sh"));
-        assert.match(resume.script.scriptPath, /subagent-scripts\/svc-resume-\d+\.sh$/);
-        assert.match(spawn.command, /context\/svc-[\d-T]+\.md/);
-        assert.match(resume.command, /subagent-resume\/svc-[\d-T]+\.md/);
+        assert.match(resume.script.scriptPath, /subagent-scripts\/svc-resume-\d+-r1\.sh$/);
+        assert.match(spawn.command, /context\/svc-[\d-T]+-s1\.md/);
+        assert.match(resume.command, /subagent-resume\/svc-[\d-T]+-r1\.md/);
         assert.match(resume.script.scriptPreamble, /# Resume message file: /);
         const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, ...record } = spawn.running;
         const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, ...resumed } = resume.running;
@@ -750,6 +750,28 @@ describe("multi-repo orchestration", () => {
           name: "svc", task: "Goal: Ship it", agent: "repo", surface: "%7", startTime: 0, sessionFile: join(dir, "child.jsonl"),
           interactive: true, persistent: true, cwd: "/tmp/repo", sourceCwd: "/tmp/src", intent: "fix",
         });
+      });
+    });
+
+    it("gives names that share a slug their own prompt, identity and script files (A1-04)", () => {
+      withTempDir((dir) => {
+        // `API` and `api` pass the name check but slug alike; launched in the same second they shared every file.
+        const launch = (id: string, name: string, resume: boolean) => buildChildCommand({
+          id, name, surface: "%7", sessionFile: join(dir, `${id}.jsonl`), artifactDir: dir,
+          loadout: { ...loadout, identity: `identity of ${name}`, systemPromptMode: "append" },
+          order: "wo-1", task: `order for ${name}`, prompt: `order for ${name}`, autoExit: false, interactive: true,
+          cwd: "/tmp/repo", startTime: 0, resume,
+        });
+        for (const resume of [false, true]) {
+          const first = launch("a1", "API", resume);
+          const second = launch("b2", "api", resume);
+          const files = (built: ReturnType<typeof launch>) => [...built.command.matchAll(/'@?([^' ]+\.md)'/g)].map((m) => m[1].replace(/^@/, ""));
+          assert.equal(files(first).length, 2, first.command);
+          for (const [i, file] of files(first).entries()) assert.notEqual(file, files(second)[i]);
+          assert.notEqual(first.script.scriptPath, second.script.scriptPath);
+          // The first child's command still reads the first child's order and identity.
+          assert.deepEqual(files(first).map((file) => readFileSync(file, "utf8")).sort(), ["identity of API", "order for API"]);
+        }
       });
     });
   });
@@ -882,6 +904,50 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     mkdirSync(join(root, "workspace", "plain"));
     assert.throws(() => planClone("https://example.com/g/plain.git"), /not a Git clone with an origin/);
     assert.throws(() => planClone("not a url"), /git URL/);
+  });
+
+  it("rechecks the checkout before reusing it: a clone of another origin that appeared or changed after planning is refused (A1-09)", async () => {
+    const { planClone, ensureClone } = await checkout();
+    const url = await bareRemote("racy", true);
+    const other = await bareRemote(join("other", "racy"), true);
+    const plan = planClone(url);
+    assert.equal(plan.exists, false);
+    // Between preview and approval another launch clones a different repo of the same name there.
+    await git(root, "clone", "-q", other, plan.path);
+    await assert.rejects(ensureClone(url, plan.path), /is a clone of .*other.*racy.*, not /);
+    // A checkout that passed planning but had its origin changed before approval is refused too.
+    await git(plan.path, "remote", "set-url", "origin", url);
+    assert.equal(planClone(url).exists, true);
+    await git(plan.path, "remote", "set-url", "origin", other);
+    await assert.rejects(ensureClone(url, plan.path), /is a clone of /);
+    // A plain directory is not fetched as if it were the clone.
+    const plain = join(root, "workspace", "plain-racy");
+    mkdirSync(plain);
+    await assert.rejects(ensureClone(url, plain), /not a Git clone with an origin/);
+  });
+
+  it("refuses an explicit name a closed or live child has, ignoring case, and keeps the closed child's handle (UX2-04)", async () => {
+    const tmux = fakeTmux();
+    try {
+      const sessionDir = join(root, "lead-sessions");
+      const artifactDir = join(sessionDir, "artifacts", "lead");
+      mkdirSync(artifactDir, { recursive: true });
+      const closed = { sessionFile: join(root, "api-session.jsonl"), sessionId: "api-1", lastOrder: 3 };
+      writeFileSync(join(artifactDir, "subagent-registry.json"), JSON.stringify({ api: closed }));
+      for (const name of ["api", "API"]) {
+        const { result } = await runTool("subagent", { agent: "repo", name, task: "Goal: new work" });
+        assert.equal(result.details.error, "child name in use", name);
+        assert.match(result.content[0].text, /A closed child is already named "api" \(names ignore case\)\. Reopen it with subagent_message\(\{ name: "api", message \}\) or dashboard `m`/);
+      }
+      assert.deepEqual(JSON.parse(readFileSync(join(artifactDir, "subagent-registry.json"), "utf8")), { api: closed });
+      runningMap.set("w1", { id: "w1", name: "Web", task: "", surface: "%9", startTime: 0, sessionFile: "web.jsonl", interactive: false, cwd: join(root, "web"), statusState: createStatusState({ startTimeMs: 0 }) });
+      const { result } = await runTool("subagent", { agent: "repo", name: "web", task: "Goal: new work" });
+      assert.match(result.content[0].text, /A live child is already named "Web" \(names ignore case\)\. Message it with subagent_message\(\{ name: "Web" \}\)/);
+      // Generated names skip taken names ignoring case too.
+      assert.equal(testApi.uniqueRunningName("API", new Set(["api"])), "API-2");
+    } finally {
+      tmux.restore();
+    }
   });
 
   it("defaults the workspace root to ~/workspace", async () => {

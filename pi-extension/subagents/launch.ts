@@ -85,7 +85,8 @@ export function getArtifactDir(sessionDir: string, sessionId: string): string {
 export function applySandboxToParts(
   parts: string[],
   loadout: SubagentLoadout,
-  opts: { artifactDir: string; name: string },
+  /** `id`: the launch id, unique per launch, so two launches never share a file (A1-04). */
+  opts: { artifactDir: string; name: string; id: string },
 ): void {
   if (loadout.model) {
     const model = loadout.thinking ? `${loadout.model}:${loadout.thinking}` : loadout.model;
@@ -94,7 +95,7 @@ export function applySandboxToParts(
 
   if (loadout.identity) {
     const flag = loadout.systemPromptMode === "replace" ? "--system-prompt" : "--append-system-prompt";
-    const spPath = join(opts.artifactDir, `context/${slug(opts.name, "subagent")}-sysprompt-${stamp()}.md`);
+    const spPath = join(opts.artifactDir, `context/${slug(opts.name, "subagent")}-sysprompt-${stamp()}-${opts.id}.md`);
     mkdirSync(dirname(spPath), { recursive: true });
     writeFileSync(spPath, loadout.identity, "utf8");
     parts.push(flag, shellEscape(spPath));
@@ -171,13 +172,25 @@ export const launchingIntents = new Set<string>();
  * there is no session file / artifact dir yet).
  */
 export function uniqueRunningName(base: string, registryNames?: Set<string>): string {
-  const taken = new Set(Array.from(runningSubagents.values()).map((r) => r.name));
-  for (const reserved of reservedNames) taken.add(reserved);
-  if (registryNames) for (const n of registryNames) taken.add(n);
-  if (!taken.has(base)) return base;
+  // Names compare ignoring case, as in `takenNameError`.
+  const taken = new Set([...runningSubagents.values()].map((r) => r.name).concat([...reservedNames], [...(registryNames ?? [])]).map((n) => n.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
   let n = 2;
-  while (taken.has(`${base}-${n}`)) n++;
+  while (taken.has(`${base}-${n}`.toLowerCase())) n++;
   return `${base}-${n}`;
+}
+
+/**
+ * Why a new child can't be called `name`: a running, launching or closed (registered) child already has it,
+ * ignoring case. Reusing a closed child's name would replace its reopen handle (UX2-04). Undefined when free.
+ */
+export function takenNameError(name: string, registryNames: Iterable<string>): string | undefined {
+  const same = (other: string) => other.toLowerCase() === name.toLowerCase();
+  const running = [...runningSubagents.values()].find((r) => same(r.name))?.name ?? [...reservedNames].find(same);
+  if (running) return `A live child is already named "${running}" (names ignore case). Message it with subagent_message({ name: "${running}" }) or dashboard \`m\`, or pick another name.`;
+  const closed = [...registryNames].find(same);
+  if (closed) return `A closed child is already named "${closed}" (names ignore case). Reopen it with subagent_message({ name: "${closed}", message }) or dashboard \`m\`, or pick another name.`;
+  return undefined;
 }
 
 /** Reopening closed child `name` in `cwd` must not steer a different running child there. */
@@ -270,12 +283,12 @@ export function buildChildCommand(c: {
 
   const parts = ["pi", "--session", shellEscape(sessionFile), "-e", shellEscape(join(SUBAGENTS_DIR, "subagent-done.ts"))];
   // Model, identity and the default-deny tool/extension restriction from the loadout.
-  applySandboxToParts(parts, loadout, { artifactDir, name });
+  applySandboxToParts(parts, loadout, { artifactDir, name, id });
   let promptFile: string | undefined;
   if (c.prompt !== undefined) {
     promptFile = c.resume
-      ? join(artifactDir, "subagent-resume", `${slug(name, "resume")}-${stamp()}.md`)
-      : join(artifactDir, `context/${slug(name, "subagent")}-${stamp()}.md`);
+      ? join(artifactDir, "subagent-resume", `${slug(name, "resume")}-${stamp()}-${id}.md`)
+      : join(artifactDir, `context/${slug(name, "subagent")}-${stamp()}-${id}.md`);
     mkdirSync(dirname(promptFile), { recursive: true });
     writeFileSync(promptFile, c.prompt, "utf8");
     for (const arg of buildPiPromptArgs({ effectiveSkills: c.skills, taskArg: `@${promptFile}` })) parts.push(shellEscape(arg));
@@ -304,7 +317,7 @@ export function buildChildCommand(c: {
   const scriptPath = join(
     artifactDir,
     "subagent-scripts",
-    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}.sh` : `${slug(name, "subagent")}-${id}.sh`,
+    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
   );
   const scriptPreamble = [
     `# Subagent ${c.resume ? "resume" : "launch"} script for ${name}`,

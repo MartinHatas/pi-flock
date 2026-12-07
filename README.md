@@ -103,6 +103,8 @@ The candidates are this session's live and closed children outside the provider'
 
 The lead sends more work to an open child with `subagent_message` and the same name ([delivery rules](#message-delivery)). Messaging a closed child reopens its session under that name (see [Reload, resume and reopen](#reload-resume-and-reopen)). You can also message an open child yourself from the [Flock dashboard](#flock-dashboard).
 
+A name belongs to one child for the whole session, live or closed, and names ignore case. A new child can't take a name a live or closed child has (`api` when `API` exists): the spawn is refused with the existing child's name and how to reach it (`subagent_message` or dashboard `m`). Without a `name`, a child gets its profile's name, then `-2`, `-3`, …
+
 ### Answer questions
 
 A child calls `ask_question` when it needs a decision. Each question gets an id (`q-3`) and names the order it belongs to.
@@ -238,7 +240,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `c` | Close the child (asks first) |
 | `w` | List pi-flock worktrees and prune the merged, clean ones (asks first; see [Close](#close)) |
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
-| `s` | Spawn an agent profile with a task |
+| `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
 | `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / auto-approve on or off |
 | `?` | What to do in each state, and the key help |
@@ -339,7 +341,7 @@ The lead stays in the left column. Children fill columns to its right, at most t
 
 Pass the repository's Git URL (https or ssh) as `repo`. After you approve the launch, Pi clones it into `$PI_FLOCK_WORKSPACE/<name>` (default `~/workspace/<name>`) and starts the child there. The preview shows `Clone: <url> → ~/workspace/<name>`.
 
-- A clone already at that path with the same `origin` is fetched and reused. A different origin, or a folder that isn't a clone, is an error.
+- A clone already at that path with the same `origin` is fetched and reused. A different origin, or a folder that isn't a clone, is an error. This is checked in the preview and again right before the fetch, so a checkout that appeared or changed while you approved is never reused.
 - `cwd` still works with `repo`: it must be the clone or a folder inside it.
 - If the clone fails, the tool returns the Git error and no pane opens.
 - An empty repository (no commits) gets no worktree. The preview says `Empty repository: no worktree; the first child works in the checkout`, and the work order tells the child to push a branch and open a Draft MR/PR, and to ask you (`ask_question`, `audience: "user"`) before pushing the first commit to `main` if `main` doesn't exist yet.

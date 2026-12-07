@@ -19,7 +19,8 @@ export const SubagentParams = Type.Object({
   name: Type.Optional(
     Type.String({
       description:
-        "Child name: the handle for subagent_message, the pane/widget label and the worktree slug. Defaults to the agent name. " +
+        "Child name: the handle for subagent_message, the pane/widget label and the worktree slug. Defaults to the agent name (then -2, -3, …). " +
+        "Use lowercase. Must differ, ignoring case, from every live or closed child of this session; to continue a closed child, message it with subagent_message. " +
         "A different name for an occupied directory is an error; it does not pick the profile — use `agent` for that.",
     }),
   ),
