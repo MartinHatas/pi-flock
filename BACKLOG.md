@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- subagent-done split merged (80d2d70): 1035 → 543 lines (default export 495); new child-inbox (121), child-report (168), child-phase (89, badges + next-step texts), child-question (106), child-activity (45); re-exported via `export *`, no importer changes; same handlers/tools via Pi's loader. 307/307. Unblocks UX-2/3/4.
 - B11 merged (eb20d62): late report on an order already reported/cancelled (incl. close-note) → dim `subagent_report` note, `details.late`, no turn, order state and lastReport untouched. 307/307. Panel fix 121e9bb confirmed live by user after /reload. Batch running: split-done, needs-you.
 - LIVE BUG fixed (bb1a0e0): after the S-F split the lead panel never rendered. Pi 1.8's static jiti loader proxies modules and freezes properties on first read, so `export let latestCtx` stayed null in importers. Shared state is now `live = {ctx, pi, childPhases}`; guard test bans `export let`; loader test runs index.ts through Pi's own `discoverAndLoadExtensions`. Known: a pulse-timer leak between tests remains.
 - LD-6 merged (2ecb212): persistent `ops` profile (opus-5.5) with secret/MFA/Draft-MR/no-unordered-deploy rules; all `=== "repo"` checks generalised to persistent profiles. Lead-delegation batch LD-1…7 complete. 304/304.
