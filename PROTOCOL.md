@@ -57,7 +57,7 @@ Evidence tags: **[S]** seen in this development session, **[L]** seen in saved s
 | F3 | **"Delivered" means appended to a file, not received.** No ack; parent can't tell queued vs consumed | Orchestrator assumes the child is working on it while it waits behind a human turn or a long run | [C] `steerSubagent` |
 | F4 | **Inbox lost on close.** Child exits (or user closes pane) with undrained inbox; nothing tells the orchestrator | Silent work loss; README only warns | [C] |
 | F5 | **Inbox lost on failed send.** Child drains the file, then `sendUserMessage` throws → messages gone | Rare silent loss | [C] subagent-done inbox timer |
-| F6 | **Silent redirect.** Spawning into an occupied cwd, or messaging a closed child whose cwd is now occupied, steers a *different* child | Work order lands in the wrong child's context | [C] index.ts spawn `existing` + resume `resumeCwd` |
+| F6 | **Silent redirect.** Spawning into an occupied cwd, or messaging a closed child whose cwd is now occupied, steers a *different* child | Work order lands in the wrong child's context | [C] index.ts spawn `existing` + launch.ts `resumeSubagent` `resumeCwd` |
 | F7 | **Answer vs new order is ambiguous.** A reply to `ask_question` arrives exactly like a new work order | Child may treat an answer as a new scope or vice versa | [C] |
 | F8 | **Who answers a question is undefined.** Orchestrator model answers child questions itself, even when only the user can decide | Decisions made on the user's behalf | [C] + [L] 80 questions |
 | F9 | **Report format is prose by convention.** `Status:` is free text in the last message; missing/odd format → treated as review | Ready-to-close and contract relay depend on brittle parsing | [C] `reportSaysDone` |

@@ -1,0 +1,486 @@
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
+import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
+import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
+import { ringBell, sendCommand } from "./tmux.ts";
+import { allocateMessageId, getSessionId } from "./session.ts";
+import { forceStatusAfterInterrupt } from "./status.ts";
+import { formatElapsed, oneLine } from "./renderers.ts";
+import {
+  latestCtx,
+  latestPi,
+  observeRunningSubagent,
+  PANE_CLOSED,
+  runningSubagents,
+  updateWidget,
+  type OrderState,
+  type RunningSubagent,
+  type SubagentResult,
+} from "./state.ts";
+
+const ORDER_STATES = new Set<string>(["queued", "accepted", "reported", "cancelled"]);
+
+/** Orders of a child, restored from `${sessionFile}.orders.json` (written by the parent) on first use. */
+export function childOrders(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): Map<string, OrderState> {
+  if (running.orders) return running.orders;
+  running.orders = new Map();
+  running.orderGoals = new Map();
+  try {
+    const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
+    for (const [id, value] of Object.entries(saved ?? {})) {
+      // `"accepted"` (older files) or `{ state, goal }`.
+      const { state, goal } = typeof value === "string" ? { state: value, goal: undefined } : (value as { state?: unknown; goal?: unknown }) ?? {};
+      if (!ORDER_STATES.has(state as string)) continue;
+      running.orders.set(id, state as OrderState);
+      if (typeof goal === "string" && goal) running.orderGoals.set(id, goal);
+    }
+  } catch {}
+  return running.orders;
+}
+
+/** Record an order's state; `text` (the order as sent) stores its `Goal:` line for the dashboard. */
+export function setOrderState(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">, id: string, state: OrderState, text?: string): void {
+  const orders = childOrders(running);
+  // A terminal state never goes back to open (late or duplicate ack).
+  const current = orders.get(id);
+  if ((current === "reported" || current === "cancelled") && (state === "queued" || state === "accepted")) return;
+  orders.set(id, state);
+  const goal = text === undefined ? "" : workOrderGoal(text);
+  if (goal) running.orderGoals!.set(id, goal);
+  try {
+    const saved = Object.fromEntries([...orders].map(([order, value]) => [order, running.orderGoals!.has(order) ? { state: value, goal: running.orderGoals!.get(order) } : value]));
+    writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
+  } catch {} // Tracking only: delivery never depends on it.
+}
+
+/** The child's current scoped goal: from the latest started order that had a `Goal:` line, as the child keeps it. */
+export function currentOrderGoal(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): string | undefined {
+  const started = [...childOrders(running)].filter(([id, state]) => (state === "accepted" || state === "reported") && running.orderGoals!.has(id));
+  const last = started.at(-1);
+  return last && running.orderGoals!.get(last[0]);
+}
+
+/** Open orders of a child: the accepted ones (oldest first) and the queued ones. */
+export function openOrders(running: Pick<RunningSubagent, "sessionFile" | "orders">): { accepted: string[]; queued: string[] } {
+  const entries = [...childOrders(running)];
+  return {
+    accepted: entries.filter(([, state]) => state === "accepted").map(([id]) => id),
+    queued: entries.filter(([, state]) => state === "queued").map(([id]) => id),
+  };
+}
+
+/** Compact widget label: `wo-7`, `wo-7 +2 queued`, or `+1 queued`. */
+export function openOrdersLabel(running: Pick<RunningSubagent, "sessionFile" | "orders">): string {
+  const { accepted, queued } = openOrders(running);
+  return [accepted.at(-1), queued.length ? `+${queued.length} queued` : ""].filter(Boolean).join(" ");
+}
+
+/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. */
+function nextMessageId(running: Pick<RunningSubagent, "name" | "registryDir" | "idSeq">, kind: MessageKind): string {
+  const counter = kind === "order" ? "order" : "message";
+  const persisted = running.registryDir ? allocateMessageId(running.registryDir, running.name, counter) : null;
+  if (persisted) return persisted;
+  running.idSeq ??= { order: 0, message: 0 };
+  return `${counter === "order" ? "wo" : "m"}-${++running.idSeq[counter]}`;
+}
+
+export function resolveRunningByName(name: string):
+  | { running: RunningSubagent }
+  | { error: string } {
+  const requestedName = name.trim();
+  if (!requestedName) {
+    return { error: "Provide the exact display name of a running subagent." };
+  }
+
+  const matches = Array.from(runningSubagents.values()).filter((running) => running.name === requestedName);
+  if (matches.length === 1) return { running: matches[0] };
+  if (matches.length === 0) {
+    const names = Array.from(runningSubagents.values()).map((r) => r.name);
+    const hint = names.length
+      ? ` Currently running: ${[...new Set(names)].join(", ")}.`
+      : " No subagents are currently running.";
+    return { error: `No running subagent named "${requestedName}".${hint}` };
+  }
+
+  const candidates = matches.map((running) => `${running.name} [${running.id}]`).join(", ");
+  return { error: `Ambiguous subagent name "${requestedName}". Matches: ${candidates}` };
+}
+
+/**
+ * Deliver a follow-up message to a running subagent. Pi children get it via
+ * their `${sessionFile}.inbox` (submitted by subagent-done.ts as a follow-up
+ * turn) so it survives whatever the pane UI is doing — open selectors, half
+ * typed input, scrolled views. Callers that inject `send` type into the pane
+ * instead, newlines collapsed because
+ * each newline submits a turn in the child's TUI editor.
+ */
+export function steerSubagent(
+  running: RunningSubagent,
+  message: string,
+  send?: (surface: string, command: string) => void,
+  envelope: { id: string; kind: MessageKind; re?: string } = { id: "", kind: "order" },
+): { ok: true } | { error: string } {
+  const text = message.trim();
+  try {
+    if (send) {
+      (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
+    } else {
+      const { id, kind, re } = envelope;
+      appendFileSync(`${running.sessionFile}.inbox`, JSON.stringify({ v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text }) + "\n");
+    }
+    return { ok: true };
+  } catch (error: any) {
+    return {
+      error:
+        `Failed to deliver message to subagent "${running.name}": ` +
+        `${error?.message ?? String(error)}`,
+    };
+  }
+}
+
+/** Validate `kind`/`re` of a subagent_message call; an error text, or undefined when valid. */
+export function messageKindError(kind: string, re: string | undefined, message: string): string | undefined {
+  if (!(MESSAGE_KINDS as readonly string[]).includes(kind)) return `Unknown kind "${kind}". Use one of: ${MESSAGE_KINDS.join(", ")}.`;
+  if (kind === "cancel" && !re) return "`re` is required for kind cancel: the id of the order to cancel (e.g. wo-7).";
+  if (kind !== "cancel" && !message) return "`message` is required to steer a running subagent.";
+  return undefined;
+}
+
+/** Tool result text for a queued message; states its id so the orchestrator can match the report. */
+function queuedMessageText(name: string, id: string, kind: MessageKind, re?: string): string {
+  switch (kind) {
+    case "info": return `Info ${id} queued for "${name}". The child sees it on its next turn; no turn, no report.`;
+    case "answer": return `Answer ${id}${re ? ` re ${re}` : ""} queued for "${name}". It continues the child's current order; no new report.`;
+    case "cancel": return `Cancel ${id} for ${re} queued for "${name}". Expect one report on ${re}: status cancelled, or unknown-order if it is not open.`;
+    default: return `Order ${id} queued for "${name}". It starts after the child's current order; expect exactly one report on ${id}.`;
+  }
+}
+
+export function handleSubagentSteer(
+  params: { name?: string; message?: string; kind?: string; re?: string },
+  send?: (surface: string, command: string) => void,
+) {
+  const message = params.message?.trim() ?? "";
+  const kind = (params.kind ?? "order") as MessageKind;
+  const re = params.re?.trim() || undefined;
+  const invalid = messageKindError(kind, re, message);
+  if (invalid) return { content: [{ type: "text" as const, text: invalid }], details: { error: invalid } };
+
+  const resolved = resolveRunningByName(params.name ?? "");
+  if ("error" in resolved) {
+    return {
+      content: [{ type: "text" as const, text: resolved.error }],
+      details: { error: resolved.error },
+    };
+  }
+
+  const running = resolved.running;
+  const now = Date.now();
+  observeRunningSubagent(running, now);
+
+  const messageId = nextMessageId(running, kind);
+  const steer = steerSubagent(running, message, send, { id: messageId, kind, re });
+  if ("error" in steer) {
+    return {
+      content: [{ type: "text" as const, text: steer.error }],
+      details: { error: steer.error, id: running.id, name: running.name },
+    };
+  }
+  if (kind === "order") setOrderState(running, messageId, "queued", message);
+  // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
+  if (kind !== "info") {
+    if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
+    else running.questions?.clear();
+  }
+
+  running.statusState = forceStatusAfterInterrupt(running.statusState, now);
+  updateWidget();
+
+  return {
+    content: [{ type: "text" as const, text: queuedMessageText(running.name, messageId, kind, re) }],
+    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}) },
+  };
+}
+
+/**
+ * The user messages a child from the `/flock` dashboard: the exact subagent_message
+ * path (ids, envelope, orders.json, inbox, question tracking), then a display-only
+ * note so the lead's model sees it on its next turn.
+ */
+export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string }, send?: (surface: string, command: string) => void) {
+  const result = handleSubagentSteer(params, send);
+  const details = result.details as { error?: string; name?: string; messageId?: string };
+  if (details.error) return result;
+  const firstLine = params.message.trim().split("\n")[0];
+  latestPi?.sendMessage({
+    customType: "flock_user_message",
+    content: `You sent ${params.kind} ${details.messageId}${params.re ? ` re ${params.re}` : ""} to "${details.name}"${firstLine ? `: ${firstLine}` : ""}`,
+    display: true,
+    details: { name: details.name, kind: params.kind, id: details.messageId, ...(params.re ? { re: params.re } : {}) },
+  }, { triggerTurn: false });
+  return result;
+}
+
+/**
+ * Spawn into a cwd/intent already held by a running child: reuse it only when
+ * the caller named it or gave no name; a different name is an error so the
+ * work order never lands in a child the caller did not ask for.
+ */
+export function handleOccupiedSpawn(
+  params: { name?: string; task: string },
+  existing: { name: string },
+  cwd: string,
+  send?: (surface: string, command: string) => void,
+) {
+  const requested = params.name?.trim();
+  if (requested && requested !== existing.name) {
+    const err =
+      `Directory ${cwd} already has running child "${existing.name}". Send the order to it with ` +
+      `subagent_message({ name: "${existing.name}" }), or spawn with a distinct intent (new worktree) or worktree: true.`;
+    return { content: [{ type: "text" as const, text: err }], details: { error: "occupied", existing: existing.name } };
+  }
+  const result = handleSubagentSteer({ name: existing.name, message: params.task }, send);
+  if ("error" in result.details) return result;
+  return {
+    content: [{ type: "text" as const, text: `Reused running child "${existing.name}" in ${cwd}; no new pane. ${result.content[0].text}` }],
+    details: { ...result.details, status: "steered" as const, reused: true },
+  };
+}
+
+const reminderConfig = loadReminderConfig();
+
+/** P-9: wake the orchestrator once per long-unanswered question or idle open order (interactive children too). */
+export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, string>, config = reminderConfig): void {
+  const lines: string[] = [];
+  for (const running of runningSubagents.values()) {
+    const order = openOrders(running).accepted.at(-1);
+    const phase = phases.get(running.surface);
+    // Settled phases mean the child got its answers (e.g. the human answered in the pane).
+    if (phase && phase !== "question" && phase !== "working") running.questions?.clear();
+    const questions = [...(running.questions ?? [])].map(([id, { re }]) => ({ id, re }));
+    for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
+      // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
+      if (question && running.questions?.get(question)?.inPane) {
+        latestCtx?.ui.notify(`${line} Answer it in its pane: /flock → Enter.`, "warning");
+        ringBell(`${running.name} still waits for your answer in its pane`);
+      } else lines.push(line);
+    }
+  }
+  if (!lines.length) return;
+  pi.sendMessage(
+    { customType: "subagent_status", content: lines.join("\n"), display: true, details: { lines, overflow: 0 } },
+    { triggerTurn: true, deliverAs: "steer" },
+  );
+  updateWidget();
+}
+
+/** P-10: the human took over a child mid-order. Display-only; the order stays open. */
+function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void {
+  latestPi?.sendMessage({
+    customType: "subagent_takeover",
+    content: `Sub-agent "${running.name}": ${payload.report}`,
+    display: true,
+    details: { name: running.name, agent: running.agent, re: payload.re },
+  }, { triggerTurn: false });
+}
+
+/**
+ * U-8: the child asks the user in its own pane. Track it for the panel and dashboard
+ * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
+ * display-only record of the question and, later, the answer.
+ */
+function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestionNote): void {
+  if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
+  else running.questions?.delete(payload.id);
+  latestPi?.sendMessage({
+    customType: "subagent_user_question",
+    content: `Sub-agent "${running.name}": ${payload.report}`,
+    display: true,
+    details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}) },
+  }, { triggerTurn: false });
+  updateWidget();
+}
+
+/**
+ * Detect `ask_question` signals from a still-running subagent and notify the
+ * orchestrator without ending the subagent. Each subagent has its own
+ * `${sessionFile}.ask.d/` queue and its own
+ * watcher. Every queued question is delivered once, in order, as its own
+ * message so each keeps its own reply hint and details.
+ */
+export function deliverPendingQuestion(running: RunningSubagent): void {
+  deliverQuestions(running.sessionFile, (payload) => {
+    const name = running.name; // unique per session (deduped at spawn) — targets the reply
+    const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
+    const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
+    const { id, re, audience, options, multiSelect } = payload;
+    const fresh = !running.questions?.has(id);
+    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
+    const toUser = audience === "user";
+    // A headless child routes the user's question here; tell the user where to answer, once per question.
+    if (toUser && fresh && latestCtx?.hasUI) {
+      latestCtx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
+    }
+    const reply = `subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" })`;
+    const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
+    const userHint = toUser
+      ? "\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself."
+      : "";
+    const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
+
+    latestPi?.sendMessage(
+      {
+        customType: "subagent_question",
+        content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${replyHint}`,
+        display: true,
+        details: {
+          name,
+          agent: running.agent,
+          question: payload.question,
+          id,
+          ...(re ? { re } : {}),
+          ...(audience ? { audience } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        },
+      },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
+}
+
+/**
+ * Deliver a persistent child's per-turn reports (`${sessionFile}.reports/`,
+ * written by subagent-done.ts) to the orchestrator. The child keeps running.
+ */
+export function deliverPendingReport(running: RunningSubagent): void {
+  if (!latestPi) return;
+  deliverReports(running.sessionFile, (payload) => {
+    // Acks only move the order to accepted: no message, no turn.
+    if (isOrderAck(payload)) {
+      setOrderState(running, payload.re, "accepted");
+      updateWidget();
+      return;
+    }
+    if (isTakeover(payload)) return deliverTakeover(running, payload);
+    if (isUserQuestionNote(payload)) return deliverUserQuestionNote(running, payload);
+    const { name, agent, cwd, intent } = running;
+    const { aborted, re, status, fields } = payload;
+    if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
+    // With fields the chip already carries the status.
+    const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
+    const chip = fields ? ` [${formatReportChip(fields)}]` : "";
+    running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
+    latestPi!.sendMessage({
+      customType: "subagent_report",
+      content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}`,
+      display: true,
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
+    }, { triggerTurn: true, deliverAs: "steer" });
+    updateWidget();
+  });
+}
+
+/**
+ * Only the human ends a persistent child, and its work already reached the
+ * orchestrator per turn via `.reports/`. Return a display-only note (no turn,
+ * no repeated summary) for that exit; undefined for every other result.
+ */
+export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent">, result: SubagentResult) {
+  const closed = running.persistent && !result.error &&
+    (result.errorMessage === PANE_CLOSED || (result.exitCode === 0 && !result.errorMessage));
+  if (!closed) return undefined;
+  return {
+    message: {
+      customType: "subagent_result",
+      content: `Sub-agent "${running.name}" closed by the user`,
+      display: true,
+      details: {
+        name: running.name,
+        agent: running.agent,
+        exitCode: result.exitCode,
+        elapsed: result.elapsed,
+        sessionFile: result.sessionFile,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        closed: true,
+      },
+    },
+    options: { triggerTurn: false },
+  };
+}
+
+export type ParentMessage = { message: { customType: string; content: string; display: boolean; details?: any }; options: { triggerTurn: boolean; deliverAs?: "steer" } };
+
+/** Inbox lines still queued for a closed child; moved to `${inbox}.undelivered-<ts>`. */
+function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; file?: string; error?: string } {
+  const inbox = `${sessionFile}.inbox`;
+  let files: string[];
+  let raw: string[];
+  try {
+    files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
+    raw = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
+  } catch (error: any) {
+    return { lines: [], error: String(error?.message ?? error) };
+  }
+  if (raw.length === 0) return { lines: [] };
+  const file = `${inbox}.undelivered-${now}`;
+  try {
+    appendFileSync(file, raw.join("\n") + "\n");
+    for (const taken of files) unlinkSync(taken);
+  } catch {} // The note still carries every message; a failed move only leaves the files in place.
+  return { lines: raw.map((line) => parseInboxLine(line) ?? { kind: "order", text: line }), file };
+}
+
+/**
+ * The ONE terminal message for a closed child. `result` is what the close
+ * would say on its own (the quiet user-close note or the result steer). Inbox
+ * lines the child never took and orders it accepted but never reported are
+ * listed in a single `subagent_undelivered` steer instead. Every open order is
+ * closed here: this message (or an auto-exit child's final result) is its reply.
+ */
+export function closeNote(
+  running: Pick<RunningSubagent, "name" | "agent" | "sessionFile" | "persistent" | "orders">,
+  result: ParentMessage,
+  now = Date.now(),
+): ParentMessage {
+  const undelivered = takeUndelivered(running.sessionFile, now);
+  const { accepted, queued } = openOrders(running);
+  const listed = new Set(undelivered.lines.map((line) => line.id).filter(Boolean));
+  // An auto-exit child's final result answers every order it took.
+  const unreported = running.persistent
+    ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
+    : [];
+  for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  if (!undelivered.error && !undelivered.lines.length && !unreported.length) return result;
+
+  const inbox = `${running.sessionFile}.inbox`;
+  const texts = undelivered.lines.map((line) => {
+    const text = line.text.length > 500 ? `${line.text.slice(0, 500)}…` : line.text;
+    return line.id || line.kind !== "order" ? formatInboxMessage(line).replace("]\n", "] ") : text;
+  });
+  const closed = result.message.details?.closed;
+  const sections = [
+    closed ? `Sub-agent "${running.name}" closed by the user with open work.` : result.message.content,
+    ...(unreported.length ? [`Orders accepted but never reported:\n${unreported.map((line) => `- ${line}`).join("\n")}`] : []),
+    ...(texts.length ? [`${texts.length} undelivered message(s):\n\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
+    ...(undelivered.error ? [`Its inbox (${inbox}) could not be checked: ${undelivered.error}. Verify before assuming queued messages ran.`] : []),
+    `Resend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
+  ];
+  return {
+    message: {
+      customType: "subagent_undelivered",
+      content: sections.join("\n\n"),
+      display: true,
+      details: {
+        ...result.message.details,
+        name: running.name,
+        agent: running.agent,
+        messages: texts,
+        openOrders: unreported,
+        ...(undelivered.file ? { undeliveredFile: undelivered.file } : {}),
+        ...(undelivered.error ? { error: undelivered.error } : {}),
+      },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+  };
+}

@@ -1,0 +1,194 @@
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { RecapCursor } from "./progress.ts";
+import type { ReminderClocks } from "./reminders.ts";
+import type { ReportStatus } from "./reports.ts";
+import type { SessionStats } from "./session.ts";
+import { readChildPhases } from "./tmux.ts";
+import { loadStatusConfig, observeStatus, type SubagentStatusState } from "./status.ts";
+import { readSubagentActivityFile, type ActivityReadResult, type SubagentActivityState } from "./activity.ts";
+
+export const WIDGET_INTERVAL_KEY = Symbol.for("pi-subagents/widget-interval");
+export const STATUS_INTERVAL_KEY = Symbol.for("pi-subagents/status-interval");
+export const CLOSE_ON_SHUTDOWN = Symbol("close child panes on session shutdown");
+export const POLL_ABORT_KEY = Symbol.for("pi-subagents/poll-abort-controller");
+
+/** Clear the timer published under `key` and null the key. Node's clearTimeout also clears intervals. */
+export function stopTimer(key: symbol): null {
+  clearTimeout((globalThis as any)[key] ?? undefined);
+  (globalThis as any)[key] = null;
+  return null;
+}
+
+export function getModuleAbortSignal(): AbortSignal {
+  return ((globalThis as any)[POLL_ABORT_KEY] as AbortController).signal;
+}
+
+export const statusConfig = loadStatusConfig();
+
+export const PANE_CLOSED = "tmux pane closed";
+
+/**
+ * Result from running a single subagent.
+ */
+export interface SubagentResult {
+  name: string;
+  task: string;
+  summary: string;
+  sessionFile?: string;
+  /** Canonical session header id, used for follow-ups via subagent_message. */
+  sessionId?: string;
+  exitCode: number;
+  elapsed: number;
+  error?: string;
+  /** Provider/agent error message when auto-retry exhausted (overload, rate limit, etc.). */
+  errorMessage?: string;
+  /** Aggregate usage/model/tool stats parsed from the completed session file. */
+  stats?: SessionStats;
+}
+
+/**
+ * State for a launched (but not yet completed) subagent.
+ */
+export interface RunningSubagent {
+  id: string;
+  name: string;
+  task: string;
+  agent?: string;
+  surface: string;
+  startTime: number;
+  sessionFile: string;
+  launchScriptFile?: string;
+  activityFile?: string;
+  activity?: SubagentActivityState;
+  activityRead?: {
+    ok: boolean;
+    reason?: "missing" | "invalid" | "wrong-id";
+    error?: string;
+  };
+  abortController?: AbortController;
+  statusState: SubagentStatusState;
+  /**
+   * When true, status transitions (stalled/recovered) do not wake the parent
+   * session via a steer message. The widget still updates locally. Used for
+   * long-running agents where the user drives the conversation in the
+   * subagent's pane (e.g. repo).
+   */
+  interactive: boolean;
+  /**
+   * Non-auto-exit pi child (e.g. the `repo` agent). Reports each
+   * orchestrator-initiated turn via `.reports/` and keeps its pane open — even
+   * across orchestrator exit/reload. Only the human closes it.
+   */
+  persistent?: boolean;
+  /** Resolved working directory the child runs in. */
+  cwd?: string;
+  sourceCwd?: string;
+  intent?: string;
+  /** Worktree branch is merged into the source checkout (best-effort, refreshed every 10s). */
+  merged?: boolean;
+  mergedCheckedAt?: number;
+  /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
+  registryDir?: string;
+  /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
+  orders?: Map<string, OrderState>;
+  /** `Goal:` line of each order that had one, stored with the orders. */
+  orderGoals?: Map<string, string>;
+  /** In-memory id counters, used only when the child has no registry entry. */
+  idSeq?: { order: number; message: number };
+  /** P-9 reminder clocks per (condition, id). */
+  reminders?: ReminderClocks;
+  /** P-6 open questions by id: routed to the orchestrator, or (`inPane`, U-8) asked of the user in the child's own pane. */
+  questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean }>;
+  /** Latest terminal report, for the dashboard. */
+  lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
+  /** Current git branch of `cwd` (best-effort, refreshed every 10s). */
+  branch?: string;
+  branchCheckedAt?: number;
+  /** Latest `ac-recap` read from the child's session file (refreshed every 10s). */
+  recapCursor?: RecapCursor;
+  recapCheckedAt?: number;
+}
+
+export type OrderState = "queued" | "accepted" | "reported" | "cancelled";
+
+/** All currently running subagents, keyed by id. */
+export const runningSubagents = new Map<string, RunningSubagent>();
+
+// When this extension is loaded inside a subagent that itself spawns children
+// (e.g. a worker delegating to scout/researcher), `subagent-done.ts` runs in the
+// same process and needs to know whether this session still has children in
+// flight — so it can suppress auto-exit and keep the session open until they all
+// report back. Expose a live count through a process-global symbol that both
+// modules share. (subagent-done.ts reads it; if absent it assumes zero.)
+const RUNNING_CHILDREN_COUNT_KEY = Symbol.for("pi-subagents/running-children-count");
+(globalThis as any)[RUNNING_CHILDREN_COUNT_KEY] = () => runningSubagents.size;
+
+/** Latest ExtensionContext from session_start, used for widget updates. */
+export let latestCtx: ExtensionContext | null = null;
+/** Latest ExtensionAPI, used to deliver ask_question notifications from the watcher. */
+export let latestPi: ExtensionAPI | null = null;
+export const setLatestCtx = (ctx: ExtensionContext) => { latestCtx = ctx; };
+export const setLatestPi = (pi: ExtensionAPI) => { latestPi = pi; };
+
+/** Panel refresh hook: index.ts installs the panel's updateWidget, so modules below the panel can refresh it. */
+let widgetRefresh = () => {};
+export const onWidgetRefresh = (refresh: () => void) => { widgetRefresh = refresh; };
+export const updateWidget = () => widgetRefresh();
+
+function activityLabel(activity: SubagentActivityState): string | undefined {
+  if (activity.phase !== "active") return undefined;
+  if (activity.activeScope === "tool") return activity.toolName ?? "tool";
+  if (activity.activeScope === "provider") return "provider";
+  if (activity.activeScope === "streaming") return "streaming";
+  return activity.activeScope;
+}
+
+export function observeRunningSubagent(running: RunningSubagent, observedAt = Date.now()) {
+  const activityFile = running.activityFile;
+  const read: ActivityReadResult = activityFile
+    ? readSubagentActivityFile(activityFile, running.id)
+    : { ok: false, reason: "missing" };
+
+  running.activityRead = read.ok
+    ? { ok: true }
+    : { ok: false, reason: read.reason, error: read.error };
+
+  if (read.ok) {
+    running.activity = read.activity;
+    running.statusState = observeStatus(running.statusState, {
+      snapshot: "present",
+      updatedAt: read.activity.updatedAt,
+      sequence: read.activity.sequence,
+      phase: read.activity.phase,
+      active: read.activity.phase === "active",
+      activeScope: read.activity.activeScope,
+      activeSince: read.activity.activeSince,
+      waitingSince: read.activity.waitingSince,
+      latestEvent: read.activity.latestEvent,
+      activityLabel: activityLabel(read.activity),
+    }, observedAt);
+    return;
+  }
+
+  running.statusState = observeStatus(running.statusState, {
+    snapshot: read.reason,
+    snapshotError: read.error,
+  }, observedAt);
+}
+
+/** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
+export let childPhases = new Map<string, string>();
+
+/** Pane phases for the widget; a tmux failure must never break rendering. */
+function readPanePhases(): Map<string, string> {
+  try {
+    return readChildPhases();
+  } catch {
+    return new Map();
+  }
+}
+
+/** Re-read `childPhases` from tmux; the panel tick and the status tick both refresh it. */
+export function refreshChildPhases(): void {
+  childPhases = readPanePhases();
+}

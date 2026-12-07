@@ -1,0 +1,270 @@
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { existsSync } from "node:fs";
+import { closeSurface, pollForExit } from "./tmux.ts";
+import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSessionStats } from "./session.ts";
+import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransitionLine } from "./status.ts";
+import { formatElapsed } from "./renderers.ts";
+import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, userClosedNote, type ParentMessage } from "./orders.ts";
+import {
+  childPhases,
+  CLOSE_ON_SHUTDOWN,
+  getModuleAbortSignal,
+  latestPi,
+  observeRunningSubagent,
+  PANE_CLOSED,
+  refreshChildPhases,
+  runningSubagents,
+  STATUS_INTERVAL_KEY,
+  statusConfig,
+  stopTimer,
+  updateWidget,
+  type RunningSubagent,
+  type SubagentResult,
+} from "./state.ts";
+
+export function resolveResultPresentation(
+  result: Pick<
+    SubagentResult,
+    "exitCode" | "elapsed" | "summary" | "sessionFile" | "sessionId" | "errorMessage"
+  >,
+  name: string,
+): string {
+  // Name is the persistent handle: the same name steers a running subagent or
+  // resumes a finished one, so follow-ups always reference it.
+  const sessionRef = `\n\nFollow up with subagent_message({ name: "${name}", message: "…" })`;
+
+  if (result.errorMessage === PANE_CLOSED) {
+    return (
+      `Sub-agent "${name}" failed after ${formatElapsed(result.elapsed)} (pane closed before it finished).\n\n` +
+      `${result.summary}${sessionRef}`
+    );
+  }
+
+  if (result.errorMessage) {
+    // Auto-retry exhausted or other agent-loop error. The subagent did not
+    // produce a usable result — surface the underlying provider/network
+    // failure so the orchestrator can decide whether to retry, resume, or
+    // change approach instead of silently treating the run as completed.
+    return (
+      `Sub-agent "${name}" failed after ${formatElapsed(result.elapsed)} ` +
+      `(provider/agent error — auto-retry exhausted).\n\n` +
+      `Error: ${result.errorMessage}\n\n` +
+      `The subagent did not produce a result. You can retry by spawning a new ` +
+      `subagent or resume the session with subagent_message.${sessionRef}`
+    );
+  }
+
+  return result.exitCode !== 0
+    ? `Sub-agent "${name}" failed (exit code ${result.exitCode}).\n\n${result.summary}${sessionRef}`
+    : `Sub-agent "${name}" completed (${formatElapsed(result.elapsed)}).\n\n${result.summary}${sessionRef}`;
+}
+
+/** Interval timer for status transition checks. */
+let statusInterval: ReturnType<typeof setInterval> | null = null;
+
+export function startStatusRefresh(pi: ExtensionAPI) {
+  if (!statusConfig.enabled || statusInterval) return;
+
+  statusInterval = setInterval(() => {
+    if (runningSubagents.size === 0) {
+      if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
+      return;
+    }
+
+    const transitionLines: string[] = [];
+    const now = Date.now();
+    let shouldRefreshWidget = false;
+
+    for (const running of runningSubagents.values()) {
+      observeRunningSubagent(running, now);
+      const { nextState, snapshot, transition } = advanceStatusState(running.statusState, now);
+      if (nextState.currentKind !== running.statusState.currentKind) {
+        shouldRefreshWidget = true;
+      }
+      running.statusState = nextState;
+
+      // Interactive subagents (long-running, user-driven) intentionally don't
+      // wake the parent session on stalled/recovered transitions — the user is
+      // working in the subagent's pane, and a steer message here would burn an
+      // orchestrator turn on a no-op "still waiting" ping. Widget still updates.
+      if (transition && !running.interactive) {
+        transitionLines.push(formatTransitionLine(running.name, snapshot, transition));
+      }
+    }
+
+    if (shouldRefreshWidget) updateWidget();
+
+    if (now - lastReminderCheck >= REMINDER_CHECK_MS) {
+      lastReminderCheck = now;
+      refreshChildPhases();
+      sendDueReminders(pi, now, childPhases);
+    }
+
+    if (transitionLines.length > 0) {
+      const capped = capStatusLines(transitionLines, statusConfig.lineLimit);
+      pi.sendMessage(
+        {
+          customType: "subagent_status",
+          content: formatStatusAggregate(transitionLines, statusConfig.lineLimit),
+          display: true,
+          details: { lines: capped.visibleLines, overflow: capped.overflow },
+        },
+        { triggerTurn: true, deliverAs: "steer" },
+      );
+    }
+  }, 1000);
+
+  (globalThis as any)[STATUS_INTERVAL_KEY] = statusInterval;
+}
+
+export function stopStatusRefresh(): void {
+  if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
+}
+
+const REMINDER_CHECK_MS = 10_000;
+let lastReminderCheck = 0;
+
+export function shouldCloseAfterWatchError(persistent: boolean | undefined, signal: AbortSignal): boolean {
+  return !persistent && (!signal.aborted || signal.reason === CLOSE_ON_SHUTDOWN);
+}
+
+/**
+ * Watch a launched subagent until it exits. Polls for completion, extracts
+ * the summary from the session file, cleans up the surface,
+ * and removes the entry from runningSubagents.
+ */
+async function watchSubagent(
+  running: RunningSubagent,
+  signal: AbortSignal,
+  fromEntry = 0,
+): Promise<SubagentResult> {
+  const { name, task, surface, startTime, sessionFile } = running;
+
+  const watchSignal = AbortSignal.any([signal, getModuleAbortSignal()]);
+  try {
+    const result = await pollForExit(surface, watchSignal, {
+      interval: 1000,
+      sessionFile,
+      onTick() {
+        observeRunningSubagent(running);
+        deliverPendingQuestion(running);
+        deliverPendingReport(running);
+      },
+    });
+
+    watchSignal.throwIfAborted();
+    const elapsed = Math.floor((Date.now() - startTime) / 1000);
+
+    deliverPendingReport(running);
+
+    // A reopened session reports only what it wrote since the reopen (`fromEntry` > 0).
+    const reopened = fromEntry > 0;
+    const summary =
+      (existsSync(sessionFile) ? findLastAssistantMessage(getNewEntries(sessionFile, fromEntry)) : null) ??
+      (result.errorMessage
+        ? `Subagent error: ${result.errorMessage}`
+        : result.exitCode !== 0
+          ? `${reopened ? "Resumed session" : "Sub-agent"} exited with code ${result.exitCode}`
+          : reopened ? "Resumed session exited without new output" : "Sub-agent exited without output");
+
+    const stats = existsSync(sessionFile) ? summarizeSessionStats(sessionFile) : null;
+    const subagentSessionId = existsSync(sessionFile) ? getSessionId(sessionFile) : null;
+
+    if (result.errorMessage !== PANE_CLOSED) closeSurface(surface);
+    runningSubagents.delete(running.id);
+
+    return {
+      name,
+      task,
+      summary,
+      sessionFile,
+      ...(subagentSessionId ? { sessionId: subagentSessionId } : {}),
+      exitCode: result.exitCode,
+      elapsed,
+      ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+      ...(stats ? { stats } : {}),
+    };
+  } catch (err: any) {
+    // A reload detaches the watcher; it is not permission to close a pane.
+    if (shouldCloseAfterWatchError(running.persistent, watchSignal)) {
+      try {
+        closeSurface(surface);
+      } catch {}
+    }
+    runningSubagents.delete(running.id);
+
+    if (watchSignal.aborted) {
+      return {
+        name,
+        task,
+        summary: "Subagent cancelled.",
+        exitCode: 1,
+        elapsed: Math.floor((Date.now() - startTime) / 1000),
+        error: "cancelled",
+        sessionFile,
+      };
+    }
+    return {
+      name,
+      task,
+      summary: `Subagent error: ${err?.message ?? String(err)}`,
+      exitCode: 1,
+      elapsed: Math.floor((Date.now() - startTime) / 1000),
+      error: err?.message ?? String(err),
+    };
+  }
+}
+
+/** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
+export function completionMessage(running: RunningSubagent, result: SubagentResult): ParentMessage {
+  return closeNote(running, userClosedNote(running, result) ?? {
+    message: {
+      customType: "subagent_result",
+      content: resolveResultPresentation(result, running.name),
+      display: true,
+      details: {
+        name: running.name,
+        task: running.task,
+        agent: running.agent,
+        exitCode: result.exitCode,
+        elapsed: result.elapsed,
+        sessionFile: result.sessionFile,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+        ...(result.stats ? { stats: result.stats } : {}),
+      },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+  });
+}
+
+/**
+ * Watch a child until it exits and send its completionMessage. Spawn, reopen
+ * and reconnect all go through here.
+ * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
+ */
+export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+  const pi = latestPi!;
+  running.abortController ??= new AbortController();
+  watchSubagent(running, running.abortController.signal, opts.fromEntry)
+    .then((raw) => {
+      // Parent shutdown/reload: this session's pi handle is stale and the
+      // child may live on (persistent panes). Report nothing.
+      if (raw.error === "cancelled") return;
+      updateWidget();
+      const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
+      pi.sendMessage(final.message, final.options);
+    })
+    .catch((err) => {
+      updateWidget();
+      pi.sendMessage(
+        {
+          customType: "subagent_result",
+          content: `Sub-agent "${running.name}" error: ${err?.message ?? String(err)}`,
+          display: true,
+          details: { name: running.name, task: running.task, error: err?.message },
+        },
+        { triggerTurn: true, deliverAs: "steer" },
+      );
+    });
+}
