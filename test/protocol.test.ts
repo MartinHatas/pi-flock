@@ -894,6 +894,59 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-6: lead start delivers what a child that ended while the lead was away queued, and closes its open work", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const dir = createTestDir("pi-v2-ended-");
+    const sessionDir = join(dir, "sessions");
+    const registryDir = join(sessionDir, "artifacts", "lead");
+    const register = (name: string) => {
+      const sessionFile = join(dir, `${name}.jsonl`);
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
+      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4 });
+      return makeChild(dir, { name, sessionFile });
+    };
+    // web still has a pane in another window: not this lead's to reconcile.
+    writeFileSync(join(dir, "panes"), JSON.stringify({ owner: "lead", id: "w1", name: "web", sessionFile: join(dir, "web.jsonl") }) + "\n");
+    const tmux = fakeTmux({ pane: null, script: () => `[ "$1" = list-panes ] && cat '${join(dir, "panes")}'\nexit 0` });
+    const { api, sentMessages, fire, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    runningMap.clear();
+    try {
+      const ended = register("api");
+      const web = register("web");
+      for (const id of ["wo-2", "wo-3"]) testApi.setOrderState(ended, id, "accepted");
+      testApi.setOrderState(ended, "wo-4", "queued");
+      queueInboxMessage(ended.sessionFile, { v: 2, id: "wo-4", kind: "order", text: "Goal: later" });
+      queueQuestion(ended.sessionFile, { v: 2, id: "q-1", re: "wo-3", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      queueReport(ended.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      queueReport(web.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+
+      fire("session_start", { reason: "resume" }, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+      assert.deepEqual(sentMessages.map(({ message }) => [message.customType, message.details.name, message.details.re ?? message.details.id]), [
+        ["subagent_question", "api", "wo-3"], ["subagent_report", "api", "wo-2"], ["subagent_undelivered", "api", undefined],
+      ]);
+      const note = sentMessages[2];
+      assert.match(note.message.content, /^Sub-agent "api" ended while the lead was away\./);
+      assert.match(note.message.content, /Orders accepted but never reported:\n- wo-3 \(accepted\)/);
+      assert.match(note.message.content, /1 undelivered message\(s\):\n\n1\. \[orchestrator order wo-4\] Goal: later/);
+      assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir, { sessionFile: ended.sessionFile }))), { "wo-2": "reported", "wo-3": "reported", "wo-4": "reported" });
+      assert.deepEqual(queuedFiles(`${ended.sessionFile}.reports`), []);
+      assert.equal(queuedFiles(`${web.sessionFile}.reports`).length, 1, "a live child's queue is its watcher's");
+
+      // The next start finds nothing left to say.
+      sentMessages.length = 0;
+      fire("session_start", { reason: "resume" }, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+      assert.deepEqual(sentMessages, []);
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("closes with ONE message listing unreported orders and undelivered inbox lines", () => {
     const dir = createTestDir("pi-v2-close-");
     runningMap.clear();

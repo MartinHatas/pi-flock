@@ -25,6 +25,7 @@ import {
   paneBadge,
   readChildPanes,
   allChildPaneCwds,
+  allChildPaneStates,
   peekSurface,
   capturePane,
 } from "./tmux.ts";
@@ -86,6 +87,7 @@ import {
   sendUserMessage,
   setOrderState,
   dropHandoffs,
+  reconcileEndedChildren,
   settleHandoffs,
   steerSubagent,
   userClosedNote,
@@ -374,6 +376,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     } catch {
       ctx.ui.notify("Could not reconnect to all tmux child panes", "warning");
+    }
+    // A2-6: children that ended while this lead was away: what they queued, and their open work.
+    if (!registryDir) return;
+    try {
+      reconcileEndedChildren(registryDir, owner, allChildPaneStates, new Set([...runningSubagents.values()].map((child) => child.name)));
+    } catch {
+      ctx.ui.notify("Could not check closed children for queued reports", "warning");
     }
   });
 

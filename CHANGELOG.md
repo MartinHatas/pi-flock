@@ -14,6 +14,7 @@
 - Fixed: the lead's `● NEEDS YOU` border could stay on after its dialog closed when tmux was slow to answer (the clear timed out and the error was dropped). The mark is now written without blocking pi, a failed write is retried once, and the next panel refresh writes it again if the retry fails too.
 - Fixed: a child's report or question could vanish when you pressed Esc in a busy lead (Pi drops queued steers), and its order still counted as reported. Its file now stays until the message is in the lead's session, and it is sent again after the lead's run settles; the order closes only then.
 - Fixed: a provider error that Pi then retried could become a child's report, or end an auto-exit child, before the retry ran. Children now report and exit when the run settles, from the latest attempt.
+- Fixed: a child that closed while the lead was away (detached or quit) left its queued reports and open orders unseen, because the lead reconnects only to live panes. At start the lead now delivers what such a child queued and sends one close note for its open orders and unread inbox.
 - Upgrading: after updating pi-flock, `/reload` the lead, then restart or reopen its children. Children still on the old version don't receive messages from an updated lead. Messages queued in the old `<session>.inbox` file are not run: the child archives them in `<session>.inbox.d/legacy-<timestamp>/` at start and lists them to itself and the lead.
 
 ## [0.2.0] - 2026-12-07

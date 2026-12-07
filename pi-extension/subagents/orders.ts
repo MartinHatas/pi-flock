@@ -5,8 +5,8 @@ import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from 
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
-import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
-import { forceStatusAfterInterrupt } from "./status.ts";
+import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
+import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
 import { humanIds } from "./display.ts";
 import {
@@ -646,4 +646,35 @@ export function closeNote(
     },
     options: { triggerTurn: true, deliverAs: "steer" },
   };
+}
+
+/**
+ * A2-6: lead start. A child of this lead (`registryDir`, `owner`) with no pane
+ * on the tmux server (`listPanes`: every flock child pane's state) ended while the
+ * lead was away, and no watcher will read what it left: deliver its queued
+ * questions and reports, then one close note for its open orders and inbox
+ * (none when nothing is open). `running`: names already watched.
+ */
+export function reconcileEndedChildren(registryDir: string, owner: string, listPanes: () => Array<{ owner?: unknown; name?: unknown; sessionFile?: unknown }>, running: ReadonlySet<string>): void {
+  const registry = Object.entries(readNameRegistry(registryDir));
+  const panes = registry.length ? listPanes() : [];
+  for (const [name, entry] of registry) {
+    const sessionFile = entry?.sessionFile;
+    if (typeof sessionFile !== "string" || running.has(name)) continue;
+    if (panes.some((pane) => pane.sessionFile === sessionFile || (pane.owner === owner && pane.name === name))) continue;
+    const loadout = readSubagentLoadout(sessionFile);
+    const child: RunningSubagent = {
+      id: `ended-${name}`, name, task: "", surface: "", startTime: Date.now(), sessionFile, registryDir,
+      agent: loadout?.agent ?? undefined, cwd: loadout?.cwd ?? undefined, intent: loadout?.intent,
+      persistent: true, interactive: true, statusState: createStatusState({ startTimeMs: Date.now() }),
+    };
+    deliverPendingQuestion(child);
+    deliverPendingReport(child);
+    const quiet: ParentMessage = {
+      message: { customType: "subagent_result", content: `Sub-agent "${name}" ended while the lead was away.`, display: true, details: { name, agent: child.agent } },
+      options: { triggerTurn: false },
+    };
+    const note = closeNote(child, quiet);
+    if (note !== quiet) live.pi?.sendMessage(note.message, note.options);
+  }
 }

@@ -699,10 +699,10 @@ export function readChildPanes(): Array<{ surface: string; metadata: string }> {
 }
 
 /**
- * Cwd of every flock child pane on the tmux server, in any session or window, from its `@pi-child-state`.
- * No tmux binary or no server: none. Any other tmux failure throws, so no caller mistakes a worktree for unused.
+ * The `@pi-child-state` of every flock child pane on the tmux server, in any session or window.
+ * No tmux binary or no server: none. Any other tmux failure throws, so no caller mistakes a child for gone.
  */
-export function allChildPaneCwds(): string[] {
+export function allChildPaneStates(): Array<{ cwd?: unknown; owner?: unknown; name?: unknown; sessionFile?: unknown }> {
   const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
   if (result.error) throw result.error;
@@ -712,8 +712,13 @@ export function allChildPaneCwds(): string[] {
   }
   return result.stdout.split("\n").flatMap((line) => {
     try {
-      const cwd = JSON.parse(line)?.cwd;
-      return typeof cwd === "string" ? [cwd] : [];
+      const state = JSON.parse(line);
+      return state && typeof state === "object" ? [state] : [];
     } catch { return []; }
   });
+}
+
+/** Cwd of every flock child pane on the tmux server (allChildPaneStates). */
+export function allChildPaneCwds(): string[] {
+  return allChildPaneStates().flatMap(({ cwd }) => (typeof cwd === "string" ? [cwd] : []));
 }
