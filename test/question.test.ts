@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { visibleWidth } from "@mariozechner/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";

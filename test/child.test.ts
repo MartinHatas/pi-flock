@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { visibleWidth } from "@mariozechner/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { classifyStatus, createStatusState } from "../pi-extension/subagents/status.ts";
 import {
   shouldAutoExitOnAgentEnd,

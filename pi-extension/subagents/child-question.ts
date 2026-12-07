@@ -1,6 +1,6 @@
 /** Question ids and the pending-question bookkeeping behind the child's ask_question tool. */
-import { Text } from "@mariozechner/pi-tui";
-import { Type, type Static } from "@sinclair/typebox";
+import { Text } from "@earendil-works/pi-tui";
+import { Type, type Static } from "typebox";
 import { readFileSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import type { QuestionAudience, QueuedQuestion } from "./reports.ts";

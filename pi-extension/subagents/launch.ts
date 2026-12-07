@@ -1,4 +1,4 @@
-import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { approvePane } from "./approval.ts";
 import { displayPath } from "./display.ts";
 import { withReadFirst } from "./checkout.ts";
