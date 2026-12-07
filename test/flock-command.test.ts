@@ -87,15 +87,16 @@ describe("/flock command (flock-command.ts)", async () => {
   it("builds the goal submenu from the goal state", () => {
     const goalLabels = (goal: any) => goalMenuItems(goal).map((item: any) => item.label);
     assert.deepEqual(goalLabels(undefined), ["Set goal…"]);
-    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Accept or uncheck a check… (0/1 checks)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
+    assert.deepEqual(goalLabels({ status: "active", criteria: [] }), ["Add acceptance check… (0/12)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
     assert.deepEqual(goalLabels({ status: "paused", criteria: [] }), ["Resume…", "Lead may also…", "Show", "Clear…"]);
     assert.deepEqual(goalLabels({ status: "complete", criteria: [] }), ["Set new goal…", "Show", "Clear…"]);
   });
 
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
-    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "auto on", "auto off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "auto true", "auto false"]);
+    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "auto on", "auto off"]) await h.run(args);
+    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "auto true", "auto false"]);
   });
 
   it("falls back to the matching menu step when an argument is missing or unknown", async () => {
@@ -118,6 +119,18 @@ describe("/flock command (flock-command.ts)", async () => {
     h = harness({ goal: { status: "active", criteria: [], leadMay: ["push"] } }, ["Lead may also…", "push, tag"]);
     await h.run("goal");
     assert.deepEqual(h.calls.slice(1), ["input:Lead may also (comma list, or none)", "goal lead-may push, tag"]);
+
+    // g → Accept or uncheck: an open check is accepted, an accepted one unchecked; Esc goes back to the goal menu.
+    const checks = { status: "active", criteria: ["tests  pass", "docs"], accepted: [true] };
+    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", "• 2. docs"]);
+    await h.run("goal");
+    assert.deepEqual(h.calls.slice(1), ["select:Accept or uncheck a check [✓ 1. tests pass | • 2. docs]", "goal check 2"]);
+    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", "✓ 1. tests pass"]);
+    await h.run("goal");
+    assert.equal(h.calls.at(-1), "goal uncheck 1");
+    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", undefined, "Show"]);
+    await h.run("goal");
+    assert.equal(h.calls.at(-1), "goal show");
 
     h = harness({}, ["scout — Read-only recon", ""]);
     await h.run("spawn nope");
@@ -306,7 +319,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("renders the goal, the list, the selected child's details and a key bar lit for the selection", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const plainText = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
-    let data: any = dashboardData({ goal: { objective: "Ship odds-api v2", criteria: ["tests pass", "docs"], status: "active" }, recap: "2m ago · merged api" });
+    let data: any = dashboardData({ goal: { objective: "Ship odds-api v2", criteria: ["tests pass", "docs"], status: "active", accepted: [true] }, recap: "2m ago · merged api" });
     let renders = 0;
     const picks: any[] = [];
     const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender: () => { renders++; } }, () => data, (pick: any) => picks.push(pick), "web");
@@ -316,8 +329,9 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
     assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ flock ● auto ○ ╮$/);
-    assert.match(text, /◎ Ship odds-api v2 · active · checks 2/);
-    assert.match(text, /• tests pass/);
+    assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
+    assert.match(text, /✓ 1\. tests pass/);
+    assert.match(text, /• 2\. docs/);
     assert.match(text, /↳ 2m ago · merged api/);
     assert.match(text, /│ {3}⠋ ◆5 api +│/);
     assert.match(text, /│ › \? ◆6 web +│/);
@@ -522,8 +536,8 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
-    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
-    assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal uncheck", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check, or accept check <n>", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
     assert.equal(complete("goal set ship"), null);

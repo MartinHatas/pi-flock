@@ -58,6 +58,48 @@ describe("orchestrator workflow", () => {
     assert.deepEqual(entries.at(-1), { type: "custom", customType: "pi-orchestrator-goal", data: { objective: "ship the contract", criteria: ["provider and consumer tests pass"], status: "complete" } });
     assert.deepEqual(sentUserMessages, []);
   });
+
+  it("accepts and unchecks goal checks by number; the state survives a session reload", async () => {
+    const { runGoal, readGoal, goalChecks } = await import("../pi-extension/subagents/goal.ts");
+    const entries: any[] = [];
+    const notes: string[] = [];
+    const api: any = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) };
+    const ctxOn = (branch: any[]): any => ({ hasUI: false, sessionManager: { getBranch: () => branch }, ui: { notify: (text: string) => notes.push(text) } });
+    const ctx = ctxOn(entries);
+    await runGoal(api, ctx, "set", "ship it");
+    await runGoal(api, ctx, "check", "1");
+    assert.equal(notes.at(-1), "No check 1: the goal has no checks. Add one with /flock goal check <text>.");
+    for (const check of ["provider tests", "consumer tests", "docs"]) await runGoal(api, ctx, "check", check);
+    await runGoal(api, ctx, "check", "3");
+    assert.equal(notes.at(-1), "Check 3 accepted · 1/3 checks");
+    await runGoal(api, ctx, "check", "1");
+    await runGoal(api, ctx, "uncheck", "3");
+    assert.equal(notes.at(-1), "Check 3 unchecked · 1/3 checks");
+    const count = entries.length;
+    for (const bad of ["0", "4"]) {
+      await runGoal(api, ctx, "check", bad);
+      assert.equal(notes.at(-1), `No check ${bad}: the goal has 3 checks, numbered 1 to 3.`);
+    }
+    await runGoal(api, ctx, "uncheck", "docs");
+    assert.equal(notes.at(-1), "Usage: /flock goal uncheck <n>, n from 1 to 3.");
+    assert.equal(entries.length, count, "a rejected check writes nothing");
+
+    // Reload: a fresh session replays the persisted custom entries from its branch.
+    const reloaded = ctxOn(JSON.parse(JSON.stringify(entries)));
+    assert.deepEqual(readGoal(reloaded)?.accepted, [true, false, false]);
+    assert.equal(goalChecks(readGoal(reloaded)!), "1/3 checks");
+    await runGoal(api, reloaded, "show");
+    assert.equal(notes.at(-1), "Goal (active) · 1/3 checks: ship it\n✓ 1. provider tests\n• 2. consumer tests\n• 3. docs");
+    // A check added later starts open; a new objective drops the accepted states with its checks.
+    await runGoal(api, ctx, "check", "e2e");
+    assert.equal(goalChecks(readGoal(ctx)!), "1/4 checks");
+    await runGoal(api, ctx, "set", "ship more");
+    assert.equal("accepted" in entries.at(-1).data, false);
+
+    // An old session's goal has no accepted states: 0/total.
+    const old = ctxOn([{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "o", criteria: ["a", "b"], status: "active" } }]);
+    assert.equal(goalChecks(readGoal(old)!), "0/2 checks");
+  });
 });
 
 describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {

@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { frameEdge, frameRow } from "./frame.ts";
 import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
-import { goalBadges, type Goal } from "./goal.ts";
+import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge } from "./tmux.ts";
@@ -285,8 +285,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   const rows = childRows(agents, phases, now);
   const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
   if (panel.goal) {
-    // Goal criteria carry no accepted state yet, so the line counts them.
-    const checks = `${ICON_DIM} · checks ${panel.goal.criteria.length}${RST} `;
+    const checks = `${ICON_DIM} · ${goalChecks(panel.goal)}${RST} `;
     const objective = ` ◎ ${panel.goal.objective.replace(/\s+/g, " ")}`;
     lines.push(frameRow(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
   }

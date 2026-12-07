@@ -3,6 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
 import { displayPath, humanIds } from "./display.ts";
+import { goalChecks, type Goal } from "./goal.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -47,7 +48,7 @@ export type DashboardChild = {
 export type DashboardView = {
   /** Painted title: duck, goal badge, state counts. */
   title: string;
-  goal?: { objective: string; criteria: string[]; status: string; leadMay?: string[] };
+  goal?: Pick<Goal, "objective" | "criteria" | "leadMay" | "accepted"> & { status: string };
   recap?: string;
   /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
   leadEdits?: string;
@@ -249,8 +250,8 @@ export class FlockDashboard {
   /** Goal, its criteria and the latest recap; the recap lives here, not in the panel. */
   private goalLines(view: DashboardView, inner: number): string[] {
     const lines = view.goal
-      ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · checks ${view.goal.criteria.length}`)}`,
-        ...view.goal.criteria.slice(0, 4).map((criterion) => `   • ${oneLine(criterion)}`),
+      ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · ${goalChecks(view.goal)}`)}`,
+        ...view.goal.criteria.slice(0, 4).map((criterion, i) => `   ${view.goal?.accepted?.[i] ? `${PALETTE.done.ansi}✓${RESET}` : "•"} ${i + 1}. ${oneLine(criterion)}`),
         ...(view.goal.criteria.length > 4 ? [dim(`   … +${view.goal.criteria.length - 4} more`)] : []),
         ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];
