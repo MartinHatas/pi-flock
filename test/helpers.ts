@@ -7,12 +7,18 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
+import { queuedFiles } from "../pi-extension/subagents/reports.ts";
 
 /** The lead extension's internals (index.ts `__test__`). */
 export const testApi = (subagentsModule as any).__test__;
 
 export function createTestDir(prefix = "subagents-test-"): string {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/** Envelopes still queued in a child's inbox dir, oldest first. */
+export function queuedInbox(sessionFile: string): any[] {
+  return queuedFiles(`${sessionFile}.inbox.d`).map((file) => JSON.parse(readFileSync(file, "utf8")));
 }
 
 export function createSessionFile(dir: string, entries: object[]): string {

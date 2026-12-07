@@ -136,6 +136,10 @@ Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and
 - **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none in auto mode). A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
+### Upgrading
+
+After updating pi-flock, `/reload` the lead, then restart or reopen its children. The inbox format changed from one appended `<session>.inbox` file to one file per message in `<session>.inbox.d/`. A child that still runs the old version gets nothing from an updated lead until you restart it. Messages queued in the old format are never run: at start the child moves them to `<session>.inbox.d/legacy-<timestamp>/` and tells you and the lead which ones it found, so you can resend what still matters.
+
 ## Delegation details
 
 ### Launch approval
@@ -174,7 +178,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 - The child acknowledges each order it starts. Acks update the panel and the dashboard without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
-- Children read messages from a session inbox file, so multiline text arrives intact.
+- The lead writes each message to the child's inbox as its own file, so multiline text arrives intact and a send that succeeded is on disk even while the child reads. A child that restarts mid-handoff tells you and the lead which messages may have reached it instead of running them again.
 
 ## What you see
 
@@ -449,7 +453,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | Direction | Channel | Carries |
 | --- | --- | --- |
 | lead → child | Launch prompt file | First work order |
-| lead → child | `<session>.inbox` (JSONL) | `subagent_message` envelopes `{v, id, kind, re, text}` |
+| lead → child | `<session>.inbox.d/` (one JSON file per message) | `subagent_message` envelopes `{v, id, kind, re, text}` |
 | lead → child | Resume in a new pane | Message to a closed child |
 | child → lead | `<session>.reports/` | Order acks, one report per order with `re`, and display-only notes (takeover, a question asked in the child's pane and whether it was answered or cancelled) |
 | lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |
@@ -465,7 +469,7 @@ Every report, question to the lead and result starts a turn in the lead; acks an
 | --- | --- |
 | New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
 | After a reload, a child is missing from the panel | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
-| A close message lists `undelivered message(s)` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Check what ran, then resend with `subagent_message`, which reopens the child. |
+| A close message lists `undelivered message(s)`, `may have been delivered already` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Messages the child took just before it stopped may or may not have run; after a restart the child reports them the same way and doesn't run them again. Check what ran, then resend with `subagent_message`, which reopens the child. |
 | A bundled profile fails at once with a provider or model error | You haven't configured its provider (`github-copilot` or `openai-codex`). Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
 | `Ctrl+Alt+F` / `Ctrl+Alt+O` do nothing (common in Warp) | The terminal sends Option as a character, not Meta, so Pi never sees the shortcut. Use `/flock` instead; in a child pane, `/flock` → **Tools list** replaces `Ctrl+Alt+O`. To get the shortcuts, make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |

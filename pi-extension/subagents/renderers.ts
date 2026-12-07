@@ -221,6 +221,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   });
   pi.registerMessageRenderer("subagent_takeover", renderChildNote);
   pi.registerMessageRenderer("subagent_user_question", renderChildNote);
+  pi.registerMessageRenderer("subagent_inbox_note", renderChildNote);
 
   // ── flock_user_message renderer (display-only note of a dashboard send) ──
   pi.registerMessageRenderer("flock_user_message", (message) => ({
@@ -245,6 +246,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         const open = [
           messages.length ? `${messages.length} undelivered message(s)` : "",
           openOrders.length ? `${openOrders.length} unreported order(s)` : "",
+          details.maybeDelivered?.length ? `${details.maybeDelivered.length} maybe delivered` : "",
+          details.preUpgrade?.length ? "pre-upgrade not run" : "",
         ].filter(Boolean).join(", ") || "inbox not checked";
         const header = `${stateFg("failed", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
           stateFg("failed", `— closed with ${open}`);

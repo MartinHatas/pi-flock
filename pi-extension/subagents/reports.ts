@@ -66,7 +66,13 @@ export function userQuestionLine(note: UserQuestionNote): string {
   const what = note.state === "asked-user" ? "asks YOU in its pane" : note.status === "cancelled" ? "cancelled" : "answered";
   return `${what} ${note.id}${note.re ? ` (re ${note.re})` : ""}: ${note.question}`;
 }
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote;
+/**
+ * Inbox messages a starting child will not run, for the child and the lead: taken
+ * but not deleted by a previous run (`maybe-delivered`: it can't tell whether they
+ * reached the model), or left by a pre-upgrade version (`pre-upgrade`: archived).
+ */
+export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: string[]; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -123,16 +129,30 @@ export function contractRelayNote(consumers: ConsumerCandidate[]): string {
 }
 
 let sequence = 0;
+let lastTs = 0;
 
 /** Atomically add one JSON payload to a queue dir; files sort in write order. */
-function enqueue(dir: string, payload: unknown): void {
+export function enqueue(dir: string, payload: unknown): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${Date.now()}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
-  writeFileSync(`${file}.tmp`, JSON.stringify(payload), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  // A clock step back must not sort a later write first.
+  lastTs = Math.max(Date.now(), lastTs);
+  writeAtomic(join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`), JSON.stringify(payload));
 }
 
-function queuedFiles(dir: string): string[] {
+/** Write `file` via `${file}.tmp` and a rename, so readers never see it half written; a failed write leaves no temp file. */
+export function writeAtomic(file: string, data: string): void {
+  try {
+    writeFileSync(`${file}.tmp`, data, { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+  } catch (error) {
+    try {
+      unlinkSync(`${file}.tmp`);
+    } catch {}
+    throw error;
+  }
+}
+
+export function queuedFiles(dir: string): string[] {
   try {
     return readdirSync(dir).filter((file) => file.endsWith(".json")).sort().map((file) => join(dir, file));
   } catch (error) {
@@ -151,6 +171,11 @@ export function isOrderAck(payload: ReportPayload): payload is OrderAck {
 
 export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
   return (payload as OrderTakeover).state === "takeover";
+}
+
+export function isInboxNote(payload: ReportPayload): payload is InboxNote {
+  const { state } = payload as InboxNote;
+  return state === "maybe-delivered" || state === "pre-upgrade";
 }
 
 export function isUserQuestionNote(payload: ReportPayload): payload is UserQuestionNote {

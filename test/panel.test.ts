@@ -1,5 +1,5 @@
 // panel.ts, renderers.ts and the dashboard: widget rows, flock panel, display helpers, frame.
-import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux, setEnv } from "./helpers.ts";
+import { testApi, createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux, queuedInbox, setEnv } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -727,7 +727,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     send("info", "heads-up");
     send("answer", "use v2", "q-1");
     send("cancel", "", "wo-1");
-    const inbox = readFileSync(`${child.sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const inbox = queuedInbox(child.sessionFile);
     assert.deepEqual(inbox, [
       { v: 2, id: "wo-1", kind: "order", text: "Run the e2e suite\nthen report" },
       { v: 2, id: "m-1", kind: "info", text: "heads-up" },
@@ -777,7 +777,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.equal(render(older).trim(), '✉ You sent answer re question 1 to "api": use v2');
 
     // A close with an undelivered info message: the steer keeps `m-5`, the card doesn't.
-    writeFileSync(`${child.sessionFile}.inbox`, `${JSON.stringify({ v: 2, id: "m-5", kind: "info", text: "fyi" })}\n`);
+    testApi.steerSubagent(child, "fyi", undefined, { id: "m-5", kind: "info" });
     const note = testApi.closeNote(child, testApi.userClosedNote(child, { exitCode: 0, elapsed: 1, sessionFile: child.sessionFile }));
     assert.match(note.message.content, /\[orchestrator info m-5\] fyi/);
     child.questions = new Map([["q-3", { re: "wo-1", audience: "user", question: "v2?" }]]);

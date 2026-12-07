@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
@@ -125,7 +125,7 @@ export function resolveRunningByName(name: string):
 
 /**
  * Deliver a follow-up message to a running subagent. Pi children get it via
- * their `${sessionFile}.inbox` (submitted by subagent-done.ts as a follow-up
+ * their inbox, one file per message (submitted by subagent-done.ts as a follow-up
  * turn) so it survives whatever the pane UI is doing — open selectors, half
  * typed input, scrolled views. Callers that inject `send` type into the pane
  * instead, newlines collapsed because
@@ -143,7 +143,7 @@ export function steerSubagent(
       (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
     } else {
       const { id, kind, re } = envelope;
-      appendFileSync(`${running.sessionFile}.inbox`, JSON.stringify({ v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text }) + "\n");
+      queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text });
     }
     return { ok: true };
   } catch (error: any) {
@@ -301,6 +301,16 @@ function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void
   }, { triggerTurn: false });
 }
 
+/** A starting child will not run some inbox messages (maybe delivered, or pre-upgrade); the lead decides. */
+function deliverInboxNote(running: RunningSubagent, payload: InboxNote): void {
+  live.pi?.sendMessage({
+    customType: "subagent_inbox_note",
+    content: `Sub-agent "${running.name}": ${payload.report}`,
+    display: true,
+    details: { name: running.name, agent: running.agent, state: payload.state, ids: payload.ids },
+  }, { triggerTurn: true, deliverAs: "steer" });
+}
+
 /**
  * U-8: the child asks the user in its own pane. Track it for the panel and dashboard
  * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
@@ -386,6 +396,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
       return;
     }
     if (isTakeover(payload)) return deliverTakeover(running, payload);
+    if (isInboxNote(payload)) return deliverInboxNote(running, payload);
     if (isUserQuestionNote(payload)) return deliverUserQuestionNote(running, payload);
     const { name, agent, cwd, intent } = running;
     const { aborted, re, status, fields } = payload;
@@ -450,24 +461,35 @@ export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" |
 
 export type ParentMessage = { message: { customType: string; content: string; display: boolean; details?: any }; options: { triggerTurn: boolean; deliverAs?: "steer" } };
 
-/** Inbox lines still queued for a closed child; moved to `${inbox}.undelivered-<ts>`. */
-function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; file?: string; error?: string } {
-  const inbox = `${sessionFile}.inbox`;
-  let files: string[];
-  let raw: string[];
-  try {
-    files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
-    raw = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
-  } catch (error: any) {
-    return { lines: [], error: String(error?.message ?? error) };
-  }
-  if (raw.length === 0) return { lines: [] };
-  const file = `${inbox}.undelivered-${now}`;
+/**
+ * Inbox messages still queued (`lines`) or taken but not deleted (`maybe`) for a
+ * closed child; their raw lines move to `${inbox}.undelivered-<ts>`. `errors`
+ * names each file that could not be read; the others are still listed.
+ */
+function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[] } {
+  const scan = scanInbox(sessionFile);
+  // Pre-upgrade archives stay on disk; renamed `.listed` so the next close doesn't list them again.
+  const archives = scan.archives.map(({ dir, messages }) => {
+    try {
+      renameSync(dir, `${dir}.listed`);
+      dir = `${dir}.listed`;
+    } catch {}
+    const ids = messages.map((message) => message.id).filter(Boolean);
+    return `${dir}: ${messages.length} message(s)${ids.length ? ` (${ids.join(", ")})` : ""}`;
+  });
+  const parse = (line: string) => parseInboxLine(line) ?? { kind: "order" as const, text: line };
+  const raw = [...scan.undelivered, ...scan.maybeDelivered];
+  if (raw.length === 0) return { lines: [], maybe: [], archives, errors: scan.errors };
+  const file = `${sessionFile}.inbox.undelivered-${now}`;
   try {
     appendFileSync(file, raw.join("\n") + "\n");
-    for (const taken of files) unlinkSync(taken);
+    for (const taken of scan.files) {
+      try {
+        unlinkSync(taken);
+      } catch {}
+    }
   } catch {} // The note still carries every message; a failed move only leaves the files in place.
-  return { lines: raw.map((line) => parseInboxLine(line) ?? { kind: "order", text: line }), file };
+  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors };
 }
 
 /**
@@ -484,25 +506,29 @@ export function closeNote(
 ): ParentMessage {
   const undelivered = takeUndelivered(running.sessionFile, now);
   const { accepted, queued } = openOrders(running);
-  const listed = new Set(undelivered.lines.map((line) => line.id).filter(Boolean));
+  const listed = new Set([...undelivered.lines, ...undelivered.maybe].map((line) => line.id).filter(Boolean));
   // An auto-exit child's final result answers every order it took.
   const unreported = running.persistent
     ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
     : [];
   for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
-  if (!undelivered.error && !undelivered.lines.length && !unreported.length) return result;
+  const error = undelivered.errors.join("; ");
+  if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) return result;
 
-  const inbox = `${running.sessionFile}.inbox`;
-  const texts = undelivered.lines.map((line) => {
+  const show = (line: InboxMessage) => {
     const text = line.text.length > 500 ? `${line.text.slice(0, 500)}…` : line.text;
     return line.id || line.kind !== "order" ? formatInboxMessage(line).replace("]\n", "] ") : text;
-  });
+  };
+  const texts = undelivered.lines.map(show);
+  const maybe = undelivered.maybe.map(show);
   const closed = result.message.details?.closed;
   const sections = [
     closed ? `Sub-agent "${running.name}" closed by the user with open work.` : result.message.content,
     ...(unreported.length ? [`Orders accepted but never reported:\n${unreported.map((line) => `- ${line}`).join("\n")}`] : []),
     ...(texts.length ? [`${texts.length} undelivered message(s):\n\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
-    ...(undelivered.error ? [`Its inbox (${inbox}) could not be checked: ${undelivered.error}. Verify before assuming queued messages ran.`] : []),
+    ...(maybe.length ? [`${maybe.length} message(s) taken but not finished when it stopped; they may have been delivered already:\n\n${maybe.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
+    ...(undelivered.archives.length ? [`Pre-upgrade messages, not run (archived):\n${undelivered.archives.map((line) => `- ${line}`).join("\n")}`] : []),
+    ...(error ? [`Part of its inbox could not be read: ${error}. Verify before assuming queued messages ran.`] : []),
     `Resend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
   ];
   return {
@@ -517,7 +543,9 @@ export function closeNote(
         messages: texts,
         openOrders: unreported,
         ...(undelivered.file ? { undeliveredFile: undelivered.file } : {}),
-        ...(undelivered.error ? { error: undelivered.error } : {}),
+        ...(maybe.length ? { maybeDelivered: maybe } : {}),
+        ...(undelivered.archives.length ? { preUpgrade: undelivered.archives } : {}),
+        ...(error ? { error } : {}),
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },

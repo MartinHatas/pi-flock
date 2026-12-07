@@ -18,7 +18,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import {
   queueQuestion,
   queueReport,
@@ -35,7 +35,7 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, inboxHasWork, isOrderText, listTakenFiles, ORCHESTRATOR_MARKER, requeueInFront } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
@@ -220,14 +220,15 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
-      // A child that died mid-send left its taken lines behind: they go first.
-      const stale = listTakenFiles(`${sessionFile}.inbox`);
-      if (stale.length) {
-        try {
-          requeueInFront(`${sessionFile}.inbox`, stale);
-        } catch {
-          // Files stay put; the parent reports them as undelivered on close.
-        }
+      // Inbox messages that will not run (pre-upgrade, or taken by a run that
+      // stopped mid-handoff): the child and the lead each get one note.
+      try {
+        openInbox(sessionFile, (note) => {
+          queueReport(sessionFile, note);
+          pi.sendMessage({ customType: "orchestrator_info", content: `[orchestrator info]\n${note.report}`, display: true }, { deliverAs: "nextTurn" });
+        });
+      } catch {
+        // No inbox dir: each send recreates it, and the tick reads what lands there.
       }
       inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
     }
@@ -236,7 +237,7 @@ export default function (pi: ExtensionAPI) {
   const closeOrder = (sessionFile: string, re: string, status: NonNullable<OrderReport["status"]>, report: string) =>
     queueReport(sessionFile, { v: 2, re, state: "report", status, report, aborted: false });
 
-  /** Act on a drained inbox batch; returns the orders that must wait for a later turn. */
+  /** Act on the inbox messages pickInbox chose; returns the orders that must wait for a later turn. */
   function deliverInbox(sessionFile: string, messages: InboxMessage[], ctx: any, idle: boolean, canStartOrder: boolean): InboxMessage[] {
     let orders = messages.filter((message) => message.kind === "order");
     for (const cancel of messages.filter((message) => message.kind === "cancel")) {
@@ -284,6 +285,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function inboxTick(sessionFile: string, ctx: any) {
+    retryInbox(sessionFile);
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;
@@ -292,7 +294,8 @@ export default function (pi: ExtensionAPI) {
     // previous order's report so each persistent work order gets its own.
     const canStartOrder = autoExit || (initialTurnEnded && idle && !reportPending);
     if (!inboxHasWork(sessionFile, canStartOrder)) return;
-    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder));
+    // A scan cut short by a read error may hide the cancel of an order: start none this tick.
+    drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, idle, canStartOrder), (messages, complete) => pickInbox(messages, canStartOrder && complete));
   }
 
   // P-10: orders the human already took over; the orchestrator hears once per order.
@@ -398,7 +401,7 @@ export default function (pi: ExtensionAPI) {
       aborted,
       failed: !!errorInfo,
       reportStatus: reportStatus ?? lastReportStatus,
-      inboxPending: !!reportFile && existsSync(`${reportFile}.inbox`),
+      inboxPending: !!reportFile && inboxPending(reportFile),
     });
     if (ctx?.hasUI) renderWidget(ctx, null);
     // Never shut down while this session still has work in flight:
