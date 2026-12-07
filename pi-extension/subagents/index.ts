@@ -1,12 +1,11 @@
 import { approvePane } from "./approval.ts";
 import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { keyHint } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { Box, Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
+import { Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { basename, dirname, join } from "node:path";
 import { execFile, execFileSync } from "node:child_process";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { promisify } from "node:util";
 import {
   readFileSync,
   writeFileSync,
@@ -15,7 +14,7 @@ import {
   unlinkSync,
   appendFileSync,
 } from "node:fs";
-import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, readRecapUpdate, recapAge, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, stateFg, type ProgressState } from "./progress.ts";
+import { latestRecap, PROGRESS_CHANGED, PULSE_INTERVAL_MS, readRecapUpdate, recapAge, showProgress, showScrollView, SPINNER_FRAMES, SPINNER_INTERVAL_MS, type ProgressState } from "./progress.ts";
 import { frameEdge, frameRow } from "./frame.ts";
 import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, readGoal, registerGoal, runGoal, type Goal } from "./goal.ts";
@@ -23,7 +22,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { createIntentWorktree } from "./worktree.ts";
 import { displayPath } from "./display.ts";
-import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type ReportStatus, type UserQuestionNote } from "./reports.ts";
+import { deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote } from "./reports.ts";
 import { dueReminderItems, hasActiveReminder, loadReminderConfig } from "./reminders.ts";
 import {
   isTmuxAvailable,
@@ -57,7 +56,6 @@ import {
   resolveNameInRegistry,
   summarizeSessionStats,
   writeSubagentLoadout,
-  type SessionStats,
   type SubagentLoadout,
 } from "./session.ts";
 import {
@@ -111,6 +109,17 @@ import {
   type SubagentResult,
 } from "./state.ts";
 
+import {
+  formatElapsed,
+  formatTokens,
+  contextWindowFor,
+  formatContextUsage,
+  formatUsageSegments,
+  oneLine,
+  registerMessageRenderers,
+  REPORT_BADGES,
+} from "./renderers.ts";
+
 export { registerToolExtension };
 
 // Survive /reload: clear timers and abort poll loops from the previous module load.
@@ -141,57 +150,6 @@ function getDefaultSessionDirFor(cwd: string, agentDir: string): string {
     mkdirSync(sessionDir, { recursive: true });
   }
   return sessionDir;
-}
-
-function formatElapsed(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}m ${s}s`;
-}
-
-/** Compact token count: 850, 3.2k, 45k. */
-function formatTokens(n: number): string {
-  return n < 1000 ? String(n) : n < 10000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
-}
-
-/**
- * Known context-window sizes by model id substring, used for the context-usage
- * gauge. Unknown models fall back to a window-less "Nk ctx" label.
- */
-function contextWindowFor(model: string | null | undefined): number | undefined {
-  if (!model) return undefined;
-  const m = model.toLowerCase();
-  if (m.includes("claude")) return 200_000;
-  if (m.includes("gpt-4.1") || m.includes("gpt-4o")) return 128_000;
-  if (m.includes("gemini")) return 1_000_000;
-  return undefined;
-}
-
-/** Context-usage gauge: "18.0%/200k" when window known, else "37k ctx". */
-function formatContextUsage(tokens: number, contextWindow: number | undefined): string {
-  if (!contextWindow) return `${formatTokens(tokens)} ctx`;
-  const pct = (tokens / contextWindow) * 100;
-  const maxStr =
-    contextWindow >= 1_000_000
-      ? `${(contextWindow / 1_000_000).toFixed(1)}M`
-      : `${Math.round(contextWindow / 1000)}k`;
-  return `${pct.toFixed(1)}%/${maxStr}`;
-}
-
-/**
- * Build the dim usage line for a completed subagent, mirroring the format of
- * the in-process subagents extension: "↑in ↓out R… W… $cost · ctx".
- * `theme.fg` is applied by the caller; this returns plain segments joined.
- */
-function formatUsageSegments(stats: SessionStats): string[] {
-  const segs: string[] = [];
-  if (stats.inputTokens) segs.push(`↑${formatTokens(stats.inputTokens)}`);
-  if (stats.outputTokens) segs.push(`↓${formatTokens(stats.outputTokens)}`);
-  if (stats.cacheReadTokens) segs.push(`R${formatTokens(stats.cacheReadTokens)}`);
-  if (stats.cacheWriteTokens) segs.push(`W${formatTokens(stats.cacheWriteTokens)}`);
-  if (stats.cost) segs.push(`$${stats.cost.toFixed(3)}`);
-  return segs;
 }
 
 /** Dim grey for secondary widget text (snippets); state colours come from PALETTE. */
@@ -558,9 +516,6 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
 const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", review: "review", ready: "done" };
 
 const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
-/** Child text on one line, with control sequences removed so it can't break the panel. */
-const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
-
 /** Second row line: what the child wants and where the user acts on it. */
 function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
   if (state === "review") return paint("review", `   ↳ reported${agent.lastReport?.re ? ` on ${agent.lastReport.re}` : ""} · /flock → Enter to review its pane `);
@@ -2636,286 +2591,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the flock dashboard", handler: (ctx) => runFlock("", ctx, flockHost) });
   }
 
-  // ── subagent_result message renderer ──
-  pi.registerMessageRenderer("subagent_result", (message, options, theme) => {
-    const details = message.details as any;
-    if (!details) return undefined;
+  registerMessageRenderers(pi);
 
-    return {
-      render(width: number): string[] {
-        const name = details.name ?? "subagent";
-        const exitCode = details.exitCode ?? 0;
-        const errorMessage = typeof details.errorMessage === "string" ? details.errorMessage : "";
-        const closed = !!details.closed;
-        const failed = !closed && (exitCode !== 0 || !!errorMessage);
-        const elapsed = details.elapsed != null ? formatElapsed(details.elapsed) : "?";
-        const bgFn = failed
-          ? (text: string) => theme.bg("toolErrorBg", text)
-          : (text: string) => theme.bg("toolSuccessBg", text);
-        const stats = (details.stats ?? null) as SessionStats | null;
-        const icon = failed ? stateFg("failed", "✗") : stateFg("done", "✓");
-        const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
-        const modelTag = stats?.model ? theme.fg("dim", ` (${stats.model})`) : "";
-        const titleSegment = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag}${modelTag} ${theme.fg("dim", "—")} `;
-
-        // Success: icon already conveys "completed", so show "N tools · duration"
-        // like the in-process extension. Failure: surface the failure reason.
-        let header: string;
-        if (failed) {
-          const reason = errorMessage === PANE_CLOSED
-            ? "failed (pane closed)"
-            : errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`;
-          header = `${titleSegment}${stateFg("failed", reason)} ${theme.fg("dim", `· ${elapsed}`)}`;
-        } else if (closed) {
-          header = `${titleSegment}${theme.fg("dim", `closed by the user · ${elapsed}`)}`;
-        } else {
-          const toolPart = stats ? `${stats.toolCount} tools · ${elapsed}` : elapsed;
-          header = `${titleSegment}${theme.fg("dim", toolPart)}`;
-        }
-
-        // Usage line: ↑in ↓out R… W… $cost · context-gauge (color-coded by %).
-        let usageLine: string | null = null;
-        if (stats) {
-          const segs = formatUsageSegments(stats).map((s) => theme.fg("dim", s));
-          if (stats.contextTokens > 0) {
-            const window = contextWindowFor(stats.model);
-            const ctxStr = formatContextUsage(stats.contextTokens, window);
-            const pct = window ? (stats.contextTokens / window) * 100 : 0;
-            const coloredCtx =
-              pct > 90 ? theme.fg("error", ctxStr) : pct > 70 ? theme.fg("warning", ctxStr) : theme.fg("dim", ctxStr);
-            segs.push(coloredCtx);
-          }
-          if (segs.length > 0) usageLine = segs.join(theme.fg("dim", " "));
-        }
-
-        const rawContent = typeof message.content === "string" ? message.content : "";
-
-        // Clean summary (remove follow-up ref and leading label for display)
-        const summary = closed ? "" : rawContent
-          .replace(/\n\nFollow up with subagent_message[\s\S]+$/, "")
-          .replace(`Sub-agent "${name}" completed (${elapsed}).\n\n`, "")
-          .replace(`Sub-agent "${name}" failed (exit code ${exitCode}).\n\n`, "")
-          .replace(
-            new RegExp(
-              `^Sub-agent "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" failed after ${elapsed} \\((provider/agent error — auto-retry exhausted|pane closed before it finished)\\)\\.\\n\\n`,
-            ),
-            "",
-          );
-
-        // Build content for the box
-        const contentLines = [header];
-        if (usageLine) contentLines.push(usageLine);
-
-        if (options.expanded) {
-          // Full view: complete summary + session info
-          if (summary) {
-            for (const line of summary.split("\n")) {
-              contentLines.push(line.slice(0, width - 6));
-            }
-          }
-          if (details.name || details.sessionFile) {
-            contentLines.push("");
-            if (details.name) {
-              contentLines.push(
-                theme.fg(
-                  "dim",
-                  `Follow up:  subagent_message({ name: "${details.name}", message: "…" })`,
-                ),
-              );
-            }
-            if (details.sessionFile) {
-              contentLines.push(theme.fg("muted", `Session file: ${displayPath(details.sessionFile)}`));
-            }
-          }
-        } else {
-          // Collapsed: preview + expand hint
-          if (summary) {
-            const previewLines = summary.split("\n").slice(0, 5);
-            for (const line of previewLines) {
-              contentLines.push(theme.fg("dim", line.slice(0, width - 6)));
-            }
-            const totalLines = summary.split("\n").length;
-            if (totalLines > 5) {
-              contentLines.push(theme.fg("muted", `… ${totalLines - 5} more lines`));
-            }
-          }
-          contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
-        }
-
-        // Render via Box for background + padding, with blank line above for separation
-        const box = new Box(1, 1, bgFn);
-        box.addChild(new Text(contentLines.join("\n"), 0, 0));
-        return ["", ...box.render(width)];
-      },
-    };
-  });
-
-  // ── subagent_status message renderer ──
-  pi.registerMessageRenderer("subagent_status", (message, options, theme) => {
-    const details = message.details as any;
-    const lines = Array.isArray(details?.lines) ? details.lines : [];
-    const overflow = typeof details?.overflow === "number" ? details.overflow : 0;
-    if (lines.length === 0 && overflow === 0) return undefined;
-
-    return {
-      render(width: number): string[] {
-        const lineWidth = Math.max(0, width - 6);
-        const contentLines = [
-          `${stateFg("working", "•")} ${theme.fg("toolTitle", theme.bold("Subagent status"))}`,
-          ...lines.map((line: string) => theme.fg("dim", truncateToWidth(line, lineWidth))),
-        ];
-
-        if (overflow > 0) {
-          contentLines.push(theme.fg("muted", `+${overflow} more running.`));
-        }
-        if (!options.expanded) {
-          contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
-        }
-
-        const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
-        box.addChild(new Text(contentLines.join("\n"), 0, 0));
-        return ["", ...box.render(width)];
-      },
-    };
-  });
-
-  // ── display-only child notes: takeover (P-10) and a user question asked in the child's pane (U-8) ──
-  const renderChildNote = (message: { content: unknown }) => ({
-    render(width: number): string[] {
-      const text = typeof message.content === "string" ? message.content : "";
-      return ["", stateFg("ready", truncateToWidth(`  ↪ ${oneLine(text)}`, width))];
-    },
-  });
-  pi.registerMessageRenderer("subagent_takeover", renderChildNote);
-  pi.registerMessageRenderer("subagent_user_question", renderChildNote);
-
-  // ── flock_user_message renderer (display-only note of a dashboard send) ──
-  pi.registerMessageRenderer("flock_user_message", (message) => ({
-    invalidate() {},
-    render(width: number): string[] {
-      const text = typeof message.content === "string" ? message.content : "";
-      return ["", stateFg("ready", truncateToWidth(`  ✉ ${text}`, width))];
-    },
-  }));
-
-  // ── subagent_undelivered message renderer ──
-  pi.registerMessageRenderer("subagent_undelivered", (message, options, theme) => {
-    const details = message.details as any;
-    if (!details) return undefined;
-
-    return {
-      render(width: number): string[] {
-        const name = details.name ?? "subagent";
-        const messages: string[] = details.messages ?? [];
-        const openOrders: string[] = details.openOrders ?? [];
-        const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
-        const open = [
-          messages.length ? `${messages.length} undelivered message(s)` : "",
-          openOrders.length ? `${openOrders.length} unreported order(s)` : "",
-        ].filter(Boolean).join(", ") || "inbox not checked";
-        const header = `${stateFg("failed", "!")} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
-          stateFg("failed", `— closed with ${open}`);
-        const contentLines = [header];
-        if (options.expanded) {
-          contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
-        } else {
-          contentLines.push(theme.fg("dim", (messages[0] ?? openOrders[0] ?? "").split("\n")[0].slice(0, width - 10)));
-          contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
-        }
-        const box = new Box(1, 1, (text: string) => theme.bg("toolErrorBg", text));
-        box.addChild(new Text(contentLines.join("\n"), 0, 0));
-        return ["", ...box.render(width)];
-      },
-    };
-  });
-
-  // ── subagent_question message renderer ──
-  pi.registerMessageRenderer("subagent_question", (message, options, theme) => {
-    const details = message.details as any;
-    if (!details) return undefined;
-
-    return {
-      render(width: number): string[] {
-        const name = details.name ?? "subagent";
-        const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
-        const bgFn = (text: string) => theme.bg("toolSuccessBg", text);
-
-        const icon = stateFg("question", "?");
-        const ids = [details.id, details.re ? `re ${details.re}` : ""].filter(Boolean).join(" ");
-        const userTag = details.audience === "user" ? ` ${stateFg("question", "→ user")} ${theme.bold(theme.inverse(stateFg("question", " YOU ")))}` : "";
-        const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", `— asks ${ids || "a question"}`)}${userTag}`;
-
-        const contentLines = [header];
-
-        if (options.expanded) {
-          contentLines.push("");
-          contentLines.push(details.question ?? "");
-          contentLines.push("");
-          contentLines.push(
-            theme.fg("dim", `Reply: subagent_message({ name: "${name}", kind: "answer"${details.id ? `, re: "${details.id}"` : ""}, message: "…" })`),
-          );
-        } else {
-          const preview = (details.question ?? "").split("\n")[0].slice(0, width - 10);
-          contentLines.push(theme.fg("dim", preview));
-          contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
-        }
-
-        const box = new Box(1, 1, bgFn);
-        box.addChild(new Text(contentLines.join("\n"), 0, 0));
-        return ["", ...box.render(width)];
-      },
-    };
-  });
-
-  // ── subagent_report message renderer ──
-  pi.registerMessageRenderer("subagent_report", (message, options, theme) => {
-    const details = message.details as any;
-    if (!details) return undefined;
-    return {
-      render(width: number): string[] {
-        return renderReportLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme);
-      },
-    };
-  });
-
-}
-
-const REPORT_BADGES: Record<ReportStatus, { glyph: string; phase: StatePhase }> = {
-  done: { glyph: "✓", phase: "done" },
-  partial: { glyph: "◐", phase: "interrupted" },
-  blocked: { glyph: "!", phase: "failed" },
-  failed: { glyph: "✗", phase: "failed" },
-  cancelled: { glyph: "⊘", phase: "ready" },
-  unknown: { glyph: "◆", phase: "review" },
-};
-
-/** `subagent_report` box: header with order id and status chip; prose collapsed to a preview. */
-function renderReportLines(details: any, content: string, expanded: boolean, width: number, theme: any): string[] {
-  const name = details.name ?? "subagent";
-  const fields = details.fields;
-  const status: ReportStatus = fields?.status ?? (details.status === "cancelled" ? "cancelled" : "unknown");
-  const badge = REPORT_BADGES[status] ?? REPORT_BADGES.unknown;
-  const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
-  const chip = fields ? formatReportChip(fields) : details.status ?? "";
-  const meta = [
-    details.re ? theme.fg("dim", details.re) : "",
-    chip ? stateFg(badge.phase, chip) : "",
-    details.aborted ? theme.fg("dim", "aborted") : "",
-  ].filter(Boolean).join(theme.fg("dim", " · "));
-  const header = `${stateFg(badge.phase, badge.glyph)} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
-    `${theme.fg("dim", "— reports")}${meta ? ` ${meta}` : ""}`;
-  // The prose follows the one-line content header.
-  const body = content.replace(/^[^\n]*\n\n/, "");
-  const lines = body.split("\n");
-  const contentLines = [truncateToWidth(header, Math.max(0, width - 4))];
-  if (expanded) {
-    contentLines.push("", ...lines);
-  } else {
-    contentLines.push(...lines.slice(0, 5).map((line) => theme.fg("dim", truncateToWidth(line, Math.max(0, width - 6)))));
-    if (lines.length > 5) contentLines.push(theme.fg("muted", `… ${lines.length - 5} more lines`));
-    contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
-  }
-  const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
-  box.addChild(new Text(contentLines.join("\n"), 0, 0));
-  return ["", ...box.render(width)];
 }
