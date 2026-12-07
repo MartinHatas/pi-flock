@@ -79,7 +79,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | S-C | Wave 1C (index.ts): slug/stamp helpers (#6), stopTimer helper (#9), mux wrappers index side (#10), dead bits (#11a,d,e,f), comments + duplicated tool texts (#19) | done (040fd99) | after direct-ask, home-paths merge |
 | S-D | Wave 2: remove Claude CLI (#3) → fork/lineage modes (#4) → shared `buildChildCommand` for spawn+resume (#5, fixes missing `PI_SUBAGENT_SURFACE` on resume) → one `reportWhenDone` (#7, #8) | done (9b3243f) | needs approvals |
 | S-E | Wave 2: drop v1/legacy compat (#13) | done (eb89844) | needs confirmation no pre-v2 panes open |
-| S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | todo | L |
+| S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | split done (22d12ce); shared row builder (#14) still open | L |
 | S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
 | S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | todo | found by simplify-a |
 
@@ -130,6 +130,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- S-F merged: index.ts 3388 → ~910 lines across agents/state/renderers/orders/watch/panel/launch; reviewed by reviewer (gpt-6.2-sol): OK with notes. Fixed its P2 (22d12ce): reload guard now runs first (in state.ts) so a failed load still clears old timers. 280/280.
 - Codex rejects `gpt-6.2-astra` on a ChatGPT account; reviewer, evidence-auditor and oracle now default to `openai-codex/gpt-6.2-sol` (verified with a live `pi -p` call, as were gpt-6.1-sol and the Copilot sols).
 - Live U-8 test (scout ask-test, haiku-4.5): multi-select question opened in the child's pane, lead got dim asked/answered notes without a turn, child summarised the 4 picks and auto-exited with its result. In-pane questions work end to end.
 - U-8 merged (a36d4db): `ask_question` audience user opens a flock dialog (port of ask-user-question) in the child's pane, blinks + bell; lead gets dim `asked-user`/`user-answered` notes; U-5 lead dialog deleted; orchestrator questions still routed. +674/−415. 280/280.
