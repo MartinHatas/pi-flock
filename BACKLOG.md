@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- LIVE BUG fixed (bb1a0e0): after the S-F split the lead panel never rendered. Pi 1.8's static jiti loader proxies modules and freezes properties on first read, so `export let latestCtx` stayed null in importers. Shared state is now `live = {ctx, pi, childPhases}`; guard test bans `export let`; loader test runs index.ts through Pi's own `discoverAndLoadExtensions`. Known: a pulse-timer leak between tests remains.
 - LD-6 merged (2ecb212): persistent `ops` profile (opus-5.5) with secret/MFA/Draft-MR/no-unordered-deploy rules; all `=== "repo"` checks generalised to persistent profiles. Lead-delegation batch LD-1…7 complete. 304/304.
 - LD-4/5 merged (183e3a0): `repo:` clones into `PI_FLOCK_WORKSPACE` (reuse on same origin, 5-min git timeout), empty repos launch without worktree + Draft-MR/ask-before-main rule, `context_files` → "Read these first", `/flock goal notes <path>` added to every order. Not yet run end to end with a real clone + pane. 301/301.
 - LD-1/2/3/7 merged (fbf458e): `flock_lead_role` prompt section, file-writing steps must be delegated, mutation nudge (3rd change per repo, steer before next model call, toast, dashboard counter), `lead-may`, deterministic spinner test. 289/289.
