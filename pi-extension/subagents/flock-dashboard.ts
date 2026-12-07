@@ -52,7 +52,7 @@ export type DashboardView = {
   children: DashboardChild[];
 };
 
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "goal" | "spawn" | "legend" | "flock" | "auto";
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "auto";
 export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
@@ -63,6 +63,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
+  { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
   { key: "l", label: "l", action: "legend", text: "what the colours mean" },
@@ -71,7 +72,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {
-  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close",
+  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", worktrees: "worktrees",
   goal: "goal", spawn: "spawn", legend: "legend", flock: "mode", auto: "auto", help: "keys",
 };
 

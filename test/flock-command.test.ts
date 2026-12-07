@@ -29,8 +29,10 @@ describe("/flock command (flock-command.ts)", async () => {
    * Fake host + ui: `answers` feeds select/input/editor/confirm in order; `keys` holds the keys typed
    * into each dashboard opening (Esc is pressed after them); every call is recorded.
    */
-  function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData()) {
+  function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData(), extra: any = {}) {
     const calls: string[] = [];
+    /** Bodies of the confirm dialogs, in order. */
+    const confirms: string[] = [];
     const s = { children: [], flockOn: true, autoApprove: false, ...state };
     const next = (kind: string, title: string, options?: string[]) => {
       calls.push(`${kind}:${title}${options ? ` [${options.join(" | ")}]` : ""}`);
@@ -41,7 +43,7 @@ describe("/flock command (flock-command.ts)", async () => {
       select: async (title: string, options: string[]) => next("select", title, options),
       input: async (title: string) => next("input", title),
       editor: async (title: string) => next("editor", title),
-      confirm: async (title: string) => next("confirm", title),
+      confirm: async (title: string, message: string) => { confirms.push(message); return next("confirm", title); },
       notify: (text: string) => { calls.push(`notify:${text}`); },
       custom: (factory: Function, options: any) => new Promise((done) => {
         calls.push(`dashboard${options?.overlay ? "" : " (not an overlay)"}`);
@@ -67,8 +69,12 @@ describe("/flock command (flock-command.ts)", async () => {
       message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
       toggleTools: () => calls.push("tools"),
       backToLead: () => calls.push("lead"),
+      leftBehind: () => [],
+      worktrees: () => [],
+      pruneWorktree: () => undefined,
+      ...extra,
     };
-    return { calls, screens, run: (args: string) => runFlock(args, ctx, host as any) };
+    return { calls, confirms, screens, run: (args: string) => runFlock(args, ctx, host as any) };
   }
 
   it("offers only child items inside a child pane", () => {
@@ -196,6 +202,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["x"], [true]), ["dashboard", "confirm:Cancel wo-7 for api?", "message cancel api re wo-7: ", "dashboard"]);
     assert.deepEqual(await run(["x"], [false]), ["dashboard", "confirm:Cancel wo-7 for api?", "dashboard"]);
     assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
+    assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
     assert.deepEqual(await run(["u"]), ["dashboard", "auto true", "dashboard"]);
     assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
@@ -420,7 +427,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoApprove: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "goal ", "spawn ", "on", "off", "auto "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "auto "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);

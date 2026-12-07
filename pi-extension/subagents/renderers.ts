@@ -63,6 +63,10 @@ export function formatUsageSegments(stats: SessionStats): string[] {
 /** Child text on one line, with control sequences removed so it can't break the panel. */
 export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
+/** A closed child's worktree, branch, state and cleanup command (UX-9); shown in full, so the command can be copied. */
+const leftBehindLines = (details: { leftBehind?: unknown }): string[] =>
+  Array.isArray(details.leftBehind) ? details.leftBehind.filter((line): line is string => typeof line === "string") : [];
+
 export function registerMessageRenderers(pi: ExtensionAPI): void {
   // ── subagent_result message renderer ──
   pi.registerMessageRenderer("subagent_result", (message, options, theme) => {
@@ -133,6 +137,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         // Build content for the box
         const contentLines = [header];
         if (usageLine) contentLines.push(usageLine);
+        contentLines.push(...leftBehindLines(details).map((line) => theme.fg("dim", line)));
 
         if (options.expanded) {
           // Full view: complete summary + session info
@@ -248,6 +253,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
           contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
         } else {
           contentLines.push(theme.fg("dim", (messages[0] ?? openOrders[0] ?? "").split("\n")[0].slice(0, width - 10)));
+          contentLines.push(...leftBehindLines(details).map((line) => theme.fg("dim", line)));
           contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
         }
         const box = new Box(1, 1, (text: string) => theme.bg("toolErrorBg", text));

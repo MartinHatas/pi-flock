@@ -8,7 +8,7 @@ import { frameRow } from "./frame.ts";
 import { goalBadges, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
-import { createIntentWorktree } from "./worktree.ts";
+import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath } from "./display.ts";
 import { MESSAGE_KINDS } from "./reports.ts";
@@ -31,6 +31,7 @@ import {
 import {
   getSessionId,
   readNameRegistry,
+  readSubagentLoadout,
   registerName,
 } from "./session.ts";
 import {
@@ -870,6 +871,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (!child) ctx.ui.notify(`No open child named ${name}`, "warning");
     return child;
   };
+  /** Directories of running children: this session's, and any child pane in the lead's tmux window. */
+  const liveCwds = () => [
+    ...[...runningSubagents.values()].flatMap((child) => (child.cwd ? [child.cwd] : [])),
+    ...readChildPanes().flatMap(({ metadata }) => {
+      try { const cwd = JSON.parse(metadata).cwd; return typeof cwd === "string" ? [cwd] : []; } catch { return []; }
+    }),
+  ];
+  /** Directories this session's children used: running ones and every registered child's saved loadout. */
+  const childCwds = (ctx: ExtensionContext) => {
+    const registry = readNameRegistry(getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()));
+    return new Set([
+      ...[...runningSubagents.values()].flatMap((child) => [child.cwd, child.sourceCwd].filter((cwd): cwd is string => !!cwd)),
+      ...Object.values(registry).flatMap((entry) => {
+        const cwd = typeof entry?.sessionFile === "string" ? readSubagentLoadout(entry.sessionFile)?.cwd : undefined;
+        return cwd ? [cwd] : [];
+      }),
+    ]);
+  };
   const flockHost: FlockHost = {
     state: (ctx) => {
       const now = Date.now();
@@ -904,6 +923,22 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const child = findChild(ctx, name);
       if (!child) return;
       try { closeSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+    },
+    leftBehind: (name) => {
+      const cwd = [...runningSubagents.values()].find((item) => item.name === name)?.cwd;
+      const worktree = cwd ? flockWorktreeAt(cwd) : undefined;
+      return worktree ? leftBehindLines(worktree) : [];
+    },
+    worktrees: (ctx) => {
+      try { return flockWorktrees(childCwds(ctx), liveCwds()); }
+      catch (error) {
+        ctx.ui.notify(`Could not list flock worktrees: ${(error as Error).message}`, "warning");
+        return [];
+      }
+    },
+    pruneWorktree: (_ctx, worktree) => {
+      try { return pruneFlockWorktree(worktree, liveCwds()); }
+      catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
     dashboard: () => {
