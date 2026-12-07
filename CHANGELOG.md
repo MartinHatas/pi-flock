@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Batch launch approval: launches the lead starts together (parallel `subagent` calls, a codemode `Promise.allSettled` batch) share one dialog, `◆ APPROVE · 3 launches`, with `Enter approve all · R one by one · Esc cancel all`; `R` opens each in the usual preview to edit or skip it. Auto mode still skips the dialog.
+- Nested launches follow the lead's current `/flock auto` mode, published as `@pi-lead-auto` on the lead pane and found via `PI_SUBAGENT_LEAD_PANE`. In manual mode the child asks in its own pane: new `approval` phase (`@pi-child-phase`), card `◆ WAITING FOR APPROVAL`, one bell; the lead's row reads `waiting · approval`.
 - Child card: `INTERRUPTED` gets a next step (`Interrupted · type here to continue, or /flock → Back to lead`; one-line card `type to continue · /flock → lead`), and a card with no next step shows `/flock → Tools list` once in its footer instead of `/flock ─── /flock → Tools list`.
 - On-screen hints no longer suggest `Ctrl+Alt` shortcuts, which many terminals (Warp by default) never deliver: the child card and tools list point to `/flock` → **Tools list**. README: tmux mouse mode in the quick start, and troubleshooting for Option-as-Meta (Warp, iTerm2, Terminal.app) and unresponsive border buttons.
 - Child card: next-step lines for `REPORTED · REVIEW`, `READY TO CLOSE` and `FAILED`; `Back to lead` in the child's `/flock` (`/flock lead`); the last report's outcome survives turns typed in the pane until the next order. Lead dashboard and panel treat failed and stalled children as needing you: auto-selected after reviews, `p` highlighted, panel hint `<name> failed · /flock then p`.

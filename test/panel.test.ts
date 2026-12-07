@@ -450,7 +450,7 @@ describe("subagent display helpers", () => {
 
     it("pulses question and review between their colour and bold-inverse; failed and done stay steady", () => {
       const { PALETTE, PULSE } = { PALETTE: paletteModule.PALETTE, PULSE: 700 };
-      for (const [state, phase] of [["asking", "question"], ["review", "review"]] as const) {
+      for (const [state, phase] of [["asking", "question"], ["approval", "approval"], ["review", "review"]] as const) {
         assert.equal(testApi.widgetIcon(state, 0, false), `${PALETTE[phase].ansi}${strip(testApi.widgetIcon(state, 0))}\x1b[0m`);
         assert.ok(testApi.widgetIcon(state, PULSE, false).startsWith(`\x1b[1;7m${PALETTE[phase].ansi}`));
         assert.equal(testApi.widgetIcon(state, PULSE * 2, false), testApi.widgetIcon(state, 0, false));
@@ -462,7 +462,7 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", working: "working", asking: "question", review: "review", waiting: "ready",
+        active: "working", working: "working", asking: "question", approval: "approval", review: "review", waiting: "ready",
         idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
       };
       assert.deepEqual(testApi.WIDGET_PHASE, expected);
@@ -545,7 +545,7 @@ it("prefers the published phase over activity data; activity only flags a stall"
 it("uses one glyph set from the palette in the widget, legend and child card", () => {
   const { PALETTE } = paletteModule;
   assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.glyph])),
-    { working: "◉", question: "?", review: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
+    { working: "◉", question: "?", approval: "◆", review: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
   const legend = testApi.legendLines().map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
   for (const [phase, swatch] of Object.entries(PALETTE)) assert.ok(legend.some((line: string) => line.startsWith(`${swatch.glyph} ${phase}`)), phase);
   assert.equal(testApi.widgetGlyph("active", 0, false), "⠋", "working spins while motion is on");
@@ -668,6 +668,27 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     // The dashboard view carries the same attention, so it can pick the same child.
     const view = testApi.dashboardView([idle, done, review, userQ], on, phases);
     assert.deepEqual(view.children.map((c: any) => [c.name, c.attention]), [["api", undefined], ["web", "review"], ["smoke", "question"], ["docs", "done"]]);
+  }));
+
+  it("shows `waiting · approval` while a child's own launch approval waits in its pane (P1-7)", withLead(async (dir) => {
+    const { PALETTE } = paletteModule;
+    const { recommendedKey } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const repo = makeChild(dir, "api", "%5", { orders: new Map([["wo-2", "accepted"]]), orderGoals: new Map() });
+    const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "done", chip: "done", text: "Status: done" } });
+    const phases = new Map([["%5", "approval"], ["%3", "review"]]);
+    const render = () => testApi.renderFlockPanelLines([review, repo], 110, phases, on);
+    const lines = strip(render());
+    assert.match(lines[0], /· 1 approval · 1 review/);
+    assert.ok(lines.some((line: string) => /◆ .*◆5 api wo-2 .* waiting · approval │$/.test(line)), lines.join("\n"));
+    assert.ok(lines.some((line: string) => /^│   ↳ asks YOU to approve a launch in its pane · \/flock → Enter to approve there +│$/.test(line)));
+    // It blocks the child like a question for you: it leads the hint, in amber.
+    assert.match(lines.at(-1)!, /^╰ ◆ api waits for your approval · \/flock then Enter ─+╯$/);
+    assert.ok(render().at(-1)!.includes(`\x1b[1m${PALETTE.approval.ansi}◆ api waits`));
+    const view = testApi.dashboardView([review, repo], on, phases);
+    const api = view.children.find((c: any) => c.name === "api");
+    assert.equal(strip([api.status])[0], "waiting · approval");
+    assert.equal(api.attention, "approval");
+    assert.deepEqual(recommendedKey(api), { action: "focus", phase: "approval" });
   }));
 
   it("stays within narrow widths, falling back to glyph counts", withLead((dir) => {

@@ -113,6 +113,16 @@ export function createMockExtensionApi() {
   const registeredMessageRenderers: Array<any> = [];
   const sentUserMessages: string[] = [];
   const sentMessages: Array<any> = [];
+  // pi's shared event bus between extensions.
+  const listeners = new Map<string, Function[]>();
+  const events = {
+    on(channel: string, handler: Function) {
+      listeners.set(channel, [...(listeners.get(channel) ?? []), handler]);
+    },
+    emit(channel: string, data: unknown) {
+      for (const handler of listeners.get(channel) ?? []) handler(data);
+    },
+  };
   return {
     handlers,
     fire: (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
@@ -123,6 +133,7 @@ export function createMockExtensionApi() {
     sentUserMessages,
     sentMessages,
     api: {
+      events,
       on(event: string, handler: Function) {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       },

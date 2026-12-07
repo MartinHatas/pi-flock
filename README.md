@@ -125,6 +125,10 @@ Before Pi opens or reopens a pane, it shows a scrollable preview in the same amb
 
 `/flock auto on` skips the preview for new launches, including worktree creation. Reopening a closed child always asks. Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
 
+**Several launches at once.** When the lead starts several children together (parallel `subagent` calls in one turn, or one codemode `Promise.allSettled` batch), you get one dialog for all of them: `╭ ◆ APPROVE · 3 launches ╮`, each launch numbered with its details and work order, and `Enter approve all · R one by one · Esc cancel all`. `R` walks through the launches in the usual single preview, where `E` edits one work order and Esc skips just that launch. A launch that clones a repository (`repo`) checks the remote first and can arrive too late for the shared dialog; it then gets its own.
+
+**Children launching children.** A child that may spawn (for example `worker` starting a `scout`) follows the lead's current auto mode, read when it launches. The lead publishes `/flock auto` as the `@pi-lead-auto` option on its tmux pane; children find that pane through `PI_SUBAGENT_LEAD_PANE`, passed down every level. In auto mode the child launches without asking. In manual mode the preview opens in the child's own pane: its card shows `◆ WAITING FOR APPROVAL` and `↪ approve or cancel the launch below`, its border phase reads `approval`, and the bell rings once with `<name> needs approval: Launch <child>`. The lead's panel row says `waiting · approval` with `↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there`, and the panel hint `<name> waits for your approval · /flock then Enter`. The lead's own border is not marked; that `● NEEDS YOU` is for the lead's own dialogs.
+
 ### Same directory, worktrees
 
 pi-flock keeps one persistent child per directory (symlinks resolved):
@@ -219,6 +223,7 @@ What to do when a child…
 | --- | --- |
 | `?` asks YOU | `Enter`, answer the dialog in its pane |
 | `?` asks the lead | Nothing: the lead answers. `a` answers it yourself |
+| `◆` asks approval | `Enter`, approve or cancel its launch in its pane |
 | `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
 | `✓` ready to close | `c` closes it |
 | `✗` failed or stalled | `p` peeks at what broke; `Enter` focuses its pane |
@@ -228,7 +233,7 @@ After each dialog the dashboard comes back on the same child. Messages, answers 
 
 ### Colours
 
-Every surface uses one colour per state, from `palette.ts`: blue working, amber question, magenta review, green done, orange interrupted, red failed, grey idle. The panel row (glyph, label, `wo-7` tag), the header counts, the dashboard, the child card and the report chip in the lead always agree. Question and review rows pulse to bold-inverse; failed rows stay steady red. Glyphs come from the same place, so the card, panel, Legend and border agree. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall (red) for a working child or one without a phase. The `◆` badge colour says *which* child, not its state. Press `l` in the dashboard (or run `/flock legend`) for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
+Every surface uses one colour per state, from `palette.ts`: blue working, amber question and approval, magenta review, green done, orange interrupted, red failed, grey idle. The panel row (glyph, label, `wo-7` tag), the header counts, the dashboard, the child card and the report chip in the lead always agree. Question, approval and review rows pulse to bold-inverse; failed rows stay steady red. Glyphs come from the same place, so the card, panel, Legend and border agree. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall (red) for a working child or one without a phase. The `◆` badge colour says *which* child, not its state. Press `l` in the dashboard (or run `/flock legend`) for the full key. Set `PI_FLOCK_REDUCED_MOTION=1` to stop spinners, pulses and the duck.
 
 ### Child card
 
@@ -247,6 +252,7 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | --- | --- |
 | `○ READY` | Idle, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
+| `◆ WAITING FOR APPROVAL` | A launch of its own waits for your approval in this pane. Next step: `approve or cancel the launch below` |
 | `? WAITING FOR ANSWER` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
 | `● REPORTED · REVIEW` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (one-line card: `read the report · /flock → lead`) |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Done · /quit closes this pane, or /flock → Back to lead` (one-line card: `/quit to close · /flock → lead`) |
@@ -272,6 +278,7 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 | --- | --- |
 | `working` (with a spinner) | blue |
 | `question` | orange |
+| `approval` | badge colour; border line amber |
 | `review` | purple |
 | `✓ READY TO CLOSE` | green |
 | `interrupted` | dark orange |

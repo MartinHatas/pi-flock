@@ -4,7 +4,8 @@ import { PALETTE } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
-export type ChildPhase = "working" | "question" | "review" | "done" | "interrupted" | "failed" | "ready";
+/** `approval`: a launch approval dialog of its own waits in the pane (P1-7). */
+export type ChildPhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
 
 /** Phase after a turn ends; a running agent is always `working`. */
 export function childPhase(turn: {
@@ -79,6 +80,7 @@ export const QUESTION_NEXT_STEP = { full: "Waiting for an answer · type it here
 export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "answer the question below" };
 /** UX-2, UX-3: what the human does next in this pane once the child reported, failed or was interrupted. */
 export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
+  approval: { full: "approve or cancel the launch below", short: "approve the launch below" },
   review: { full: "Reported · read it above, then /flock → Back to lead to reply", short: "read the report · /flock → lead" },
   done: { full: "Done · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
@@ -94,6 +96,7 @@ export const goalBadges = {
   ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
   working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
   question: { glyph: PALETTE.question.glyph, label: "WAITING FOR ANSWER", color: "warning", attention: true },
+  approval: { glyph: PALETTE.approval.glyph, label: "WAITING FOR APPROVAL", color: "warning", attention: true },
   review: { glyph: PALETTE.review.glyph, label: "REPORTED · REVIEW", color: "accent", attention: true },
   done: { glyph: PALETTE.done.glyph, label: "READY TO CLOSE", color: "success" },
   interrupted: { glyph: PALETTE.interrupted.glyph, label: "INTERRUPTED", color: "warning" },

@@ -3,7 +3,7 @@
  * tmux pane border, and messages in the lead. Identity (which child) stays the
  * pane badge colour in tmux.ts; this palette only says what state a child is in.
  */
-export type StatePhase = "working" | "question" | "review" | "done" | "interrupted" | "failed" | "ready";
+export type StatePhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
 
 type Swatch = {
   /** tmux colour name for border formats and styles. */
@@ -21,6 +21,7 @@ const fg = (n: number) => `\x1b[38;5;${n}m`;
 export const PALETTE: Record<StatePhase, Swatch> = {
   working: { tmux: "colour39", ansi: fg(39), glyph: "◉", meaning: "working on an order" },
   question: { tmux: "colour214", ansi: fg(214), glyph: "?", meaning: "waiting for your answer" },
+  approval: { tmux: "colour214", ansi: fg(214), glyph: "◆", meaning: "waiting for you to approve a launch in its pane" },
   review: { tmux: "colour170", ansi: fg(170), glyph: "●", meaning: "reported, needs your review" },
   done: { tmux: "colour42", ansi: fg(42), glyph: "✓", meaning: "done, ready to close" },
   interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", meaning: "interrupted" },

@@ -6,6 +6,8 @@ import {
   restoreEnvVar,
   withMockedNow,
   createMockExtensionApi,
+  fakeTmux,
+  setEnv,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, after, beforeEach, afterEach, mock } from "node:test";
@@ -707,6 +709,24 @@ describe("multi-repo orchestration", () => {
       });
     });
 
+    it("passes the top lead's pane down every level as PI_SUBAGENT_LEAD_PANE (P1-7)", () => {
+      withTempDir((dir) => {
+        const restore = [restoreEnvVar.bind(null, "TMUX_PANE", process.env.TMUX_PANE), restoreEnvVar.bind(null, "PI_SUBAGENT_LEAD_PANE", process.env.PI_SUBAGENT_LEAD_PANE)];
+        try {
+          // The lead: its own pane.
+          process.env.TMUX_PANE = "%3";
+          delete process.env.PI_SUBAGENT_LEAD_PANE;
+          assert.ok(build(dir, false).command.includes(`PI_SUBAGENT_LEAD_PANE=${shellEscape("%3")}`));
+          // A child launching a grandchild: the lead's pane, not its own.
+          process.env.TMUX_PANE = "%8";
+          process.env.PI_SUBAGENT_LEAD_PANE = "%3";
+          assert.ok(build(dir, true).command.includes(`PI_SUBAGENT_LEAD_PANE=${shellEscape("%3")}`));
+        } finally {
+          for (const undo of restore) undo();
+        }
+      });
+    });
+
     it("keeps the spawn and resume file names and builds the same running record", () => {
       withTempDir((dir) => {
         const spawn = build(dir, false);
@@ -1026,6 +1046,93 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     await runTool("subagent_message", { name: "svc", message: "Goal: paused goal" }, { goal: { ...goal, status: "paused" } });
     const texts = readFileSync(`${sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line).text);
     assert.deepEqual(texts, [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi", "yes", "Goal: paused goal"]);
+  });
+
+  describe("nested and batched launch approval (P1-7, P1-8)", () => {
+    /** Fake tmux: `show-options` prints the lead's `@pi-lead-auto` from `mode`; a split prints no pane id, so an approved launch fails right there. */
+    function withFakeTmux(run: (tmux: { setLeadAuto: (on: boolean) => void; splits: () => number }) => Promise<void>) {
+      return async () => {
+        if (!hasTmux()) return;
+        const mode = join(root, "lead-auto");
+        writeFileSync(mode, "");
+        const tmux = fakeTmux({ pane: null, script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = show-options ] && cat '${mode}'\nexit 0` });
+        try {
+          await run({ setLeadAuto: (on) => writeFileSync(mode, on ? "1\n" : ""), splits: () => tmux.calls().filter((line) => line.startsWith("split-window")).length });
+        } finally {
+          tmux.restore();
+        }
+      };
+    }
+    /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys`. */
+    function launcher(keys: string[] = []) {
+      const { api, registeredTools } = createMockExtensionApi();
+      api.getActiveTools = () => ["subagent"];
+      (subagentsModule as any).default(api);
+      const tool = registeredTools.find((t) => t.name === "subagent");
+      const sessionDir = join(root, "sessions");
+      mkdirSync(sessionDir, { recursive: true });
+      const dialogs: string[] = [];
+      const ctx = {
+        cwd: root, hasUI: true,
+        sessionManager: { getSessionFile: () => join(sessionDir, "s.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "s", getBranch: () => [] },
+        ui: {
+          notify() {}, setStatus() {}, setWidget() {},
+          custom: (factory: Function) => new Promise((done) => {
+            const component = factory({ terminal: { rows: 400 }, requestRender() {} }, {}, {}, done);
+            dialogs.push(strip(component.render(120)[0]).replace(/─+╮$/, "╮"));
+            component.handleInput(keys.shift() ?? "\x1b");
+            component.dispose();
+          }),
+        },
+      };
+      /** Resolves to the tool's error code; an approved launch fails at the pane split (`launched`). */
+      const launch = (name: string) => tool.execute("call", { agent: "scout", name, task: `Goal: ${name}` }, undefined, undefined, ctx)
+        .then((result: any) => result.details.error, (error: Error) => (/split-window/.test(error.message) ? "launched" : error.message));
+      return { launch, dialogs };
+    }
+
+    it("a child follows the lead's current auto mode: asks in manual mode, skips the dialog in auto mode, and follows a switch after launch", withFakeTmux(async ({ setLeadAuto, splits }) => {
+      const restore = setEnv({ PI_SUBAGENT_SESSION: join(root, "child.jsonl"), PI_SUBAGENT_LEAD_PANE: "%98", PI_SUBAGENT_AGENT: undefined });
+      try {
+        // Manual (the lead's default): the child asks in its own pane.
+        const manual = launcher(["\x1b"]);
+        assert.equal(await manual.launch("look"), "approval required");
+        assert.deepEqual(manual.dialogs, ["╭ ◆ APPROVE · Launch look ╮"]);
+        // The lead turns auto on after this child launched: its next launch skips the dialog.
+        setLeadAuto(true);
+        const auto = launcher();
+        assert.equal(await auto.launch("look"), "launched");
+        assert.deepEqual(auto.dialogs, []);
+        assert.equal(splits(), 1);
+        // And back off.
+        setLeadAuto(false);
+        const off = launcher(["\x1b"]);
+        assert.equal(await off.launch("look"), "approval required");
+        assert.equal(off.dialogs.length, 1);
+      } finally {
+        restore();
+      }
+    }));
+
+    it("the lead's auto mode reaches children only through its own pane option", withFakeTmux(async ({ setLeadAuto }) => {
+      // Not a child (no PI_SUBAGENT_SESSION): the lead pane option is ignored; the lead's own switch decides.
+      setLeadAuto(true);
+      const lead = launcher(["\x1b"]);
+      assert.equal(await lead.launch("look"), "approval required");
+      assert.equal(lead.dialogs.length, 1);
+    }));
+
+    it("3 parallel launches show exactly one dialog: Enter launches all 3, Esc launches none", withFakeTmux(async ({ splits }) => {
+      const approve = launcher(["\r"]);
+      assert.deepEqual(await Promise.all(["a", "b", "c"].map(approve.launch)), ["launched", "launched", "launched"]);
+      assert.equal(approve.dialogs.length, 1);
+      assert.match(approve.dialogs[0], /^╭ ◆ APPROVE · 3 launches ─+ 1–18 of \d+ ╮$/);
+      assert.equal(splits(), 3);
+      const cancel = launcher(["\x1b"]);
+      assert.deepEqual(await Promise.all(["d", "e", "f"].map(cancel.launch)), ["approval required", "approval required", "approval required"]);
+      assert.equal(cancel.dialogs.length, 1);
+      assert.equal(splits(), 3, "no pane for a cancelled batch");
+    }));
   });
 
   it("/flock goal notes stores a readable notes file on the goal", async () => {
