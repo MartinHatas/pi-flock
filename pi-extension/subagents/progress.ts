@@ -32,7 +32,7 @@ export type ProgressState = {
 export type ProgressOptions = {
   /** "auto": one line in small panes; "always": one line everywhere. Default: full card. */
   compact?: "auto" | "always";
-  /** Dim hint right-aligned on the full card's footer. */
+  /** Dim hint on the full card's footer: right-aligned beside a next step, else in its place. */
   hint?: string;
   /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
   focused?: () => boolean;
@@ -161,8 +161,10 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
           ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /recap")}`,
           ...(state.next ? [stateColor(theme, state, ` ↪ ${state.next.full}`)] : []),
         ];
-        const hint = state.next ? theme.bold(stateColor(theme, state, state.next.short)) : theme.fg("dim", "/flock");
-        return frameBox({ title, right, body, hint, hintRight: options.hint ? theme.fg("dim", options.hint) : "" }, width);
+        // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
+        const optionsHint = options.hint ? theme.fg("dim", options.hint) : "";
+        const hint = state.next ? theme.bold(stateColor(theme, state, state.next.short)) : optionsHint || theme.fg("dim", "/flock");
+        return frameBox({ title, right, body, hint, hintRight: state.next ? optionsHint : "" }, width);
       },
     }), { placement: "aboveEditor" });
   };

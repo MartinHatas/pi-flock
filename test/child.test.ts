@@ -474,7 +474,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.doesNotMatch(child.progressLines(120, { terminal: { rows: 40 } }).join("\n"), /Waiting for an answer/);
   });
 
-  it("names the next step on the card for review, done and failed (UX-2, UX-3)", async () => {
+  it("names the next step on the card for review, done, failed and interrupted (UX-2, UX-3)", async () => {
     const child = await bootChild("repo");
     child.fire("session_start");
     const card = () => child.progressLines(120, { terminal: { rows: 40 } });
@@ -500,10 +500,20 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[4].includes(`${paletteModule.PALETTE.failed.ansi}see the error · /flock → lead`));
     assert.equal(compact(), "✗ svc-a · see the error · /flock → lead");
 
-    // Idle and working have no step: the footer stays /flock.
+    // Interrupted: continue here or go back to the lead.
+    child.fire("input", { text: "retry", source: "interactive" });
+    child.fire("agent_start");
+    child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] });
+    assert.match(card()[0], /^svc-a · Ⅱ INTERRUPTED/);
+    assert.equal(card()[3], "↪ Interrupted · type here to continue, or /flock → Back to lead");
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.interrupted.ansi} ↪ Interrupted`), "orange");
+    assert.match(card()[4], /^type to continue · \/flock → lead ─+ \/flock → Tools list$/);
+    assert.equal(compact(), "Ⅱ svc-a · type to continue · /flock → lead");
+
+    // Idle and working have no step: the footer names /flock once.
     child.fire("agent_start");
     assert.ok(!card().some((line: string) => line.startsWith("↪")), card().join("\n"));
-    assert.match(card().at(-1)!, /^\/flock ─+ \/flock → Tools list$/);
+    assert.equal(card().at(-1), "/flock → Tools list");
     // Stop the spinner and pulse timers this test started.
     child.fire("session_shutdown");
   });
@@ -767,7 +777,7 @@ it("extracts the scoped child goal from plain and markdown work orders", async (
   assert.equal(workOrderGoal("No work order header"), "");
 });
 
-it("pulses attention states only while the pane is unfocused and right-aligns the tools hint", async () => {
+it("pulses attention states only while the pane is unfocused and puts the tools hint on the footer", async () => {
   const { registerProgress, PULSE_INTERVAL_MS } = await import("../pi-extension/subagents/progress.ts");
   mock.timers.enable({ apis: ["setInterval"] });
   try {
@@ -797,9 +807,9 @@ it("pulses attention states only while the pane is unfocused and right-aligns th
     assert.equal(renders, 4);
     assert.match(head(), /^╭ svc-a · \[\? WAITING/);
 
-    // Full card: hint right-aligned on the footer; none in compact mode.
+    // Full card without a next step: the hint takes the footer's left side; none in compact mode.
     const full = widget.render(100).map(strip);
-    assert.match(full.at(-1), /^╰ \{\/flock\} ─+ \{Ctrl\+Alt\+O tools\} ╯$/);
+    assert.match(full.at(-1), /^╰ \{Ctrl\+Alt\+O tools\} ─+╯$/);
     assert.equal(visibleWidth(full.at(-1)), 100);
     assert.doesNotMatch(widget.render(69).concat(widget.render(40)).join("\n"), /Ctrl/);
     tui.terminal.rows = 12;
