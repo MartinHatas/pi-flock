@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A late report on an order that is already closed (e.g. an aborted report queued as the pane was killed, delivered after reopen) shows as a dim display-only note and no longer wakes the lead.
 - Lead role in the lead's system prompt while flock mode is on: recon, plan, delegate, review, merge, release, deploy; no repo edits of its own beyond user-asked one-liners and release bookkeeping. `/flock goal lead-may <list>` adds allowances.
 - The `subagent` guideline now delegates every plan step that writes files in a repository, with the children proposed alongside the plan.
 - Mutation nudge: the lead's own `edit`/`write` and mutating `bash` calls are counted per git repo; every 3rd one warns you and steers the lead to delegate before its next model call. `lead edits: <repo> N` in the dashboard.

@@ -50,7 +50,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-8 | Children ask the user in their own pane (flock port of ask-user-question dialog), blinking + bell; lead gets display-only notes; lead-side U-5 dialog removed; orchestrator questions still routed | done (a36d4db) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
-| B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | todo | seen live: bughunt wo-1 (aborted) after reopen |
+| B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | done | display-only note, no turn; seen live: bughunt wo-1 (aborted) after reopen |
 
 ## UX audit (ux-map, 2026-12-06): top 10
 
