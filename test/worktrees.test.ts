@@ -3,12 +3,12 @@ import { createTestDir, createMockExtensionApi, fakeTmux, testApi } from "./help
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 
 describe("flock worktrees (UX-9, item 19)", async () => {
-  const { createIntentWorktree, flockWorktrees, flockWorktreeAt, pruneFlockWorktree, cleanupCommand } = await import("../pi-extension/subagents/worktree.ts");
+  const { createIntentWorktree, flockWorktrees, flockWorktreeAt, pruneFlockWorktree } = await import("../pi-extension/subagents/worktree.ts");
   const { runFlock } = await import("../pi-extension/subagents/flock-command.ts");
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -50,7 +50,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     const states = Object.fromEntries(flockWorktrees([repo], live).map((wt) => [wt.branch, wt]));
     assert.deepEqual(
       [merged, dirty, running, unmerged].map(({ branch }) => [states[branch].merged, states[branch].dirty, states[branch].live]),
-      [[true, false, false], [true, true, false], [true, false, true], [false, false, false]],
+      [[true, undefined, false], [true, "uncommitted changes", false], [true, undefined, true], [false, undefined, false]],
     );
     assert.equal(states[merged.branch].target, "main");
 
@@ -90,7 +90,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
 
     // The prune checks again: a stale "merged, clean" snapshot never deletes unmerged, dirty or running work.
     for (const kept of [dirty, running, unmerged]) {
-      const stale = { ...states[kept.branch], merged: true, dirty: false, live: false };
+      const stale = { ...states[kept.branch], merged: true, dirty: undefined, live: false };
       assert.match(pruneFlockWorktree(stale, live)!, /uncommitted changes|running|not merged/);
       assert.ok(existsSync(kept.path) && branchExists(repo, kept.branch), kept.branch);
     }
@@ -109,7 +109,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       const live = testApi.liveChildCwds();
       assert.deepEqual(tmux.calls(), ["list-panes -a -F #{@pi-child-state}"], "the whole server, not the lead's window");
       const states = Object.fromEntries(flockWorktrees([repo], live).map((wt) => [wt.branch, wt]));
-      assert.deepEqual([elsewhere, own, free].map(({ branch }) => [states[branch].merged, states[branch].dirty, states[branch].live]), [[true, false, true], [true, false, true], [true, false, false]]);
+      assert.deepEqual([elsewhere, own, free].map(({ branch }) => [states[branch].merged, states[branch].dirty, states[branch].live]), [[true, undefined, true], [true, undefined, true], [true, undefined, false]]);
       for (const kept of [elsewhere, own]) {
         assert.equal(pruneFlockWorktree(states[kept.branch], live), "a child is running in it");
         assert.equal(pruneFlockWorktree({ ...states[kept.branch], live: false }, testApi.liveChildCwds()), "a child is running in it", "checked again at prune time");
@@ -129,31 +129,30 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     }
   });
 
-  it("names the worktree, branch, state and cleanup command in the close note and the close confirmation", async () => {
+  it("names the worktree, branch and state in the close note and the close confirmation, and points to /flock worktrees", async () => {
     const made = worktree("closing", false);
     const sessionFile = join(dir, "closing.jsonl");
     const result = { name: "api", task: "", summary: "", sessionFile, exitCode: 0, elapsed: 90 };
     const final = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd }, result);
-    const command = cleanupCommand(flockWorktreeAt(made.cwd)!);
+    const cleanUp = "Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and the worktree is clean.";
     assert.equal(final.message.content, [
       'Sub-agent "api" closed by the user',
       "",
       `Left behind: worktree ${made.path} on branch ${made.branch} (not merged into main · clean).`,
-      `Clean up: ${command}`,
-      "Git refuses this until the branch is merged and the worktree is clean.",
+      cleanUp,
     ].join("\n"));
-    const root = realpathSync(repo);
-    assert.equal(command, `rm -f ${made.path}/node_modules && git -C ${root} worktree remove ${made.path} && git -C ${root} branch -d ${made.branch}`);
+    // No copy-paste shell command: `rm -f …/node_modules` would delete a regular file of that name too (UX2-01).
+    assert.doesNotMatch(final.message.content, /\brm\b|git -C|worktree remove/);
     assert.equal(final.options.triggerTurn, false);
     assert.deepEqual(final.message.details.leftBehind, final.message.content.split("\n").slice(2));
-    // The card shows the lines, so the command can be copied.
+    // The card shows the lines.
     const { api, registeredMessageRenderers } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_result");
     (await import("@earendil-works/pi-coding-agent")).initTheme();
     const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text };
     const card = renderer(final.message, { expanded: false }, theme).render(1000).join("\n");
-    assert.ok(card.includes(`Clean up: ${command}`));
+    assert.ok(card.includes(cleanUp));
 
     // A child outside a flock worktree gets no lines.
     const plain = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: repo }, result);
@@ -165,5 +164,60 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     const host = { state: () => ({ children: [{ name: "api", label: "api" }], flockOn: true, autoApprove: false }), leftBehind: () => final.message.details.leftBehind } as any;
     await runFlock("close api", ctx, host);
     assert.equal(confirms[0], ["Kills the pane; the close is reported like any other.", ...final.message.details.leftBehind].join("\n"));
+  });
+
+  it("keeps worktrees with ignored files or a node_modules that is not a symlink; prunes one whose only extra is a node_modules symlink (A1-01, UX2-01)", async () => {
+    // Untracked `node_modules` entries, before main ignores anything.
+    const file = worktree("nm-file", true);
+    writeFileSync(join(file.path, "node_modules"), "a real file");
+    const folder = worktree("nm-dir", true);
+    mkdirSync(join(folder.path, "node_modules"));
+    writeFileSync(join(folder.path, "node_modules", "kept.txt"), "a real directory");
+    // Main ignores scratch/ and node_modules from here on, as most repos do.
+    const ignoring = createIntentWorktree(repo, "ignoring");
+    writeFileSync(join(ignoring.path, ".gitignore"), "scratch/\nnode_modules\n");
+    git(ignoring.path, "add", ".gitignore");
+    git(ignoring.path, "commit", "-qm", "ignore");
+    git(repo, "merge", "-q", "--ff-only", ignoring.branch);
+    const ignored = worktree("ignored", true);
+    mkdirSync(join(ignored.path, "scratch"));
+    writeFileSync(join(ignored.path, "scratch", "local-notes"), "mine");
+    const ignoredFile = worktree("nm-ignored-file", true);
+    writeFileSync(join(ignoredFile.path, "node_modules"), "a real file, ignored");
+    // An ignored node_modules link: pruned, its target untouched.
+    mkdirSync(join(dir, "deps-ignored"));
+    writeFileSync(join(dir, "deps-ignored", "pkg.js"), "dependency");
+    symlinkSync(join(dir, "deps-ignored"), join(ignoring.path, "node_modules"));
+
+    const states = Object.fromEntries(flockWorktrees([repo]).map((wt) => [wt.branch, wt]));
+    const kept = { [file.branch]: "node_modules is not a symlink", [folder.branch]: "node_modules is not a symlink", [ignored.branch]: "ignored files", [ignoredFile.branch]: "node_modules is not a symlink" };
+    for (const [branch, reason] of Object.entries(kept)) {
+      assert.equal(states[branch].dirty, reason, branch);
+      assert.equal(states[branch].merged, true, branch);
+    }
+    assert.equal(states[ignoring.branch].dirty, undefined);
+
+    // The list names the reason.
+    const notes: string[] = [];
+    const ctx = { ui: { confirm: async () => true, notify: (text: string) => { notes.push(text); } } } as any;
+    const host = { state: () => ({ children: [], flockOn: true, autoApprove: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+    const { worktreeLine } = await import("../pi-extension/subagents/flock-command.ts");
+    assert.match(worktreeLine(states[ignored.branch]), /^• keep .* · merged into main · ignored files · no child running$/);
+    assert.match(worktreeLine(states[file.branch]), /^• keep .* · merged into main · node_modules is not a symlink · no child running$/);
+    await runFlock("worktrees", ctx, host);
+
+    // Stale "clean" snapshots are checked again at prune time.
+    for (const branch of Object.keys(kept)) {
+      assert.match(pruneFlockWorktree({ ...states[branch], dirty: undefined })!, /^not clean: /, branch);
+    }
+    assert.equal(readFileSync(join(file.path, "node_modules"), "utf8"), "a real file");
+    assert.equal(readFileSync(join(folder.path, "node_modules", "kept.txt"), "utf8"), "a real directory");
+    assert.equal(readFileSync(join(ignored.path, "scratch", "local-notes"), "utf8"), "mine");
+    assert.equal(readFileSync(join(ignoredFile.path, "node_modules"), "utf8"), "a real file, ignored");
+    for (const branch of Object.keys(kept)) assert.ok(branchExists(repo, branch), branch);
+
+    assert.equal(existsSync(ignoring.path), false);
+    assert.equal(branchExists(repo, ignoring.branch), false);
+    assert.equal(readFileSync(join(dir, "deps-ignored", "pkg.js"), "utf8"), "dependency", "the link target is untouched");
   });
 });
