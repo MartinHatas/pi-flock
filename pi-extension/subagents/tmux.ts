@@ -531,6 +531,9 @@ export function leadAutoApprove(pane = process.env.PI_SUBAGENT_LEAD_PANE): boole
 
 /** Dialogs open in the lead pane that wait on the user; overlapping ones clear the mark when the last closes. */
 let leadDialogsWaiting = 0;
+/** What `@pi-lead-attention` is known to be; undefined after a failed write, so the next sync writes it again. */
+let leadAttentionShown: boolean | undefined = false;
+let leadAttentionWriting = false;
 
 /**
  * UX-1: while a lead dialog waits on the user, the lead border reads `● NEEDS YOU`
@@ -540,14 +543,27 @@ let leadDialogsWaiting = 0;
 export function setLeadAttention(on: boolean, reason: string): void {
   const pane = process.env.TMUX_PANE;
   if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
-  const before = leadDialogsWaiting;
   leadDialogsWaiting = Math.max(0, leadDialogsWaiting + (on ? 1 : -1));
-  if ((before === 0) !== (leadDialogsWaiting === 0)) {
-    try {
-      execFileSync("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-attention", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-attention"], { stdio: "ignore", timeout: 2000 });
-    } catch {} // Cosmetic: the pane may be gone.
-  }
+  syncLeadAttention();
   if (on) ringBell(`🦆 lead needs you: ${reason}`, pane);
+}
+
+/**
+ * A2-19: bring `@pi-lead-attention` to the wanted state without blocking pi. One write at a time, so they land
+ * in order; a failed or timed-out write is retried once, and after that the next call (a dialog, or the panel's
+ * refresh) writes it again, so a stuck `● NEEDS YOU` is never left behind silently.
+ */
+export function syncLeadAttention(retry = true): void {
+  const pane = process.env.TMUX_PANE;
+  const on = leadDialogsWaiting > 0;
+  if (leadAttentionWriting || on === leadAttentionShown || !pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION) return;
+  leadAttentionWriting = true;
+  execFile("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-attention", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-attention"], { timeout: 5000 }, (error) => {
+    leadAttentionWriting = false;
+    leadAttentionShown = error ? undefined : on;
+    // Success: catch up with any change made meanwhile. Failure: one retry.
+    if (!error || retry) syncLeadAttention(!error);
+  });
 }
 
 /** Install our format when borders are off (`install`), or upgrade one we wrote before. A custom format is left alone. */

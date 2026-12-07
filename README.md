@@ -62,7 +62,7 @@ If Pi says `Subagents require tmux`, you started Pi outside tmux.
 
 ### Pin a goal
 
-Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). When a check is met, accept it with `/flock goal check <n>` (undo with `/flock goal uncheck <n>`), or press `g` → **Accept or uncheck a check…** in the dashboard; the panel and dashboard show `2/5 checks`. Only you accept checks; the lead has no tool for it. The lead sees the active goal, with the checks you accepted, in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
+Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). When a check is met, accept it with `/flock goal check <n>` (undo with `/flock goal uncheck <n>`), or press `g` → **Accept or uncheck a check…** in the dashboard; the panel and dashboard show `2/5 checks`. Only you accept checks; the lead has no tool for it. The lead sees the active goal, with the checks you accepted, in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. With flock mode off the goal stays saved but out of the lead's prompt, and returns when flock is back on. The full subcommand list is in [Commands](#commands).
 
 ### Lead role
 
@@ -240,7 +240,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile with a task |
 | `l` | Legend |
-| `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / auto-approve on or off |
+| `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / auto-approve on or off. Turning flock off while children are open or auto-approve is on asks first, and says that open children keep working in their panes and can still report. |
 | `?` | What to do in each state, and the key help |
 | `Esc` | Close the dashboard |
 
@@ -381,7 +381,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock goal notes <path>` | Attach a lead notes file; its path goes under `Read these first:` in every new work order. |
 | `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
-| `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. |
+| `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. Needs flock mode on. |
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
 | `/flock auto on\|off` | Skip or restore launch approval. |
 

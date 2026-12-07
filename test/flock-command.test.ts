@@ -99,6 +99,34 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "auto true", "auto false"]);
   });
 
+  it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
+    for (const args of ["spawn scout map auth", "spawn", "spawn repo"]) {
+      const h = harness({ flockOn: false }, ["scout — Read-only recon", "map auth"]);
+      await h.run(args);
+      assert.deepEqual(h.calls, ["notify:Flock mode is off: /flock on to spawn children."]);
+    }
+  });
+
+  it("o asks before flock off when children are open or auto-approval is on, and says what keeps running (UX-11)", async () => {
+    const run = async (state: any, answers: unknown[] = []) => {
+      const h = harness(state, answers, [["o"], []]);
+      await h.run("");
+      return { calls: h.calls, confirms: h.confirms };
+    };
+    const keeps = "The lead loses its spawning and messaging tools until flock is back on (o or /flock on); the goal stays saved.";
+    assert.deepEqual(await run({ children }, [false]), {
+      calls: ["dashboard", "confirm:Turn flock mode off?", "dashboard"],
+      confirms: [`2 children stay open in their panes, keep working and can still report.\n${keeps}`],
+    });
+    assert.deepEqual((await run({ children: children.slice(0, 1), autoApprove: true }, [true])), {
+      calls: ["dashboard", "confirm:Turn flock mode off?", "flock false", "dashboard"],
+      confirms: [`1 child stays open in its pane, keeps working and can still report.\nAuto-approval turns off.\n${keeps}`],
+    });
+    // Nothing running and manual approval: no question; turning flock on never asks.
+    assert.deepEqual((await run({})).calls, ["dashboard", "flock false", "dashboard"]);
+    assert.deepEqual((await run({ children, flockOn: false })).calls, ["dashboard", "flock true", "dashboard"]);
+  });
+
   it("falls back to the matching menu step when an argument is missing or unknown", async () => {
     let h = harness({ children }, ["◆6 web · waiting"]);
     await h.run("focus");

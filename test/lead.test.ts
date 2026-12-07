@@ -92,7 +92,7 @@ describe("orchestrator workflow", () => {
     assert.equal(notes.at(-1), "Goal (active) · 1/3 checks: ship it\n✓ 1. provider tests\n• 2. consumer tests\n• 3. docs");
     // The lead's prompt says which checks the user accepted.
     const { api: lead, handlers } = createMockExtensionApi();
-    registerGoal(lead);
+    registerGoal(lead, () => true);
     const options = { sections: {} as Record<string, string> };
     for (const handler of handlers.get("before_agent_start") ?? []) await handler({ systemPromptOptions: options }, reloaded);
     assert.equal(options.sections.orchestrator_goal.split("\n").slice(0, 2).join("\n"), [
@@ -257,7 +257,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     };
     const ctx: any = { cwd: dir, hasUI: true, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text) } };
     try {
-      registerGoal(pi);
+      registerGoal(pi, () => flockOn);
       const leadRole = registerLeadRole(pi, () => flockOn);
       await fire("session_start", {});
       const prompt = async () => {
@@ -288,6 +288,11 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
       assert.equal(leadRole.editsLabel(), undefined);
       flockOn = false;
       assert.equal((await prompt()).flock_lead_role, undefined);
+      // A2-13: off, the goal's delegation text stays out of the prompt; the goal stays saved and returns with flock.
+      assert.equal((await prompt()).orchestrator_goal, undefined);
+      flockOn = true;
+      assert.match((await prompt()).orchestrator_goal, /ship it/);
+      flockOn = false;
       await fire("tool_call", { toolName: "write", toolCallId: "d", input: { path: join(other, "d.yaml") } });
       assert.equal(leadRole.editsLabel(), undefined);
     } finally {

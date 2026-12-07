@@ -253,7 +253,6 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
 
 export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
-  registerGoal(pi);
   function progressState(ctx: ExtensionContext): ProgressState {
     const goal = readGoal(ctx);
     const children = [...runningSubagents.values()];
@@ -286,6 +285,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoApprove = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoApprove() : autoApprove && isOrchestrating());
+  registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
     const ctx = live.ctx;

@@ -153,6 +153,8 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
       return host.goal(ctx, command as GoalCommand, text);
     }
     case "spawn": {
+      // Off, the lead has no subagent tool: a spawn would only start a turn asking for it.
+      if (!state.flockOn) return ctx.ui.notify("Flock mode is off: /flock on to spawn children.", "warning");
       const [, profile = "", task = ""] = arg.match(/^(\S*)\s*([\s\S]*)$/) ?? [];
       const known = host.profiles().some((item) => item.name === profile);
       if (known && task) return host.spawn(ctx, profile, task);
@@ -198,7 +200,9 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "spawn": return void (await spawnFlow(ctx, host));
     case "legend": return host.legend(ctx);
     case "worktrees": return worktreesFlow(ctx, host);
-    case "flock": return host.setFlock(ctx, !state.flockOn);
+    case "flock":
+      if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
+      return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
@@ -244,6 +248,17 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       return;
     }
   }
+}
+
+/** `o` turning flock off: asks first when children are open or auto-approval is on, and says what keeps running. */
+async function confirmFlockOff(ctx: ExtensionContext, { children, autoApprove }: FlockState): Promise<boolean> {
+  if (!children.length && !autoApprove) return true;
+  const open = children.length === 1 ? "1 child stays open in its pane, keeps working and can still report." : `${children.length} children stay open in their panes, keep working and can still report.`;
+  return ctx.ui.confirm("Turn flock mode off?", [
+    ...(children.length ? [open] : []),
+    ...(autoApprove ? ["Auto-approval turns off."] : []),
+    "The lead loses its spawning and messaging tools until flock is back on (o or /flock on); the goal stays saved.",
+  ].join("\n"));
 }
 
 export type ContractRelay = { from: string; re?: string; text: string };

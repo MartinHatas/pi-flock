@@ -7,7 +7,7 @@ import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
-import { paneBadge } from "./tmux.ts";
+import { paneBadge, syncLeadAttention } from "./tmux.ts";
 import { humanIds } from "./display.ts";
 import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./status.ts";
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
@@ -391,6 +391,8 @@ export const setPanelStateReader = (read: () => PanelState) => { readPanelState 
 export function updateWidget() {
   const ctx = live.ctx;
   if (!ctx?.hasUI) return;
+  // A2-19: rewrite a lead `● NEEDS YOU` mark whose last write failed.
+  syncLeadAttention();
 
   if (runningSubagents.size === 0 && widgetInterval) widgetInterval = stopTimer(WIDGET_INTERVAL_KEY);
   // A child keeps its own card; it shows the panel only while it runs children of its own.
