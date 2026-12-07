@@ -365,6 +365,19 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isUserQuestionNote(payload)) return deliverUserQuestionNote(running, payload);
     const { name, agent, cwd, intent } = running;
     const { aborted, re, status, fields } = payload;
+    // One report per order: an order already closed (by a close note or an earlier report) is final, so a
+    // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
+    const current = re ? childOrders(running).get(re) : undefined;
+    const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
+    if (late) {
+      live.pi!.sendMessage({
+        customType: "subagent_report",
+        content: `Sub-agent "${name}": late report on ${re}${aborted ? " (aborted)" : ""}, ignored: ${re} is already closed.\n\n${payload.report}`,
+        display: true,
+        details: { name, agent, cwd, intent, aborted, re, late: true, ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
+      }, { triggerTurn: false });
+      return;
+    }
     if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
     // With fields the chip already carries the status.
     const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");

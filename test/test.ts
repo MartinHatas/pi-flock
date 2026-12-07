@@ -4591,6 +4591,33 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("shows a late report on an order a close note already closed without waking the lead (B11)", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = mkdtempSync(join(tmpdir(), "pi-v2-late-"));
+    const { api, sentMessages } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "accepted");
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      assert.deepEqual(testApi.closeNote(child, quiet, 7).message.details.openOrders, ["wo-1 (accepted)"]);
+
+      // Reopened: the aborted wo-1 report queued as the pane died arrives, then wo-2 reports normally.
+      const reopened = makeChild(dir);
+      testApi.setOrderState(reopened, "wo-2", "accepted");
+      queueReport(reopened.sessionFile, { v: 2, re: "wo-1", state: "report", report: "half done", aborted: true });
+      queueReport(reopened.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(reopened);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.details.re, message.details.late, options.triggerTurn]), [
+        ["wo-1", true, false], ["wo-2", undefined, true],
+      ]);
+      assert.match(sentMessages[0].message.content, /late report on wo-1 \(aborted\), ignored: wo-1 is already closed\.\n\nhalf done$/);
+      assert.equal(reopened.lastReport.re, "wo-2", "a late report never replaces the latest one");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("treats an auto-exit child's final result as the reply to all its open orders", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-v2-auto-"));
     try {
