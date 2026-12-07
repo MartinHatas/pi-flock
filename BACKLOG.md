@@ -101,7 +101,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 |---|---|---|---|
 | 7 | Nested spawns: inherit parent auto-approve (env) or auto-approve read-only profiles; parent shows "waiting · approval" | done (0eed6ac) | B5 |
 | 8 | One approval dialog for a parallel spawn batch | done (0eed6ac) | |
-| 9 | Persist auto-approve per session branch (opt-in) | todo | safety trade-off; confirm with user |
+| 9 | Persist auto-approve per session branch (opt-in) | won't do | safety trade-off; confirm with user |
 | 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | done (via `@pi-child-phase`) | |
 | 11 | tmux notification + bell when a child asks or reports while user is in another pane | todo | |
 | 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | todo | |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- P1-9 dropped (user): auto-approve keeps resetting to manual at session start; no persistence.
 - P1-7/8 merged (0eed6ac): lead publishes `@pi-lead-auto`; children get `PI_SUBAGENT_LEAD_PANE` and read it per launch (live; doubt → manual). New `approval` phase: child card `◆ WAITING FOR APPROVAL`, bell, lead row `waiting · approval`. Launches within 100 ms share one `◆ APPROVE · N launches` dialog (Enter all · R one by one · Esc all). Known: `repo:` clone launches can miss the window (shortcut); border word `approval` not amber; one unexplained integration tmux-surface failure (1 of 2 runs). 327/327.
 - Card polish merged (06b7b7a): INTERRUPTED next step (`↪ Interrupted · type here to continue, or /flock → Back to lead`; short `type to continue · /flock → lead`); footer with no next step is `/flock → Tools list` only (no duplicate). 316/316. Running: approvals (P1-7 inherit lead auto mode, P1-8 one dialog per batch).
 - S-G merged (f34d287): test.ts (6.9k) → 12 `test/*.test.ts` (max 1053 lines) + `test/helpers.ts` (one fake pi, one fakeTmux, loadChildExtension). Flakes fixed: harness fires session_shutdown for loaded children (pulse leak); fake tmux pre-run so macOS first-exec check can't hit the 2s execFileSync timeout; fixed sleeps → tmuxIdle(). All 313 old test names kept + 2 regression checks; 316 tests; 20/20 serial and 30 parallel-load runs green.
