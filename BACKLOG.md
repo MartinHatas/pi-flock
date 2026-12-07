@@ -167,6 +167,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- A2-9 hit live: `delivery` (working on A2-9) printed code containing the exit marker; the lead's pane-text exit detection killed it twice within seconds of resume. The close note said "closed by the user" — kills by exit detection are mislabelled; check the label when A2-9 lands. Workaround in its order: mask the literal in tool output.
 - A2-13 + A2-19 merged (7f817b8): flock off drops the goal prompt section and `/flock spawn` only notifies; dashboard `o` confirms when children are open or auto is on. `setLeadAttention` async, serialized, one retry, known-state reconcile on `updateWidget`. Gaps: typed `/flock off` doesn't confirm; completion still offers spawn when off; reconcile needs a panel event. 364/364.
 - A2-10 merged (76ae734): launch id in every prompt/identity/script filename; names unique case-insensitively across live, launching and closed (registry) children, error says how to reach the existing one; `s` asks for a name (default `repo-2`); clone origin rechecked in ensureClone. Behaviour change: reusing a closed child's name now errors. 361/361.
 - A2-3b merged (2af5477): unmatched cancels held on incomplete scans and claimed last; `.announced` marker after the pre-upgrade note (retried on start, real paths for unmoved files); archive read errors propagate, unreadable archive stays listable. 358/358.
