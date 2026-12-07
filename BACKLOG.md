@@ -49,7 +49,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-7 | One framed card style (shared frame module) for lead panel and child card with goal + recap; dashboard shows each child's goal and recap | done (82ec856) | user request |
 | U-8 | Children ask the user in their own pane (flock port of ask-user-question dialog), blinking + bell; lead gets display-only notes; lead-side U-5 dialog removed; orchestrator questions still routed | done (a36d4db) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
-| A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
+| A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | done (pass 2 → A2-*) | read-only |
 | B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | done (eb20d62) | display-only note, no turn; seen live: bughunt wo-1 (aborted) after reopen |
 
 ## UX audit (ux-map, 2026-12-06): top 10
@@ -140,8 +140,32 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 21 | Optional repo name → path map (repos.md) | todo | |
 | 22 | Migrate to `@earendil-works/*`, fix `package.json` metadata | done (7a12ac5) | |
 
+## Audit pass 2 (2026-12-07, v0.2.0): bugs, simplify, UX
+
+| ID | Sev | Finding (source ids from the audit reports) | Status | Size |
+|---|---|---|---|---|
+| A2-1 | P0 | Prune and close-note cleanup delete ignored/untracked user files (`git status` skips ignored; `rm -f node_modules` hits regular files). Check ignored files, exempt only a verified symlink; close note points to `/flock worktrees` instead of a raw command (A1-01, UX2-01) | todo | S |
+| A2-2 | P0 | In-pane user answers copied into the lead transcript (≤200 chars in note + sidecar): send only id + answered/cancelled upstream (A1-02) | todo | S |
+| A2-3 | P0 | Inbox append can succeed into an unlinked file while the child drains → lost order/answer: one atomically renamed file per message (A1-03) | todo | M |
+| A2-4 | P1 | Delivery: report marked terminal and envelope deleted before the lead persists it; abort drops it. Keep envelope until confirmed in the lead session (A1-05) | todo | M |
+| A2-5 | P1 | Child reports/exits on `agent_end` although Pi may retry; publish at `agent_settled` (A1-06) | todo | M |
+| A2-6 | P1 | Lead resume ignores queued reports/inbox of children whose pane is gone: reconcile registry on session_start (A1-07) | todo | M |
+| A2-7 | P1 | Child `/reload` while idle: inbox gate closed, next local turn reported against old order (A1-08) | todo | M |
+| A2-8 | P1 | Order id reused when the registry write fails: fail the send instead (A1-10) | todo | S |
+| A2-9 | P1 | Exit detected from `__SUBAGENT_DONE_n__` anywhere in pane text: use a per-launch exit sidecar (A1-11) | todo | M |
+| A2-10 | P1 | Names: `API`/`api` share launch artifacts (A1-04); explicit names overwrite a closed child's registry entry, dashboard `s` reuses names (UX2-04); clone race reuses a checkout with another origin (A1-09) | todo | S |
+| A2-11 | P1 | Dashboard: `m` orders skip goal notes (S2-01); crash at width 12–14 (S2-02); progress vs dashboard status drift, hidden accepted orders (S2-03) | todo | M |
+| A2-12 | P1 | States: merged/done beats live asking/approval, `Status: done` alone shows green close on unmerged worktree (UX2-02); pruned child still offers `m reopen` (UX2-03) | todo | M |
+| A2-13 | P1 | Flock off still injects goal delegation text and `/flock spawn` still starts a turn (UX2-05) | todo | S |
+| A2-14 | P1 | Lead reload loses open in-pane question state (UX2-06); hung tool never becomes `stalled` (UX2-07) | todo | M |
+| A2-15 | P2 | Approval: abort during edit stalls the batch (A1-12); batch footer hides `Esc cancel all` at ~50 cols (UX2-09) | todo | S |
+| A2-16 | P2 | Short panes: question dialog has no height budget, dashboard detail/help can't scroll (UX2-08); panel caps children not lines (UX2-12) | todo | M |
+| A2-17 | P2 | Ids leak: `[orchestrator info m-N]` in child, `wo-N` in relay editor heading (UX2-11); README quick start assumes the Copilot model (UX2-10) | todo | S |
+| A2-18 | P2 | Simplify (~160–230 lines): test-only exports/`export *` (S2-04), write-only activity fields (S2-05), pane-typing transport (S2-06), one order record (S2-07), card modes (S2-08), `oneLine` copies + frameBox tuples (S2-09), duplicate phase tests (S2-10) | todo | M |
+
 ## Log
 
+- A-1 pass 2 on v0.2.0: audit-bugs (12), audit-simplify (10), audit-ux (12) → 18 rows A2-1…18 (3 P0). UX-11 disposition from audit-ux: keep `s` dir + unique name (A2-10), panel line cap (A2-16), `o` confirm when switching off with live children; defer lead-width floor; multi-line checks low.
 - LIVE BUG fixed (7d54cab): one-shot children (reviewer etc.) showed a lone top frame edge as their card (compact "always"). Now every child gets the full card; small panes (<70 cols or <20 rows) get a closed 2-line frame (bottom: next ?? goal ?? hint ?? /flock). Sweep test: no size renders a lone top edge. 340/340.
 - U-3b follow-up (6f10a00): lead goal prompt JSON `criteria: [{text, accepted}]`; `/flock progress` shows `Goal: … · n/total checks` + numbered ✓/• checks. 340/340.
 - U-3b merged (36b6def): `/flock goal check <n>` / `uncheck <n>` (user only; no model tool), `accepted: boolean[]` in the goal entry; panel `◎ … · 2/5 checks`, dashboard ✓/• numbered list, `g` menu toggle. Gap: accepted states not yet in the lead's `orchestrator_goal` prompt or `/flock progress`. 340/340.
