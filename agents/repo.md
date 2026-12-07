@@ -1,6 +1,8 @@
 ---
 name: repo
 description: Persistent per-repository agent for multi-repo work. One per directory; stays open for the user to review and steer; reports each orchestrator work order back.
+model: github-copilot/claude-opus-5.5
+thinking: high
 auto-exit: false
 system-prompt: append
 ---
