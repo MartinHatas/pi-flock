@@ -19,6 +19,7 @@ import {
   focusSurface,
   markLeadPane,
   unmarkLeadPane,
+  setLeadAttention,
   paneBadge,
   readChildPanes,
   peekSurface,
@@ -353,6 +354,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       agent.abortController?.abort(reason);
     }
     runningSubagents.clear();
+  });
+
+  // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
+  const askingUser = new Set<string>();
+  pi.on("tool_execution_start", (event) => {
+    if (event.toolName !== "ask_user_question" || askingUser.has(event.toolCallId)) return;
+    askingUser.add(event.toolCallId);
+    setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
+  });
+  pi.on("tool_execution_end", (event) => {
+    if (askingUser.delete(event.toolCallId)) setLeadAttention(false, "");
   });
 
   // The spawning tools are always registered here. Whether a child process can

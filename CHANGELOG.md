@@ -12,6 +12,7 @@
 - Bundled `ops` profile (persistent) for infrastructure, deploy-repo and secrets work: never prints secrets, asks you before MFA/SSO prompts, changes only through a branch and a Draft MR/PR, runs deploys and applies only when the work order says so, prefers dry-run/plan/diff first.
 - Every persistent profile now works like `repo`: intents and worktrees, the work order's goal, the full child card, the pane label with the intent and the panel tag. Previously only the profile named `repo` got these.
 - `/flock goal notes <path>` adds a lead notes file to `Read these first:` in every new work order and `subagent_message` order while the goal is active.
+- The lead's tmux border shows an amber `● NEEDS YOU` while a launch/reopen approval or the lead's `ask_user_question` dialog waits on you, with one bell and tmux message per prompt; it clears when the dialog closes (answered, cancelled or aborted). Shows once a child has installed the flock border.
 - Fixed: the lead's flock panel never rendered in real Pi sessions after the index.ts split. Pi's extension loader freezes imported `export let` bindings at their first read, so shared state now lives in one exported object.
 
 ## [0.1.0] - 2026-12-06
