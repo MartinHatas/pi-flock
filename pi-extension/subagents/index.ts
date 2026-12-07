@@ -5,7 +5,7 @@ import { Text, truncateToWidth } from "@mariozechner/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
 import { frameRow } from "./frame.ts";
-import { goalBadges, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { goalBadges, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree } from "./worktree.ts";
@@ -443,7 +443,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }
 
         const fail = (text: string, error: string) => ({ content: [{ type: "text" as const, text }], details: { error } });
-        // LD-4: `repo` picks (and after approval clones or fetches) the checkout; LD-5: context files.
+        // LD-4: `repo` picks (and after approval clones or fetches) the checkout; LD-5: context files and lead notes.
         let clone: ReturnType<typeof planClone> | undefined;
         if (params.repo) {
           try { clone = planClone(params.repo.trim(), params.cwd); }
@@ -453,7 +453,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const contextFiles = checkContextFiles(params.context_files ?? []);
         if (contextFiles.error) return fail(contextFiles.error, "invalid context_files");
         params.context_files = contextFiles.files;
-        const readFirst = contextFiles.files;
+        const readFirst = [...contextFiles.files, ...goalNotes(ctx)];
 
         const spawnDefs = loadAgentDefaults(params.agent);
         const cwd = spawnDefs && !spawnDefs.autoExit
@@ -828,8 +828,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // ── Steer a running subagent ──
         // A name that matches a currently-running subagent always steers it.
         const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
+        // LD-5: every order lists the lead's notes under "Read these first:".
+        const notes = goalNotes(ctx);
         if (runningMatch) {
-          return handleSubagentSteer({ name: requestedName, message: params.message, kind: params.kind, re: params.re });
+          const message = (params.kind ?? "order") === "order" && params.message?.trim() ? withReadFirst(params.message, notes) : params.message;
+          return handleSubagentSteer({ name: requestedName, message, kind: params.kind, re: params.re });
         }
         const kind = params.kind ?? "order";
         const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
@@ -839,7 +842,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text" as const, text: err }], details: { error: err } };
         }
 
-        return resumeSubagent(pi, ctx, requestedName, params, _signal);
+        return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes }, _signal);
       },
     });
 

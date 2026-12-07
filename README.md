@@ -310,6 +310,8 @@ Pass the repository's Git URL (https or ssh) as `repo`. After you approve the la
 
 `context_files` lists files the child reads first, such as a handoff note or a sibling repo's README. Pass absolute or `~/` paths. Pi checks that each one exists and is readable, then lists the paths (not their contents) in the preview and under `Read these first:` in the work order. They are stored with the child, so a reopen lists them again.
 
+`/flock goal notes <path>` attaches a lead notes file (house rules, commit format, who to ask before a login) to the active goal. Its path is added to `Read these first:` in every new work order and every `subagent_message` order while the goal is active.
+
 ## Reference
 
 ### Tools

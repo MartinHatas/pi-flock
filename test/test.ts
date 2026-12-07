@@ -6440,13 +6440,15 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     assert.equal(bad.result.details.error, "invalid context_files");
     assert.match(bad.result.content[0].text, /missing\.md/);
     assert.equal(bad.previews.length, 0);
-    const { previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] });
-    assert.ok(previews[0].includes(`Read first:\n  ${handoff}`), previews[0]);
-    assert.ok(previews[0].includes(`Goal: x\n\nRead these first:\n- ${handoff}`), previews[0]);
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "house rules");
+    const { previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] }, { goal: { objective: "o", criteria: [], status: "active", notes } });
+    assert.ok(previews[0].includes(`Read first:\n  ${handoff}\n  ${notes}`), previews[0]);
+    assert.ok(previews[0].includes(`Goal: x\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
     assert.ok(!previews[0].includes("secret context"));
   });
 
-  it("stores context_files in the loadout and lists them again when the child reopens", async () => {
+  it("stores context_files in the loadout and lists them again, with lead notes, when the child reopens", async () => {
     const { launchSubagent } = await import("../pi-extension/subagents/launch.ts");
     const handoff = join(root, "HANDOFF.md");
     writeFileSync(handoff, "h");
@@ -6463,14 +6465,31 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
 
     if (!hasTmux()) return;
     process.env.TMUX = join(root, "no-tmux-socket") + ",0,0";
-    // Reopen through subagent_message: the first message lists the stored files again.
+    // Reopen through subagent_message: the first message lists the stored files and the goal's notes.
     const session = join(root, "svc.jsonl");
     writeFileSync(session, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
     writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, contextFiles: [handoff], agentDir: null });
     registerName(join(sessionDir, "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
-    const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" });
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" }, { goal: { objective: "o", criteria: [], status: "active", notes } });
     assert.match(result.content[0].text, /not approved/);
-    assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}`), previews[0]);
+    assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
+  });
+
+  it("adds the goal's lead notes to orders sent to a running child, not to info or answers", async () => {
+    if (!hasTmux()) return;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const sessionFile = join(root, "run.jsonl");
+    runningMap.set("r1", { id: "r1", name: "svc", persistent: true, cwd: root, surface: "%none", sessionFile, statusState: createStatusState({ startTimeMs: 0 }) });
+    const goal = { objective: "o", criteria: [], status: "active", notes };
+    await runTool("subagent_message", { name: "svc", message: "Goal: next" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "fyi", kind: "info" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "yes", kind: "answer", re: "q-1" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "Goal: paused goal" }, { goal: { ...goal, status: "paused" } });
+    const texts = readFileSync(`${sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line).text);
+    assert.deepEqual(texts, [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi", "yes", "Goal: paused goal"]);
   });
 
   it("/flock goal notes stores a readable notes file on the goal", async () => {

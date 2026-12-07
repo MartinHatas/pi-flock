@@ -459,7 +459,7 @@ export async function resumeSubagent(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   requestedName: string,
-  params: { message: string },
+  params: { message: string; readFirst?: readonly string[] },
   _signal: AbortSignal | undefined,
 ): Promise<AgentToolResult<unknown>> {
   // ── Resume a finished session by name ──
@@ -505,8 +505,8 @@ export async function resumeSubagent(
     return { content: [{ type: "text" as const, text: err }], details: { error: err } };
   }
 
-  // The reopen is a new first message: list the spawn's context files again.
-  message = withReadFirst(message, loadout.contextFiles ?? []);
+  // The reopen is a new first message: list the spawn's context files (and lead notes) again.
+  message = withReadFirst(message, [...(loadout.contextFiles ?? []), ...(params.readFirst ?? [])]);
   const { autoExit, interactive } = resolveResumeLaunchBehavior(loadout);
   const resumedSessionId = entry.sessionId ?? getSessionId(sessionPath) ?? requestedName;
 
