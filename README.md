@@ -109,7 +109,18 @@ Focus the child (`/flock focus <name>`, or click the pane) and review its work t
 
 ### Close
 
-A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn. pi-flock never removes worktrees or branches; delete them yourself after merging.
+A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
+
+A child that ran in a pi-flock worktree leaves it behind. The close confirmation and the lead's close note say what is left and how to remove it:
+
+```text
+Left behind: worktree <main checkout>/.worktrees/api-1a2b3c4d on branch pi-intent/api-1a2b3c4d (merged into main · clean).
+Clean up: rm -f <main checkout>/.worktrees/api-1a2b3c4d/node_modules && git -C <main checkout> worktree remove <main checkout>/.worktrees/api-1a2b3c4d && git -C <main checkout> branch -d pi-intent/api-1a2b3c4d
+```
+
+An unmerged branch or uncommitted changes add `Git refuses this until the branch is merged and the worktree is clean.` The command never forces anything.
+
+`/flock worktrees` (or `w` in the dashboard) lists the pi-flock worktrees (`.worktrees/*` on `pi-intent/*` branches) of every repository this session's children used, each as `✓ prune` or `• keep`, with its branch, `merged into <branch>` or `not merged into <branch>`, `clean` or `uncommitted changes`, and `child running` or `no child running` (a running child of this session, or a pi-flock child pane of any lead anywhere on the tmux server). When some are merged, clean and have no running child, one confirmation (`Prune 2 merged, clean worktrees?`) removes each one's `node_modules` link, then runs `git worktree remove` and `git branch -d`. It never uses `--force` or `-D`, checks each worktree again right before removing it, and keeps unmerged, dirty and running ones.
 
 ### Reload, resume and reopen
 
@@ -210,6 +221,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 | `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
+| `w` | List pi-flock worktrees and prune the merged, clean ones (asks first; see [Close](#close)) |
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile with a task |
 | `l` | Legend |
@@ -346,6 +358,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
+| `/flock worktrees` | List pi-flock worktrees; prune the merged, clean ones of closed children after a confirmation (see [Close](#close)). |
 | `/flock goal set <objective>` | Pin a goal (up to 2000 characters). |
 | `/flock goal check <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
 | `/flock goal lead-may <list>` | What the lead may also do itself, comma-separated, or `none` (see [Lead role](#lead-role)). |

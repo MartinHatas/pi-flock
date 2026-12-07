@@ -4,6 +4,7 @@ import { closeSurface, pollForExit } from "./tmux.ts";
 import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSessionStats } from "./session.ts";
 import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransitionLine } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
+import { flockWorktreeAt, leftBehindLines } from "./worktree.ts";
 import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, userClosedNote, type ParentMessage } from "./orders.ts";
 import {
   CLOSE_ON_SHUTDOWN,
@@ -216,7 +217,7 @@ async function watchSubagent(
 
 /** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
 export function completionMessage(running: RunningSubagent, result: SubagentResult): ParentMessage {
-  return closeNote(running, userClosedNote(running, result) ?? {
+  return withLeftBehind(running.cwd, closeNote(running, userClosedNote(running, result) ?? {
     message: {
       customType: "subagent_result",
       content: resolveResultPresentation(result, running.name),
@@ -234,7 +235,15 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
-  });
+  }));
+}
+
+/** UX-9: a child that ran in a flock-made worktree: the note names the worktree, branch, state and cleanup command. */
+function withLeftBehind(cwd: string | undefined, final: ParentMessage): ParentMessage {
+  const worktree = cwd ? flockWorktreeAt(cwd) : undefined;
+  if (!worktree) return final;
+  const leftBehind = leftBehindLines(worktree);
+  return { ...final, message: { ...final.message, content: `${final.message.content}\n\n${leftBehind.join("\n")}`, details: { ...final.message.details, leftBehind } } };
 }
 
 /**

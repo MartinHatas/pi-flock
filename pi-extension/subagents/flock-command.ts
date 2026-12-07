@@ -2,6 +2,8 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
+import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
+import { displayPath } from "./display.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -31,6 +33,12 @@ export type FlockHost = {
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
   close(ctx: ExtensionContext, name: string): void;
+  /** What closing the child leaves behind: its flock-made worktree, branch, state and cleanup command (UX-9). */
+  leftBehind(name: string): string[];
+  /** Flock-made worktrees of the repos this session's children used. */
+  worktrees(ctx: ExtensionContext): FlockWorktree[];
+  /** Remove one merged, clean worktree of a closed child; returns why it was kept, or undefined once removed. */
+  pruneWorktree(ctx: ExtensionContext, worktree: FlockWorktree): string | undefined;
   goal(ctx: ExtensionContext, command: GoalCommand, text?: string): Promise<void>;
   spawn(ctx: ExtensionContext, profile: string, task: string): void;
   setFlock(ctx: ExtensionContext, on: boolean): void;
@@ -51,6 +59,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "focus", description: "Jump to a child pane", args: true },
   { name: "peek", description: "Show a child pane without moving", args: true },
   { name: "close", description: "Kill a child pane (asks first)", args: true },
+  { name: "worktrees", description: "List flock worktrees; prune merged, clean ones (asks first)" },
   { name: "goal", description: "Set, check, pause or complete the goal", args: true },
   { name: "spawn", description: "Start an agent profile with a task", args: true },
   { name: "on", description: "Flock mode on (spawning tools)" },
@@ -125,6 +134,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   switch (action) {
     case "progress": return host.progress(ctx);
     case "legend": return host.legend(ctx);
+    case "worktrees": return worktreesFlow(ctx, host);
     case "focus": case "peek": case "close": {
       const name = state.children.some((child) => child.name === arg) ? arg : await pickChild(ctx, host, action);
       if (name) await childAction(ctx, host, action, name);
@@ -180,6 +190,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "goal": return void (await goalMenu(ctx, host));
     case "spawn": return void (await spawnFlow(ctx, host));
     case "legend": return host.legend(ctx);
+    case "worktrees": return worktreesFlow(ctx, host);
     case "flock": return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
@@ -237,7 +248,7 @@ async function pickChild(ctx: ExtensionContext, host: FlockHost, verb: ChildVerb
 async function childAction(ctx: ExtensionContext, host: FlockHost, verb: ChildVerb, name: string): Promise<boolean> {
   if (verb === "focus") host.focus(ctx, name);
   else if (verb === "peek") await host.peek(ctx, name);
-  else if (await ctx.ui.confirm(`Close ${name}?`, "Kills the pane; the close is reported like any other.")) host.close(ctx, name);
+  else if (await ctx.ui.confirm(`Close ${name}?`, ["Kills the pane; the close is reported like any other.", ...host.leftBehind(name)].join("\n"))) host.close(ctx, name);
   else return false;
   return true;
 }
@@ -283,4 +294,27 @@ async function spawnFlow(ctx: ExtensionContext, host: FlockHost, preset?: string
     }
     profile = undefined;
   }
+}
+
+/** One worktree line: what a prune does with it, then path, branch and state. */
+export function worktreeLine(worktree: FlockWorktree): string {
+  return `${canPrune(worktree) ? "✓ prune" : "• keep "}  ${displayPath(worktree.path)} · ${worktree.branch} · ${worktreeState(worktree)} · ${worktree.live ? "child running" : "no child running"}`;
+}
+
+/** `/flock worktrees` (item 19): list the flock-made worktrees, then prune the merged, clean ones of closed children after one confirmation. */
+async function worktreesFlow(ctx: ExtensionContext, host: FlockHost): Promise<void> {
+  const worktrees = host.worktrees(ctx);
+  if (!worktrees.length) return ctx.ui.notify("No flock worktrees in the repos this session's children used.", "info");
+  const lines = worktrees.map(worktreeLine);
+  const prunable = worktrees.filter(canPrune);
+  if (!prunable.length) return ctx.ui.notify(["Flock worktrees · nothing to prune (unmerged, dirty or running):", ...lines].join("\n"), "info");
+  const title = `Prune ${prunable.length} merged, clean worktree${prunable.length === 1 ? "" : "s"}?`;
+  const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d. Unmerged, dirty and running ones are kept.";
+  if (!(await ctx.ui.confirm(title, [...lines, "", how].join("\n")))) return;
+  const kept = prunable.flatMap((worktree) => {
+    const reason = host.pruneWorktree(ctx, worktree);
+    return reason ? [`${worktree.branch}: ${reason}`] : [];
+  });
+  const pruned = prunable.length - kept.length;
+  ctx.ui.notify(kept.length ? [`Pruned ${pruned} of ${prunable.length} worktrees. Kept:`, ...kept].join("\n") : pruned === 1 ? "Pruned 1 worktree and its branch." : `Pruned ${pruned} worktrees and their branches.`, kept.length ? "warning" : "info");
 }
