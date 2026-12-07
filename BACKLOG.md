@@ -130,6 +130,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Live U-8 test (scout ask-test, haiku-4.5): multi-select question opened in the child's pane, lead got dim asked/answered notes without a turn, child summarised the 4 picks and auto-exited with its result. In-pane questions work end to end.
 - U-8 merged (a36d4db): `ask_question` audience user opens a flock dialog (port of ask-user-question) in the child's pane, blinks + bell; lead gets dim `asked-user`/`user-answered` notes; U-5 lead dialog deleted; orchestrator questions still routed. +674/−415. 280/280.
 - Fixed per user: checkout stays on the child card, removed from tmux border labels and lead panel rows (one line per child). U-8 started (local-ask).
 - AG-1 merged: 8 bundled profiles (repo opus-5.5; worker gpt-6.2-sol; delegate default; scout haiku-4.5; researcher sonnet-5.5; evidence-auditor/reviewer/oracle gpt-6.2-astra), ported from pi-subagents (MIT); external-CLI profiles skipped. User's global scout/researcher/worker overrides moved to backup so bundled ones apply.
