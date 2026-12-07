@@ -92,7 +92,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | LD-3 | Mutation nudge: count lead's mutating calls per repo root; at 3 outside the allow-list inject a reminder; lead activity counter in dashboard | done (fbf458e) | root cause 7 |
 | LD-4 | Spawn into repos not cloned yet or empty: `repo:`/`clone` param clones to a workspace root; empty repo skips worktree and says so in the preview | done (183e3a0) | root cause 4 |
 | LD-5 | Cheap context hand-off: `context_files` param ("read these first"); per-goal lead notes appended to every work order | done (183e3a0) | root cause 5 |
-| LD-6 | `ops` profile: never print secrets, ask before MFA push, Draft MR even for a first commit | todo | root cause 6 |
+| LD-6 | `ops` profile: never print secrets, ask before MFA push, Draft MR even for a first commit | done (2ecb212) | root cause 6 |
 | LD-7 | Regression test: lead with active goal must call `subagent` before its first write/edit in another repo | done (fbf458e) | |
 
 ## P1: fewer manual interventions
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- LD-6 merged (2ecb212): persistent `ops` profile (opus-5.5) with secret/MFA/Draft-MR/no-unordered-deploy rules; all `=== "repo"` checks generalised to persistent profiles. Lead-delegation batch LD-1…7 complete. 304/304.
 - LD-4/5 merged (183e3a0): `repo:` clones into `PI_FLOCK_WORKSPACE` (reuse on same origin, 5-min git timeout), empty repos launch without worktree + Draft-MR/ask-before-main rule, `context_files` → "Read these first", `/flock goal notes <path>` added to every order. Not yet run end to end with a real clone + pane. 301/301.
 - LD-1/2/3/7 merged (fbf458e): `flock_lead_role` prompt section, file-writing steps must be delegated, mutation nudge (3rd change per repo, steer before next model call, toast, dashboard counter), `lead-may`, deterministic spinner test. 289/289.
 - LD batch started: lead-role (LD-1/2/3/7), lead-spawn (LD-4/5). LD-6 next.
