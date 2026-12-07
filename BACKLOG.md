@@ -83,6 +83,18 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
 | S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | todo | found by simplify-a |
 
+## Lead delegation (incident 2026-12-07, docs/incidents/2026-12-07-lead-did-the-work.md)
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| LD-1 | Lead role in the system prompt (goal section and flock mode without a goal): recon, plan, delegate, review, merge, release, deploy; no repo edits except user-asked one-liners and release bookkeeping; `/flock goal lead-may <list>` | todo | root causes 1, 2 |
+| LD-2 | Replace "would benefit" guideline with a trigger: any plan step that writes files is delegated; propose children in the same reply | todo | root cause 1 |
+| LD-3 | Mutation nudge: count lead's mutating calls per repo root; at 3 outside the allow-list inject a reminder; lead activity counter in dashboard | todo | root cause 7 |
+| LD-4 | Spawn into repos not cloned yet or empty: `repo:`/`clone` param clones to a workspace root; empty repo skips worktree and says so in the preview | todo | root cause 4 |
+| LD-5 | Cheap context hand-off: `context_files` param ("read these first"); per-goal lead notes appended to every work order | todo | root cause 5 |
+| LD-6 | `ops` profile: never print secrets, ask before MFA push, Draft MR even for a first commit | todo | root cause 6 |
+| LD-7 | Regression test: lead with active goal must call `subagent` before its first write/edit in another repo | todo | |
+
 ## P1: fewer manual interventions
 
 | ID | Task | Status | Notes |
@@ -130,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Incident 2026-12-07 (a work lead session implemented a whole deploy repo itself, pushed to main, leaked a password into its transcript) analysed; saved under docs/incidents; LD-1…LD-7 added.
 - Launch approval preview redrawn in the shared flock frame (amber, `◆ APPROVE · …`, position on the right, highlighted Enter), replacing the yellow/teal banner.
 - Child borders: zoom button moved to the left edge (`[⤢]`), float/close stay right; label has no path (since 3323389), so zoom can't be pushed off. Earlier right-zoom format still upgrades in place.
 - S-F merged: index.ts 3388 → ~910 lines across agents/state/renderers/orders/watch/panel/launch; reviewed by reviewer (gpt-6.2-sol): OK with notes. Fixed its P2 (22d12ce): reload guard now runs first (in state.ts) so a failed load still clears old timers. 280/280.
