@@ -424,32 +424,40 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(report?.report, "Status: partial");
   });
 
-  it("collapses child chrome to one line in small panes and keeps the tools list on demand", async () => {
+  it("collapses child chrome to a closed two-line card in small panes and keeps the tools list on demand", async () => {
     const { isCompactPane } = await import("../pi-extension/subagents/progress.ts");
     assert.equal(isCompactPane(40, 120), false);
     assert.equal(isCompactPane(19, 120), true);
     assert.equal(isCompactPane(40, 69), true);
     assert.equal(isCompactPane(undefined, 120), false);
+    const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 
     const child = await bootChild("repo");
     child.fire("session_start");
     child.turn("[orchestrator order] Goal: Make child panes readable when they are small and narrow\nScope: ui", "Status: done", "extension");
     assert.equal(child.progressLines(120, { terminal: { rows: 40 } }).length, 5);
     for (const [rows, width] of [[14, 120], [40, 60], [12, 20], [12, 3]]) {
-      const lines = child.progressLines(width, { terminal: { rows } });
-      assert.equal(lines.length, 1, `${rows}x${width}`);
-      assert.equal(visibleWidth(child.rawProgressLines(width, { terminal: { rows } })[0]), width, `${rows}x${width}: ${lines[0]}`);
+      const raw = child.rawProgressLines(width, { terminal: { rows } });
+      const plain = raw.map(strip);
+      assert.equal(raw.length, 2, `${rows}x${width}`);
+      assert.ok(plain[0].startsWith("╭") && plain[1].startsWith("╰"), `${rows}x${width}: ${plain.join(" / ")}`);
+      assert.ok(raw.every((line) => visibleWidth(line) === width), `${rows}x${width}: ${plain.join(" / ")}`);
     }
-    // The next step beats the goal on the one-line card.
-    assert.match(child.progressLines(120, { terminal: { rows: 14 } })[0], /^✓ svc-a · \/quit to close · \/flock → lead$/);
+    // The next step beats the goal on the compact card.
+    assert.deepEqual(child.progressLines(120, { terminal: { rows: 14 } }), ["✓ svc-a", "/quit to close · /flock → lead"]);
     assert.equal(child.widgets.get("subagent-tools"), undefined);
     child.shortcuts.get("ctrl+alt+o").handler(child.ctx);
     assert.ok(child.widgets.get("subagent-tools"));
 
-    // Short-lived children show the one-line card everywhere instead of the tools box.
+    // Auto-exit children get the same full card in roomy panes, and the same closed compact card in small ones.
     const scout = await bootChild("scout", { autoExit: true });
     scout.fire("session_start");
-    assert.equal(scout.progressLines(200, { terminal: { rows: 60 } }).length, 1);
+    const card = scout.rawProgressLines(112, { terminal: { rows: 52 } }).map(strip);
+    assert.ok(card.length >= 3, card.join("\n"));
+    assert.match(card[0], /^╭ .* ─+.*╮$/);
+    assert.ok(card.slice(1, -1).every((line) => /^│.*│$/.test(line)), card.join("\n"));
+    assert.match(card.at(-1)!, /^╰ .*╯$/);
+    assert.deepEqual(scout.rawProgressLines(60, { terminal: { rows: 14 } }).map((line) => strip(line)[0]), ["╭", "╰"]);
     assert.equal(scout.widgets.get("subagent-tools"), undefined);
   });
 
@@ -466,9 +474,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(full[3], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.question.ansi} ↪ Waiting`), "amber");
     assert.match(full[4], /^answer here, or \/flock → a in lead ─+ \/flock → Tools list$/, "footer names the next step");
-    const compact = child.progressLines(60, { terminal: { rows: 14 } });
-    assert.equal(compact.length, 1);
-    assert.match(compact[0], /^\? svc-a · answer here, or \/flock → a in lead$/);
+    assert.deepEqual(child.progressLines(60, { terminal: { rows: 14 } }), ["? svc-a", "answer here, or /flock → a in lead"]);
     // Answered: the step goes away.
     child.turn("nonprod", "Status: done");
     assert.doesNotMatch(child.progressLines(120, { terminal: { rows: 40 } }).join("\n"), /Waiting for an answer/);
@@ -478,18 +484,18 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     const child = await bootChild("repo");
     child.fire("session_start");
     const card = () => child.progressLines(120, { terminal: { rows: 40 } });
-    const compact = () => child.progressLines(60, { terminal: { rows: 14 } })[0];
+    const compact = () => child.progressLines(60, { terminal: { rows: 14 } }).join(" / ");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
     assert.equal(card()[3], "↪ Reported · read it above, then /flock → Back to lead to reply");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.review.ansi} ↪ Reported`), "magenta");
     assert.match(card()[4], /^read the report · \/flock → lead ─+ \/flock → Tools list$/);
-    assert.equal(compact(), "● svc-a · read the report · /flock → lead");
+    assert.equal(compact(), "● svc-a / read the report · /flock → lead");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
     assert.equal(card()[3], "↪ Ready to close · /quit closes this pane, or /flock → Back to lead");
     assert.match(card()[4], /^\/quit to close · \/flock → lead ─+ \/flock → Tools list$/);
-    assert.equal(compact(), "✓ svc-a · /quit to close · /flock → lead");
+    assert.equal(compact(), "✓ svc-a / /quit to close · /flock → lead");
 
     child.fire("input", { text: "[orchestrator order] Goal: Ship it", source: "extension" });
     child.fire("agent_start");
@@ -498,7 +504,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(card()[3], "↪ Failed · read the error above, retry here, or /flock → Back to lead");
     // The footer key is highlighted: bold in the failed colour, like the other next steps.
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[4].includes(`${paletteModule.PALETTE.failed.ansi}see the error · /flock → lead`));
-    assert.equal(compact(), "✗ svc-a · see the error · /flock → lead");
+    assert.equal(compact(), "✗ svc-a / see the error · /flock → lead");
 
     // Interrupted: continue here or go back to the lead.
     child.fire("input", { text: "retry", source: "interactive" });
@@ -508,7 +514,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(card()[3], "↪ Interrupted · type here to continue, or /flock → Back to lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.interrupted.ansi} ↪ Interrupted`), "orange");
     assert.match(card()[4], /^type to continue · \/flock → lead ─+ \/flock → Tools list$/);
-    assert.equal(compact(), "Ⅱ svc-a · type to continue · /flock → lead");
+    assert.equal(compact(), "Ⅱ svc-a / type to continue · /flock → lead");
 
     // Idle and working have no step: the footer names /flock once.
     child.fire("agent_start");
@@ -807,13 +813,13 @@ it("pulses attention states only while the pane is unfocused and puts the tools 
     assert.equal(renders, 4);
     assert.match(head(), /^╭ svc-a · \[\? WAITING/);
 
-    // Full card without a next step: the hint takes the footer's left side; none in compact mode.
+    // Without a next step or goal the hint takes the footer's left side, on the full and the compact card.
     const full = widget.render(100).map(strip);
     assert.match(full.at(-1), /^╰ \{Ctrl\+Alt\+O tools\} ─+╯$/);
     assert.equal(visibleWidth(full.at(-1)), 100);
-    assert.doesNotMatch(widget.render(69).concat(widget.render(40)).join("\n"), /Ctrl/);
+    assert.match(strip(widget.render(69)[1]), /^╰ \{Ctrl\+Alt\+O tools\} ─+╯$/);
     tui.terminal.rows = 12;
-    assert.doesNotMatch(widget.render(100).join("\n"), /Ctrl/);
+    assert.deepEqual(widget.render(100).map(strip).map((line: string) => line[0]), ["╭", "╰"]);
 
     // Calm states and shutdown stop the pulse.
     focused = false;
@@ -839,7 +845,7 @@ it("paints the child card in the same palette colour as the lead widget for ever
   for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
     const { api, fire } = createMockExtensionApi();
     let widget: any;
-    registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }), { compact: "always" });
+    registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }));
     fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
     assert.ok(widget.render(80)[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} ${PALETTE[phase].ansi}•`), phase);
     fire("session_shutdown", {}, {});
@@ -861,7 +867,7 @@ it("reduced motion: the card neither spins nor pulses and starts no timer", asyn
     let renders = 0;
     let widget: any;
     let state: any = { title: "WORKING", glyph: "◉", color: "accent", phase: "working", spinning: true };
-    registerProgress(api, () => state, { compact: "always" });
+    registerProgress(api, () => state);
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f({ requestRender: () => renders++ }, theme); } } };
     fire("session_start", {}, ctx);
     const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");

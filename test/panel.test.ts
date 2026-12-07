@@ -1059,10 +1059,19 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
 
           tui.terminal.rows = 12;
           const compact = widget.render(60);
-          assert.equal(compact.length, 1);
-          assert.equal(visibleWidth(compact[0]), 60);
-          assert.match(strip(compact[0]), next ? /^╭ \? ◆5 api · order 7 · answer here ─+╮$/ : new RegExp(`^╭ \\${PALETTE[phase].glyph} ◆5 api · order 7 · Ship the frame ─+╮$`), phase);
-          for (const width of [3, 20]) assert.equal(visibleWidth(widget.render(width)[0]), width);
+          assert.equal(compact.length, 2);
+          assert.ok(compact.every((line: string) => visibleWidth(line) === 60), phase);
+          assert.match(strip(compact[0]), new RegExp(`^╭ \\${PALETTE[phase].glyph} ◆5 api · order 7 ─+╮$`), phase);
+          assert.match(strip(compact[1]), next ? /^╰ answer here ─+╯$/ : /^╰ Ship the frame ─+╯$/, phase);
+          // No size leaves a lone top edge: every card ends on its bottom edge.
+          for (const rows of [12, 40]) {
+            tui.terminal.rows = rows;
+            for (const width of [1, 3, 20, 69, 70, 100]) {
+              const lines = widget.render(width);
+              assert.ok(lines.length >= 2 && lines.every((line: string) => visibleWidth(line) === width), `${phase} ${rows}x${width}`);
+              assert.equal(strip(lines.at(-1))[0], "╰", `${phase} ${rows}x${width}`);
+            }
+          }
           fire("session_shutdown", {}, {});
         }
       }

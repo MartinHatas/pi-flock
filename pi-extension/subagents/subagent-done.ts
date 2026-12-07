@@ -102,7 +102,7 @@ export default function (pi: ExtensionAPI) {
     const name = subagentName || subagentAgent;
     return `\x1b[1m${badge ? `${badge.ansi}${badge.label}\x1b[39m${name ? " " : ""}` : ""}${name}\x1b[22m`;
   };
-  // Repo children get the full card in roomy panes; short-lived children only ever need one line.
+  // Every child gets the full card in roomy panes and a two-line card in small ones.
   const progressState = (): ProgressState => {
     const badge = goalBadges[goalState];
     return {
@@ -121,7 +121,7 @@ export default function (pi: ExtensionAPI) {
       next: nextStep(goalState, dialogsOpen > 0),
     };
   };
-  const refreshProgress = registerProgress(pi, progressState, { compact: autoExit ? "always" : "auto", hint: "/flock → Tools list", focused: paneFocused });
+  const refreshProgress = registerProgress(pi, progressState, { compact: "auto", hint: "/flock → Tools list", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
