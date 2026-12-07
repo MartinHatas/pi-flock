@@ -33,6 +33,7 @@ import {
 } from "./reports.ts";
 import { paneBadge } from "./tmux.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
+import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 
 /**
@@ -484,6 +485,7 @@ export default function (pi: ExtensionAPI) {
       summary: subagentName || subagentAgent,
       identity: cardIdentity(),
       order: cardOrder,
+      location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
       ...(goalState === "question" ? { next: QUESTION_NEXT_STEP } : {}),
     };

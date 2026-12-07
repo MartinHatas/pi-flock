@@ -3655,7 +3655,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const child = await bootChild("repo", { pane: "%42" });
       child.fire("session_start");
       child.turn("[orchestrator order] Goal: x", "**Status:** done", "extension");
-      assert.match(child.progressLines()[0], /^◆42 svc-a · ✓ READY TO CLOSE/);
+      assert.match(child.progressLines()[0], /^◆42 svc-a · ✓ READY TO CLOSE ─+ \//);
       child.turn("[orchestrator order] more", "Status: partial", "extension");
       assert.match(child.progressLines()[0], /^◆42 svc-a · ● REPORTED · REVIEW/);
       child.turn("[orchestrator order] again", "Status: partial", "extension");
@@ -5792,12 +5792,12 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
           let widget: any;
           const tui = { terminal: { rows: 40 }, requestRender() {} };
           const next = phase === "question" ? { full: "Waiting for an answer · type it here", short: "answer here" } : undefined;
-          registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: PALETTE[phase].glyph, color: "accent", phase, identity: "◆5 api", order: "wo-7", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }), { compact: "auto" });
+          registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: PALETTE[phase].glyph, color: "accent", phase, identity: "◆5 api", order: "wo-7", location: "~/workspace/api", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }), { compact: "auto" });
           handlers.get("session_start")!({}, { hasUI: true, sessionManager: { getBranch: () => (withRecap ? [recap] : []) }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } });
           const full = widget.render(100);
           const plain = full.map(strip);
           assert.ok(full.every((line: string) => visibleWidth(line) === 100), phase);
-          assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · wo-7 ─+╮$`), phase);
+          assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · wo-7 ─+ ~/workspace/api ╮$`), phase);
           assert.ok(full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
           assert.match(plain[1], /^│ ◎ Ship the frame +│$/);
           assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/recap +│$/);

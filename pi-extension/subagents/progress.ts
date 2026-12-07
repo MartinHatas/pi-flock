@@ -24,6 +24,7 @@ export type ProgressState = {
   /** Current order id, e.g. `wo-7`. */
   order?: string;
   /** Checkout shown on the card header's right side. */
+  location?: string;
   /** What the human should do now, in the state colour: `full` on the card, `short` in compact mode and the footer. */
   next?: { full: string; short: string };
 };
@@ -152,13 +153,16 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
           return [frameEdge([head, order, tail].filter(Boolean).join(" · "), "", width, "╭╮")];
         }
         const title = [name, paint(glyph ? `${glyph} ${state.title}` : state.title), order].filter(Boolean).join(" · ");
+        // The checkout goes only when the whole title still fits beside it.
+        const location = state.location ? theme.fg("muted", clean(state.location)) : "";
+        const right = location && visibleWidth(title) + visibleWidth(location) + 6 <= width ? location : "";
         const body = [
           ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
           ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /recap")}`,
           ...(state.next ? [stateColor(theme, state, ` ↪ ${state.next.full}`)] : []),
         ];
         const hint = state.next ? theme.bold(stateColor(theme, state, state.next.short)) : theme.fg("dim", "/flock");
-        return frameBox({ title, body, hint, hintRight: options.hint ? theme.fg("dim", options.hint) : "" }, width);
+        return frameBox({ title, right, body, hint, hintRight: options.hint ? theme.fg("dim", options.hint) : "" }, width);
       },
     }), { placement: "aboveEditor" });
   };
