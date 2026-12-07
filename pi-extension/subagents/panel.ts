@@ -173,7 +173,7 @@ const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the two switches. */
-type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean };
+type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
@@ -333,6 +333,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     title: panelTitle(rows.map((row) => row.state), now, panel),
     goal: panel.goal,
     recap: panel.recap,
+    leadEdits: panel.leadEdits,
     flockOn: panel.flockOn,
     autoApprove: panel.autoApprove,
     children: rows.map(({ agent, snapshot, state }) => {

@@ -62,6 +62,14 @@ If Pi says `Subagents require tmux`, you started Pi outside tmux.
 
 Run `/flock goal set <objective>` in the lead (or press `g` in the [Flock dashboard](#flock-dashboard)), then add acceptance checks with `/flock goal check <check>` (up to 12). The lead sees the active goal in its system prompt and scopes each child's work order from it. Children never get permission to close the overall goal. Only you close it, with `/flock goal complete`. The full subcommand list is in [Commands](#commands).
 
+### Lead role
+
+While flock mode is on, the lead's system prompt holds its role: recon (read-only), plan, delegate, review, merge, release, deploy. It does not create or edit source, config or docs in any repository itself, except one-line fixes you ask for and release bookkeeping (CHANGELOG, tag). Everything else goes to a child, including new repos and deploy repos. It never prints secrets in its own transcript. When a plan has a step that writes files in a repository, the lead proposes the children (name, profile, cwd, scope) in the same reply.
+
+`/flock goal lead-may <comma list>` (or `g` → **Lead may also…** in the dashboard) stores extra allowances on the goal, for example `push, deploy-repo`; `none` clears them. The lead sees them in its prompt; `/flock goal show` and the dashboard top show them too.
+
+The lead's own changes are counted per git repository: `edit`, `write`, and `bash` with `git commit|push|tag`, `sed -i`, `cp`/`mv`/`rm`, `>`/`>>` into a file, `npm|pnpm version|publish`. Targets outside a git work tree, `git tag`, CHANGELOG.md changes and `lead-may` items that name the action, the repo folder or the file don't count. On the 3rd change in one repo (and every 3 after) you get a warning and the lead gets a note on its next turn: delegate to a `repo` child. Nothing is ever blocked. The dashboard top shows `lead edits: <repo> 3` until the session restarts.
+
 ### Delegate in dependency order
 
 Give the lead the repository paths and the order. For a shared API or schema, start the provider first, then pass the contract it reports to the consumers verbatim.
@@ -182,7 +190,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 
 `/flock` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live while open.
 
-- **Top:** the goal, its acceptance checks and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
+- **Top:** the goal, its acceptance checks, what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a child to close; else the first child.
 - **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
@@ -196,7 +204,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 | `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
-| `g` | Goal: set, add a check, show, pause, resume, complete, clear |
+| `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile with a task |
 | `l` | Legend |
 | `o` / `u` | Flock mode / auto-approve on or off |
@@ -314,6 +322,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
 | `/flock goal set <objective>` | Pin a goal (up to 2000 characters). |
 | `/flock goal check <check>` | Add an acceptance check (up to 500 characters, 12 checks). |
+| `/flock goal lead-may <list>` | What the lead may also do itself, comma-separated, or `none` (see [Lead role](#lead-role)). |
 | `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. |
