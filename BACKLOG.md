@@ -130,6 +130,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Codex rejects `gpt-6.2-astra` on a ChatGPT account; reviewer, evidence-auditor and oracle now default to `openai-codex/gpt-6.2-sol` (verified with a live `pi -p` call, as were gpt-6.1-sol and the Copilot sols).
 - Live U-8 test (scout ask-test, haiku-4.5): multi-select question opened in the child's pane, lead got dim asked/answered notes without a turn, child summarised the 4 picks and auto-exited with its result. In-pane questions work end to end.
 - U-8 merged (a36d4db): `ask_question` audience user opens a flock dialog (port of ask-user-question) in the child's pane, blinks + bell; lead gets dim `asked-user`/`user-answered` notes; U-5 lead dialog deleted; orchestrator questions still routed. +674/−415. 280/280.
 - Fixed per user: checkout stays on the child card, removed from tmux border labels and lead panel rows (one line per child). U-8 started (local-ask).

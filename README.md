@@ -331,9 +331,9 @@ Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A
 | `delegate` | Lightweight helper for a self-contained task (read, edit, bash) | Auto-exit | Your default |
 | `scout` | Read-only codebase recon; returns files, line ranges and key code | Auto-exit | `github-copilot/claude-haiku-4.5` |
 | `researcher` | Web research and a sourced brief | Auto-exit | `github-copilot/claude-sonnet-5.5` |
-| `evidence-auditor` | Read-only check that a brief's key claims match their sources | Auto-exit | `openai-codex/gpt-6.2-astra` |
-| `reviewer` | Read-only review of a diff, plan or codebase; P0/P1/P2 findings and a merge verdict | Auto-exit | `openai-codex/gpt-6.2-astra` |
-| `oracle` | Read-only decision advisor; checks a plan against the decisions you pass in the task | Auto-exit | `openai-codex/gpt-6.2-astra` |
+| `evidence-auditor` | Read-only check that a brief's key claims match their sources | Auto-exit | `openai-codex/gpt-6.2-sol` |
+| `reviewer` | Read-only review of a diff, plan or codebase; P0/P1/P2 findings and a merge verdict | Auto-exit | `openai-codex/gpt-6.2-sol` |
+| `oracle` | Read-only decision advisor; checks a plan against the decisions you pass in the task | Auto-exit | `openai-codex/gpt-6.2-sol` |
 
 Models are defaults. Override one with your own `~/.pi/agent/agents/<name>.md` or the spawn's `model` param.
 

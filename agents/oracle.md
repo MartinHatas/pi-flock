@@ -2,7 +2,7 @@
 name: oracle
 description: Read-only decision-consistency advisor — checks a plan or next move against the decisions and constraints passed in the task, flags drift and recommends the next step
 tools: read, grep, find, ls, safe_bash
-model: openai-codex/gpt-6.2-astra
+model: openai-codex/gpt-6.2-sol
 thinking: high
 system-prompt: append
 auto-exit: true

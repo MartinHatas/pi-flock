@@ -2,7 +2,7 @@
 name: reviewer
 description: Read-only review specialist for code diffs, plans, proposed solutions, codebase health and PR/issue validation; ends with P0/P1/P2 findings and a merge verdict
 tools: read, grep, find, ls, safe_bash
-model: openai-codex/gpt-6.2-astra
+model: openai-codex/gpt-6.2-sol
 thinking: high
 system-prompt: append
 auto-exit: true

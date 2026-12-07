@@ -1011,9 +1011,9 @@ describe("subagent discovery", () => {
       delegate: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       scout: { model: "github-copilot/claude-haiku-4.5", thinking: "low", tools: "read, grep, find, ls, safe_bash", autoExit: true },
       researcher: { model: "github-copilot/claude-sonnet-5.5", thinking: "medium", tools: "read, web_search, web_fetch", autoExit: true },
-      "evidence-auditor": { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, web_search, web_fetch", autoExit: true },
-      reviewer: { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
-      oracle: { model: "openai-codex/gpt-6.2-astra", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
+      "evidence-auditor": { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, web_search, web_fetch", autoExit: true },
+      reviewer: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
+      oracle: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
     };
     await withIsolatedAgentEnv(() => {
       const listed = testApi.discoverAgentDefinitions();

@@ -2,7 +2,7 @@
 name: evidence-auditor
 description: Independent read-only evidence reviewer — checks whether the decision-critical claims in a research brief are supported by their sources
 tools: read, web_search, web_fetch
-model: openai-codex/gpt-6.2-astra
+model: openai-codex/gpt-6.2-sol
 thinking: high
 system-prompt: append
 auto-exit: true
