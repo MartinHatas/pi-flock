@@ -18,7 +18,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import {
   queueQuestion,
   queueReport,
@@ -35,7 +35,7 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, inboxHasWork, isOrderText, listTakenFiles, ORCHESTRATOR_MARKER, requeueInFront } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, importLegacyInbox, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
@@ -220,14 +220,11 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
-      // A child that died mid-send left its taken lines behind: they go first.
-      const stale = listTakenFiles(`${sessionFile}.inbox`);
-      if (stale.length) {
-        try {
-          requeueInFront(`${sessionFile}.inbox`, stale);
-        } catch {
-          // Files stay put; the parent reports them as undelivered on close.
-        }
+      // The inbox dir tells the parent to publish there; legacy files left behind go first.
+      try {
+        openInbox(sessionFile);
+      } catch {
+        // The parent keeps appending the legacy file; each tick imports it.
       }
       inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
     }
@@ -284,6 +281,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function inboxTick(sessionFile: string, ctx: any) {
+    importLegacyInbox(sessionFile);
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;
@@ -398,7 +396,7 @@ export default function (pi: ExtensionAPI) {
       aborted,
       failed: !!errorInfo,
       reportStatus: reportStatus ?? lastReportStatus,
-      inboxPending: !!reportFile && existsSync(`${reportFile}.inbox`),
+      inboxPending: !!reportFile && inboxPending(reportFile),
     });
     if (ctx?.hasUI) renderWidget(ctx, null);
     // Never shut down while this session still has work in flight:

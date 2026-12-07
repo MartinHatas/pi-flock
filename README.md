@@ -174,7 +174,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 - The child acknowledges each order it starts. Acks update the panel and the dashboard without waking the lead.
 - Auto-exit children take orders at any time. Their final result answers all of them.
 - Only `order` and `answer` reopen a closed child; `info` and `cancel` to a closed child fail.
-- Children read messages from a session inbox file, so multiline text arrives intact.
+- Children read messages from a session inbox, one file per message, so multiline text arrives intact and a message sent while the child reads is never lost.
 
 ## What you see
 
@@ -449,7 +449,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | Direction | Channel | Carries |
 | --- | --- | --- |
 | lead → child | Launch prompt file | First work order |
-| lead → child | `<session>.inbox` (JSONL) | `subagent_message` envelopes `{v, id, kind, re, text}` |
+| lead → child | `<session>.inbox.d/` (one JSON file per message; `<session>.inbox` JSONL for children started before it) | `subagent_message` envelopes `{v, id, kind, re, text}` |
 | lead → child | Resume in a new pane | Message to a closed child |
 | child → lead | `<session>.reports/` | Order acks, one report per order with `re`, and display-only notes (takeover, a question asked in the child's pane and whether it was answered or cancelled) |
 | lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |

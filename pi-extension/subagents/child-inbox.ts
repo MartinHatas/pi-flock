@@ -1,10 +1,24 @@
-/** Child side of the file inbox: the parent appends orders, answers and info; the child drains them. */
-import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+/**
+ * Child side of the inbox. The parent publishes each order, answer, info or
+ * cancel as its own file in `${session}.inbox.d/` (temp file, then rename);
+ * the child reads, delivers and deletes them in name order. Nothing is ever
+ * appended to a file the reader moves.
+ *
+ * Legacy: a child started before the inbox dir existed reads only the single
+ * appended `${session}.inbox` file. The parent keeps writing that file until
+ * the child creates `.inbox.d/` (the marker, see openInbox); this child moves
+ * any legacy file into the dir and imports it once in-flight appends are done.
+ */
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { parseInbox, type InboxMessage } from "./reports.ts";
+import { enqueue, parseInbox, queuedFiles, type InboxMessage } from "./reports.ts";
 
 /** Prefix of every orchestrator message the child submits (`[orchestrator order wo-7]`, `[orchestrator answer]`, …). */
 export const ORCHESTRATOR_MARKER = "[orchestrator";
+
+/** A legacy batch is imported once it is this old: any append that opened the file before the move has finished. */
+export const LEGACY_GRACE_MS = 1000;
 
 /** The text the child's model sees for one inbox message. */
 export function formatInboxMessage(message: InboxMessage): string {
@@ -18,14 +32,19 @@ export function isOrderText(text: string): boolean {
   return text.startsWith("[orchestrator order");
 }
 
-let lastTakenTs = 0;
-/** `${inbox}.taken.<pid>.<ts>`; ts stays unique and increasing so taken files sort in queue order. */
-function takenPath(inbox: string): string {
-  lastTakenTs = Math.max(Date.now(), lastTakenTs + 1);
-  return `${inbox}.taken.${process.pid}.${lastTakenTs}`;
+export const inboxDir = (sessionFile: string) => `${sessionFile}.inbox.d`;
+
+/**
+ * Parent side: publish one message. One file per message in the inbox dir;
+ * the legacy append only while the child has not created the dir (it predates it).
+ */
+export function queueInboxMessage(sessionFile: string, message: InboxMessage): void {
+  const dir = inboxDir(sessionFile);
+  if (existsSync(dir)) enqueue(dir, message);
+  else appendFileSync(`${sessionFile}.inbox`, JSON.stringify(message) + "\n");
 }
 
-/** Taken files left beside `inbox` (oldest first), e.g. by a child that crashed mid-send. */
+/** Legacy `${inbox}.taken.<pid>.<ts>` files (oldest first), left by a child that predates the inbox dir. */
 export function listTakenFiles(inbox: string): string[] {
   const prefix = `${basename(inbox)}.taken.`;
   let names: string[] = [];
@@ -38,84 +57,113 @@ export function listTakenFiles(inbox: string): string[] {
   return names.sort((a, b) => ts(a) - ts(b)).map((name) => join(dirname(inbox), name));
 }
 
-/**
- * Put the lines of `files` back in front of whatever is queued in `inbox` now,
- * then delete them. The new inbox is hard-linked into place so a concurrent
- * append from the parent is never overwritten; it gets picked up and queued last.
- */
-export function requeueInFront(inbox: string, files: string[]): void {
-  const sources = [...files];
-  let content = sources.map((file) => readFileSync(file, "utf8")).filter(Boolean).map((raw) => raw.endsWith("\n") ? raw : `${raw}\n`).join("");
-  const staged = `${takenPath(inbox)}.requeue`;
-  for (;;) {
-    if (existsSync(inbox)) {
-      const taken = takenPath(inbox);
-      renameSync(inbox, taken);
-      sources.push(taken);
-      content += readFileSync(taken, "utf8");
-    }
-    writeFileSync(staged, content);
-    try {
-      linkSync(staged, inbox);
-      break;
-    } catch (error: any) {
-      if (error?.code !== "EEXIST") throw error;
-    }
-  }
-  for (const file of [staged, ...sources]) {
-    try {
-      unlinkSync(file);
-    } catch {}
+let lastLegacyTs = 0;
+/** Move a legacy file into the dir as `legacy-<ts>-<uuid>.jsonl`; `ts` orders batches and starts the grace period. */
+function moveLegacy(sessionFile: string, file: string, ts = (lastLegacyTs = Math.max(Date.now(), lastLegacyTs + 1))): void {
+  try {
+    renameSync(file, join(inboxDir(sessionFile), `legacy-${String(ts).padStart(13, "0")}-${randomUUID()}.jsonl`));
+  } catch {} // Gone already, or retried on the next tick.
+}
+
+/** Legacy batches in the inbox dir, oldest first. */
+function legacyBatches(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter((name) => name.startsWith("legacy-") && name.endsWith(".jsonl")).sort().map((name) => join(dir, name));
+  } catch {
+    return [];
   }
 }
 
 /**
- * Hand every message queued in `${sessionFile}.inbox` (JSONL, appended by the
- * parent's subagent_message) to `send`. Rename first so a concurrent append
- * lands in a fresh inbox; delete the taken file only after `send` returned, and
- * on a throw put its lines back in front of the inbox for the next tick.
- * Messages `send` returns are not consumed yet: they go back in front of the
- * inbox, so queued orders stay on disk (and count as undelivered on close).
+ * Child start: create the inbox dir (from now on the parent publishes there)
+ * and queue the taken files a pre-dir child left behind, in their old order.
+ */
+export function openInbox(sessionFile: string): void {
+  mkdirSync(inboxDir(sessionFile), { recursive: true, mode: 0o700 });
+  for (const file of listTakenFiles(`${sessionFile}.inbox`)) moveLegacy(sessionFile, file, Number(file.split(".").pop()) || 0);
+  importLegacyInbox(sessionFile);
+}
+
+/**
+ * Move the legacy `${session}.inbox` file into the dir, and split batches older
+ * than LEGACY_GRACE_MS into one message file each. Imported names start with
+ * `0-` so they sort before every dir message: they were written before it existed.
+ * The names derive from the batch, so a crash mid-import just rewrites them.
+ */
+export function importLegacyInbox(sessionFile: string, now = Date.now()): void {
+  const dir = inboxDir(sessionFile);
+  if (existsSync(`${sessionFile}.inbox`)) moveLegacy(sessionFile, `${sessionFile}.inbox`);
+  for (const batch of legacyBatches(dir)) {
+    const stem = basename(batch).slice("legacy-".length, -".jsonl".length);
+    if (now - Number(stem.split("-")[0]) < LEGACY_GRACE_MS) continue;
+    try {
+      readFileSync(batch, "utf8").split("\n").filter((line) => line.trim()).forEach((line, i) => {
+        const file = join(dir, `0-${stem}-${String(i).padStart(6, "0")}.json`);
+        writeFileSync(`${file}.tmp`, line, { mode: 0o600 });
+        renameSync(`${file}.tmp`, file);
+      });
+      unlinkSync(batch);
+    } catch {} // The batch stays; retried on the next tick.
+  }
+}
+
+/** Queued message files with their messages, in queue order; none while a legacy batch waits to go in front. */
+function readQueue(sessionFile: string): Array<{ file: string; messages: InboxMessage[] }> {
+  const queue: Array<{ file: string; messages: InboxMessage[] }> = [];
+  const dir = inboxDir(sessionFile);
+  let files: string[] = [];
+  try {
+    if (!legacyBatches(dir).length) files = queuedFiles(dir);
+  } catch {}
+  for (const file of files) {
+    try {
+      queue.push({ file, messages: parseInbox(readFileSync(file, "utf8")) });
+    } catch {}
+  }
+  return queue;
+}
+
+/**
+ * Hand every queued message to `send`, oldest first. A file is deleted only
+ * after `send` returned; on a throw every file stays, so the batch is retried
+ * on the next tick in the same order. Messages `send` returns are not consumed
+ * yet: their files stay in front of anything queued later (so queued orders
+ * stay on disk and count as undelivered on close). Malformed files are dropped.
  * Returns the consumed messages.
  */
 export function drainInbox(sessionFile: string, send: (messages: InboxMessage[]) => InboxMessage[] | void): InboxMessage[] {
-  const inbox = `${sessionFile}.inbox`;
-  if (!existsSync(inbox)) return [];
-  const taken = takenPath(inbox);
-  try {
-    renameSync(inbox, taken);
-  } catch {
-    return [];
-  }
-  const messages = parseInbox(readFileSync(taken, "utf8"));
+  const queue = readQueue(sessionFile);
+  if (!queue.length) return [];
+  const messages = queue.flatMap((entry) => entry.messages);
   let keep: InboxMessage[] = [];
   try {
     const out = messages.length ? send(messages) : undefined;
     if (Array.isArray(out)) keep = out;
   } catch {
-    try {
-      requeueInFront(inbox, [taken]);
-    } catch {
-      // The taken file stays: re-queued on the next start or reported by the parent on close.
-    }
     return [];
   }
-  try {
-    if (keep.length) {
-      writeFileSync(taken, keep.map((message) => JSON.stringify(message)).join("\n") + "\n");
-      requeueInFront(inbox, [taken]);
-    } else {
-      unlinkSync(taken);
-    }
-  } catch {}
+  for (const { file, messages: held } of queue) {
+    if (held.some((message) => keep.includes(message))) continue;
+    try {
+      unlinkSync(file);
+    } catch {}
+  }
   return messages.filter((message) => !keep.includes(message));
 }
 
 /** Peek without taking: does the inbox hold anything the child can act on now? */
 export function inboxHasWork(sessionFile: string, canStartOrder: boolean): boolean {
-  try {
-    return parseInbox(readFileSync(`${sessionFile}.inbox`, "utf8")).some((message) => canStartOrder || message.kind !== "order");
-  } catch {
-    return false;
-  }
+  return readQueue(sessionFile).some(({ messages }) => messages.some((message) => canStartOrder || message.kind !== "order"));
+}
+
+/** Is anything still queued for the child, in either format? */
+export function inboxPending(sessionFile: string): boolean {
+  return existsSync(`${sessionFile}.inbox`) || queuedFiles(inboxDir(sessionFile)).length > 0 || legacyBatches(inboxDir(sessionFile)).length > 0;
+}
+
+/** Every file still holding inbox messages, oldest first: legacy files, then the dir's batches and messages. */
+export function inboxFiles(sessionFile: string): string[] {
+  const inbox = `${sessionFile}.inbox`;
+  const dir = inboxDir(sessionFile);
+  return [...listTakenFiles(inbox), inbox, ...legacyBatches(dir), ...queuedFiles(dir)].filter((file) => existsSync(file));
 }

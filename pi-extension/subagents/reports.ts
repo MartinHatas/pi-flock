@@ -123,16 +123,19 @@ export function contractRelayNote(consumers: ConsumerCandidate[]): string {
 }
 
 let sequence = 0;
+let lastTs = 0;
 
 /** Atomically add one JSON payload to a queue dir; files sort in write order. */
-function enqueue(dir: string, payload: unknown): void {
+export function enqueue(dir: string, payload: unknown): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${Date.now()}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
+  // A clock step back must not sort a later write first.
+  lastTs = Math.max(Date.now(), lastTs);
+  const file = join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
   writeFileSync(`${file}.tmp`, JSON.stringify(payload), { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
 }
 
-function queuedFiles(dir: string): string[] {
+export function queuedFiles(dir: string): string[] {
   try {
     return readdirSync(dir).filter((file) => file.endsWith(".json")).sort().map((file) => join(dir, file));
   } catch (error) {

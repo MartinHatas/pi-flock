@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { formatInboxMessage, listTakenFiles, workOrderGoal } from "./subagent-done.ts";
+import { formatInboxMessage, inboxFiles, queueInboxMessage, workOrderGoal } from "./subagent-done.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
@@ -125,7 +125,7 @@ export function resolveRunningByName(name: string):
 
 /**
  * Deliver a follow-up message to a running subagent. Pi children get it via
- * their `${sessionFile}.inbox` (submitted by subagent-done.ts as a follow-up
+ * their inbox, one file per message (submitted by subagent-done.ts as a follow-up
  * turn) so it survives whatever the pane UI is doing — open selectors, half
  * typed input, scrolled views. Callers that inject `send` type into the pane
  * instead, newlines collapsed because
@@ -143,7 +143,7 @@ export function steerSubagent(
       (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
     } else {
       const { id, kind, re } = envelope;
-      appendFileSync(`${running.sessionFile}.inbox`, JSON.stringify({ v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text }) + "\n");
+      queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text });
     }
     return { ok: true };
   } catch (error: any) {
@@ -456,7 +456,7 @@ function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessag
   let files: string[];
   let raw: string[];
   try {
-    files = [...listTakenFiles(inbox), inbox].filter((file) => existsSync(file));
+    files = inboxFiles(sessionFile);
     raw = files.flatMap((file) => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()));
   } catch (error: any) {
     return { lines: [], error: String(error?.message ?? error) };

@@ -8,7 +8,7 @@ Status: **v2 implemented**: envelope and kinds (P-1), order lifecycle (P-2), `in
 |---|---|---|---|
 | P→C | Spawn: `@<artifact>.md` + env `PI_SUBAGENT_ORDER=wo-1` | order `wo-1` | |
 | P→C | Reopen: `@<msg>.md` + env `PI_SUBAGENT_ORDER=wo-N` | next order id | `info`/`cancel` to a closed child are refused |
-| P→C | `${session}.inbox` JSONL | `{"v":2,"id":"wo-7","kind":"order"\|"answer"\|"info"\|"cancel","re"?,"text"}` | ids: `wo-N` orders, `m-N` others, counters `lastOrder`/`lastMessage` in the parent's name registry entry |
+| P→C | `${session}.inbox.d/*.json`, one file per message (see Inbox transport) | `{"v":2,"id":"wo-7","kind":"order"\|"answer"\|"info"\|"cancel","re"?,"text"}` | ids: `wo-N` orders, `m-N` others, counters `lastOrder`/`lastMessage` in the parent's name registry entry |
 | C→P | `${session}.reports/*.json` | ack `{"v":2,"re":"wo-7","state":"accepted"}`; terminal `{"v":2,"re":"wo-7","state":"report","status"?:"cancelled"\|"unknown-order","report","aborted","fields"?}` | acks are silent; terminal reports become `subagent_report` steers `Sub-agent "api" reports on wo-7 [done · contract changes · branch x@abc1234]` with `details.re`/`details.status`/`details.fields` |
 | C→P | `${session}.ask.d/*.json` | `{"v":2,"id":"q-3","re"?:"wo-7","audience":"orchestrator"\|"user","name","agent","question","options"?:[{"label","description"?}],"multiSelect"?:true}` | `subagent_question` steer `Sub-agent "api" asks q-3 (re wo-7)`; reply `subagent_message({kind:"answer", re:"q-3"})`. `audience:"user"` arrives here only from a child without a UI (see Questions). Counter in `${session}.questions.json` |
 | C→P | `${session}.reports/*.json` | `{"v":2,"re"?:"wo-7","state":"asked-user","id":"q-3","question","report"}`; `{"v":2,"re"?:"wo-7","state":"user-answered","id":"q-3","question","status":"answered"\|"cancelled","report"}` (never the answer) | display-only `subagent_user_question` notes (`triggerTurn: false`), built from `id`, `re`, `question` and `status` only: `Sub-agent "api": asks YOU in its pane q-3 (re wo-7): …`, `Sub-agent "api": answered q-3 (re wo-7): <question>` (or `cancelled …`) |
@@ -20,7 +20,9 @@ Questions (P-6, U-8): `audience:"orchestrator"` (default) is queued to `.ask.d/`
 
 Child rendering: order `[orchestrator order wo-7]\n<text>` (a turn, one report); answer `[orchestrator answer re wo-7]\n<text>` (a turn when idle, a steer when running; continues the current order); info `pi.sendMessage({customType:"orchestrator_info"}, {deliverAs:"nextTurn"})` (no turn, no report). Cancel: running order → `ctx.abort()` and a `cancelled` report; order parked on a question → `cancelled` report at once; queued order → dropped with a `cancelled` report; else `unknown-order`.
 
-One order per turn: queued orders stay in the inbox file until the previous order's terminal report; answers, info, and cancels are taken at once. Auto-exit children take orders any time, ack them, and their final `subagent_result` answers all their orders.
+Inbox transport: the parent writes each message to `${session}.inbox.d/<ms>-<counter>-<uuid>.json.tmp`, then renames it to drop the `.tmp`; nothing is appended. The child lists the `.json` files in name order, hands them to the model, and deletes a file only after its message was delivered; a failed send leaves every file in place for the next tick, and messages it holds back (queued orders) keep their files and their place. The child creates `.inbox.d/` at start, and that dir is the marker: the parent appends the legacy single `${session}.inbox` JSONL file only while it is missing, so a child started before this layout (which reads only that file until `/reload`) still gets its messages. The new child moves a legacy `${session}.inbox` or `${session}.inbox.taken.*` file into the dir as `legacy-<ms>-<uuid>.jsonl` and, once it is 1s old (any append still open when it moved has landed), splits it into `0-…` files that sort before every newer message; nothing is delivered while such a batch waits.
+
+One order per turn: queued orders stay in the inbox until the previous order's terminal report; answers, info, and cancels are taken at once. Auto-exit children take orders any time, ack them, and their final `subagent_result` answers all their orders.
 
 Close: one terminal message. Undelivered inbox lines and (persistent) accepted-but-unreported orders → one `subagent_undelivered` steer listing both; otherwise the result or quiet closed note. All open orders count as answered afterwards.
 
@@ -92,7 +94,7 @@ Structured fields written by the child next to the prose: `{ re, status, contrac
 
 ### No silent loss
 - Child exit/close with undrained inbox or accepted-but-unreported orders → parent sends `subagent_result` listing them (triggers a turn).
-- Child drains inbox to a `.inbox.taken` file and deletes it only after `sendUserMessage` succeeds.
+- Child deletes each inbox file only after `sendUserMessage` succeeds (was: drained to a `.inbox.taken` file, which lost appends still open at the move).
 - No silent redirect: spawn/message that would land in a different child returns an error naming that child; caller retries explicitly with that name.
 
 ### Batching

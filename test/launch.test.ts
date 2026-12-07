@@ -409,16 +409,19 @@ describe("child exit reporting", () => {
     const sessionFile = join(dir, "repo.jsonl");
     writeFileSync(`${sessionFile}.inbox.taken.7.1`, '{"v":2,"text":"first"}\n');
     writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, text: "x".repeat(600) })}\n\n`);
+    mkdirSync(`${sessionFile}.inbox.d`);
+    testApi.steerSubagent({ name: "repo", surface: "%none", sessionFile } as any, "third");
     const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
     const note = testApi.closeNote({ name: "repo", agent: "repo", sessionFile, persistent: true }, quiet, 42);
     assert.equal(note.message.customType, "subagent_undelivered");
     assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
-    assert.match(note.message.content, /^Sub-agent "repo" closed by the user with open work\.\n\n2 undelivered message\(s\):/);
-    assert.match(note.message.content, /1\. first\n\n2\. x{500}…\n/);
+    assert.match(note.message.content, /^Sub-agent "repo" closed by the user with open work\.\n\n3 undelivered message\(s\):/);
+    assert.match(note.message.content, /1\. first\n\n2\. x{500}…\n\n3\. third\n/);
     assert.doesNotMatch(note.message.content, /x{501}/);
     assert.match(note.message.content, /subagent_message/);
-    assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.undelivered-42"]);
-    assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 2);
+    assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.d", "repo.jsonl.inbox.undelivered-42"]);
+    assert.deepEqual(readdirSync(`${sessionFile}.inbox.d`), []);
+    assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 3);
     // Moved away: a second watcher end reports only the quiet note.
     assert.equal(testApi.closeNote({ name: "repo", sessionFile, persistent: true }, quiet), quiet);
 
@@ -427,7 +430,7 @@ describe("child exit reporting", () => {
     const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_undelivered");
     (await import("@earendil-works/pi-coding-agent")).initTheme();
     const collapsed = renderer(note.message, { expanded: false }, theme).render(100).join("\n");
-    assert.match(collapsed, /closed with 2 undelivered message\(s\)/);
+    assert.match(collapsed, /closed with 3 undelivered message\(s\)/);
     assert.match(collapsed, /first/);
     assert.doesNotMatch(collapsed, /x{50}/);
     rmSync(dir, { recursive: true, force: true });
@@ -547,54 +550,68 @@ describe("multi-repo orchestration", () => {
   });
 
   it("delivers steers to pi children through the session inbox, not the pane", async () => {
-    const { drainInbox } = await import("../pi-extension/subagents/subagent-done.ts");
+    const { drainInbox, openInbox } = await import("../pi-extension/subagents/subagent-done.ts");
     const dir = createTestDir("pi-inbox-");
     const running = {
       id: "p1", name: "svc-a", task: "", surface: "pane-9", startTime: 0,
       sessionFile: join(dir, "a.jsonl"), interactive: true, persistent: true,
       statusState: createStatusState({ startTimeMs: 0 }),
     };
+    openInbox(running.sessionFile);
     assert.deepEqual(testApi.steerSubagent(running, "Goal: x\nScope: y"), { ok: true });
     assert.deepEqual(testApi.steerSubagent(running, "second"), { ok: true });
+    // One file per message in the inbox dir; no appended file.
+    assert.equal(readdirSync(`${running.sessionFile}.inbox.d`).length, 2);
+    assert.ok(!existsSync(`${running.sessionFile}.inbox`));
     // Newlines survive (no pane typing); both queued messages come out in order.
     const sent: string[][] = [];
     const texts = (messages: any[]) => messages.map((message) => message.text);
     assert.deepEqual(texts(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); })), ["Goal: x\nScope: y", "second"]);
     assert.deepEqual(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); }), []);
     assert.deepEqual(sent, [["Goal: x\nScope: y", "second"]]);
+    assert.deepEqual(readdirSync(`${running.sessionFile}.inbox.d`), []);
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("re-queues inbox lines in order when the send throws, and delivers them next tick", async () => {
-    const { drainInbox } = await import("../pi-extension/subagents/subagent-done.ts");
+  it("keeps inbox messages in order when the send throws, and delivers them next tick", async () => {
+    const { drainInbox, openInbox, queueInboxMessage } = await import("../pi-extension/subagents/subagent-done.ts");
     const dir = createTestDir("pi-inbox-");
     const sessionFile = join(dir, "a.jsonl");
-    const inbox = `${sessionFile}.inbox`;
-    writeFileSync(inbox, '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n');
+    openInbox(sessionFile);
+    queueInboxMessage(sessionFile, { v: 2, kind: "order", text: "one" });
+    queueInboxMessage(sessionFile, { v: 2, kind: "order", text: "two" });
     assert.deepEqual(drainInbox(sessionFile, () => {
-      // The parent appends while the send is in flight; it must stay behind the re-queued lines.
-      writeFileSync(inbox, '{"v":2,"text":"three"}\n', { flag: "a" });
+      // The parent sends while the send is in flight; it must stay behind the kept messages.
+      queueInboxMessage(sessionFile, { v: 2, kind: "order", text: "three" });
       throw new Error("send failed");
     }), []);
-    assert.equal(readFileSync(inbox, "utf8"), '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n{"v":2,"text":"three"}\n');
     const sent: string[][] = [];
     const texts = (messages: any[]) => messages.map((message) => message.text);
     assert.deepEqual(texts(drainInbox(sessionFile, (messages) => { sent.push(texts(messages)); })), ["one", "two", "three"]);
     assert.deepEqual(sent, [["one", "two", "three"]]);
-    assert.deepEqual(readdirSync(dir), []);
+    assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox.d"]);
+    assert.deepEqual(readdirSync(`${sessionFile}.inbox.d`), []);
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("re-queues a crashed child's taken files in front of the inbox on start", async () => {
-    const { listTakenFiles, requeueInFront } = await import("../pi-extension/subagents/subagent-done.ts");
+  it("queues a pre-dir child's taken files and legacy inbox in front of newer messages on start", async () => {
+    const { drainInbox, importLegacyInbox, LEGACY_GRACE_MS, openInbox, queueInboxMessage } = await import("../pi-extension/subagents/subagent-done.ts");
     const dir = createTestDir("pi-inbox-");
-    const inbox = join(dir, "a.jsonl.inbox");
-    writeFileSync(`${inbox}.taken.1.20`, '{"text":"b"}\n');
-    writeFileSync(`${inbox}.taken.1.3`, '{"text":"a"}\n');
-    writeFileSync(inbox, '{"text":"c"}\n');
-    requeueInFront(inbox, listTakenFiles(inbox));
-    assert.equal(readFileSync(inbox, "utf8"), '{"text":"a"}\n{"text":"b"}\n{"text":"c"}\n');
-    assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox"]);
+    const sessionFile = join(dir, "a.jsonl");
+    const inbox = `${sessionFile}.inbox`;
+    writeFileSync(`${inbox}.taken.1.20`, '{"v":2,"text":"b"}\n');
+    writeFileSync(`${inbox}.taken.1.3`, '{"v":2,"text":"a"}\n');
+    writeFileSync(inbox, '{"v":2,"text":"c"}\n{"v":2,"text":"d"}\n');
+    const texts = (messages: any[]) => messages.map((message) => message.text);
+    openInbox(sessionFile);
+    // The parent sees the dir now and publishes there.
+    queueInboxMessage(sessionFile, { v: 2, kind: "order", text: "e" });
+    // The legacy inbox waits out in-flight appends; nothing overtakes it meanwhile.
+    assert.deepEqual(drainInbox(sessionFile, () => {}), []);
+    importLegacyInbox(sessionFile, Date.now() + LEGACY_GRACE_MS);
+    assert.deepEqual(texts(drainInbox(sessionFile, () => {})), ["a", "b", "c", "d", "e"]);
+    assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox.d"]);
+    assert.deepEqual(readdirSync(`${sessionFile}.inbox.d`), []);
     rmSync(dir, { recursive: true, force: true });
   });
 
