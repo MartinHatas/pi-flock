@@ -10,3 +10,4 @@ First release as pi-flock (renamed from pi-interactive-subagents).
 - Flock panel and `/flock` dashboard with per-child state, goal, recap, orders and key actions.
 - Shared colour palette and glyphs, framed child card, state-coloured pane borders with labelled controls.
 - Git worktree isolation for parallel work in one repository.
+- Bundled profiles: repo, worker, delegate, scout, researcher, evidence-auditor, reviewer, oracle (ported from nicobailon/pi-subagents, MIT), with default models from github-copilot and openai-codex. Override per profile in `~/.pi/agent/agents/<name>.md` or with the spawn `model` param.
