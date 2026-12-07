@@ -50,7 +50,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-8 | Children ask the user in their own pane (flock port of ask-user-question dialog), blinking + bell; lead gets display-only notes; lead-side U-5 dialog removed; orchestrator questions still routed | done (a36d4db) | user request |
 | L-1 | Restore classic layout: lead column on the left, children in columns on the right, max 2 per column, equal sizes; drop activity weighting | done (04493fc) | user prefers previous layout |
 | A-1 | Audits: bugs (bughunt), code simplification (simplify), human-journey UX map (ux-map); findings become backlog items | in-progress | read-only |
-| B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | done | display-only note, no turn; seen live: bughunt wo-1 (aborted) after reopen |
+| B11 | Late report for an order already closed by a close note (e.g. aborted report queued when the pane was killed, delivered after reopen) wakes the lead; should be dropped or display-only | done (eb20d62) | display-only note, no turn; seen live: bughunt wo-1 (aborted) after reopen |
 
 ## UX audit (ux-map, 2026-12-06): top 10
 
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- B11 merged (eb20d62): late report on an order already reported/cancelled (incl. close-note) → dim `subagent_report` note, `details.late`, no turn, order state and lastReport untouched. 307/307. Panel fix 121e9bb confirmed live by user after /reload. Batch running: split-done, needs-you.
 - LIVE BUG fixed (bb1a0e0): after the S-F split the lead panel never rendered. Pi 1.8's static jiti loader proxies modules and freezes properties on first read, so `export let latestCtx` stayed null in importers. Shared state is now `live = {ctx, pi, childPhases}`; guard test bans `export let`; loader test runs index.ts through Pi's own `discoverAndLoadExtensions`. Known: a pulse-timer leak between tests remains.
 - LD-6 merged (2ecb212): persistent `ops` profile (opus-5.5) with secret/MFA/Draft-MR/no-unordered-deploy rules; all `=== "repo"` checks generalised to persistent profiles. Lead-delegation batch LD-1…7 complete. 304/304.
 - LD-4/5 merged (183e3a0): `repo:` clones into `PI_FLOCK_WORKSPACE` (reuse on same origin, 5-min git timeout), empty repos launch without worktree + Draft-MR/ask-before-main rule, `context_files` → "Read these first", `/flock goal notes <path>` added to every order. Not yet run end to end with a real clone + pane. 301/301.
