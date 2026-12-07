@@ -6,6 +6,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
+import { setLeadAttention } from "../pi-extension/subagents/tmux.ts";
+import { updateWidget } from "../pi-extension/subagents/panel.ts";
+import { live } from "../pi-extension/subagents/state.ts";
 
 /** Past the batch window: the dialog for the approvals requested so far is open. */
 const batchWindow = () => new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
@@ -133,14 +136,22 @@ describe("batch approval (P1-8)", () => {
 });
 
 describe("lead needs you (UX-1)", () => {
-  /** Fake tmux on PATH for lead pane %98; `attention()` and `messages()` read the logged calls. */
-  function withFakeLeadTmux(run: (tmux: { attention: () => string[]; messages: () => Promise<string[]>; calls: () => string[] }) => Promise<void>) {
+  /**
+   * Fake tmux on PATH for lead pane %98; `attention()` and `messages()` read the logged calls once in-flight ones land.
+   * `failUnsets`: the first n attention unsets exit 1 without logging.
+   */
+  function withFakeLeadTmux(run: (tmux: { attention: () => Promise<string[]>; messages: () => Promise<string[]>; calls: () => string[] }) => Promise<void>, failUnsets = 0) {
     return async () => {
-      const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/fake,1,0" });
+      const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => [
+        `case "$*" in *"-u -t %98 @pi-lead-attention") n=$(cat "$0.fails" 2>/dev/null || echo 0)`,
+        `  if [ "$n" -lt ${failUnsets} ]; then echo $((n + 1)) > "$0.fails"; exit 1; fi;; esac`,
+        LOG_ARGS,
+      ].join("\n") });
       try {
         await run({
           calls: tmux.calls,
-          attention: () => tmux.calls().filter((line) => line.includes("@pi-lead-attention")),
+          // Attention writes are async (A2-19): wait for them to land.
+          attention: async () => { await tmuxIdle(); return tmux.calls().filter((line) => line.includes("@pi-lead-attention")); },
           // display-message runs async: wait for in-flight calls to land. `-p` focus queries are not messages.
           messages: async () => { await tmuxIdle(); return tmux.calls().filter((line) => line.startsWith("display-message -t")); },
         });
@@ -160,34 +171,34 @@ describe("lead needs you (UX-1)", () => {
 
     const approved = approvePane(ctx, undefined, "Launch api", [], "task");
     await batchWindow();
-    assert.deepEqual(attention(), [SET]);
+    assert.deepEqual(await attention(), [SET]);
     // Redraws and scrolling never ring again.
     for (let i = 0; i < 5; i++) opened[0].render(80);
     opened[0].handleInput("\x1b[B");
     opened[0].handleInput("\r");
     assert.equal(await approved, "task");
-    assert.deepEqual(attention(), [SET, UNSET]);
+    assert.deepEqual(await attention(), [SET, UNSET]);
     assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Launch api"]);
 
     const cancelled = approvePane(ctx, undefined, "Reopen api", [], "task");
     await batchWindow();
-    assert.deepEqual(attention(), [SET, UNSET, SET]);
+    assert.deepEqual(await attention(), [SET, UNSET, SET]);
     opened[1].handleInput("\x1b");
     assert.equal(await cancelled, undefined);
-    assert.deepEqual(attention(), [SET, UNSET, SET, UNSET]);
+    assert.deepEqual(await attention(), [SET, UNSET, SET, UNSET]);
 
     const controller = new AbortController();
     const aborted = approvePane(ctx, controller.signal, "Launch web", [], "task");
     await batchWindow();
     controller.abort();
     assert.equal(await aborted, undefined);
-    assert.deepEqual(attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);
+    assert.deepEqual(await attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);
     assert.deepEqual((await messages()).map((line) => line.split(": ")[1]), ["Launch api", "Reopen api", "Launch web"]);
 
     // Auto-approval and headless launches never wait on the user.
     assert.equal(await approvePane(ctx, undefined, "auto", [], "task", true), "task");
     assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
-    assert.equal(attention().length, 6);
+    assert.equal((await attention()).length, 6);
   }));
 
   it("publishes /flock auto on the lead pane as @pi-lead-auto for nested launches; flock off and a new session clear it (P1-7)", withFakeLeadTmux(async ({ calls }) => {
@@ -219,15 +230,38 @@ describe("lead needs you (UX-1)", () => {
     (subagentsModule as any).default(pi.api);
     const fire = (event: string, payload: object) => pi.fire(event, { type: event, ...payload });
     fire("tool_execution_start", { toolCallId: "t1", toolName: "bash", args: {} });
-    assert.deepEqual(attention(), []);
+    assert.deepEqual(await attention(), []);
     fire("tool_execution_start", { toolCallId: "t2", toolName: "ask_user_question", args: { question: "Ship v1 or v2?\nmore" } });
-    assert.deepEqual(attention(), [SET]);
+    assert.deepEqual(await attention(), [SET]);
     fire("tool_execution_end", { toolCallId: "t1", toolName: "bash", result: {}, isError: false });
-    assert.deepEqual(attention(), [SET]);
+    assert.deepEqual(await attention(), [SET]);
     fire("tool_execution_end", { toolCallId: "t2", toolName: "ask_user_question", result: {}, isError: true });
-    assert.deepEqual(attention(), [SET, UNSET]);
+    assert.deepEqual(await attention(), [SET, UNSET]);
     assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Ship v1 or v2?"]);
   }));
+
+  // A2-19: a failed or timed-out unset was swallowed and left the border on NEEDS YOU.
+  it("clears the mark when the first unset fails: the retry lands", withFakeLeadTmux(async ({ attention }) => {
+    setLeadAttention(true, "Launch api");
+    setLeadAttention(false, "");
+    assert.deepEqual(await attention(), [SET, UNSET]);
+  }, 1));
+
+  it("clears the mark on the next panel refresh when the unset and its retry both fail", withFakeLeadTmux(async ({ attention }) => {
+    setLeadAttention(true, "Launch api");
+    setLeadAttention(false, "");
+    assert.deepEqual(await attention(), [SET]);
+    const saved = live.ctx;
+    live.ctx = { hasUI: true, ui: { setWidget() {} }, sessionManager: { getBranch: () => [] } } as any;
+    try {
+      updateWidget();
+      assert.deepEqual(await attention(), [SET, UNSET]);
+      updateWidget();
+      assert.deepEqual(await attention(), [SET, UNSET], "a known state is not rewritten");
+    } finally {
+      live.ctx = saved;
+    }
+  }, 2));
 });
 
 it("auto-approves only when opted in and refuses aborted requests", async () => {

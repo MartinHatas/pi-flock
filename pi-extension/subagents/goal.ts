@@ -89,7 +89,8 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   ctx.ui.notify(note, "info");
 }
 
-export function registerGoal(pi: ExtensionAPI): void {
+/** `isOrchestrating`: flock mode is on; off, the goal stays saved but out of the lead's prompt. */
+export function registerGoal(pi: ExtensionAPI, isOrchestrating: () => boolean): void {
   if (process.env.PI_SUBAGENT_SESSION) return;
   pi.on("session_start", (_event, ctx) => refresh(pi, ctx));
   pi.on("session_tree", (_event, ctx) => refresh(pi, ctx));
@@ -97,7 +98,7 @@ export function registerGoal(pi: ExtensionAPI): void {
     const goal = readGoal(ctx);
     const options = (event as typeof event & { systemPromptOptions?: { sections: Record<string, string> } }).systemPromptOptions;
     if (!options) return;
-    if (!goal || goal.status !== "active") {
+    if (!goal || goal.status !== "active" || !isOrchestrating()) {
       delete options.sections.orchestrator_goal;
       return;
     }
