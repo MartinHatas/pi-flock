@@ -137,6 +137,7 @@ Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and
 ### Reload, resume and reopen
 
 - **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects. A child that closed while the lead was away has no pane to reconnect to: the lead delivers its queued reports and questions at start, then one close note for its open orders and unread inbox.
+- **Reload a child.** `/reload` in a child's pane keeps its open order, pending questions and last report: it still takes queued orders, and a turn you type afterwards stays yours.
 - **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none in auto mode). A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 

@@ -72,13 +72,15 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
   const cleanup: Array<() => void> = [];
   beforeEach(() => mock.timers.enable({ apis: ["setInterval"] }));
   afterEach(() => {
-    for (const fn of cleanup.splice(0)) fn();
+    // Newest first: each child's env restore puts back what the one before it set.
+    for (const fn of cleanup.splice(0).reverse()) fn();
     mock.timers.reset();
   });
 
-  async function bootV2Child(opts: { autoExit?: boolean; beforeStart?: (sessionFile: string) => void } = {}) {
-    const dir = createTestDir("pi-v2-");
-    const sessionFile = join(dir, "child.jsonl");
+  /** `sessionFile` and `reason` (session_start's): a reloaded child, the same session in a new extension instance. */
+  async function bootV2Child(opts: { autoExit?: boolean; beforeStart?: (sessionFile: string) => void; sessionFile?: string; reason?: string } = {}) {
+    const sessionFile = opts.sessionFile ?? join(createTestDir("pi-v2-"), "child.jsonl");
+    const dir = dirname(sessionFile);
     opts.beforeStart?.(sessionFile);
     const restoreEnv = setEnv({
       ...Object.fromEntries(ENV.map((key) => [key, undefined])),
@@ -98,7 +100,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       api.sendUserMessage = (text: string, options?: any) => userMessages.push({ text, deliverAs: options?.deliverAs });
     });
     const fire = (event: string, payload: any = {}) => { fireAll(event, payload, ctx); };
-    fire("session_start");
+    fire("session_start", opts.reason ? { reason: opts.reason } : {});
     cleanup.push(() => {
       fire("session_shutdown");
       restoreEnv();
@@ -161,6 +163,27 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       { v: 2, re: "wo-3", state: "accepted" },
       { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false, fields: { status: "done" } },
     ]);
+  });
+
+  it("A2-7: after /reload an idle child still takes orders, and a turn typed in its pane reports nothing", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.end("Status: done (task)");
+    assert.deepEqual(child.reports().map((report: any) => [report.re, report.state]), [["wo-1", "accepted"], ["wo-1", "report"]]);
+    child.fire("session_shutdown", { reason: "reload" });
+
+    const reloaded = await bootV2Child({ sessionFile: child.sessionFile, reason: "reload" });
+    reloaded.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    reloaded.tick();
+    assert.deepEqual(reloaded.userMessages.map((message) => message.text), ["[orchestrator order wo-2]\nGoal: two"], "the inbox is open");
+    reloaded.run("Status: done (two)");
+    assert.deepEqual(reloaded.reports().map((report: any) => [report.re, report.state, report.report]), [["wo-2", "accepted", undefined], ["wo-2", "report", "Status: done (two)"]]);
+    reloaded.fire("session_shutdown", { reason: "reload" });
+
+    const again = await bootV2Child({ sessionFile: child.sessionFile, reason: "reload" });
+    again.start("what changed?");
+    again.end("Nothing.");
+    assert.deepEqual(again.reports(), [], "the human's turn is not a report on the launch order");
   });
 
   it("delivers info as a nextTurn message with no turn and no report, even mid-run", async () => {

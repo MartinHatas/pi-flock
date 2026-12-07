@@ -47,6 +47,23 @@ export * from "./child-report.ts";
 export * from "./child-phase.ts";
 export * from "./child-question.ts";
 
+/** Turn state a child hands to its next instance across `/reload` (A2-7). */
+const RELOAD_STATE = Symbol.for("pi-flock/child-reload-state");
+type ReloadState = {
+  agentStarted: boolean;
+  initialTurnEnded: boolean;
+  reportPending: boolean;
+  openOrderId: string | undefined;
+  cardOrder: string | undefined;
+  cancelRequested: string | undefined;
+  awaitingAnswer: boolean;
+  lastReportStatus: ReportStatus | undefined;
+  scopedGoal: string;
+  goalState: ChildPhase;
+  pendingQuestions: string[];
+  takenOver: string[];
+};
+
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
   let expanded = false;
@@ -184,8 +201,16 @@ export default function (pi: ExtensionAPI) {
   let inboxStartingAt = 0;
 
   // Show widget + status bar on session start
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     recorder.sessionStart();
+    // A2-7: `/reload` runs this extension again with launch defaults; take the previous instance's turn state instead.
+    const reloaded = (globalThis as any)[RELOAD_STATE] as ReloadState | undefined;
+    delete (globalThis as any)[RELOAD_STATE];
+    if ((event as any)?.reason === "reload" && reloaded) {
+      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState } = reloaded);
+      pendingQuestions = new Set(reloaded.pendingQuestions);
+      for (const id of reloaded.takenOver) takenOver.add(id);
+    }
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
 
@@ -465,6 +490,10 @@ export default function (pi: ExtensionAPI) {
   forwardActivityEvents(pi, recorder);
 
   pi.on("session_shutdown", (event) => {
+    if ((event as any)?.reason === "reload") {
+      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
+      (globalThis as any)[RELOAD_STATE] = state;
+    }
     if (inboxTimer) clearInterval(inboxTimer);
     inboxTimer = null;
     borderSpinner.stop();
