@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Reopen follows auto mode (b6c6c91, user decision): `resumeSubagent` gets `launchAutoApprove()` (lead: auto && flock on; child: lead pane's `@pi-lead-auto`); manual still asks. 334/334.
 - U-3c/UX-10 merged (f34420d): dashboard lists this session's closed children (`○ name closed`, last report chip persisted in the registry), `m` → order editor → reopen via the same `messageChild()` path as `subagent_message`. Includes finished auto-exit children. Reopen still always asks for approval (open question to user). 333/333.
 - UX-9 + 19 merged (fdb9089): close notes/confirm show `Left behind: worktree … on branch … (merged · clean)` + exact cleanup command; `/flock worktrees` / dashboard `w` lists and prunes merged+clean+not-live after one confirm (node_modules link, worktree remove, branch -d; never force). Liveness = this session's children + child panes server-wide (`list-panes -a`); re-checked at prune; tmux error → keep. Not seen: other tmux sockets. 330/330.
 - Item 22 merged (7a12ac5): all imports `@earendil-works/pi-*` + `typebox` (Pi 1.8 docs; legacy names only work via Pi's virtualModules/jiti aliases). devDeps `@earendil-works/* ^1.8.0`, `typebox 1.3.27` pinned (caret pulled a 2nd copy). `npm pack --dry-run` 48 files / 152 kB. npm audit: 4 issues from Pi's own deps (zod). Not tried: real `pi install` from the tarball. 327/327.
