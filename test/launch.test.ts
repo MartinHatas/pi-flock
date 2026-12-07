@@ -1065,10 +1065,11 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     }
     /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys`. */
     function launcher(keys: string[] = []) {
-      const { api, registeredTools } = createMockExtensionApi();
+      const { api, registeredTools, registeredCommands } = createMockExtensionApi();
       api.getActiveTools = () => ["subagent"];
       (subagentsModule as any).default(api);
       const tool = registeredTools.find((t) => t.name === "subagent");
+      const message = registeredTools.find((t) => t.name === "subagent_message");
       const sessionDir = join(root, "sessions");
       mkdirSync(sessionDir, { recursive: true });
       const dialogs: string[] = [];
@@ -1086,9 +1087,12 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         },
       };
       /** Resolves to the tool's error code; an approved launch fails at the pane split (`launched`). */
-      const launch = (name: string) => tool.execute("call", { agent: "scout", name, task: `Goal: ${name}` }, undefined, undefined, ctx)
-        .then((result: any) => result.details.error, (error: Error) => (/split-window/.test(error.message) ? "launched" : error.message));
-      return { launch, dialogs };
+      const outcome = (run: Promise<any>) => run.then((result: any) => result.details.error, (error: Error) => (/split-window/.test(error.message) ? "launched" : error.message));
+      const launch = (name: string) => outcome(tool.execute("call", { agent: "scout", name, task: `Goal: ${name}` }, undefined, undefined, ctx));
+      /** subagent_message to a closed child registered in this session. */
+      const reopen = (name: string) => outcome(message.execute("call", { name, message: `Goal: ${name} again` }, undefined, undefined, ctx));
+      const flock = (args: string) => registeredCommands.find((c: any) => c.name === "flock").handler(args, ctx);
+      return { launch, reopen, flock, dialogs, sessionDir };
     }
 
     it("a child follows the lead's current auto mode: asks in manual mode, skips the dialog in auto mode, and follows a switch after launch", withFakeTmux(async ({ setLeadAuto, splits }) => {
@@ -1120,6 +1124,23 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const lead = launcher(["\x1b"]);
       assert.equal(await lead.launch("look"), "approval required");
       assert.equal(lead.dialogs.length, 1);
+    }));
+
+    it("reopening a closed child follows the lead's auto mode: asks in manual mode, opens the pane without a dialog in auto mode", withFakeTmux(async ({ splits }) => {
+      const lead = launcher(["\x1b"]);
+      const sessionFile = join(root, "svc.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(join(lead.sessionDir, "artifacts", "s"), "svc", { sessionFile, sessionId: "svc-session", lastOrder: 1 });
+      // Manual (default): the reopen preview asks; Esc opens no pane.
+      assert.equal(await lead.reopen("svc"), "approval required");
+      assert.deepEqual(lead.dialogs, ["╭ ◆ APPROVE · Reopen svc ╮"]);
+      assert.equal(splits(), 0);
+      // Auto: no dialog, the pane opens (the fake split prints no pane id, so it fails right after).
+      await lead.flock("auto on");
+      assert.equal(await lead.reopen("svc"), "launched");
+      assert.equal(lead.dialogs.length, 1, "no second dialog");
+      assert.equal(splits(), 1);
     }));
 
     it("3 parallel launches show exactly one dialog: Enter launches all 3, Esc launches none", withFakeTmux(async ({ splits }) => {

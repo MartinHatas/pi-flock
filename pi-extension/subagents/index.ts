@@ -285,6 +285,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     setLeadAutoApprove(on);
   };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
+  /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
+  const launchAutoApprove = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoApprove() : autoApprove && isOrchestrating());
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
     const ctx = live.ctx;
@@ -568,7 +570,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
             intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
-          }), params.task, process.env.PI_SUBAGENT_SESSION ? leadAutoApprove() : autoApprove && isOrchestrating(), pi.events);
+          }), params.task, launchAutoApprove(), pi.events);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
@@ -783,7 +785,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: err }], details: { error: err } };
     }
 
-    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes }, _signal);
+    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes, autoApprove: launchAutoApprove() }, _signal);
   }
 
   // ── subagent_message tool ──
