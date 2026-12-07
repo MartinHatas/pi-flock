@@ -3,13 +3,14 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
 /**
  * Extension loaded into sub-agents.
  * - Shows agent identity + available tools as a styled widget above the editor (toggle with Ctrl+Alt+O)
- * - Provides an `ask_question` tool for asking the parent orchestrator a question
+ * - Provides an `ask_question` tool: questions for the orchestrator go through the parent;
+ *   questions for the user open a dialog in this pane (U-8)
  *
  * Subagents do NOT self-terminate via a tool. Auto-exit agents shut down
  * automatically when their agent loop ends (see the `agent_end` handler);
  * interactive agents end when the human exits the pane.
  *
- * `ask_question` keeps the session OPEN: it queues a `${sessionFile}.ask.d/`
+ * An orchestrator `ask_question` keeps the session OPEN: it queues a `${sessionFile}.ask.d/`
  * signal the parent's watcher picks up, parks the session in a "waiting" state
  * (auto-exit is suppressed for that turn via `awaitingAnswer`), and the parent
  * replies with subagent_message — which lands as the subagent's next turn.
@@ -20,6 +21,7 @@ import { Type } from "@sinclair/typebox";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   parseInbox,
   queueQuestion,
@@ -28,10 +30,13 @@ import {
   type InboxMessage,
   type OrderReport,
   type QuestionAudience,
+  type QueuedQuestion,
+  type UserQuestionNote,
   type ReportFields,
   type ReportStatus,
 } from "./reports.ts";
-import { paneBadge } from "./tmux.ts";
+import { paneBadge, ringBell } from "./tmux.ts";
+import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
@@ -123,6 +128,9 @@ export function formatInboxMessage(message: InboxMessage): string {
   if (message.kind === "info") return `[orchestrator info${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
   return `[orchestrator order${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
 }
+
+/** Text on one line, control sequences removed (bell and tmux messages, lead notes). */
+const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
 /** True for a submitted work order (`[orchestrator order …]`). */
 export function isOrderText(text: string): boolean {
@@ -433,6 +441,11 @@ export default function (pi: ExtensionAPI) {
   };
   /** Where the human answers a pending question: here, or from the lead's dashboard. */
   const QUESTION_NEXT_STEP = { full: "Waiting for an answer · type it here, or /flock → a in the lead", short: "answer here, or /flock → a in lead" };
+  /** U-8: a user question is open in this pane's dialog. */
+  const DIALOG_NEXT_STEP = { full: "answer the question below", short: "answer the question below" };
+  // Open user-question dialogs, and the phase to go back to when the last one closes.
+  let dialogsOpen = 0;
+  let phaseBeforeDialog: ChildPhase = "working";
   const goalBadges = {
     ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
     working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
@@ -487,7 +500,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      ...(goalState === "question" ? { next: QUESTION_NEXT_STEP } : {}),
+      ...(goalState === "question" ? { next: dialogsOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP } : {}),
     };
   };
   const refreshProgress = registerProgress(pi, progressState, { compact: subagentAgent === "repo" ? "auto" : "always", hint: "Ctrl+Alt+O tools", focused: paneFocused });
@@ -880,40 +893,71 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the /flock menu", handler: (ctx) => openFlock("", ctx) });
 
+  /**
+   * U-8: ask the human in a dialog in this pane and block until they answer. The pane
+   * shows `question` (amber pulse, border `●`, bell once); the lead gets display-only notes.
+   */
+  async function askUserInPane(ui: any, sessionFile: string, question: QueuedQuestion, signal?: AbortSignal) {
+    const { id, re } = question;
+    const note = (payload: Omit<UserQuestionNote, "v">) => {
+      try {
+        queueReport(sessionFile, { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote);
+      } catch {} // Notice only: the dialog must still open.
+    };
+    if (!dialogsOpen++) phaseBeforeDialog = goalState;
+    goalState = "question";
+    publishPhase();
+    refreshProgress();
+    ringBell(`${question.name} asks you: ${oneLine(question.question).slice(0, 120)}`);
+    note({ state: "asked-user", id, question: question.question, report: `asks YOU in its pane ${id}${re ? ` (re ${re})` : ""}: ${question.question}` });
+    let answer: string | undefined;
+    try {
+      answer = await askInPane(ui, question, signal);
+    } finally {
+      if (!--dialogsOpen) goalState = phaseBeforeDialog;
+      publishPhase();
+      refreshProgress();
+      note({ state: "user-answered", id, ...(answer !== undefined ? { answer } : {}), report: answer !== undefined ? `answered ${id}: ${oneLine(answer).slice(0, 200)}` : `${id} cancelled by the user` });
+    }
+    return {
+      content: [{ type: "text" as const, text: answer !== undefined ? `User answered: ${answer}` : "User cancelled the question." }],
+      details: { id, ...(re ? { re } : {}), audience: "user" as const, question: question.question, ...(answer !== undefined ? { answer } : { cancelled: true }) },
+    };
+  }
+
   pi.registerTool({
     name: "ask_question",
     label: "ask_question",
     description:
-      "Ask the orchestrator (the parent agent that spawned you) a single question and pause until they reply. " +
+      "Ask the orchestrator (the parent agent that spawned you) or the human user a single question. " +
       "Use this when requirements are ambiguous, a decision would materially affect your work, you're blocked, " +
-      "or you need information or confirmation only the orchestrator has. Prefer asking over guessing. " +
+      "or you need information or confirmation you don't have. Prefer asking over guessing. " +
       "Set `audience: \"user\"` when only the human user can decide (preferences, approvals, product or risk calls): " +
-      "the lead session shows the user your question in a dialog (or the orchestrator asks them) and relays the answer instead of answering itself. " +
+      "a dialog opens in your own pane and the tool returns the user's answer (`User answered: …` or `User cancelled the question.`). " +
       "When the answer is a choice, pass `options` (up to 6, the user can still type their own) and `multiSelect` if several may apply. " +
-      "Each question gets an id (`q-N`), returned by the tool; the reply arrives as `[orchestrator answer re q-N]`. " +
-      "Your session stays open while you wait — the answer arrives as your next message, then you continue. " +
+      "The default `audience: \"orchestrator\"` returns a question id (`q-N`) at once; stop and wait, the reply arrives as your next message `[orchestrator answer re q-N]`. " +
       "Ask exactly one question per call; make separate calls for unrelated questions.",
     promptSnippet:
-      "Use this tool to ask the orchestrator one clarifying, missing-requirement, preference, or decision question before continuing — instead of guessing.",
+      "Use this tool to ask the orchestrator (or, with audience \"user\", the human in a dialog in your pane) one clarifying, missing-requirement, preference, or decision question before continuing — instead of guessing.",
     promptGuidelines: [
       "Ask exactly one question per tool call.",
       "If you need answers to multiple things, make separate ask_question calls instead of bundling them.",
       "Prefer this tool over guessing when requirements, preferences, or implementation choices are unclear.",
       "Use it when multiple valid paths exist and the right one depends on the orchestrator's intent.",
       "Give enough context in the question that the orchestrator can answer without re-reading your whole task.",
-      "Use audience \"user\" when the decision belongs to the human user, not the orchestrator; the default is \"orchestrator\".",
+      "Use audience \"user\" when only the human can decide; it opens a dialog in your pane and the tool result is their answer. The default is \"orchestrator\".",
       "Offer `options` when the answer is a choice (max 6, short labels, optional description); the user can always type their own answer.",
       "Use multiSelect: true only when several options may apply together.",
-      "After asking, stop and wait — the reply will arrive as your next message, tagged with the question id (`re q-N`).",
+      "After an orchestrator question, stop and wait — the reply will arrive as your next message, tagged with the question id (`re q-N`).",
     ],
     parameters: Type.Object({
       question: Type.String({
         description:
-          "The single freeform question to ask the orchestrator. Include enough context to answer it directly.",
+          "The single freeform question. Include enough context to answer it directly.",
       }),
       audience: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("user")], {
         description:
-          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" asks the human user (a dialog in the lead session) and relays the answer.",
+          "Who must decide: \"orchestrator\" (default) answers itself; \"user\" asks the human user in a dialog in your pane and returns their answer.",
       })),
       options: Type.Optional(Type.Array(Type.Object({
         label: Type.String({ description: "Short answer the user can pick." }),
@@ -924,7 +968,7 @@ export default function (pi: ExtensionAPI) {
       })),
       multiSelect: Type.Optional(Type.Boolean({ description: "Allow picking several options; the answer lists them joined with \", \"." })),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
       if (!sessionFile) {
         throw new Error(
@@ -943,11 +987,7 @@ export default function (pi: ExtensionAPI) {
         .slice(0, 6);
       const id = nextQuestionId(sessionFile);
       const re = openOrderId;
-      awaitingAnswer = true;
-      pendingQuestions.add(id);
-      recorder.askQuestion();
-      // Queued, not a single file: several calls in one turn must not overwrite each other.
-      queueQuestion(sessionFile, {
+      const question: QueuedQuestion = {
         v: 2,
         id,
         ...(re ? { re } : {}),
@@ -956,14 +996,21 @@ export default function (pi: ExtensionAPI) {
         agent: process.env.PI_SUBAGENT_AGENT ?? "",
         question: params.question,
         ...(options.length ? { options, ...(params.multiSelect ? { multiSelect: true } : {}) } : {}),
-      });
+      };
+      // The human sees this pane: ask them here. Headless children route it through the lead.
+      if (audience === "user" && ctx?.hasUI) return askUserInPane(ctx.ui, sessionFile, question, signal);
+      awaitingAnswer = true;
+      pendingQuestions.add(id);
+      recorder.askQuestion();
+      // Queued, not a single file: several calls in one turn must not overwrite each other.
+      queueQuestion(sessionFile, question);
 
       return {
         content: [
           {
             type: "text",
             text:
-              `Question ${id} sent to the ${audience === "user" ? "user (via the orchestrator)" : "orchestrator"}. ` +
+              `Question ${id} sent to the ${audience === "user" ? "user (via the orchestrator; this pane has no UI)" : "orchestrator"}. ` +
               "Stop here and wait — do not continue working or assume an answer. " +
               `Their reply will arrive as your next message, tagged \`re ${id}\`.`,
           },

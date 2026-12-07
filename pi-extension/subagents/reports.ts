@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Who should answer a child's question: the orchestrator itself, or the user via the orchestrator. */
+/** Who should answer a child's question: the orchestrator itself, or the user (in the child's pane; via the orchestrator when headless). */
 export type QuestionAudience = "orchestrator" | "user";
 
 /** `ask_question` payload in `.ask.d/`: `id` (`q-N`), `re` (the open order), `audience` and optional choices. */
@@ -52,7 +52,14 @@ export type OrderReport = {
 };
 /** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover;
+/**
+ * Display-only notes about a `user` question the child asks in its own pane (U-8):
+ * `asked-user` when the dialog opens, `user-answered` when it closes (`answer` absent = cancelled).
+ */
+export type UserQuestionNote =
+  | { v: 2; re?: string; state: "asked-user"; id: string; question: string; report: string }
+  | { v: 2; re?: string; state: "user-answered"; id: string; answer?: string; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -116,6 +123,11 @@ export function isOrderAck(payload: ReportPayload): payload is OrderAck {
 
 export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
   return (payload as OrderTakeover).state === "takeover";
+}
+
+export function isUserQuestionNote(payload: ReportPayload): payload is UserQuestionNote {
+  const { state, id } = payload as UserQuestionNote;
+  return (state === "asked-user" || state === "user-answered") && typeof id === "string" && !!id;
 }
 
 export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {

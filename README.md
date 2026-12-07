@@ -18,7 +18,7 @@ Look elsewhere if you don't use tmux, want headless or CI fan-out, or want a gen
 
 You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` profile stays open after each task. The helper profiles (`worker`, `delegate`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
 
-The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`. The lead or you answer it. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
+The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`: the lead answers, or, for a decision only you can make, a dialog opens in the child's own pane. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
 
 You can type into any child pane yourself. Those turns stay local; only work from the lead gets reported back.
 
@@ -85,7 +85,13 @@ The lead sends more work to an open child with `subagent_message` and the same n
 
 ### Answer questions
 
-A child that calls `ask_question` stays open and shows `? WAITING FOR ANSWER`. Its border turns to a reversed ` ● `. Each question gets an id (`q-3`) and names the order it belongs to: the lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. A question asked with `audience: "user"` is marked `→ user` (`→ YOU` in the panel) and opens a dialog in the lead at once, titled `api asks you · q-3 (re wo-7)`: pick one of the child's options (if it offered any), `Type my own answer…`, or `Answer later`. Your answer goes straight to the child as `answer re q-3`, and the lead only gets a dim note; its model is not woken. Dialogs open one at a time, and one whose question was already answered is skipped. `Answer later` or Esc leaves the question pending: answer it later with `a` in the dashboard, and the reminder reopens the dialog once. Without a UI, or with `PI_FLOCK_ASK_DIALOG=0`, the lead's model asks you and relays the answer instead. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. The work order's report still goes back to the lead.
+A child calls `ask_question` when it needs a decision. Each question gets an id (`q-3`) and names the order it belongs to.
+
+- **For you** (`audience: "user"`): a dialog opens in the child's own pane, under its card. Pick one of the child's options (checkboxes when several may apply), `Other…` to type your own answer, or Esc to cancel. A question without options is a text box. While the dialog is open, the card shows `? WAITING FOR ANSWER` and `↪ answer the question below`, the pane border gets a reversed ` ● `, and the bell rings once. Your answer goes straight back to the child, which carries on. The lead's model is not woken: it gets dim notes (`Sub-agent "api": asks YOU in its pane q-3 (re wo-7): …`, then `answered q-3: …`), and the panel row says `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there`. A question still open after `PI_FLOCK_QUESTION_REMIND_MS` gets a toast and one bell in the lead.
+- **For the lead** (default): the child stops and shows `? WAITING FOR ANSWER`. The lead sees `Sub-agent "api" asks q-3 (re wo-7)` and replies with an `answer` message with `re: "q-3"`. You can answer it yourself with `a` in the dashboard, or by typing in the child pane. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all.
+- A child without a UI sends a question for you to the lead instead, and the lead's model asks you and relays the answer.
+
+The work order's report still goes back to the lead.
 
 ### Review in the child pane
 
@@ -148,15 +154,15 @@ The lead shows one panel above its editor:
 │ ◎ Ship odds-api v2 contract · checks 3                                               │
 │ ⠸ 12:34  ◆5 api wo-7 +1 queued (v2) ↳ running npm test                        working │
 │ ? 12:34  ◆6 web ⏰ wo-3 (/r/web)                                  asking · q-2 → YOU │
-│   ↳ asks YOU: "Ship v1 or v2 of the odds endpoint?" · /flock → a to answer           │
+│   ↳ asks YOU in its pane: "Ship v1 or v2 of the o…" · /flock → Enter to answer there │
 │ ✓ 12:34  ◆7 docs (/r/docs)             ready to close · merged · /flock → c to close │
-╰ ? web needs your answer · /flock then a ─────────────────────────────────────────────╯
+╰ ? web needs your answer · /flock then Enter ─────────────────────────────────────────╯
 ```
 
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and two switches. `mode` is flock (orchestrator) mode: the spawning tools are on. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and the number of acceptance checks. No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`wo-7 +2 queued`), the intent for `repo` children or the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its ids (`q-2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. With more than 12 children, attention rows come first and the rest collapse into `… +N more`. Ready-to-close rows sort to the bottom.
-- **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU: "<question>" · /flock → a to answer` line (`↳ asks the lead: "<question>"` when the lead answers it), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a child to close, else `/flock to open the dashboard`. A question for you also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
+- **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on wo-N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - With no children and no goal the panel is one line: `🦆 FLOCK · no children · mode ● auto ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
@@ -179,15 +185,15 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 - **Top:** the goal, its acceptance checks and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a child to close; else the first child.
-- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and `Press a to answer`. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
+- **Right:** an open question comes first in an amber box (`QUESTION FOR YOU · q-2` or `QUESTION FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, current order and queued ids, its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their ids, the last report's status chip and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`.
 - **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter` or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question is open), new order or info, then write it in the editor |
-| `a` | Answer the child's question; with several, pick the `q-N`. The editor title shows the question |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor |
+| `a` | Answer the child's question to the lead; with several, pick the `q-N`. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel the child's current order (asks first) |
 | `c` | Close the child (asks first) |
 | `g` | Goal: set, add a check, show, pause, resume, complete, clear |
@@ -201,7 +207,7 @@ What to do when a child…
 
 | Child | Next step |
 | --- | --- |
-| `?` asks YOU | `a`, write the answer; or type it in the child's pane |
+| `?` asks YOU | `Enter`, answer the dialog in its pane |
 | `?` asks the lead | Nothing: the lead answers. `a` answers it yourself |
 | `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
 | `✓` ready to close | `c` closes it |
@@ -231,7 +237,7 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | --- | --- |
 | `○ READY` | Idle, no report pending |
 | `◉ WORKING` | Running a turn (spinner) |
-| `? WAITING FOR ANSWER` | Asked a question; the card adds `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
+| `? WAITING FOR ANSWER` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (one-line card: `answer here, or /flock → a in lead`) |
 | `● REPORTED · REVIEW` | Reported anything other than `Status: done` |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued |
 | `Ⅱ INTERRUPTED` | Turn aborted |
@@ -294,7 +300,7 @@ The spawning tools are active only in orchestrator mode.
 | `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | lead | Launch a profile asynchronously. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree. |
 | `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
 | `subagents_list()` | lead | List the profiles this session can spawn. |
-| `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask the lead (`audience: "orchestrator"`, default) or, through the lead, the user (`"user"`) for a decision and keep the pane open. Optional `options` (max 6, `{ label, description? }`) offer choices; `multiSelect` answers join them with `, `. Returns the question id `q-N`. |
+| `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask for a decision. `audience: "orchestrator"` (default) asks the lead, returns the question id `q-N` and waits for an `answer re q-N`. `"user"`, when only you can decide, opens a dialog in the child's pane and returns your answer (`User answered: …` or `User cancelled the question.`); a child without a UI routes it to the lead. Optional `options` (max 6, `{ label, description? }`) offer choices; `multiSelect` answers join them with `, `. |
 | `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `scout`, `reviewer` and `oracle` use it. |
 
 ### Commands
@@ -358,9 +364,8 @@ Set these before you start the lead.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
-| `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind the lead once when a child's question waits longer than this. Needs status tracking. |
+| `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind once when a child's question waits longer than this: the lead's model for a question to the lead, a toast and a bell for a dialog open in a child's pane. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
-| `PI_FLOCK_ASK_DIALOG` | on | `0` stops the lead from opening a dialog for `audience: "user"` questions; the lead's model asks you instead. |
 | `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the panel duck; glyphs stay static. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
@@ -381,13 +386,13 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | lead → child | Launch prompt file | First work order |
 | lead → child | `<session>.inbox` (JSONL) | `subagent_message` envelopes `{v, id, kind, re, text}` |
 | lead → child | Resume in a new pane | Message to a closed child |
-| child → lead | `<session>.reports/` | Order acks, and one report per order with `re` |
+| child → lead | `<session>.reports/` | Order acks, one report per order with `re`, and display-only notes (takeover, a question asked in the child's pane and its answer) |
 | lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |
-| child → lead | `<session>.ask.d/` | `ask_question` |
+| child → lead | `<session>.ask.d/` | `ask_question` for the lead (and for you, from a child without a UI) |
 | child → lead | Session file on exit | Auto-exit result |
 | child → lead | `@pi-child-phase` tmux option, activity file | Display only: phase, current tool, latest text |
 
-Every report, question and result starts a turn in the lead; acks don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules and known problems; [`BACKLOG.md`](BACKLOG.md) tracks the protocol work not built yet.
+Every report, question to the lead and result starts a turn in the lead; acks and display-only notes don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules and known problems; [`BACKLOG.md`](BACKLOG.md) tracks the protocol work not built yet.
 
 ## Troubleshooting
 

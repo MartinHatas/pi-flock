@@ -1,7 +1,7 @@
 import type { AutocompleteItem } from "@mariozechner/pi-tui";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
-import { cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
+import { answerable, cancelTarget, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -174,8 +174,8 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "flock": return host.setFlock(ctx, !state.flockOn);
     case "auto": return host.setAuto(ctx, !state.autoApprove);
     case "message": {
-      // An open question comes first, so a reply is not sent as a new order by mistake.
-      const questions = child?.questions ?? [];
+      // An open question comes first, so a reply is not sent as a new order by mistake. Pane dialogs are answered there.
+      const questions = answerable(child?.questions ?? []);
       const answers = questions.map((q) => `Answer ${q.id}${q.question ? `: "${shorten(q.question, 60)}"` : ""} — reply to its question; it continues the current order`);
       const kinds = [...answers, `New order — new work for ${name}, one report`, "Info — context only, no turn, no report"];
       const index = kinds.indexOf((await ctx.ui.select(`Message ${name}`, kinds)) ?? "");
@@ -187,7 +187,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       return;
     }
     case "answer": {
-      const questions = child?.questions ?? [];
+      const questions = answerable(child?.questions ?? []);
       // The oldest open question comes first, so Enter answers it.
       const labels = questions.map((q) => `re ${q.id}${q.audience === "user" ? " → YOU" : ""}${q.question ? ` · ${shorten(q.question, 80)}` : ""}`);
       const index = questions.length === 1 ? 0 : labels.indexOf((await ctx.ui.select(`Answer ${name}`, labels)) ?? "");
