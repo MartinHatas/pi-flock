@@ -104,7 +104,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 9 | Persist auto-approve per session branch (opt-in) | won't do | safety trade-off; confirm with user |
 | 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | done (via `@pi-child-phase`) | |
 | 11 | tmux notification + bell when a child asks or reports while user is in another pane | done (absorbed by UX-1 + U-8 bells) | |
-| 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | todo | |
+| 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | done (8013cc0) | |
 
 ## P2: UI
 
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Item 12 merged (8013cc0): report with real `Contract changes:` → amber `⇄ Contract changes · relay verbatim to …` block on the card; ≤3-line model note listing candidate consumers (other repos, live + closed); dashboard `m` offers a pre-filled relay order (normal approval). Limits: persistent children only, path-based repo identity, relay from live providers only. 336/336.
 - Reopen follows auto mode (b6c6c91, user decision): `resumeSubagent` gets `launchAutoApprove()` (lead: auto && flock on; child: lead pane's `@pi-lead-auto`); manual still asks. 334/334.
 - U-3c/UX-10 merged (f34420d): dashboard lists this session's closed children (`○ name closed`, last report chip persisted in the registry), `m` → order editor → reopen via the same `messageChild()` path as `subagent_message`. Includes finished auto-exit children. Reopen still always asks for approval (open question to user). 333/333.
 - UX-9 + 19 merged (fdb9089): close notes/confirm show `Left behind: worktree … on branch … (merged · clean)` + exact cleanup command; `/flock worktrees` / dashboard `w` lists and prunes merged+clean+not-live after one confirm (node_modules link, worktree remove, branch -d; never force). Liveness = this session's children + child panes server-wide (`list-panes -a`); re-checked at prune; tmux error → keep. Not seen: other tmux sockets. 330/330.
