@@ -81,7 +81,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | S-E | Wave 2: drop v1/legacy compat (#13) | done (eb89844) | needs confirmation no pre-v2 panes open |
 | S-F | Wave 3: shared row builder (#14), split index.ts into agents/panel/renderers/state/orders/launch/watch (#15) | split done (22d12ce); shared row builder (#14) still open | L |
 | S-G | Wave 3–4: unify test harnesses (#16), split test.ts by module (#17) | todo | M |
-| S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | todo | found by simplify-a |
+| S-H | Integration suite blocks on launch approval: tests never approve or enable auto; make harness enable auto-approve (or drop the suite) | done (6f1b569) | found by simplify-a |
 
 ## Lead delegation (incident 2026-12-07, docs/incidents/2026-12-07-lead-did-the-work.md)
 
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- S-H merged (6f1b569): integration harness sends `/flock auto on` before the task; test agents rewritten to TEST_MODEL. `PI_TEST_MODEL=github-copilot/claude-haiku-4.5 npm run test:integration` → 11/11, ~3 min, needs tmux + pi + model creds. Kept (only real-tmux + end-to-end coverage). Flaky tests to fix under S-G: pulse-timer leak, UX-1 approval-border test (saw [SET] without UNSET once in 10).
 - UX-2/3/4 merged (03aa32e): next-step lines for review/done/failed (`nextStep()`), child `/flock` → Back to lead (first item, `/flock lead`, `focusLeadPane`), dashboard Attention gains failed (urgency question>review>failed>done, key `p` highlighted), panel counts stalled/failed; last report outcome kept across local turns until next order. INTERRUPTED has no next step yet. Back to lead not tried in real tmux. 314/314.
 - Nudge scope merged (ca6a30a): git merge/commit/push/tag/worktree/branch no longer counted; git apply/am/restore/cherry-pick/revert/rm/mv/checkout -- counted; python/node scripts that write count quoted file literals (shortcut: reads count too); allow list CHANGELOG.md, BACKLOG.md, rm of .worktrees/*/node_modules. Not covered: perl -pi, bash -c, git reset/stash. 310/310.
 - UX-1 merged (0d59b0d): `setLeadAttention` → `@pi-lead-attention`, lead border `● NEEDS YOU` (amber reverse), bell + display-message once per prompt; launch/reopen approval (cleared in finally) and the lead's `ask_user_question` (tool events). Label needs flock border installed (first child); before that bell+message only. Not yet checked live. 309/309. Follow-up candidate: nudge ignores merge/push/bookkeeping (false positive seen this batch).
