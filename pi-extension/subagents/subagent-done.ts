@@ -7,7 +7,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
  *   questions for the user open a dialog in this pane (U-8)
  *
  * Subagents do NOT self-terminate via a tool. Auto-exit agents shut down
- * automatically when their agent loop ends (see the `agent_end` handler);
+ * automatically when their agent run settles (see the `agent_settled` handler);
  * interactive agents end when the human exits the pane.
  *
  * An orchestrator `ask_question` keeps the session OPEN: it queues a `${sessionFile}.ask.d/`
@@ -336,7 +336,7 @@ export default function (pi: ExtensionAPI) {
     // here, not only on agent_start, because a reply steered in *mid-run* is
     // absorbed into the current run (pi's `steer` behavior injects it before
     // the next LLM call): no new agent_start fires, so without this the flag
-    // would stay set and agent_end would park the session as `waiting` even
+    // would stay set and agent_settled would park the session as `waiting` even
     // though the answer already arrived and was consumed. (The `input` event
     // fires for mid-run steers because prompt() emits it before queueing.)
     // With several questions pending, answers tagged `re q-N` clear only theirs.
@@ -364,10 +364,21 @@ export default function (pi: ExtensionAPI) {
     recorder.agentStart();
   });
 
-  pi.on("agent_end", (event, ctx) => {
+  // A2-5: Pi may retry or continue after agent_end (provider error, queued
+  // messages, compaction) and emits agent_settled only once the run is over.
+  // agent_end collects each attempt's messages; the report, phase and auto-exit
+  // follow at agent_settled, from the latest attempt.
+  let runMessages: any[] | undefined;
+  pi.on("agent_end", (event) => {
+    runMessages = [...(runMessages ?? []), ...(((event as any).messages as any[] | undefined) ?? [])];
+  });
+
+  pi.on("agent_settled", (_event, ctx) => {
+    if (!runMessages) return;
+    const messages = runMessages;
+    runMessages = undefined;
     initialTurnEnded = true;
     agentRunning = false;
-    const messages = (event as any).messages as any[] | undefined;
 
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).

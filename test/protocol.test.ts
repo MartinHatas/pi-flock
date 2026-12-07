@@ -113,6 +113,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     const end = (reply: string, stopReason = "stop") => {
       running = false;
       fire("agent_end", { messages: [{ role: "assistant", stopReason, content: [{ type: "text", text: reply }] }] });
+      fire("agent_settled", { aborted: false });
     };
     return {
       sessionFile, userMessages, infos, start, end, tools,

@@ -163,6 +163,21 @@ function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknow
 }
 
 /**
+ * One agent run as Pi 1.8 emits it (agent-session.js _startRun, _handlePostAgentRun):
+ * each attempt is agent_start … agent_end, and a retryable error or queued
+ * message makes Pi continue with another attempt after agent_end. agent_settled
+ * comes once, after the last. `afterAttempt(i)` runs after attempt i's agent_end.
+ */
+export function piRun(fire: (event: string, payload?: any) => unknown, attempts: any[][], opts: { aborted?: boolean; afterAttempt?: (i: number) => void } = {}) {
+  attempts.forEach((messages, i) => {
+    fire("agent_start");
+    fire("agent_end", { messages });
+    opts.afterAttempt?.(i);
+  });
+  fire("agent_settled", { aborted: !!opts.aborted });
+}
+
+/**
  * A fake pi ExtensionAPI that records what an extension registers and sends.
  * `handlers` keeps every `on()` handler per event; `fire` runs them all, as pi does.
  * `lead` is the session sent messages land in (fakeLeadSession); `startSession()`
