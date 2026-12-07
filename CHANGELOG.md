@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-07
+
+First release as pi-flock (renamed from pi-interactive-subagents).
+
 - Dashboard lists the children closed in this lead session below the live ones, dimmed, with their cwd, profile, intent and last report chip (kept in the session's name registry). `m` on one (`m reopen`) asks for its next order and reopens it through the `subagent_message` path: same session, name and cwd, same launch preview; reopens (dashboard `m` and `subagent_message`) now follow `/flock auto` like new launches instead of always asking; the lead gets `You reopened "api" with order wo-N: …`.
 - Worktree cleanup: when a child that ran in a pi-flock worktree closes, the close confirmation and the lead's close note name the worktree, its branch, whether it is merged and clean, and the exact cleanup command. `/flock worktrees` (dashboard `w`) lists the pi-flock worktrees of the repos this session's children used and, after one confirmation, prunes the merged, clean ones with no running child of any lead on the tmux server (`node_modules` link, `git worktree remove`, `git branch -d`; never forced).
 - Imports and devDependencies moved from `@mariozechner/pi-*` and `@sinclair/typebox` to `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` (1.8.0) and `typebox` (1.3.27), the names Pi 1.8 provides; the old names worked only through Pi's legacy aliases.
@@ -24,9 +28,6 @@
 - Mutation nudge no longer counts the lead's own merge, commit, push, tag, worktree/branch cleanup, `node_modules` link removal in `.worktrees/`, or CHANGELOG.md/BACKLOG.md edits; `git apply`/`restore`/`checkout -- <file>` and python/node scripts that write a source file now count.
 - Fixed: the lead's flock panel never rendered in real Pi sessions after the index.ts split. Pi's extension loader freezes imported `export let` bindings at their first read, so shared state now lives in one exported object.
 
-## [0.1.0] - 2026-12-06
-
-First release as pi-flock (renamed from pi-interactive-subagents).
 
 - Lead session with persistent per-repo `repo` children in tmux panes; classic layout (lead left, max 2 panes per column).
 - Protocol v2: message ids and kinds (order, answer, info, cancel), one report per order, acks, no silent loss or redirect, reminders, takeover notes.
