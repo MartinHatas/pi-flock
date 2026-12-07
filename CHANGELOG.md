@@ -4,7 +4,7 @@
 
 - Fixed: `/flock worktrees` no longer prunes a worktree with ignored files (`git worktree remove` deleted them) or with a regular file or directory named `node_modules`; the list names why it is kept. The close note and close confirmation drop the `rm -f …/node_modules && git worktree remove …` command and point to `/flock worktrees` (dashboard `w`).
 - Fixed: an answer you type in a child's pane no longer reaches the lead. The lead's note and the child's report sidecar carry only the question id, order, question and `answered`/`cancelled`; the answer stays in the child's tool result. `ask_question` now tells the child not to ask for secrets.
-- Fixed: a message the lead sent while the child was reading its inbox could vanish (the send still reported success). Each message is now its own file in `<session>.inbox.d/`, written to a temp name and renamed; children started before the update keep getting the old `<session>.inbox` file until they `/reload`, and then import what is left in it.
+- Fixed: a message the lead sent while the child was reading its inbox could vanish (the send still reported success). Each message is now its own file in `<session>.inbox.d/`, written to a temp name and renamed. Children started before the update keep getting the old `<session>.inbox` file until they `/reload`; after that the child reads the old file in place, past a saved byte offset, and never moves it. A message taken just before a child restart is reported to the child and the lead as "may have been delivered already" instead of being run again.
 
 ## [0.2.0] - 2026-12-07
 

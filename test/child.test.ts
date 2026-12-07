@@ -20,6 +20,7 @@ import {
   runningChildrenCount,
 } from "../pi-extension/subagents/subagent-done.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
+import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
 
 describe("subagent-done.ts", () => {
   describe("shouldAutoExitOnAgentEnd", () => {
@@ -650,7 +651,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       // A work order already waiting in the inbox means the pane is not closable yet.
       const waiting = await bootChild("repo", { pane: "%43" });
       waiting.fire("session_start");
-      writeFileSync(`${waiting.sessionFile}.inbox`, "");
+      queueInboxMessage(waiting.sessionFile, { v: 2, id: "wo-2", kind: "order", text: "Goal: z" });
       waiting.turn("[orchestrator order] Goal: y", "Status: done", "extension");
       assert.match(waiting.progressLines()[0], /^◆43 svc-a · ● REPORTED/);
     } finally {

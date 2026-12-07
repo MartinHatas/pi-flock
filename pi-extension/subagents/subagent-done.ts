@@ -35,7 +35,7 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, importLegacyInbox, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, syncInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
@@ -220,9 +220,23 @@ export default function (pi: ExtensionAPI) {
     // so delivery never depends on what the pane UI is showing.
     const sessionFile = process.env.PI_SUBAGENT_SESSION;
     if (sessionFile && !inboxTimer) {
-      // The inbox dir tells the parent to publish there; legacy files left behind go first.
+      // The inbox dir tells the parent to publish there. Messages a previous run
+      // took but never deleted may have run already: both sides are told, none re-run.
       try {
-        openInbox(sessionFile);
+        openInbox(sessionFile, (messages) => {
+          const list = messages.map((message, i) => `${i + 1}. ${formatInboxMessage(message).replace("]\n", "] ")}`).join("\n\n");
+          queueReport(sessionFile, {
+            v: 2,
+            state: "maybe-delivered",
+            ids: messages.map((message) => message.id).filter((id): id is string => !!id),
+            report: `${messages.length} message(s) were taken before a restart and may have been delivered already; not re-run:\n\n${list}`,
+          });
+          pi.sendMessage({
+            customType: "orchestrator_info",
+            content: `[orchestrator info]\nThese messages reached you before a restart and may have been delivered already. They are not re-run: check this session's history before acting on them.\n\n${list}`,
+            display: true,
+          }, { deliverAs: "nextTurn" });
+        });
       } catch {
         // The parent keeps appending the legacy file; each tick imports it.
       }
@@ -281,7 +295,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function inboxTick(sessionFile: string, ctx: any) {
-    importLegacyInbox(sessionFile);
+    syncInbox(sessionFile);
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;

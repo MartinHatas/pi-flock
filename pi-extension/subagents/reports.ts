@@ -66,7 +66,12 @@ export function userQuestionLine(note: UserQuestionNote): string {
   const what = note.state === "asked-user" ? "asks YOU in its pane" : note.status === "cancelled" ? "cancelled" : "answered";
   return `${what} ${note.id}${note.re ? ` (re ${note.re})` : ""}: ${note.question}`;
 }
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote;
+/**
+ * Inbox messages a restarted child found taken but not deleted: handed to its model
+ * before the restart or not, it can't tell. They are not re-run; `report` lists them.
+ */
+export type MaybeDelivered = { v: 2; state: "maybe-delivered"; ids: string[]; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | MaybeDelivered;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -130,9 +135,20 @@ export function enqueue(dir: string, payload: unknown): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A clock step back must not sort a later write first.
   lastTs = Math.max(Date.now(), lastTs);
-  const file = join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
-  writeFileSync(`${file}.tmp`, JSON.stringify(payload), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  writeAtomic(join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`), JSON.stringify(payload));
+}
+
+/** Write `file` via `${file}.tmp` and a rename, so readers never see it half written; a failed write leaves no temp file. */
+export function writeAtomic(file: string, data: string): void {
+  try {
+    writeFileSync(`${file}.tmp`, data, { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+  } catch (error) {
+    try {
+      unlinkSync(`${file}.tmp`);
+    } catch {}
+    throw error;
+  }
 }
 
 export function queuedFiles(dir: string): string[] {
@@ -154,6 +170,10 @@ export function isOrderAck(payload: ReportPayload): payload is OrderAck {
 
 export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
   return (payload as OrderTakeover).state === "takeover";
+}
+
+export function isMaybeDelivered(payload: ReportPayload): payload is MaybeDelivered {
+  return (payload as MaybeDelivered).state === "maybe-delivered";
 }
 
 export function isUserQuestionNote(payload: ReportPayload): payload is UserQuestionNote {
