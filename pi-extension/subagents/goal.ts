@@ -9,16 +9,20 @@ export const goalBadges = {
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
-/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). `notes`: the lead's notes file, listed under "Read these first:" in every new work order. */
-export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[]; notes?: string };
+/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). `notes`: the lead's notes file, listed under "Read these first:" in every new work order. `accepted[i]`: the user accepted `criteria[i]` (`/flock goal check <n>`); missing in older sessions. */
+export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[]; notes?: string; accepted?: boolean[] };
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
   return entry?.type === "custom" ? (entry.data as Goal | null | undefined) ?? undefined : undefined;
 }
 
-export type GoalCommand = "set" | "check" | "lead-may" | "notes" | "show" | "pause" | "resume" | "complete" | "clear";
-export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "lead-may", "notes", "show", "pause", "resume", "complete", "clear"];
+export type GoalCommand = "set" | "check" | "uncheck" | "lead-may" | "notes" | "show" | "pause" | "resume" | "complete" | "clear";
+export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "uncheck", "lead-may", "notes", "show", "pause", "resume", "complete", "clear"];
+
+/** `2/5 checks` for the panel and dashboard goal lines; `no checks` without any. */
+export const goalChecks = (goal: Pick<Goal, "criteria" | "accepted">) =>
+  goal.criteria.length ? `${goal.criteria.filter((_, i) => goal.accepted?.[i]).length}/${goal.criteria.length} checks` : "no checks";
 
 /** `Lead may also: a, b` for the goal show and dashboard, or undefined. */
 export const leadMayLine = (goal?: Pick<Goal, "leadMay">) => (goal?.leadMay?.length ? `Lead may also: ${goal.leadMay.join(", ")}` : undefined);
@@ -33,21 +37,31 @@ const refresh = (pi: ExtensionAPI, ctx: ExtensionContext) => {
   if (ctx.hasUI) pi.events?.emit(PROGRESS_CHANGED, {});
 };
 
-/** One goal action; `text` is the objective for `set`, the acceptance check for `check`, a comma list (or `none`) for `lead-may` and a file path for `notes`. */
+/** One goal action; `text` is the objective for `set`, the acceptance check for `check` (a number accepts that check, as for `uncheck`), a comma list (or `none`) for `lead-may` and a file path for `notes`. */
 export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: GoalCommand, text = ""): Promise<void> {
   const current = readGoal(ctx);
   if (command === "show") {
     const leadMay = leadMayLine(current);
-    ctx.ui.notify(current ? `Goal (${current.status}): ${current.objective}${current.criteria.map((criterion) => `\n• ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
+    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${current.criteria.map((criterion, i) => `\n${current.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;
+  let note: string | undefined;
   if (command === "set") {
     if (!text || text.length > 2000) return ctx.ui.notify("Goal objective must be 1–2000 characters.", "warning");
     // A new objective keeps the goal's other settings (lead-may, notes); only clear drops them.
     next = { ...current, objective: text, criteria: [], status: "active" };
+    delete next.accepted;
   } else if (!current) {
     return ctx.ui.notify("No goal. Use /flock goal set <objective>.", "warning");
+  } else if (command === "uncheck" || (command === "check" && /^\d+$/.test(text))) {
+    // `check <n>` accepts check n; any other text adds a check.
+    const n = Number(text);
+    const total = current.criteria.length;
+    if (!/^\d+$/.test(text)) return ctx.ui.notify(`Usage: /flock goal uncheck <n>${total ? `, n from 1 to ${total}` : ""}.`, "warning");
+    if (n < 1 || n > total) return ctx.ui.notify(total ? `No check ${n}: the goal has ${total} check${total === 1 ? "" : "s"}, numbered 1 to ${total}.` : `No check ${n}: the goal has no checks. Add one with /flock goal check <text>.`, "warning");
+    next = { ...current, accepted: current.criteria.map((_, i) => (i === n - 1 ? command === "check" : Boolean(current.accepted?.[i]))) };
+    note = `Check ${n} ${command === "check" ? "accepted" : "unchecked"} · ${goalChecks(next)}`;
   } else if (command === "check") {
     if (!text || text.length > 500) return ctx.ui.notify("Acceptance check must be 1–500 characters.", "warning");
     if (current.criteria.length >= 12) return ctx.ui.notify("A goal holds at most 12 acceptance checks.", "warning");
@@ -67,7 +81,7 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   }
   pi.appendEntry(ENTRY, next ?? null);
   refresh(pi, ctx);
-  const note = command === "lead-may" ? (leadMayLine(next) ?? "Lead may: nothing beyond the lead role.") : next ? `Goal ${next.status}: ${next.objective}` : "Goal cleared.";
+  note ??= command === "lead-may" ? (leadMayLine(next) ?? "Lead may: nothing beyond the lead role.") : next ? `Goal ${next.status}: ${next.objective}` : "Goal cleared.";
   ctx.ui.notify(note, "info");
 }
 

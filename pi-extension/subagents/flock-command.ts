@@ -1,6 +1,6 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
+import { GOAL_COMMANDS, goalChecks, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTargets, orderLine, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
@@ -17,7 +17,7 @@ export type FlockState = {
   /** Set inside a child pane: only child items are offered. */
   inChild?: { persistent: boolean; toolsShown: boolean };
   children: FlockChild[];
-  goal?: Pick<Goal, "status" | "criteria" | "leadMay">;
+  goal?: Pick<Goal, "status" | "criteria" | "leadMay" | "accepted">;
   flockOn: boolean;
   autoApprove: boolean;
 };
@@ -55,7 +55,8 @@ export type FlockHost = {
 type ChildVerb = "focus" | "peek" | "close";
 type MenuAction = "lead" | "progress" | "tools";
 export type MenuItem = { action: MenuAction; label: string };
-type GoalItem = { command: GoalCommand; label: string };
+/** `toggle` picks a check to accept or uncheck. */
+type GoalItem = { command: GoalCommand | "toggle"; label: string };
 
 const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "progress", description: "Goal, children and recap" },
@@ -71,7 +72,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "auto", description: "Auto-approve launches on|off", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
-  set: "Set a new objective", check: "Add an acceptance check", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
+  set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
@@ -93,6 +94,7 @@ export function goalMenuItems(goal: FlockState["goal"]): GoalItem[] {
   if (goal.status === "active") {
     return [
       { command: "check", label: `Add acceptance check… (${goal.criteria.length}/12)` },
+      ...(goal.criteria.length ? [{ command: "toggle" as const, label: `Accept or uncheck a check… (${goalChecks(goal)})` }] : []),
       { command: "lead-may", label: "Lead may also…" },
       { command: "show", label: "Show" },
       { command: "pause", label: "Pause" },
@@ -295,12 +297,26 @@ async function goalMenu(ctx: ExtensionContext, host: FlockHost): Promise<boolean
     const choice = await ctx.ui.select("Goal", items.map((item) => item.label));
     const item = items.find((entry) => entry.label === choice);
     if (!item) return false;
+    if (item.command === "toggle") {
+      if (await toggleCheck(ctx, host)) return true;
+      continue;
+    }
     if (item.command !== "set" && item.command !== "check" && item.command !== "lead-may") {
       await host.goal(ctx, item.command);
       return true;
     }
     if (await goalPrompt(ctx, host, item.command)) return true;
   }
+}
+
+/** Pick a check by number; an accepted one is unchecked, any other accepted. */
+async function toggleCheck(ctx: ExtensionContext, host: FlockHost): Promise<boolean> {
+  const goal = host.state(ctx).goal;
+  const labels = (goal?.criteria ?? []).map((criterion, i) => `${goal?.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion.replace(/\s+/g, " ")}`);
+  const index = labels.indexOf((await ctx.ui.select("Accept or uncheck a check", labels)) ?? "");
+  if (index < 0) return false;
+  await host.goal(ctx, goal?.accepted?.[index] ? "uncheck" : "check", String(index + 1));
+  return true;
 }
 
 async function goalPrompt(ctx: ExtensionContext, host: FlockHost, command: "set" | "check" | "lead-may"): Promise<boolean> {

@@ -607,13 +607,17 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const lines = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal }));
     assert.equal(lines.length, 3);
     assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ flock ● auto ○ ╮$/);
-    assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · checks 2 +│$/);
+    assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · 0\/2 checks +│$/, "an old session without accepted states shows 0/total");
     assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
     const paused = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
     assert.match(paused[0], /Ⅱ PAUSED/);
     // A long objective keeps the count.
     const long = strip(testApi.renderFlockPanelLines([], 40, new Map(), { ...on, goal: { ...goal, objective: "x".repeat(100) } }));
-    assert.match(long[1], /^│ ◎ x+… · checks 2 │$/);
+    assert.match(long[1], /^│ ◎ x+… · 0\/2 checks │$/);
+    const accepted = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, accepted: [false, true] } }));
+    assert.match(accepted[1], /^│ ◎ Ship odds-api v2 contract · 1\/2 checks +│$/);
+    const none = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, criteria: [] } }));
+    assert.match(none[1], /^│ ◎ Ship odds-api v2 contract · no checks +│$/);
   }));
 
   it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {
@@ -625,7 +629,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const lines = strip(panel(1_000_000));
     assert.equal(lines.length, 7);
     assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ flock ● auto ○ ╮$/);
-    assert.match(lines[1], /◎ Ship odds-api v2 contract · checks 2/);
+    assert.match(lines[1], /◎ Ship odds-api v2 contract · 0\/2 checks/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api order 7 \(\/|◆5 api order 7 /);
     assert.match(lines[2], /↳ running npm test +working │$/);
