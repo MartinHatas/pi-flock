@@ -120,7 +120,7 @@ Clean up: rm -f <main checkout>/.worktrees/api-1a2b3c4d/node_modules && git -C <
 
 An unmerged branch or uncommitted changes add `Git refuses this until the branch is merged and the worktree is clean.` The command never forces anything.
 
-`/flock worktrees` (or `w` in the dashboard) lists the pi-flock worktrees (`.worktrees/*` on `pi-intent/*` branches) of every repository this session's children used, each as `✓ prune` or `• keep`, with its branch, `merged into <branch>` or `not merged into <branch>`, `clean` or `uncommitted changes`, and `child running` or `no child running`. When some are merged, clean and have no running child, one confirmation (`Prune 2 merged, clean worktrees?`) removes each one's `node_modules` link, then runs `git worktree remove` and `git branch -d`. It never uses `--force` or `-D`, checks each worktree again right before removing it, and keeps unmerged, dirty and running ones.
+`/flock worktrees` (or `w` in the dashboard) lists the pi-flock worktrees (`.worktrees/*` on `pi-intent/*` branches) of every repository this session's children used, each as `✓ prune` or `• keep`, with its branch, `merged into <branch>` or `not merged into <branch>`, `clean` or `uncommitted changes`, and `child running` or `no child running` (a running child of this session, or a pi-flock child pane of any lead anywhere on the tmux server). When some are merged, clean and have no running child, one confirmation (`Prune 2 merged, clean worktrees?`) removes each one's `node_modules` link, then runs `git worktree remove` and `git branch -d`. It never uses `--force` or `-D`, checks each worktree again right before removing it, and keeps unmerged, dirty and running ones.
 
 ### Reload, resume and reopen
 

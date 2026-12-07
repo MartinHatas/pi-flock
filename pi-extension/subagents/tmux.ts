@@ -10,7 +10,7 @@
  * the parent pi's pane (`$TMUX_PANE`) so they follow the agent rather than
  * the user's focus.
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -675,4 +675,24 @@ export function readChildPanes(): Array<{ surface: string; metadata: string }> {
       const split = line.indexOf(" ");
       return split < 0 || !line.slice(split + 1) ? [] : [{ surface: line.slice(0, split), metadata: line.slice(split + 1) }];
     });
+}
+
+/**
+ * Cwd of every flock child pane on the tmux server, in any session or window, from its `@pi-child-state`.
+ * No tmux binary or no server: none. Any other tmux failure throws, so no caller mistakes a worktree for unused.
+ */
+export function allChildPaneCwds(): string[] {
+  const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    if (/no server running|error connecting to/.test(result.stderr)) return [];
+    throw new Error(result.stderr.trim() || `tmux list-panes exited with ${result.status}`);
+  }
+  return result.stdout.split("\n").flatMap((line) => {
+    try {
+      const cwd = JSON.parse(line)?.cwd;
+      return typeof cwd === "string" ? [cwd] : [];
+    } catch { return []; }
+  });
 }

@@ -24,6 +24,7 @@ import {
   leadAutoApprove,
   paneBadge,
   readChildPanes,
+  allChildPaneCwds,
   peekSurface,
   capturePane,
 } from "./tmux.ts";
@@ -170,7 +171,13 @@ function muxUnavailableResult() {
   };
 }
 
+/** Directories of running children: this session's, and every flock child pane on the tmux server (any lead, window or session). */
+function liveChildCwds(): string[] {
+  return [...[...runningSubagents.values()].flatMap((child) => (child.cwd ? [child.cwd] : [])), ...allChildPaneCwds()];
+}
+
 export const __test__ = {
+  liveChildCwds,
   goalEnvParts,
   buildChildCommand,
   completionMessage,
@@ -871,13 +878,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (!child) ctx.ui.notify(`No open child named ${name}`, "warning");
     return child;
   };
-  /** Directories of running children: this session's, and any child pane in the lead's tmux window. */
-  const liveCwds = () => [
-    ...[...runningSubagents.values()].flatMap((child) => (child.cwd ? [child.cwd] : [])),
-    ...readChildPanes().flatMap(({ metadata }) => {
-      try { const cwd = JSON.parse(metadata).cwd; return typeof cwd === "string" ? [cwd] : []; } catch { return []; }
-    }),
-  ];
   /** Directories this session's children used: running ones and every registered child's saved loadout. */
   const childCwds = (ctx: ExtensionContext) => {
     const registry = readNameRegistry(getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()));
@@ -930,14 +930,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return worktree ? leftBehindLines(worktree) : [];
     },
     worktrees: (ctx) => {
-      try { return flockWorktrees(childCwds(ctx), liveCwds()); }
+      try { return flockWorktrees(childCwds(ctx), liveChildCwds()); }
       catch (error) {
         ctx.ui.notify(`Could not list flock worktrees: ${(error as Error).message}`, "warning");
         return [];
       }
     },
     pruneWorktree: (_ctx, worktree) => {
-      try { return pruneFlockWorktree(worktree, liveCwds()); }
+      try { return pruneFlockWorktree(worktree, liveChildCwds()); }
       catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),

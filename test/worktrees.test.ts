@@ -1,5 +1,5 @@
 // Flock-made worktrees: the close note (UX-9) and `/flock worktrees` pruning (item 19), against a real temp git repo.
-import { createTestDir, createMockExtensionApi, testApi } from "./helpers.ts";
+import { createTestDir, createMockExtensionApi, fakeTmux, testApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -93,6 +93,39 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       const stale = { ...states[kept.branch], merged: true, dirty: false, live: false };
       assert.match(pruneFlockWorktree(stale, live)!, /uncommitted changes|running|not merged/);
       assert.ok(existsSync(kept.path) && branchExists(repo, kept.branch), kept.branch);
+    }
+  });
+
+  it("keeps worktrees of running children of any lead: child panes anywhere on the tmux server, and this session's own", async () => {
+    // Fresh worktrees: clean, no new commits, so merged. Only liveness keeps them.
+    const elsewhere = createIntentWorktree(repo, "other-lead");
+    const own = createIntentWorktree(repo, "own-child");
+    const free = createIntentWorktree(repo, "free");
+    const pane = JSON.stringify({ owner: "another-lead", name: "api", cwd: join(elsewhere.path, "sub") });
+    const tmux = fakeTmux({ script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = list-panes ] && printf '%s\\n' '' 'not json' '${pane}'\nexit 0` });
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    runningMap.set("own-child", { id: "own-child", name: "own", cwd: own.cwd });
+    try {
+      const live = testApi.liveChildCwds();
+      assert.deepEqual(tmux.calls(), ["list-panes -a -F #{@pi-child-state}"], "the whole server, not the lead's window");
+      const states = Object.fromEntries(flockWorktrees([repo], live).map((wt) => [wt.branch, wt]));
+      assert.deepEqual([elsewhere, own, free].map(({ branch }) => [states[branch].merged, states[branch].dirty, states[branch].live]), [[true, false, true], [true, false, true], [true, false, false]]);
+      for (const kept of [elsewhere, own]) {
+        assert.equal(pruneFlockWorktree(states[kept.branch], live), "a child is running in it");
+        assert.equal(pruneFlockWorktree({ ...states[kept.branch], live: false }, testApi.liveChildCwds()), "a child is running in it", "checked again at prune time");
+        assert.ok(existsSync(kept.path) && branchExists(repo, kept.branch), kept.branch);
+      }
+      assert.equal(pruneFlockWorktree(states[free.branch], live), undefined);
+      assert.equal(existsSync(free.path), false);
+
+      // No tmux server: no panes. Any other tmux failure throws instead of reporting none.
+      tmux.write(() => `echo "no server running on /tmp/tmux-0/default" >&2; exit 1`);
+      assert.deepEqual(testApi.liveChildCwds(), [own.cwd]);
+      tmux.write(() => `echo "lost server" >&2; exit 1`);
+      assert.throws(() => testApi.liveChildCwds(), /lost server/);
+    } finally {
+      runningMap.delete("own-child");
+      tmux.restore();
     }
   });
 
