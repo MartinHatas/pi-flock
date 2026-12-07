@@ -131,7 +131,7 @@ pi-flock keeps one persistent child per directory (symlinks resolved):
 - To run independent work in the same repository, give each spawn a distinct `intent` and name. The second spawn gets a new branch `pi-intent/<name>-<id>` and a worktree at `<main checkout>/.worktrees/<name>-<id>`, made from committed `HEAD`. Uncommitted changes stay in the original checkout.
 - `worktree: true` isolates the first child too. To reuse an existing worktree, pass its path as `cwd`.
 - Pi adds `/.worktrees/` to the repository's local `.git/info/exclude` if nothing ignores it yet. It doesn't edit `.gitignore` or move older worktrees.
-- Creating a worktree needs a Git checkout with at least one commit.
+- Creating a worktree needs a Git checkout with at least one commit. In a repository with no commits yet, Pi skips the worktree, even with `worktree: true`, and the first child works in the checkout itself. A second spawn there gets the usual "occupied" error until something is committed.
 - If the first child is still launching, a duplicate spawn fails. Wait for the launch, then send the follow-up by name.
 
 ### Message delivery
@@ -297,6 +297,19 @@ The lead stays in the left column. Children fill columns to its right, at most t
 - `/flock focus [name]` moves tmux focus to the child. Without a name, both commands let you pick from a list.
 - In the lead, `Ctrl+O` expands collapsed result messages.
 
+### Delegating to a repo that isn't cloned yet
+
+Pass the repository's Git URL (https or ssh) as `repo`. After you approve the launch, Pi clones it into `$PI_FLOCK_WORKSPACE/<name>` (default `~/workspace/<name>`) and starts the child there. The preview shows `Clone: <url> → ~/workspace/<name>`.
+
+- A clone already at that path with the same `origin` is fetched and reused. A different origin, or a folder that isn't a clone, is an error.
+- `cwd` still works with `repo`: it must be the clone or a folder inside it.
+- If the clone fails, the tool returns the Git error and no pane opens.
+- An empty repository (no commits) gets no worktree. The preview says `Empty repository: no worktree; the first child works in the checkout`, and the work order tells the child to push a branch and open a Draft MR/PR, and to ask you (`ask_question`, `audience: "user"`) before pushing the first commit to `main` if `main` doesn't exist yet.
+
+### Handing over context
+
+`context_files` lists files the child reads first, such as a handoff note or a sibling repo's README. Pass absolute or `~/` paths. Pi checks that each one exists and is readable, then lists the paths (not their contents) in the preview and under `Read these first:` in the work order. They are stored with the child, so a reopen lists them again.
+
 ## Reference
 
 ### Tools
@@ -305,7 +318,7 @@ The spawning tools are active only in orchestrator mode.
 
 | Tool | Where | Use |
 | --- | --- | --- |
-| `subagent({ agent, task, name?, cwd?, model?, intent?, worktree? })` | lead | Launch a profile asynchronously. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree. |
+| `subagent({ agent, task, name?, cwd?, model?, intent?, worktree?, repo?, context_files? })` | lead | Launch a profile asynchronously. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree (skipped in an empty repo). `repo` is a Git URL to clone or reuse under the workspace root (see [Delegating to a repo that isn't cloned yet](#delegating-to-a-repo-that-isnt-cloned-yet)). `context_files` lists files for the child to read first (see [Handing over context](#handing-over-context)). |
 | `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
 | `subagents_list()` | lead | List the profiles this session can spawn. |
 | `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask for a decision. `audience: "orchestrator"` (default) asks the lead, returns the question id `q-N` and waits for an `answer re q-N`. `"user"`, when only you can decide, opens a dialog in the child's pane and returns your answer (`User answered: …` or `User cancelled the question.`); a child without a UI routes it to the lead. Optional `options` (max 6, `{ label, description? }`) offer choices; `multiSelect` answers join them with `, `. |
@@ -372,6 +385,7 @@ Set these before you start the lead.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
+| `PI_FLOCK_WORKSPACE` | `~/workspace` | Where `subagent({ repo })` clones repositories (`<root>/<repo name>`). |
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind once when a child's question waits longer than this: the lead's model for a question to the lead, a toast and a bell for a dialog open in a child's pane. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |

@@ -27,9 +27,21 @@ export const SubagentParams = Type.Object({
   cwd: Type.Optional(
     Type.String({
       description:
-        "Working directory for the sub-agent. The agent starts in this folder and picks up its local .pi/ config, CLAUDE.md, skills, and extensions. Use for role-specific subfolders.",
+        "Working directory for the sub-agent. The agent starts in this folder and picks up its local .pi/ config, CLAUDE.md, skills, and extensions. Use for role-specific subfolders. " +
+        "With `repo`, it must be the clone or a folder inside it.",
     }),
   ),
+  repo: Type.Optional(Type.String({
+    description:
+      "Git URL (https or ssh) of a repo that may not be cloned yet. After approval flock clones it into $PI_FLOCK_WORKSPACE/<name> " +
+      "(default ~/workspace/<name>), or fetches an existing clone with the same origin, and uses it as cwd. " +
+      "An empty repo (no commits) gets no worktree: the first child works in the checkout.",
+  })),
+  context_files: Type.Optional(Type.Array(Type.String(), {
+    description:
+      "Absolute or ~/ paths of files the child reads before starting (handoff notes, a sibling repo's README). " +
+      "Listed, not inlined, under \"Read these first:\" in the work order and again when the child is reopened. Each must exist and be readable.",
+  })),
 });
 
 interface AgentDefaults {

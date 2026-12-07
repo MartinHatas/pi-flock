@@ -5,6 +5,9 @@
 - Lead role in the lead's system prompt while flock mode is on: recon, plan, delegate, review, merge, release, deploy; no repo edits of its own beyond user-asked one-liners and release bookkeeping. `/flock goal lead-may <list>` adds allowances.
 - The `subagent` guideline now delegates every plan step that writes files in a repository, with the children proposed alongside the plan.
 - Mutation nudge: the lead's own `edit`/`write` and mutating `bash` calls are counted per git repo; every 3rd one warns you and steers the lead to delegate before its next model call. `lead edits: <repo> N` in the dashboard.
+- `subagent({ repo })` clones a Git URL into `$PI_FLOCK_WORKSPACE/<name>` (default `~/workspace`) after approval, or fetches an existing clone with the same origin, and starts the child there. The preview shows `Clone: <url> → <path>`; a failed clone opens no pane.
+- Empty repositories (no commits) skip worktree isolation, including `worktree: true`: the first child works in the checkout, the preview says so, and the work order asks for a branch, a Draft MR/PR and the user's OK before a first push to `main`.
+- `subagent({ context_files })` checks the files, lists them in the preview and under `Read these first:` in the work order, and lists them again when the child reopens.
 
 ## [0.1.0] - 2026-12-06
 
