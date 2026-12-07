@@ -130,6 +130,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- Child borders: zoom button moved to the left edge (`[⤢]`), float/close stay right; label has no path (since 3323389), so zoom can't be pushed off. Earlier right-zoom format still upgrades in place.
 - S-F merged: index.ts 3388 → ~910 lines across agents/state/renderers/orders/watch/panel/launch; reviewed by reviewer (gpt-6.2-sol): OK with notes. Fixed its P2 (22d12ce): reload guard now runs first (in state.ts) so a failed load still clears old timers. 280/280.
 - Codex rejects `gpt-6.2-astra` on a ChatGPT account; reviewer, evidence-auditor and oracle now default to `openai-codex/gpt-6.2-sol` (verified with a live `pi -p` call, as were gpt-6.1-sol and the Copilot sols).
 - Live U-8 test (scout ask-test, haiku-4.5): multi-select question opened in the child's pane, lead got dim asked/answered notes without a turn, child summarised the 4 picks and auto-exited with its result. In-pane questions work end to end.

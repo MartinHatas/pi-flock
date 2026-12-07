@@ -251,9 +251,9 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 
 ```
 ── 🦆 lead · pi-flock ──────────────────────────── [⤢ zoom] [⧉ float]
-── ◆2 api · ⠹ working ─────────────────── [⤢ zoom] [⧉ float] [✕ close]
-── ● ◆4 web · question ─────────────────── [⤢ zoom] [⧉ float] [✕ close]
-── ◆3 events · ✓ READY TO CLOSE ────────── [⤢ zoom] [⧉ float] [✕ close]
+── [⤢] ◆2 api · ⠹ working ─────────────────────── [⧉ float] [✕ close]
+── [⤢] ● ◆4 web · question ─────────────────────── [⧉ float] [✕ close]
+── [⤢] ◆3 events · ✓ READY TO CLOSE ────────────── [⧉ float] [✕ close]
 ```
 
 | Phase | Colour |
@@ -273,7 +273,7 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 
 With tmux mouse support on, the right side of each border has buttons (tmux 3.8 shows them as `[f] [z] [x]`; pi-flock labels them):
 
-- `[⤢ zoom]` / `[⤡ unzoom]` zooms the pane to the whole window and back.
+- `[⤢ zoom]` / `[⤡ unzoom]` zooms the pane to the whole window and back. On child panes it is the short `[⤢]` / `[⤡]` at the left edge, so a long label can never push it off.
 - `[⧉ float]` / `[⧉ dock]` turns the pane into a floating pane and back (tmux 3.8+).
 - `[✕ close]` asks to kill the child pane. The lead gets the usual "closed" note. The lead pane has no close button.
 

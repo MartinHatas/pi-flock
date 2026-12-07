@@ -511,10 +511,12 @@ const LEGACY_BORDER_PREFIXES = [
 
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
-  const [head, tail] = childBorderFormat("\0").split("\0");
-  // Before phase-less children were dropped, `@pi-child-attention` also reversed the label.
-  for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)]) {
-    if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
+  // Current layout, then the right-aligned-zoom layout, each also with the older `@pi-child-attention` reverse.
+  for (const zoomLeft of [true, false]) {
+    const [head, tail] = childBorderFormat("\0", zoomLeft).split("\0");
+    for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)]) {
+      if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
+    }
   }
   const legacy = LEGACY_BORDER_PREFIXES.find((prefix) => format.startsWith(prefix) && format.endsWith("}"));
   return legacy === undefined ? undefined : format.slice(legacy.length, -1);
@@ -532,12 +534,16 @@ const PHASE_WORDS: Array<[StatePhase, string]> = [
 ];
 
 /** tmux 3.8 mouse buttons (Control7 float/dock, Control8 zoom, Control9 close), labelled and dimmed. */
-function borderButtons(close: boolean): string {
-  const zoom = "#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange]";
-  const float = "#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]";
+const ZOOM_BUTTON = "#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange]";
+const FLOAT_BUTTON = "#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]";
+
+function borderButtons(close: boolean, zoom = true): string {
   const kill = close ? " #[range=control|9][✕ close]#[norange]" : "";
-  return `#{?#{mouse},#[align=right]#[fg=colour244]${zoom} ${float}${kill}#[default],}`;
+  return `#{?#{mouse},#[align=right]#[fg=colour244]${zoom ? `${ZOOM_BUTTON} ` : ""}${FLOAT_BUTTON}${kill}#[default],}`;
 }
+
+/** Zoom at the left edge of a child border: a long label can never push it off. */
+const LEFT_ZOOM = "#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}";
 
 const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
 const ATTENTION = `#{||:${phaseIs("question")},${phaseIs("review")}}`;
@@ -548,12 +554,13 @@ const LEGACY_ATTENTION = `#{?#{@pi-child-phase},#{?${ATTENTION},1,},#{@pi-child-
  * child's `@pi-child-phase`; question/review reverse the label. The lead pane (`@pi-lead`)
  * reads `🦆 lead · <name>` without a close button. Other panes keep `fallback`.
  */
-export function childBorderFormat(fallback: string): string {
+export function childBorderFormat(fallback: string, zoomLeft = true): string {
   const word = PHASE_WORDS.reduceRight(
     (rest, [phase, text]) => `#{?${phaseIs(phase)},#[fg=${PALETTE[phase].tmux}]${text},${rest}}`,
     "#{@pi-child-phase}",
   );
-  const child = `#[fg=#{@pi-child-color}]#{?${ATTENTION},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]${borderButtons(true)}`;
+  const label = `#[fg=#{@pi-child-color}]#{?${ATTENTION},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]`;
+  const child = zoomLeft ? `${LEFT_ZOOM}${label}${borderButtons(true, false)}` : `${label}${borderButtons(true)}`;
   const lead = `#[bold] 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
   return `#{?@pi-child-label,${child},#{?@pi-lead,${lead},${fallback}}}`;
 }

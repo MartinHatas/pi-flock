@@ -3380,7 +3380,8 @@ describe("tmux pane chrome", () => {
     };
     for (const [phase, label] of Object.entries(expected)) {
       const out = renderBorder(format, { ...child, "@pi-child-phase": phase, "@pi-child-spin": phase === "working" ? "⠹" : "" });
-      assert.equal(plain(out).trim(), `${label} [⤢ zoom] [⧉ float] [✕ close]`, phase);
+      // Zoom sits at the left edge so a long label never pushes it off.
+      assert.equal(plain(out).trim(), `[⤢] ${label} [⧉ float] [✕ close]`, phase);
       assert.ok(out.includes(`#[fg=${PALETTE[phase as keyof typeof PALETTE].tmux}]`), phase);
     }
     // No spinner yet: no stray space before the word.
@@ -3389,7 +3390,7 @@ describe("tmux pane chrome", () => {
     assert.equal(plain(renderBorder(format, { ...child, "@pi-child-attention": "1", mouse: "" })).trim(), "◆5 api");
     // Toggled buttons, dimmed, same control ranges as tmux's defaults.
     const toggled = renderBorder(format, { ...child, "@pi-child-phase": "ready", window_zoomed_flag: "1", pane_floating_flag: "1" });
-    assert.ok(plain(toggled).endsWith("[⤡ unzoom] [⧉ dock] [✕ close]"));
+    assert.ok(plain(toggled).startsWith("[⤡] ") && plain(toggled).endsWith("[⧉ dock] [✕ close]"));
     assert.ok(toggled.includes("#[fg=colour244]#[range=control|8]") && toggled.includes("#[range=control|7]") && toggled.includes("#[range=control|9]"));
 
     // Lead pane: labelled, buttons but no close.
