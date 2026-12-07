@@ -145,7 +145,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | ID | Sev | Finding (source ids from the audit reports) | Status | Size |
 |---|---|---|---|---|
 | A2-1 | P0 | Prune and close-note cleanup delete ignored/untracked user files (`git status` skips ignored; `rm -f node_modules` hits regular files). Check ignored files, exempt only a verified symlink; close note points to `/flock worktrees` instead of a raw command (A1-01, UX2-01) | done (574548e) | S |
-| A2-2 | P0 | In-pane user answers copied into the lead transcript (≤200 chars in note + sidecar): send only id + answered/cancelled upstream (A1-02) | todo | S |
+| A2-2 | P0 | In-pane user answers copied into the lead transcript (≤200 chars in note + sidecar): send only id + answered/cancelled upstream (A1-02) | done (eb5d599) | S |
 | A2-3 | P0 | Inbox append can succeed into an unlinked file while the child drains → lost order/answer: one atomically renamed file per message (A1-03) | todo | M |
 | A2-4 | P1 | Delivery: report marked terminal and envelope deleted before the lead persists it; abort drops it. Keep envelope until confirmed in the lead session (A1-05) | todo | M |
 | A2-5 | P1 | Child reports/exits on `agent_end` although Pi may retry; publish at `agent_settled` (A1-06) | todo | M |
@@ -165,6 +165,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- A2-2 merged (eb5d599): user-question notes/sidecar carry id, re, question, status (answered|cancelled) only; lead ignores answer/report text from older children; ask_question warns against secrets. Residual: a child can still quote the answer in its own report. 342/342.
 - A2-1 merged (574548e): clean = `git status --porcelain --ignored` empty except an lstat-verified node_modules symlink; dirty carries a reason; close note says `/flock worktrees (dashboard w)` instead of an rm command. Residual: file created between re-check and `worktree remove`. 341/341.
 - A-1 pass 2 on v0.2.0: audit-bugs (12), audit-simplify (10), audit-ux (12) → 18 rows A2-1…18 (3 P0). UX-11 disposition from audit-ux: keep `s` dir + unique name (A2-10), panel line cap (A2-16), `o` confirm when switching off with live children; defer lead-width floor; multi-line checks low.
 - LIVE BUG fixed (7d54cab): one-shot children (reviewer etc.) showed a lone top frame edge as their card (compact "always"). Now every child gets the full card; small panes (<70 cols or <20 rows) get a closed 2-line frame (bottom: next ?? goal ?? hint ?? /flock). Sweep test: no size renders a lone top edge. 340/340.
