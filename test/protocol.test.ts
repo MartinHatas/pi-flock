@@ -274,7 +274,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.equal(archives.length, 1);
     assert.match(archives[0], /^legacy-\d+$/);
     const archive = join(`${child.sessionFile}.inbox.d`, archives[0]);
-    assert.deepEqual(readdirSync(archive).sort(), ["child.jsonl.inbox", "child.jsonl.inbox.taken.1.20", "child.jsonl.inbox.taken.1.20.requeue"], "moved, not deleted");
+    assert.deepEqual(readdirSync(archive).sort(), [".announced", "child.jsonl.inbox", "child.jsonl.inbox.taken.1.20", "child.jsonl.inbox.taken.1.20.requeue"], "moved, not deleted");
     assert.deepEqual(readdirSync(dirname(child.sessionFile)).filter((name) => name.includes(".inbox.")), ["child.jsonl.inbox.d"]);
     const report = `Found 2 message(s) from before the pi-flock upgrade (ids wo-2, m-1; first lines "Goal: old", "fyi"). They were not run; resend any that still matter. Archived in ${archive}.`;
     assert.deepEqual(child.reports(), [{ v: 2, state: "pre-upgrade", ids: ["wo-2", "m-1"], report }]);
@@ -350,6 +350,29 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     }
     assert.deepEqual(child.userMessages, [], "cancelled before it started");
     assert.deepEqual(child.reports().map(({ re, status }) => [re, status]), [["wo-1", undefined], ["wo-1", undefined], ["wo-2", "cancelled"]]);
+  });
+
+  it("keeps a cancel whose order sits in the unread part of the scan, so that order never runs (A2-3b)", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.end("Status: done");
+    child.reports();
+    // A later lead process whose clock stepped back: the cancel sorts before its order.
+    child.send({ id: "m-1", kind: "cancel", re: "wo-2", text: "" });
+    child.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    const order = queuedFiles(`${child.sessionFile}.inbox.d`)[1];
+    const read = failFs("readFileSync", (path) => path === order, "EIO", Infinity);
+    try {
+      child.tick();
+    } finally {
+      read.restore();
+    }
+    assert.ok(read.failures() > 0);
+    assert.deepEqual(child.reports(), [], "no unknown-order: the cancel waits");
+    child.tick();
+    assert.deepEqual(child.userMessages, [], "wo-2 never runs");
+    assert.deepEqual(child.reports().map(({ re, status }) => [re, status]), [["wo-2", "cancelled"]]);
+    assert.deepEqual(child.queued(), []);
   });
 
   it("never hands the same order off twice when deleting its taken file fails", async () => {
@@ -579,6 +602,127 @@ describe("protocol v2 inbox claims (A2-3)", () => {
       assert.deepEqual(surfaced, ["m-1"]);
       assert.deepEqual(queuedInbox(restarted).map((message) => message.id), ["wo-2"], "still queued, runs normally");
       assert.deepEqual(queuedInbox(sessionFile).map((message) => message.id), ["wo-2"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("protocol v2 inbox claim order and pre-upgrade notes (A2-3b)", () => {
+  it("claims a cancel's order before the cancel: a stop between the claims never leaves the order to run", () => {
+    const dir = createTestDir("pi-inbox-cancel-claim-");
+    try {
+      const sessionFile = join(dir, "child.jsonl");
+      const restarted = join(dir, "restarted.jsonl");
+      openInbox(sessionFile);
+      queueInboxMessage(sessionFile, { v: 2, id: "m-1", kind: "cancel", re: "wo-2", text: "" });
+      queueInboxMessage(sessionFile, { v: 2, id: "wo-2", kind: "order", text: "Goal: two" });
+      // The disk as a stop right after the first claim leaves it.
+      const real = fs.renameSync;
+      let claims = 0;
+      (fs as any).renameSync = (from: any, to: any) => {
+        if (String(to).endsWith(".json.taken") && claims++ === 1) fs.cpSync(`${sessionFile}.inbox.d`, `${restarted}.inbox.d`, { recursive: true });
+        return real(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        drainInbox(sessionFile, () => {}, (messages) => pickInbox(messages, true));
+      } finally {
+        (fs as any).renameSync = real;
+        syncBuiltinESMExports();
+      }
+      assert.equal(claims, 2);
+      const surfaced: string[] = [];
+      openInbox(restarted, (note) => surfaced.push(...note.ids));
+      assert.deepEqual(surfaced, ["wo-2"], "the order was taken: noted, not run");
+      assert.deepEqual(queuedInbox(restarted).map((message) => message.id), ["m-1"], "only the cancel is left to run");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("notes a pre-upgrade archive again at the next start until its note went out", () => {
+    const dir = createTestDir("pi-inbox-cutover-");
+    try {
+      const sessionFile = join(dir, "child.jsonl");
+      writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, id: "wo-2", kind: "order", text: "two" })}\n`);
+      try {
+        openInbox(sessionFile, () => { throw new Error("report failed"); });
+      } catch {} // The caller (session_start) swallows it too.
+      const [name] = readdirSync(`${sessionFile}.inbox.d`);
+      assert.match(name, /^legacy-\d+$/, "moved before the note failed");
+      const notes: string[] = [];
+      openInbox(sessionFile, (note) => notes.push(note.report));
+      assert.equal(notes.length, 1, "the failed note is retried");
+      assert.ok(notes[0].endsWith(`Archived in ${join(`${sessionFile}.inbox.d`, name)}.`), notes[0]);
+      openInbox(sessionFile, (note) => notes.push(note.report));
+      assert.equal(notes.length, 1, "noted once it went out");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names a file whose move into the archive failed at its actual path", () => {
+    const dir = createTestDir("pi-inbox-unmoved-");
+    try {
+      const sessionFile = join(dir, "child.jsonl");
+      writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, id: "wo-2", kind: "order", text: "two" })}\n`);
+      writeFileSync(`${sessionFile}.inbox.taken.1.20`, `${JSON.stringify({ v: 2, id: "wo-3", kind: "order", text: "three" })}\n`);
+      const move = failFs("renameSync", (path) => path === `${sessionFile}.inbox.taken.1.20`, "EBUSY");
+      const notes: string[] = [];
+      try {
+        openInbox(sessionFile, (note) => notes.push(note.report));
+      } finally {
+        move.restore();
+      }
+      const [name] = readdirSync(`${sessionFile}.inbox.d`);
+      assert.equal(notes.length, 1);
+      assert.match(notes[0], /\(ids wo-2, wo-3;/);
+      assert.ok(notes[0].endsWith(`Archived in ${join(`${sessionFile}.inbox.d`, name)}. Not moved (still at ${sessionFile}.inbox.taken.1.20).`), notes[0]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists a pre-upgrade archive whose read failed at start or close once it can be read", () => {
+    const dir = createTestDir("pi-inbox-archive-eio-");
+    try {
+      const sessionFile = join(dir, "repo.jsonl");
+      writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, id: "wo-9", kind: "order", text: "old" })}\n`);
+      const eio = () => failFs("readFileSync", (path) => path.endsWith("repo.jsonl.inbox"), "EIO", Infinity);
+      const notes: string[] = [];
+      let read = eio();
+      try {
+        openInbox(sessionFile, (note) => notes.push(note.report));
+      } finally {
+        read.restore();
+      }
+      assert.deepEqual(notes, [], "nothing read, nothing noted");
+      const running = { name: "repo", agent: "repo", sessionFile, persistent: true };
+      const quiet = { message: { customType: "subagent_result", content: "closed", display: true, details: { closed: true } }, options: { triggerTurn: false } };
+      read = eio();
+      let note;
+      try {
+        note = testApi.closeNote(running, quiet, 1);
+      } finally {
+        read.restore();
+      }
+      assert.match(note.message.content, /Part of its inbox could not be read: \S*legacy-\d+: EIO\./);
+      assert.doesNotMatch(note.message.content, /Pre-upgrade messages/);
+      note = testApi.closeNote(running, quiet, 2);
+      assert.match(note.message.content, /Pre-upgrade messages, not run \(archived\):\n- \S*legacy-\d+\.listed: 1 message\(s\) \(wo-9\)/);
+      // Not .listed yet at the failed close: startup notes it too.
+      rmSync(`${sessionFile}.inbox.d`, { recursive: true });
+      writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, id: "wo-9", kind: "order", text: "old" })}\n`);
+      read = eio();
+      try {
+        openInbox(sessionFile, (note) => notes.push(note.report));
+      } finally {
+        read.restore();
+      }
+      openInbox(sessionFile, (note) => notes.push(note.report));
+      assert.equal(notes.length, 1);
+      assert.match(notes[0], /\(ids wo-9;/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

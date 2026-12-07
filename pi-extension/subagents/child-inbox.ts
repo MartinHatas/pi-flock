@@ -6,9 +6,10 @@
  *
  * Upgrading: files of the old single-file inbox (`${session}.inbox` and its
  * `.taken.*` siblings) are never run. At child start they are moved into an
- * archive dir and listed once to the child and the lead (openInbox).
+ * archive dir and listed to the child and the lead (openInbox) until that
+ * note went out (`.announced` marker in the archive).
  */
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { enqueue, parseInbox, parseInboxLine, queuedFiles, type InboxMessage, type InboxNote } from "./reports.ts";
 
@@ -96,19 +97,25 @@ function readQueue(sessionFile: string): { queue: Array<{ file: string; messages
  * The messages a child acts on this tick: every answer, info and cancel, the
  * queued orders those cancels drop, and the first other order when it may
  * start one and no answer is pending. Other orders stay queued, untouched.
+ * After an incomplete scan no order starts, and a cancel of neither a scanned
+ * order nor `openOrder` waits: its order may be in the unread part.
  */
-export function pickInbox(messages: InboxMessage[], canStartOrder: boolean): InboxMessage[] {
-  const cancelled = new Set(messages.filter((message) => message.kind === "cancel").map((message) => message.re));
+export function pickInbox(messages: InboxMessage[], canStartOrder: boolean, complete = true, openOrder?: string): InboxMessage[] {
+  const orderIds = new Set(messages.filter((message) => message.kind === "order").map((message) => message.id));
+  const deferred = complete ? [] : messages.filter((message) => message.kind === "cancel" && message.re !== openOrder && !orderIds.has(message.re));
+  const cancelled = new Set(messages.filter((message) => message.kind === "cancel" && !deferred.includes(message)).map((message) => message.re));
   const waiting = messages.filter((message) => message.kind === "order" && !(message.id && cancelled.has(message.id)));
-  const start = canStartOrder && !messages.some((message) => message.kind === "answer") ? waiting.slice(0, 1) : [];
-  return messages.filter((message) => !waiting.includes(message) || start.includes(message));
+  const start = canStartOrder && complete && !messages.some((message) => message.kind === "answer") ? waiting.slice(0, 1) : [];
+  return messages.filter((message) => !deferred.includes(message) && (!waiting.includes(message) || start.includes(message)));
 }
 
 /**
  * Hand the queued messages `pick` selects to `send`, oldest first. `complete`
  * is false when a read error cut the scan short. Their files are claimed first
  * (renamed `.taken`), so a crash after the handoff never replays them: on
- * restart openInbox reports them as maybe delivered. If one can't be claimed,
+ * restart openInbox reports them as maybe delivered. Cancels are claimed last,
+ * so a crash between claims never leaves a cancel taken and its order queued
+ * to run. If one can't be claimed,
  * the whole batch waits for the next call, and nothing new is claimed while a
  * message waits to go back to its place (no overtaking). After `send` the taken
  * files are deleted; messages `send` returns and a batch whose `send` threw go
@@ -125,7 +132,9 @@ export function drainInbox(
   const { queue, complete } = readQueue(sessionFile);
   const picked = pick(queue.flatMap((entry) => entry.messages), complete);
   const taken: Array<{ file: string; messages: InboxMessage[] }> = [];
-  for (const entry of queue.filter((entry) => entry.messages.some((message) => picked.includes(message)))) {
+  const isCancel = (entry: { messages: InboxMessage[] }) => Number(entry.messages.some((message) => message.kind === "cancel"));
+  const claims = queue.filter((entry) => entry.messages.some((message) => picked.includes(message))).sort((a, b) => isCancel(a) - isCancel(b));
+  for (const entry of claims) {
     try {
       renameSync(entry.file, `${entry.file}${TAKEN}`);
       taken.push({ file: `${entry.file}${TAKEN}`, messages: entry.messages });
@@ -146,73 +155,104 @@ export function drainInbox(
 
 const ids = (messages: InboxMessage[]) => messages.map((message) => message.id).filter((id): id is string => !!id);
 
-/** Messages of old-format inbox files, read once per inode and listed once per id (or line). */
+/** Messages of old-format inbox files, read once per inode and listed once per id (or line). Throws on a read error. */
 function oldMessages(files: string[]): InboxMessage[] {
   const inodes = new Set<string>();
   const seen = new Set<string>();
   const messages: InboxMessage[] = [];
   for (const file of files) {
-    try {
-      const { dev, ino } = statSync(file);
-      if (inodes.has(`${dev}:${ino}`)) continue;
-      inodes.add(`${dev}:${ino}`);
-      for (const line of readFileSync(file, "utf8").split("\n")) {
-        const message = parseInboxLine(line);
-        const key = message?.id ?? line.trim();
-        if (!message || seen.has(key)) continue;
-        seen.add(key);
-        messages.push(message);
-      }
-    } catch {} // Unreadable: archived anyway; the files are the record.
+    const { dev, ino } = statSync(file);
+    if (inodes.has(`${dev}:${ino}`)) continue;
+    inodes.add(`${dev}:${ino}`);
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      const message = parseInboxLine(line);
+      const key = message?.id ?? line.trim();
+      if (!message || seen.has(key)) continue;
+      seen.add(key);
+      messages.push(message);
+    }
   }
   return messages;
 }
 
-/** Files of an old-version inbox (`${session}.inbox`, `.inbox.taken.*`, `.requeue`) in `dir`. */
+/** Files of an old-version inbox (`${session}.inbox`, `.inbox.taken.*`, `.requeue`) in `dir`. Throws on a read error. */
 function oldInboxFiles(dir: string, inbox: string): string[] {
-  try {
-    return readdirSync(dir).filter((name) => name === inbox || name.startsWith(`${inbox}.taken.`)).sort().map((name) => join(dir, name));
-  } catch {
-    return [];
-  }
+  return readdirSync(dir).filter((name) => name === inbox || name.startsWith(`${inbox}.taken.`)).sort().map((name) => join(dir, name));
 }
 
+const LEGACY = /^legacy-\d+$/;
+/** Marker file in an archive whose pre-upgrade note went out. */
+const ANNOUNCED = ".announced";
+
 /**
- * Move the old-version inbox files into `${session}.inbox.d/legacy-<ts>/`
- * without running them; their messages, deduplicated, for the note.
+ * Move the old-version inbox files into a new `${session}.inbox.d/legacy-<ts>/`
+ * without running them. Returns that archive and the files a failed move left in place.
  */
-function archiveOldInbox(sessionFile: string): InboxNote | undefined {
-  const files = oldInboxFiles(dirname(sessionFile), `${basename(sessionFile)}.inbox`);
-  if (!files.length) return undefined;
-  const messages = oldMessages(files);
+function archiveOldInbox(sessionFile: string): { archive?: string; unmoved: string[] } {
+  let files: string[] = [];
+  try {
+    files = oldInboxFiles(dirname(sessionFile), `${basename(sessionFile)}.inbox`);
+  } catch {}
+  if (!files.length) return { unmoved: [] };
   const archive = join(inboxDir(sessionFile), `legacy-${Date.now()}`);
   mkdirSync(archive, { recursive: true, mode: 0o700 });
-  for (const file of files) {
+  const unmoved = files.filter((file) => {
     try {
       renameSync(file, join(archive, basename(file)));
-    } catch {} // Left in place: listed again at the next start.
-  }
+      return false;
+    } catch {
+      return true; // Left in place: archived at the next start.
+    }
+  });
+  return { archive, unmoved };
+}
+
+/** The pre-upgrade note for the archived `files` and the `unmoved` ones, each named where it is; throws on a read error. */
+function oldNote(archive: string, files: string[], unmoved: string[]): InboxNote | undefined {
+  const messages = oldMessages([...files, ...unmoved]);
   if (!messages.length) return undefined;
   const firstLines = messages.map((message) => JSON.stringify((message.text.split("\n").find((line) => line.trim()) ?? "").trim().slice(0, 60)));
+  const where = [...(files.length ? [`Archived in ${archive}.`] : []), ...(unmoved.length ? [`Not moved (still at ${unmoved.join(", ")}).`] : [])];
   return {
     v: 2,
     state: "pre-upgrade",
     ids: ids(messages),
-    report: `Found ${messages.length} message(s) from before the pi-flock upgrade (ids ${ids(messages).join(", ") || "none"}; first lines ${firstLines.join(", ")}). They were not run; resend any that still matter. Archived in ${archive}.`,
+    report: `Found ${messages.length} message(s) from before the pi-flock upgrade (ids ${ids(messages).join(", ") || "none"}; first lines ${firstLines.join(", ")}). They were not run; resend any that still matter. ${where.join(" ")}`,
   };
+}
+
+/**
+ * Archive the old-version inbox files (archiveOldInbox), then note each
+ * archive not announced yet. An archive that can't be read, or whose note
+ * failed, is not marked and is tried again at the next start.
+ */
+function announceOldInbox(sessionFile: string, surface: (note: InboxNote) => void): void {
+  const dir = inboxDir(sessionFile);
+  const { archive: created, unmoved } = archiveOldInbox(sessionFile);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((name) => LEGACY.test(name)).sort();
+  } catch {}
+  for (const archive of names.map((name) => join(dir, name))) {
+    if (existsSync(join(archive, ANNOUNCED))) continue;
+    try {
+      const note = oldNote(archive, oldInboxFiles(archive, `${basename(sessionFile)}.inbox`), archive === created ? unmoved : []);
+      if (note) surface(note);
+      writeFileSync(join(archive, ANNOUNCED), "");
+    } catch {} // Not read or not announced: tried again at the next start.
+  }
 }
 
 /**
  * Child start: create the inbox dir and hand `surface` one note per kind of
  * message that will not run: old-version inbox files (archived, see
- * archiveOldInbox), and messages a previous run took but never deleted (they
+ * announceOldInbox), and messages a previous run took but never deleted (they
  * may have reached the model already; deleted once `surface` returned).
  */
 export function openInbox(sessionFile: string, surface: (note: InboxNote) => void = () => {}): void {
   const dir = inboxDir(sessionFile);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const old = archiveOldInbox(sessionFile);
-  if (old) surface(old);
+  announceOldInbox(sessionFile, surface);
   let names: string[] = [];
   try {
     names = readdirSync(dir).filter((name) => name.endsWith(`.json${TAKEN}`)).sort();
@@ -243,9 +283,9 @@ export function openInbox(sessionFile: string, surface: (note: InboxNote) => voi
 }
 
 /** Peek without taking: does the inbox hold anything the child can act on now? */
-export function inboxHasWork(sessionFile: string, canStartOrder: boolean): boolean {
+export function inboxHasWork(sessionFile: string, canStartOrder: boolean, openOrder?: string): boolean {
   const { queue, complete } = readQueue(sessionFile);
-  return pickInbox(queue.flatMap((entry) => entry.messages), canStartOrder && complete).length > 0;
+  return pickInbox(queue.flatMap((entry) => entry.messages), canStartOrder, complete, openOrder).length > 0;
 }
 
 /** Is anything still queued for the child? */
@@ -262,7 +302,8 @@ export function inboxPending(sessionFile: string): boolean {
  * `undelivered` lines (queued or rejected), `maybeDelivered` lines (taken but
  * not deleted), `files` to remove after keeping the lines, `archives`
  * (old-version messages, not run; see archiveOldInbox) not listed before, and
- * one `errors` entry per file that could not be read.
+ * one `errors` entry per file or archive that could not be read (an unread
+ * archive is not in `archives`, so it stays unlisted for the next close).
  */
 export function scanInbox(sessionFile: string): {
   undelivered: string[];
@@ -281,8 +322,12 @@ export function scanInbox(sessionFile: string): {
   }
   for (const name of names) {
     const file = join(dir, name);
-    if (/^legacy-\d+$/.test(name)) {
-      out.archives.push({ dir: file, messages: oldMessages(oldInboxFiles(file, `${basename(sessionFile)}.inbox`)) });
+    if (LEGACY.test(name)) {
+      try {
+        out.archives.push({ dir: file, messages: oldMessages(oldInboxFiles(file, `${basename(sessionFile)}.inbox`)) });
+      } catch (error: any) {
+        out.errors.push(`${file}: ${error?.code ?? error?.message ?? error}`);
+      }
       continue;
     }
     const into = name.endsWith(".json") || name.endsWith(`.json${REJECTED}`) ? out.undelivered : name.endsWith(`.json${TAKEN}`) ? out.maybeDelivered : undefined;
