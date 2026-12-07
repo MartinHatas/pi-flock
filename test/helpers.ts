@@ -109,13 +109,20 @@ export async function withIsolatedAgentEnv(
 
 /**
  * The lead's session as far as Pi 1.8 hands extension messages to it
- * (agent-session.js sendCustomMessage, clearQueue, _emitAgentSettled). Idle:
- * a message is in the session at once (the turn it may start counts as done).
+ * (agent-session.js sendCustomMessage, _startRun, clearQueue, _emitAgentSettled).
+ * Idle: a display-only message is in the session at once. A turn-starting one
+ * starts a run, which first takes any steer still queued (Pi keeps the queue
+ * across runs; only Esc clears it), then the message. The run ends at once
+ * (no agent_settled) unless `holdRuns()`: then it stays busy until `settle()`.
+ * `failRuns(n)`: the next n runs fail to start (the message is lost and no
+ * agent_settled comes), as a run-start error does.
  * Busy (`start()`): a steer waits in the agent queue until `turn()`, a turn
- * boundary, takes it in; a no-turn message waits until the run ends. `abort()`
- * is Esc in the lead: the queue is cleared (steers dropped), then the run
- * settles. `settle()` fires agent_settled; a turn-starting message sent while
- * its handlers run is sent after them, as Pi defers it.
+ * boundary, takes it in; a no-turn message waits until the run ends.
+ * `escape()` is Esc in the lead: the queue is cleared, and the run is still
+ * ending (busy) until `settle(true)`; a steer sent in between stays queued for
+ * the next run. `abort()` is both at once. `settle()` fires agent_settled; a
+ * turn-starting message sent while its handlers run is sent after them, as Pi
+ * defers it.
  */
 function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknown) {
   const entries: any[] = [];
@@ -124,11 +131,23 @@ function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknow
   const deferred: Array<[any, any]> = [];
   let busy = false;
   let settling = false;
+  let hold = false;
+  let failing = 0;
   const append = (message: any) => entries.push({ type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details });
+  const run = (message: any) => {
+    if (failing > 0) {
+      failing--;
+      return;
+    }
+    steers.splice(0).forEach(append);
+    append(message);
+    busy = hold;
+  };
   const send = (message: any, options: any = {}) => {
     if (busy && options.triggerTurn !== false) steers.push(message);
     else if (busy) noTurn.push(message);
     else if (settling && options.triggerTurn) deferred.push([message, options]);
+    else if (options.triggerTurn) run(message);
     else append(message);
   };
   const ctx = {
@@ -157,7 +176,10 @@ function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknow
     send,
     start() { busy = true; },
     turn() { steers.splice(0).forEach(append); },
+    escape() { steers.length = 0; },
     abort() { steers.length = 0; settle(true); },
+    holdRuns() { hold = true; },
+    failRuns(n: number) { failing = n; },
     settle,
   };
 }

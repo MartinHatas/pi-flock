@@ -331,6 +331,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Capture the UI context for widget updates
   pi.on("session_start", (_event, ctx) => {
     live.ctx = ctx;
+    // Handoffs belong to the session that sent them; their files are read again for this one.
+    dropHandoffs();
     autoApprove = false;
     autoClose = false;
     // Restore flock mode persisted in this session branch.

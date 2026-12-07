@@ -299,16 +299,23 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
 }
 
 /**
- * A2-4: what a child queued for the lead (report, question, note) takes effect,
- * and its file goes, only once its envelope (the file name, in
- * `details.envelope`) is in the lead's session. Pi holds a steer sent to a
- * busy lead in memory, and Esc or dequeue there drops it; the run then
- * settles. At agent_settled each message sent while the lead was busy and
- * still not in its session is sent again. After a lead restart the files are
- * read again: one already in the session takes effect without a resend.
+ * A2-4: what a child queued for the lead (report, question, note, close note)
+ * takes effect, and its file goes, only once its envelope (the file name, in
+ * `details.envelope`) is in the lead's session. One drain sends them. A
+ * message that starts a turn goes only while the lead is idle, one at a time:
+ * Pi keeps a steer sent to a busy lead in memory, where Esc drops it or a later
+ * run takes it, so it could be neither confirmed nor resent safely. A
+ * display-only one goes any time (Pi appends it when the turn ends). A sent
+ * message not in the session once the lead is idle again was lost (its run
+ * failed to start, or Esc came before it was appended): sent again, up to
+ * HANDOFF_SENDS times in all. After a lead restart the files are read again:
+ * one already in the session takes effect without a resend.
  */
-type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; busy: boolean };
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; sends: number; gaveUp?: boolean };
 const handoffs = new Map<string, Handoff>();
+const HANDOFF_SENDS = 3;
+const HANDOFF_RETRY_MS = 1000;
+let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
 function inLeadSession(envelope: string): boolean {
   const entries = (live.ctx?.sessionManager.getEntries() ?? []) as Array<{ type: string; details?: { envelope?: unknown } }>;
@@ -327,39 +334,66 @@ function confirmHandoff(envelope: string, handoff: Handoff): boolean {
   return true;
 }
 
-function sendHandoff(envelope: string, handoff: Handoff): void {
-  handoff.busy = !!live.ctx && !live.ctx.isIdle();
-  live.pi?.sendMessage(handoff.message, handoff.options);
-  confirmHandoff(envelope, handoff);
+/** Confirm what reached the lead session; send what is due (see Handoff). */
+function drainHandoffs(): void {
+  const idle = !live.ctx || live.ctx.isIdle();
+  let turnBusy = !idle;
+  let waiting = false;
+  for (const [envelope, handoff] of handoffs) {
+    if (confirmHandoff(envelope, handoff)) continue;
+    // Sent and the lead still busy: it may yet land.
+    if (handoff.sends && !idle) {
+      waiting = true;
+      continue;
+    }
+    if (handoff.sends >= HANDOFF_SENDS) {
+      if (!handoff.gaveUp) live.ctx?.ui.notify(`${handoff.message.content.split("\n")[0]} — not in this session after ${HANDOFF_SENDS} sends; it stays in ${handoff.file} and is sent again after /reload.`, "warning");
+      handoff.gaveUp = true;
+      continue;
+    }
+    waiting = true;
+    const turn = handoff.options.triggerTurn !== false;
+    if (turn && turnBusy) continue;
+    if (turn) turnBusy = true;
+    handoff.sends++;
+    live.pi?.sendMessage(handoff.message, handoff.options);
+    confirmHandoff(envelope, handoff);
+  }
+  // Watcher ticks drain too, but a child that ended while the lead was away has none.
+  if (waiting && !drainTimer) {
+    drainTimer = setTimeout(() => {
+      drainTimer = undefined;
+      drainHandoffs();
+    }, HANDOFF_RETRY_MS);
+    drainTimer.unref?.();
+  }
 }
 
 /**
- * Send what `build` makes of queued `file` to the lead once; it takes effect (`apply`) when confirmed.
+ * Send what `build` makes of queued `file` to the lead; it takes effect (`apply`) when confirmed.
  * `re`: the order a terminal report closes, so a close note doesn't list it as unreported meanwhile.
  * Returns false: the file stays until then.
  */
 function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string }): false {
   const envelope = basename(file);
-  const pending = handoffs.get(envelope);
-  if (pending) {
-    confirmHandoff(envelope, pending);
-    return false;
+  if (!handoffs.has(envelope)) {
+    const { message, options, apply = () => {}, re } = build();
+    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, sends: 0 });
   }
-  const { message, options, apply = () => {}, re } = build();
-  const handoff: Handoff = { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, busy: false };
-  handoffs.set(envelope, handoff);
-  if (!confirmHandoff(envelope, handoff)) sendHandoff(envelope, handoff);
+  drainHandoffs();
   return false;
 }
 
-/** The lead's run settled: confirm what reached its session, send again what Pi dropped. */
+/** The lead's run settled: confirm what reached its session, send what is due. */
 export function settleHandoffs(): void {
-  for (const [envelope, handoff] of handoffs) if (!confirmHandoff(envelope, handoff) && handoff.busy) sendHandoff(envelope, handoff);
+  drainHandoffs();
 }
 
 /** Session shutdown: what is still in flight stays on disk for the next lead session that watches the child. */
 export function dropHandoffs(): void {
   handoffs.clear();
+  clearTimeout(drainTimer);
+  drainTimer = undefined;
 }
 
 /** Orders of a child whose terminal report is on its way to the lead. */
