@@ -82,7 +82,7 @@ export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "ans
 export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
   approval: { full: "approve or cancel the launch below", short: "approve the launch below" },
   review: { full: "Reported · read it above, then /flock → Back to lead to reply", short: "read the report · /flock → lead" },
-  done: { full: "Done · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
+  done: { full: "Ready to close · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },
 };
@@ -91,14 +91,15 @@ export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string;
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
   return PHASE_NEXT_STEPS[phase];
 }
-/** Card badge per phase. */
+/** Card badge per phase: the palette word, upper-cased. */
+const badge = (phase: ChildPhase) => ({ glyph: PALETTE[phase].glyph, label: PALETTE[phase].word.toUpperCase() });
 export const goalBadges = {
-  ready: { glyph: PALETTE.ready.glyph, label: "READY", color: "dim" },
-  working: { glyph: PALETTE.working.glyph, label: "WORKING", color: "accent" },
-  question: { glyph: PALETTE.question.glyph, label: "WAITING FOR ANSWER", color: "warning", attention: true },
-  approval: { glyph: PALETTE.approval.glyph, label: "WAITING FOR APPROVAL", color: "warning", attention: true },
-  review: { glyph: PALETTE.review.glyph, label: "REPORTED · REVIEW", color: "accent", attention: true },
-  done: { glyph: PALETTE.done.glyph, label: "READY TO CLOSE", color: "success" },
-  interrupted: { glyph: PALETTE.interrupted.glyph, label: "INTERRUPTED", color: "warning" },
-  failed: { glyph: PALETTE.failed.glyph, label: "FAILED", color: "error" },
+  ready: { ...badge("ready"), color: "dim" },
+  working: { ...badge("working"), color: "accent" },
+  question: { ...badge("question"), color: "warning", attention: true },
+  approval: { ...badge("approval"), color: "warning", attention: true },
+  review: { ...badge("review"), color: "accent", attention: true },
+  done: { ...badge("done"), color: "success" },
+  interrupted: { ...badge("interrupted"), color: "warning" },
+  failed: { ...badge("failed"), color: "error" },
 } as const;

@@ -8,6 +8,7 @@ import { goalBadges, type Goal } from "./goal.ts";
 import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge } from "./tmux.ts";
+import { humanIds } from "./display.ts";
 import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./status.ts";
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
@@ -33,12 +34,17 @@ const BOLD_INVERSE = "\x1b[1;7m";
  */
 type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "review" | "ready" | "interrupted" | "failed";
 const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
-export const WIDGET_STATE_NAMES: Partial<Record<WidgetState, string>> = { ready: "ready to close" };
 /** Palette colour of each widget state; the child card and tmux border use the same phases. */
 export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
   active: "working", working: "working", asking: "question", approval: "approval", review: "review",
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
 };
+/** The word a row shows for each widget state: its phase's palette word; only stalled and starting have their own. */
+export const WIDGET_STATE_NAMES = {
+  ...Object.fromEntries(Object.entries(WIDGET_PHASE).map(([state, phase]) => [state, PALETTE[phase].word])),
+  stalled: "stalled",
+  starting: "starting",
+} as Record<WidgetState, string>;
 /** Rows that need the human: listed first when the widget overflows. */
 const ATTENTION_STATES = new Set<WidgetState>(["asking", "approval", "review", "stalled", "failed"]);
 /** Rows that pulse; failed rows stay steady red. */
@@ -67,11 +73,10 @@ export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: b
 
 /** Status-column text for a row; phase-driven states override the activity label. */
 export function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
-  if (state === "ready") return ` ready to close${merged ? " · merged" : ""} `;
-  if (state === "review") return " review ";
-  if (state === "approval") return " waiting · approval ";
-  if (state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${state} `;
-  if (state === "asking") return ` asking${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
+  const word = WIDGET_STATE_NAMES[state];
+  if (state === "ready") return ` ${word}${merged ? " · merged" : ""} `;
+  if (state === "review" || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
+  if (state === "asking") return ` ${word}${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
 }
 
@@ -81,13 +86,14 @@ export function sortWidgetRows<T extends { state: WidgetState }>(rows: T[], over
   return [...rows].sort((a, b) => rank(a.state) - rank(b.state));
 }
 
-/** Header/summary text, e.g. "2 active · 1 waiting"; `after` resumes the surrounding colour when counts are painted. */
+/** Header/summary text, e.g. "2 working · 1 idle"; states sharing a word count together; `after` resumes the surrounding colour when counts are painted. */
 export function formatStateCounts(states: WidgetState[], short?: { now: number }, paintAfter?: string): string {
-  return WIDGET_STATE_ORDER
-    .map((state) => [state, states.filter((s) => s === state).length] as const)
+  const words = [...new Set(WIDGET_STATE_ORDER.map((state) => WIDGET_STATE_NAMES[state]))];
+  return words
+    .map((word) => [WIDGET_STATE_ORDER.find((state) => WIDGET_STATE_NAMES[state] === word)!, states.filter((s) => WIDGET_STATE_NAMES[s] === word).length] as const)
     .filter(([, n]) => n > 0)
     .map(([state, n]) => {
-      const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state] ?? state}`;
+      const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
       return paintAfter === undefined ? text : `${PALETTE[WIDGET_PHASE[state]].ansi}${text}${paintAfter}`;
     })
     .join(short ? " " : " · ");
@@ -123,31 +129,31 @@ export function legendLines(): string[] {
   return [
     ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
       const glyph = PALETTE[phase].glyph;
-      return `${paint(phase, `${glyph} ${phase.padEnd(11)}`)} ${PALETTE[phase].meaning}`;
+      return `${paint(phase, `${glyph} ${PALETTE[phase].word.padEnd(15)}`)} ${PALETTE[phase].meaning}`;
     }),
     "",
     `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
-    "⏰           a reminder went out: unanswered question or idle order",
-    `${paint("working", "wo-7")}         open order id, in the row's state colour`,
+    "⏰                a reminder went out: unanswered question or idle order",
+    `${paint("working", "order 7")}           the open order, in the row's state colour`,
   ];
 }
 
 function formatWidgetRightLabel(snapshot: StatusSnapshot): string {
-  if (snapshot.kind === "starting") return " starting… ";
+  if (snapshot.kind === "starting") return ` ${WIDGET_STATE_NAMES.starting}… `;
   if (snapshot.kind === "active") {
     const label = snapshot.activityLabel ?? snapshot.activeScope;
     const duration = snapshot.activeDurationText ? ` ${snapshot.activeDurationText}` : "";
-    return label ? ` active · ${label}${duration} ` : " active ";
+    return label ? ` ${WIDGET_STATE_NAMES.active} · ${label}${duration} ` : ` ${WIDGET_STATE_NAMES.active} `;
   }
   if (snapshot.kind === "waiting") {
     const duration = snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : "";
     const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
-    return ` waiting${duration}${detail} `;
+    return ` ${WIDGET_STATE_NAMES.waiting}${duration}${detail} `;
   }
 
   const detail = snapshot.statusLabel ? ` · ${snapshot.statusLabel}` : "";
   const duration = snapshot.snapshotProblemText ? ` ${snapshot.snapshotProblemText}` : "";
-  return ` stalled${detail}${duration} `;
+  return ` ${WIDGET_STATE_NAMES.stalled}${detail}${duration} `;
 }
 
 // ── Widget management ──
@@ -180,7 +186,7 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `mode ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)}`;
+const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -210,11 +216,11 @@ function childIdentity(agent: Pick<RunningSubagent, "surface" | "name">): string
   return `${BOLD}${badge ? `${badge.ansi}${badge.label} ` : ""}${agent.name}${RST}`;
 }
 
-/** Unanswered question ids, with `→ YOU` when any of them is for the user. */
+/** Unanswered questions (`question 2`), with `→ YOU` when any of them is for the user. */
 function questionTag(agent: Pick<RunningSubagent, "questions">): string {
   const questions = [...(agent.questions ?? [])];
   if (!questions.length) return "";
-  return `${questions.map(([id]) => id).join(" ")}${questions.some(([, q]) => q.audience === "user") ? " → YOU" : ""}`;
+  return `${questions.map(([id]) => humanIds(id)).join(", ")}${questions.some(([, q]) => q.audience === "user") ? " → YOU" : ""}`;
 }
 
 /** Status text of a child: the state, its running tool or wait time, and open question ids. */
@@ -234,7 +240,7 @@ const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "questi
 const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
 /** Second row line: what the child wants and where the user acts on it. */
 function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
-  if (state === "review") return paint("review", `   ↳ reported${agent.lastReport?.re ? ` on ${agent.lastReport.re}` : ""} · /flock → Enter to review its pane `);
+  if (state === "review") return paint("review", `   ↳ ${PALETTE.review.word}${agent.lastReport?.re ? ` on ${humanIds(agent.lastReport.re)}` : ""} · /flock → Enter to review its pane `);
   if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
   if (!q) return;
@@ -254,9 +260,9 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>):
   const text = {
     question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
     approval: `${name} waits for your approval · /flock then Enter`,
-    review: `${name} reported${lastReport?.re ? ` on ${lastReport.re}` : ""} · /flock then Enter`,
+    review: `${name} ${PALETTE.review.word}${lastReport?.re ? ` on ${humanIds(lastReport.re)}` : ""} · /flock then Enter`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
-    done: `${name} is ready to close · /flock then c`,
+    done: `${name} is ${PALETTE.done.word} · /flock then c`,
   }[urgent.attention];
   return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;
 }
@@ -298,7 +304,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
     const tag = agent.intent || (agent.agent !== "repo" ? agent.agent : undefined);
     const agentTag = tag ? ` (${tag})` : "";
-    const orders = openOrdersLabel(agent);
+    const orders = humanIds(openOrdersLabel(agent));
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
     const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
     const label = childStatusLabel(agent, state, snapshot, now);

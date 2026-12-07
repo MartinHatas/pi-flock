@@ -461,7 +461,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     await child.ask("dev or nonprod?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
     const full = child.progressLines(120, { terminal: { rows: 40 } });
-    assert.match(full[0], /^svc-a · \? WAITING FOR ANSWER/);
+    assert.match(full[0], /^svc-a · \? ASKING/);
     assert.equal(full[1], "◎ Smoke test");
     assert.equal(full[3], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.question.ansi} ↪ Waiting`), "amber");
@@ -487,7 +487,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(compact(), "● svc-a · read the report · /flock → lead");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
-    assert.equal(card()[3], "↪ Done · /quit closes this pane, or /flock → Back to lead");
+    assert.equal(card()[3], "↪ Ready to close · /quit closes this pane, or /flock → Back to lead");
     assert.match(card()[4], /^\/quit to close · \/flock → lead ─+ \/flock → Tools list$/);
     assert.equal(compact(), "✓ svc-a · /quit to close · /flock → lead");
 
@@ -546,12 +546,12 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("agent_start");
     await child.ask("which env?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
-    assert.match(child.progressLines()[0], /\? WAITING FOR ANSWER/);
+    assert.match(child.progressLines()[0], /\? ASKING/);
     // That order's own report decides from now on, through local turns too.
     child.turn("dev", "Status: partial");
-    assert.match(child.progressLines()[0], /● REPORTED · REVIEW/);
+    assert.match(child.progressLines()[0], /● REPORTED/);
     child.turn("why partial?", "blocked on x");
-    assert.match(child.progressLines()[0], /● REPORTED · REVIEW/);
+    assert.match(child.progressLines()[0], /● REPORTED/);
     assert.deepEqual(child.takeReports().map(({ report }) => report), ["Status: partial"]);
     child.fire("session_shutdown");
   });
@@ -619,7 +619,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.turn("[orchestrator order] Goal: x", "**Status:** done", "extension");
       assert.match(child.progressLines()[0], /^◆42 svc-a · ✓ READY TO CLOSE ─+ \//);
       child.turn("[orchestrator order] more", "Status: partial", "extension");
-      assert.match(child.progressLines()[0], /^◆42 svc-a · ● REPORTED · REVIEW/);
+      assert.match(child.progressLines()[0], /^◆42 svc-a · ● REPORTED ─/);
       child.turn("[orchestrator order] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });

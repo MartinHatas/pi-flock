@@ -4,7 +4,7 @@ import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { stateFg } from "./progress.ts";
 import type { StatePhase } from "./palette.ts";
-import { displayPath } from "./display.ts";
+import { displayPath, humanIds } from "./display.ts";
 import { formatReportChip, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
 import { PANE_CLOSED } from "./state.ts";
@@ -195,7 +195,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         const lineWidth = Math.max(0, width - 6);
         const contentLines = [
           `${stateFg("working", "•")} ${theme.fg("toolTitle", theme.bold("Subagent status"))}`,
-          ...lines.map((line: string) => theme.fg("dim", truncateToWidth(line, lineWidth))),
+          ...lines.map((line: string) => theme.fg("dim", truncateToWidth(humanIds(line), lineWidth))),
         ];
 
         if (overflow > 0) {
@@ -216,7 +216,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   const renderChildNote = (message: { content: unknown }) => ({
     render(width: number): string[] {
       const text = typeof message.content === "string" ? message.content : "";
-      return ["", stateFg("ready", truncateToWidth(`  ↪ ${oneLine(text)}`, width))];
+      return ["", stateFg("ready", truncateToWidth(`  ↪ ${humanIds(oneLine(text))}`, width))];
     },
   });
   pi.registerMessageRenderer("subagent_takeover", renderChildNote);
@@ -226,7 +226,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   pi.registerMessageRenderer("flock_user_message", (message) => ({
     invalidate() {},
     render(width: number): string[] {
-      const text = typeof message.content === "string" ? message.content : "";
+      const text = userMessageNote(message.details, typeof message.content === "string" ? message.content : "");
       return ["", stateFg("ready", truncateToWidth(`  ✉ ${text}`, width))];
     },
   }));
@@ -250,9 +250,9 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
           stateFg("failed", `— closed with ${open}`);
         const contentLines = [header];
         if (options.expanded) {
-          contentLines.push("", typeof message.content === "string" ? message.content : messages.join("\n\n"));
+          contentLines.push("", humanIds(typeof message.content === "string" ? message.content : messages.join("\n\n")));
         } else {
-          contentLines.push(theme.fg("dim", (messages[0] ?? openOrders[0] ?? "").split("\n")[0].slice(0, width - 10)));
+          contentLines.push(theme.fg("dim", humanIds((messages[0] ?? openOrders[0] ?? "").split("\n")[0]).slice(0, width - 10)));
           contentLines.push(...leftBehindLines(details).map((line) => theme.fg("dim", line)));
           contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
         }
@@ -275,7 +275,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         const bgFn = (text: string) => theme.bg("toolSuccessBg", text);
 
         const icon = stateFg("question", "?");
-        const ids = [details.id, details.re ? `re ${details.re}` : ""].filter(Boolean).join(" ");
+        const ids = [details.id ? humanIds(details.id) : "", details.re ? `on ${humanIds(details.re)}` : ""].filter(Boolean).join(" ");
         const userTag = details.audience === "user" ? ` ${stateFg("question", "→ user")} ${theme.bold(theme.inverse(stateFg("question", " YOU ")))}` : "";
         const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", `— asks ${ids || "a question"}`)}${userTag}`;
 
@@ -313,6 +313,22 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   });
 }
 
+/**
+ * The lead's note of a dashboard send in human words, e.g. `You answered question 2 from api: …`.
+ * The content (what the model reads) keeps the ids; notes written before `details.text` existed fall back to it.
+ */
+export function userMessageNote(details: any, content: string): string {
+  const { name, kind, id, re, reopened, text } = details ?? {};
+  const ref = kind === "answer" || kind === "cancel" ? re : id;
+  if (!name || !kind || typeof text !== "string" || (kind !== "info" && !ref)) return humanIds(content);
+  const head = reopened ? `reopened ${name} with ${humanIds(ref)}`
+    : kind === "answer" ? `answered ${humanIds(ref)} from ${name}`
+    : kind === "cancel" ? `cancelled ${humanIds(ref)} for ${name}`
+    : kind === "info" ? `sent info to ${name}`
+    : `sent ${humanIds(ref)} to ${name}`;
+  return `You ${head}${text ? `: ${text}` : ""}`;
+}
+
 export const REPORT_BADGES: Record<ReportStatus, { glyph: string; phase: StatePhase }> = {
   done: { glyph: "✓", phase: "done" },
   partial: { glyph: "◐", phase: "interrupted" },
@@ -331,7 +347,7 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
   const chip = fields ? formatReportChip(fields) : details.status ?? "";
   const meta = [
-    details.re ? theme.fg("dim", details.re) : "",
+    details.re ? theme.fg("dim", humanIds(details.re)) : "",
     chip ? stateFg(badge.phase, chip) : "",
     details.aborted ? theme.fg("dim", "aborted") : "",
   ].filter(Boolean).join(theme.fg("dim", " · "));

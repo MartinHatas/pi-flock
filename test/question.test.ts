@@ -33,7 +33,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(raw.every((line: string) => visibleWidth(line) === 60));
       assert.ok(raw[0].startsWith(`${paletteModule.PALETTE.question.ansi}╭`), "amber frame");
       const lines = text().split("\n");
-      assert.match(lines[0], /^╭ \? QUESTION FOR YOU · q-3 ─+╮$/);
+      assert.match(lines[0], /^╭ \? QUESTION 3 FOR YOU ─+╮$/);
       assert.match(lines[1], /^│ Ship v1 or v2 of the odds endpoint\? +│$/);
       assert.match(text(), /│ › 1\. v1 +│\n│      keeps old clients +│\n│   2\. v2 +│\n│   3\. both +│\n│   Other… +│/);
       assert.match(lines.at(-1)!, /^╰ ↑↓ move · Enter pick · Esc cancel ─+╯$/);
@@ -186,7 +186,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         await settle();
         assert.equal(child.dialogs.length, 1, "dialog open in the pane");
         assert.deepEqual(child.phases(), ["ready", "working", "question"]);
-        assert.match(child.card(), /\? WAITING FOR ANSWER · wo-7/);
+        assert.match(child.card(), /\? ASKING · order 7/);
         assert.match(child.card(), /↪ answer the question below/);
         // The bell flashes a tmux message from the child pane.
         await tmuxIdle();
@@ -230,7 +230,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         await new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
         assert.equal(child.dialogs.length, 1, "dialog open in the pane");
         assert.deepEqual(child.phases(), ["ready", "working", "approval"]);
-        assert.match(child.card(), /◆ WAITING FOR APPROVAL · wo-7/);
+        assert.match(child.card(), /◆ NEEDS APPROVAL · order 7/);
         assert.match(child.card(), /↪ approve or cancel the launch below/);
         await tmuxIdle();
         assert.match(child.tmuxLog(), /display-message -t %99 api needs approval: Launch scout/);
@@ -239,7 +239,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         child.dialogs[0].component.handleInput("\r");
         assert.equal(await pending, "Goal: look");
         assert.deepEqual(child.phases(), ["ready", "working", "approval", "working"], "back to the phase before the dialog");
-        assert.doesNotMatch(child.card(), /WAITING FOR APPROVAL/);
+        assert.doesNotMatch(child.card(), /NEEDS APPROVAL/);
       } finally {
         child.cleanup();
       }
@@ -317,11 +317,11 @@ describe("user questions in the child's own pane (U-8)", () => {
         ["subagent_user_question", 'Sub-agent "api": asks YOU in its pane q-3 (re wo-7): Ship v1 or v2?', { triggerTurn: false }],
       ]);
       const { renderer } = renderers.find((entry: any) => entry.name === "subagent_user_question");
-      assert.ok(renderer(sentMessages[0].message, {}, {}).render(100).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": asks YOU in its pane q-3`), "dim");
+      assert.ok(renderer(sentMessages[0].message, {}, {}).render(100).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": asks YOU in its pane question 3`), "dim");
 
       const phases = new Map([[child.surface, "question"]]);
       const lines = strip(testApi.renderFlockPanelLines([child], 120, phases, { flockOn: true, autoApprove: false }));
-      assert.ok(lines.some((line) => /asking · q-3 → YOU │$/.test(line)));
+      assert.ok(lines.some((line) => /asking · question 3 → YOU │$/.test(line)));
       assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
       assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
       const [row] = testApi.dashboardView([child], { flockOn: true, autoApprove: false }, phases).children;
@@ -350,7 +350,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       testApi.sendDueReminders(api, 10 * MIN, phases, config);
       testApi.sendDueReminders(api, 30 * MIN, phases, config);
       assert.deepEqual(sentMessages, [], "no steer to the model");
-      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to q-1 (re wo-7). Answer it in its pane: /flock → Enter.']);
+      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /flock → Enter.']);
       assert.equal(bells(), 1, "one bell");
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);

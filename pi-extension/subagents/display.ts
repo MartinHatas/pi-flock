@@ -12,3 +12,15 @@ export function displayPath(path: string, home = homedir()): string {
   // Match on a path boundary so `/Users/me2` never shortens against `/Users/me`.
   return path.startsWith(`${base}/`) ? `~${path.slice(base.length)}` : path;
 }
+
+/**
+ * Protocol ids for human eyes: `wo-7` → `order 7`, `q-2` → `question 2`; message ids (`m-3`) are dropped.
+ * Display only: tool results, envelopes and anything a model reads keep the ids.
+ */
+export function humanIds(text: string): string {
+  return text
+    .replace(/\border (?=wo-\d)/g, "")
+    .replace(/\bwo-(\d+)\b/g, "order $1")
+    .replace(/\bq-(\d+)\b/g, "question $1")
+    .replace(/ ?\bm-\d+\b/g, "");
+}
