@@ -162,9 +162,11 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-16 | P2 | Short panes: question dialog has no height budget, dashboard detail/help can't scroll (UX2-08); panel caps children not lines (UX2-12) | todo | M |
 | A2-17 | P2 | Ids leak: `[orchestrator info m-N]` in child, `wo-N` in relay editor heading (UX2-11); README quick start assumes the Copilot model (UX2-10) | todo | S |
 | A2-18 | P2 | Simplify (~160–230 lines): test-only exports/`export *` (S2-04), write-only activity fields (S2-05), pane-typing transport (S2-06), one order record (S2-07), card modes (S2-08), `oneLine` copies + frameBox tuples (S2-09), duplicate phase tests (S2-10) | todo | M |
+| A2-19 | P2 | Flaky under load (~15–18): UX-1 test sees SET without UNSET — `setLeadAttention` execFileSync 2 s timeout expires on the fake tmux (test ran 2.6 s), error swallowed. Same in prod under load: border can stay `NEEDS YOU`. Fix root cause (no silent drop: async with retry or longer timeout for unset), not the test | todo | S |
 
 ## Log
 
+- Lead slip: pushed ec86063 after a run with 1 failure (merge script didn't gate on `# fail 0`). Failure is the pre-existing UX-1 flake under load 18 (A2-19), not A2-2; 3 + 5 re-runs green. Merge script now gates on fail 0.
 - A2-2 merged (eb5d599): user-question notes/sidecar carry id, re, question, status (answered|cancelled) only; lead ignores answer/report text from older children; ask_question warns against secrets. Residual: a child can still quote the answer in its own report. 342/342.
 - A2-1 merged (574548e): clean = `git status --porcelain --ignored` empty except an lstat-verified node_modules symlink; dirty carries a reason; close note says `/flock worktrees (dashboard w)` instead of an rm command. Residual: file created between re-check and `worktree remove`. 341/341.
 - A-1 pass 2 on v0.2.0: audit-bugs (12), audit-simplify (10), audit-ux (12) → 18 rows A2-1…18 (3 P0). UX-11 disposition from audit-ux: keep `s` dir + unique name (A2-10), panel line cap (A2-16), `o` confirm when switching off with live children; defer lead-width floor; multi-line checks low.
