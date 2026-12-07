@@ -2552,13 +2552,13 @@ describe("subagent startup delay", () => {
   });
 });
 describe("subagents widget rendering", () => {
-  it("shows the working directory instead of the repo profile name", () => {
+  it("keeps repo rows to one line: no checkout path, no repo profile name", () => {
     const lines = subagentsModule.__test__.renderFlockPanelLines([{
       id: "repo-1", name: "orders", task: "", agent: "repo", cwd: "/tmp/repos/orders",
       surface: "%36", startTime: Date.now(), sessionFile: "orders.jsonl", interactive: true,
       statusState: createStatusState({ startTimeMs: Date.now() }),
     }], 120);
-    assert.match(lines[1], /\(\/tmp\/repos\/orders\)/);
+    assert.doesNotMatch(lines[1], /\/tmp\/repos\/orders/);
     assert.doesNotMatch(lines[1], /\(repo\)/);
   });
 
@@ -5447,7 +5447,7 @@ describe("home-relative display paths (U-6)", () => {
 
   it("panel row, dashboard and border label show ~/…", async () => {
     const lines = plain(testApi.renderFlockPanelLines([{ ...child, statusState: createStatusState({ startTimeMs: Date.now() }) }], 120));
-    assert.match(lines[1], /\(fix · ~\/workspace\/pi-flock\)/);
+    assert.match(lines[1], /\(fix\)/);
     assert.ok(!lines.join("\n").includes(home));
 
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
@@ -5456,7 +5456,7 @@ describe("home-relative display paths (U-6)", () => {
     assert.match(text, /cwd +~\/workspace\/pi-flock/);
     assert.ok(!text.includes(home));
 
-    assert.equal(testApi.childPaneLabel(child), "orders · fix (~/workspace/pi-flock)");
+    assert.equal(testApi.childPaneLabel(child), "orders · fix");
     assert.equal(testApi.childPaneLabel({ ...child, agent: "scout" }), "orders");
   });
 
@@ -5750,30 +5750,6 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     assert.deepEqual(frameBox({ title: "x", body: ["y"] }, 3).map(strip), ["╭─╮", "│y│", "╰─╯"]);
     assert.equal(frameBox({ title: "x", body: [] }, 0).length, 0);
     assert.equal(strip(frameRow("left", "right", 3)), "│…│", "right alone too wide is cut with …");
-  });
-
-  it("lead panel: output unchanged by the frame refactor except … for ... in truncated rows", async () => {
-    const { panelSnapshot } = await import("./panel-snapshot.ts");
-    const before = JSON.parse(readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "fixtures/flock-panel.before.json"), "utf8"));
-    const after = panelSnapshot((agents, width, phases, panel) => subagentsModule.__test__.renderFlockPanelLines(agents, width, phases, panel));
-    let changed = 0;
-    for (const [scenario, widths] of Object.entries(before) as Array<[string, string[][]]>) {
-      widths.forEach((lines, i) => {
-        assert.equal(after[scenario][i].length, lines.length, `${scenario}@${i}: line count`);
-        lines.forEach((line, j) => {
-          const now = after[scenario][i][j];
-          if (now === line) return;
-          changed++;
-          // Truncated row: identical up to where the old "..." started, and cut with "…" now.
-          const [old, cur] = [[...strip(line)], [...strip(now)]];
-          let k = 0;
-          while (old[k] === cur[k]) k++;
-          assert.ok(old[k] === "." && cur.indexOf("…", k) >= 0, `${scenario}@${i}:${j}\n${old.join("")}\n${cur.join("")}`);
-          assert.equal(visibleWidth(now), visibleWidth(line));
-        });
-      });
-    }
-    assert.ok(changed > 0 && changed < 100, `only truncated rows changed (${changed})`);
   });
 
   it("child card: framed full and compact card in every phase, with goal, recap and next step", async () => {

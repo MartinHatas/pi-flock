@@ -996,8 +996,9 @@ function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases 
 
   for (const { agent, snapshot, state } of shown) {
     const elapsed = formatElapsedMMSS(agent.startTime);
-    const location = agent.agent === "repo" ? [agent.intent, agent.cwd && displayPath(agent.cwd)].filter(Boolean).join(" · ") || agent.agent : agent.agent;
-    const agentTag = location ? ` (${location})` : "";
+    // The checkout lives on the child's own card; the row stays one line.
+    const tag = agent.agent === "repo" ? agent.intent : agent.agent;
+    const agentTag = tag ? ` (${tag})` : "";
     const orders = openOrdersLabel(agent);
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
     const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
@@ -2177,8 +2178,9 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
 }
 
 /** tmux border label: `name · intent (~/repo)` for repo children, else the name. */
-function childPaneLabel({ name, agent, cwd, intent }: RunningSubagent): string {
-  return agent === "repo" && cwd ? `${name}${intent ? ` · ${intent}` : ""} (${displayPath(cwd)})` : name;
+function childPaneLabel({ name, agent, intent }: RunningSubagent): string {
+  // No path here: it would push tmux's border buttons off the edge; the child card shows the checkout.
+  return agent === "repo" && intent ? `${name} · ${intent}` : name;
 }
 
 function labelChild(running: RunningSubagent, owner: string): void {
