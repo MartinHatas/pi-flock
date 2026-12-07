@@ -4,7 +4,7 @@
 
 - Lead role in the lead's system prompt while flock mode is on: recon, plan, delegate, review, merge, release, deploy; no repo edits of its own beyond user-asked one-liners and release bookkeeping. `/flock goal lead-may <list>` adds allowances.
 - The `subagent` guideline now delegates every plan step that writes files in a repository, with the children proposed alongside the plan.
-- Mutation nudge: the lead's own `edit`/`write` and mutating `bash` calls are counted per git repo; every 3rd one warns you and leaves the lead a note to delegate. `lead edits: <repo> N` in the dashboard.
+- Mutation nudge: the lead's own `edit`/`write` and mutating `bash` calls are counted per git repo; every 3rd one warns you and steers the lead to delegate before its next model call. `lead edits: <repo> N` in the dashboard.
 
 ## [0.1.0] - 2026-12-06
 

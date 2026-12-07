@@ -3692,44 +3692,72 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     }
   });
 
-  it("spins the pane border only while working, one tmux call at a time, honouring reduced motion", async () => {
+  it("spins the pane border one tmux call at a time and clears it after work (mock timers)", async () => {
+    const { createBorderSpinner } = await import("../pi-extension/subagents/subagent-done.ts");
+    mock.timers.enable({ apis: ["setInterval"] });
+    try {
+      // Each fake tmux call stays in flight until the test finishes it.
+      const calls: Array<{ args: string[]; done: () => void }> = [];
+      const inFlight = () => calls.filter((call) => !(call as any).finished);
+      const finish = () => {
+        const call = inFlight()[0];
+        (call as any).finished = true;
+        call.done();
+      };
+      const spinner = createBorderSpinner(250, (args, done) => calls.push({ args, done }));
+      mock.timers.tick(1000);
+      assert.equal(calls.length, 0, "idle: no spinner");
+
+      spinner.start("%42");
+      mock.timers.tick(250);
+      assert.deepEqual(calls.map((call) => call.args.join(" ")), ["set-option -p -t %42 @pi-child-spin ⠋"]);
+      // A frame is skipped while the previous call runs.
+      mock.timers.tick(500);
+      assert.equal(calls.length, 1);
+      finish();
+      mock.timers.tick(250);
+      assert.equal(calls.at(-1)!.args.at(-1), "⠙");
+
+      // Stopped mid-call: the clear waits until the call finishes, then unsets the option once.
+      spinner.stop();
+      assert.equal(calls.length, 2);
+      finish();
+      assert.deepEqual(calls.at(-1)!.args, ["set-option", "-p", "-u", "-t", "%42", "@pi-child-spin"]);
+      finish();
+      mock.timers.tick(1000);
+      assert.equal(calls.length, 3, "stopped");
+      assert.equal(inFlight().length, 0);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("spins the pane border only while working, honouring reduced motion", async () => {
     const bin = mkdtempSync(join(tmpdir(), "fake-tmux-"));
     const log = join(bin, "calls.log");
-    // Each call takes 400ms, longer than a 250ms frame.
-    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "start $*" >> ${shellEscape(log)}\nsleep 0.4\necho end >> ${shellEscape(log)}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> ${shellEscape(log)}\n`, { mode: 0o755 });
     const prevPath = process.env.PATH;
     const prevMotion = process.env.PI_FLOCK_REDUCED_MOTION;
     process.env.PATH = `${bin}:${prevPath}`;
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
-    const spins = () => lines().filter((line) => line.includes("@pi-child-spin"));
+    const spins = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter((line) => line.includes("@pi-child-spin")) : []);
+    // Waits for a condition instead of a fixed time, so a loaded machine only makes it slower.
+    const waitFor = async (check: () => boolean, what: string) => {
+      for (const started = Date.now(); !check(); await sleep(50)) if (Date.now() - started > 10_000) assert.fail(`timed out: ${what}\n${spins().join("\n")}`);
+    };
     try {
       const child = await bootChild("repo", { pane: "%42" });
       child.fire("session_start");
-      await sleep(600);
+      await sleep(300);
       assert.deepEqual(spins(), [], "idle: no spinner");
 
       child.fire("agent_start");
-      const started = Date.now();
-      await sleep(1400);
-      const during = spins();
-      // Rate limit: a frame is skipped while the previous call runs, so ≤ 1 call per 400ms.
-      assert.ok(during.length >= 2 && during.length <= Math.ceil((Date.now() - started) / 400), during.join("\n"));
-      assert.match(during[0], /^start set-option -p -t %42 @pi-child-spin ⠋$/);
-      assert.match(during[1], /@pi-child-spin ⠙$/);
+      await waitFor(() => spins().length >= 2, "spinner frames");
+      assert.match(spins()[0], /^set-option -p -t %42 @pi-child-spin ⠋$/);
+      assert.match(spins()[1], /@pi-child-spin ⠙$/);
 
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
-      await sleep(1200);
-      const after = spins();
-      assert.match(after.at(-1)!, /^start set-option -p -u -t %42 @pi-child-spin$/, "cleared after work");
-      await sleep(600);
-      assert.equal(spins().length, after.length, "stopped");
-      // Never two tmux spinner calls in flight at once.
-      let open = 0;
-      for (const line of lines()) {
-        if (line.startsWith("start") && line.includes("@pi-child-spin")) assert.equal(open++, 0, line);
-        else if (line === "end" && open) open--;
-      }
+      await waitFor(() => /-u -t %42 @pi-child-spin$/.test(spins().at(-1) ?? ""), "cleared after work");
 
       writeFileSync(log, "");
       process.env.PI_FLOCK_REDUCED_MOTION = "1";
@@ -6050,6 +6078,9 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
       ["bash", "mv a b", ["mv /r/api"]],
       ["bash", "rm x.ts", ["rm /r/api"]],
       ["bash", "npm version patch; pnpm publish", ["version /r/api", "publish /r/api"]],
+      ["bash", "echo x | tee /r/web/a.txt", ["tee /r/web"]],
+      ["bash", "cat a | tee -a notes.md /tmp/log", ["tee /r/api"]],
+      ["bash", "echo x | tee /tmp/log", []],
       ["edit", { path: "/r/web/a.ts" }, ["edit /r/web"]],
       ["write", { path: "notes.md" }, ["write /r/api"]],
       ["write", { path: "/tmp/x" }, []],
@@ -6144,7 +6175,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
         assert.ok(results.every((result) => result === undefined), "never blocks");
       }
       assert.equal(sent.length, 1);
-      assert.deepEqual(sent[0].options, { triggerTurn: false, deliverAs: "nextTurn" });
+      assert.deepEqual(sent[0].options, { triggerTurn: false, deliverAs: "steer" });
       assert.equal(sent[0].message.content, `You've made 3 changes in ${other}. Per the lead role, delegate this to a \`repo\` child (subagent) instead of continuing.`);
       assert.deepEqual(notes, [sent[0].message.content]);
       assert.equal(leadRole.editsLabel(), "lead edits: deploy 3");
@@ -6178,7 +6209,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     const entries: any[] = [];
     const notes: string[] = [];
     const api: any = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) };
-    const ctx: any = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text) } };
+    const ctx: any = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text), confirm: async () => true } };
     await runGoal(api, ctx, "lead-may", "push");
     assert.match(notes.at(-1)!, /No goal/);
     await runGoal(api, ctx, "set", "ship it");
@@ -6186,7 +6217,11 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     assert.deepEqual(entries.at(-1).data.leadMay, ["push", "deploy-repo"]);
     await runGoal(api, ctx, "show");
     assert.match(notes.at(-1)!, /Lead may also: push, deploy-repo/);
+    await runGoal(api, ctx, "set", "ship more");
+    assert.deepEqual(entries.at(-1).data, { objective: "ship more", criteria: [], status: "active", leadMay: ["push", "deploy-repo"] });
     await runGoal(api, ctx, "lead-may", "none");
     assert.deepEqual(entries.at(-1).data.leadMay, []);
+    await runGoal(api, ctx, "clear");
+    assert.equal(entries.at(-1).data, null);
   });
 });

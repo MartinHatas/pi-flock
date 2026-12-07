@@ -37,7 +37,8 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   let next: Goal | undefined;
   if (command === "set") {
     if (!text || text.length > 2000) return ctx.ui.notify("Goal objective must be 1–2000 characters.", "warning");
-    next = { objective: text, criteria: [], status: "active" };
+    // A new objective keeps the goal's other settings (lead-may, notes); only clear drops them.
+    next = { ...current, objective: text, criteria: [], status: "active" };
   } else if (!current) {
     return ctx.ui.notify("No goal. Use /flock goal set <objective>.", "warning");
   } else if (command === "check") {

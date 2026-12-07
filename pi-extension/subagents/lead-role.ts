@@ -42,7 +42,7 @@ const expand = (cwd: string, path: string) => resolve(cwd, path === "~" ? homedi
 
 /**
  * Classifies one of the lead's tool calls: the repository changes it makes. Pure apart from `rootOf`.
- * `edit`/`write`, and `bash` with git commit|push|tag, sed -i, cp, mv, rm, npm|pnpm version|publish and `>`/`>>`.
+ * `edit`/`write`, and `bash` with git commit|push|tag, sed -i, cp, mv, rm, tee, npm|pnpm version|publish and `>`/`>>`.
  * A target outside every git work tree is no change.
  */
 export function classifyLeadCall(toolName: string, input: Record<string, unknown> | undefined, cwd: string, rootOf: GitRootOf = gitRootOf): LeadChange[] {
@@ -76,7 +76,7 @@ function dropHeredocs(command: string): string {
   return out.join("\n");
 }
 
-// shortcut: no subshells, `bash -c`, xargs or tee; extend when the nudge misses real lead edits.
+// shortcut: no subshells, `bash -c` or xargs; extend when the nudge misses real lead edits.
 function bashTargets(command: string, startCwd: string): Array<{ action: string; path: string; file?: boolean }> {
   const quoted: string[] = [];
   // Quoted text can't split commands or redirect; it comes back as plain tokens.
@@ -108,6 +108,7 @@ function bashTargets(command: string, startCwd: string): Array<{ action: string;
       const into = args.indexOf("-t");
       targets.push({ action: name, path: expand(cwd, into >= 0 && args[into + 1] ? args[into + 1] : last), file: true });
     } else if (name === "rm" && last) targets.push({ action: "rm", path: expand(cwd, last), file: true });
+    else if (name === "tee") for (const file of operands) targets.push({ action: "tee", path: expand(cwd, file), file: true });
     else if ((name === "npm" || name === "pnpm") && (operands[0] === "version" || operands[0] === "publish")) targets.push({ action: operands[0], path: cwd });
   }
   return targets;
@@ -164,7 +165,8 @@ export function registerLeadRole(pi: ExtensionAPI, flockOn: () => boolean): { ed
     for (const { repo, count } of due) {
       const text = nudgeText(repo, count);
       if (ctx.hasUI) ctx.ui.notify(text, "warning");
-      pi.sendMessage({ customType: NUDGE_TYPE, content: text, display: false, details: { repo, count } }, { triggerTurn: false, deliverAs: "nextTurn" });
+      // Mid-run this lands after the current tool results, before the next LLM call of the same run.
+      pi.sendMessage({ customType: NUDGE_TYPE, content: text, display: false, details: { repo, count } }, { triggerTurn: false, deliverAs: "steer" });
     }
     pi.events?.emit(PROGRESS_CHANGED, {});
   });

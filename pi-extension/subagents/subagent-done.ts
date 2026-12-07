@@ -379,7 +379,11 @@ const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
  * call per frame; a frame is skipped while the previous call is in flight,
  * and stop() unsets the option once nothing is in flight.
  */
-export function createBorderSpinner(intervalMs = 250) {
+export function createBorderSpinner(
+  intervalMs = 250,
+  // Tests pass a fake runner; `done` fires when the call finishes.
+  run: (args: string[], done: () => void) => void = (args, done) => void execFile("tmux", args, { timeout: 2000 }, done),
+) {
   let timer: ReturnType<typeof setInterval> | null = null;
   let pane = "";
   let busy = false;
@@ -387,7 +391,7 @@ export function createBorderSpinner(intervalMs = 250) {
   let frame = 0;
   const tmux = (args: string[]) => {
     busy = true;
-    execFile("tmux", args, { timeout: 2000 }, () => {
+    run(args, () => {
       busy = false;
       if (!timer && shown) clear();
     });
