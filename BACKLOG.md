@@ -146,7 +146,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 |---|---|---|---|---|
 | A2-1 | P0 | Prune and close-note cleanup delete ignored/untracked user files (`git status` skips ignored; `rm -f node_modules` hits regular files). Check ignored files, exempt only a verified symlink; close note points to `/flock worktrees` instead of a raw command (A1-01, UX2-01) | done (574548e) | S |
 | A2-2 | P0 | In-pane user answers copied into the lead transcript (≤200 chars in note + sidecar): send only id + answered/cancelled upstream (A1-02) | done (eb5d599) | S |
-| A2-3 | P0 | Inbox append can succeed into an unlinked file while the child drains → lost order/answer: one atomically renamed file per message (A1-03) | todo | M |
+| A2-3 | P0 | Inbox append can succeed into an unlinked file while the child drains → lost order/answer: one atomically renamed file per message (A1-03) | done (a7b9787; follow-up A2-3b) | M |
+| A2-3b | P1 | Inbox follow-ups from review 4: (1) cancel lost if child dies between claiming cancel and its target, or backward clock + read error reorders them → claim target before cancel, defer unmatched cancels on incomplete scans; (2) interrupted cutover loses the pre-upgrade note / note points at an unmoved file → retry notes for unannounced archives, report real paths; (3) transient EIO at close marks archive `.listed` with nothing read → only mark after a successful read | todo | S |
 | A2-4 | P1 | Delivery: report marked terminal and envelope deleted before the lead persists it; abort drops it. Keep envelope until confirmed in the lead session (A1-05) | todo | M |
 | A2-5 | P1 | Child reports/exits on `agent_end` although Pi may retry; publish at `agent_settled` (A1-06) | todo | M |
 | A2-6 | P1 | Lead resume ignores queued reports/inbox of children whose pane is gone: reconcile registry on session_start (A1-07) | todo | M |
@@ -166,6 +167,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- A2-3 merged (a7b9787) after 4 reviews (user: merge, fix rest as A2-3b): inbox is `<session>.inbox.d/*.json`, one file per message via `writeAtomic`; claim (`.taken`) only what a tick acts on, surface taken-not-unlinked on restart (never replay), `.rejected` only for invalid content, no new claims while a rename-back is pending, no order start on a partial scan. Upgrade cutover: reload the lead first, then restart children; old-format messages are archived (`legacy-<ts>/`) and listed, never run. Documented gap: in-memory handoff after `.taken` delete (A2-4). 353/353.
 - Lead slip: pushed ec86063 after a run with 1 failure (merge script didn't gate on `# fail 0`). Failure is the pre-existing UX-1 flake under load 18 (A2-19), not A2-2; 3 + 5 re-runs green. Merge script now gates on fail 0.
 - A2-2 merged (eb5d599): user-question notes/sidecar carry id, re, question, status (answered|cancelled) only; lead ignores answer/report text from older children; ask_question warns against secrets. Residual: a child can still quote the answer in its own report. 342/342.
 - A2-1 merged (574548e): clean = `git status --porcelain --ignored` empty except an lstat-verified node_modules symlink; dirty carries a reason; close note says `/flock worktrees (dashboard w)` instead of an rm command. Residual: file created between re-check and `worktree remove`. 341/341.
