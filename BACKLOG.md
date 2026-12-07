@@ -138,10 +138,11 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 19 | `/orchestrate worktrees` list + prune merged | todo | |
 | 20 | Jira key on goal, propagated into work orders, branch, report | todo | |
 | 21 | Optional repo name → path map (repos.md) | todo | |
-| 22 | Migrate to `@earendil-works/*`, fix `package.json` metadata | todo | |
+| 22 | Migrate to `@earendil-works/*`, fix `package.json` metadata | done (7a12ac5) | |
 
 ## Log
 
+- Item 22 merged (7a12ac5): all imports `@earendil-works/pi-*` + `typebox` (Pi 1.8 docs; legacy names only work via Pi's virtualModules/jiti aliases). devDeps `@earendil-works/* ^1.8.0`, `typebox 1.3.27` pinned (caret pulled a 2nd copy). `npm pack --dry-run` 48 files / 152 kB. npm audit: 4 issues from Pi's own deps (zod). Not tried: real `pi install` from the tarball. 327/327.
 - P1-9 dropped (user): auto-approve keeps resetting to manual at session start; no persistence.
 - P1-7/8 merged (0eed6ac): lead publishes `@pi-lead-auto`; children get `PI_SUBAGENT_LEAD_PANE` and read it per launch (live; doubt → manual). New `approval` phase: child card `◆ WAITING FOR APPROVAL`, bell, lead row `waiting · approval`. Launches within 100 ms share one `◆ APPROVE · N launches` dialog (Enter all · R one by one · Esc all). Known: `repo:` clone launches can miss the window (shortcut); border word `approval` not amber; one unexplained integration tmux-surface failure (1 of 2 runs). 327/327.
 - Card polish merged (06b7b7a): INTERRUPTED next step (`↪ Interrupted · type here to continue, or /flock → Back to lead`; short `type to continue · /flock → lead`); footer with no next step is `/flock → Tools list` only (no duplicate). 316/316. Running: approvals (P1-7 inherit lead auto mode, P1-8 one dialog per batch).
