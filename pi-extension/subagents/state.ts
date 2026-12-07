@@ -23,6 +23,18 @@ export function getModuleAbortSignal(): AbortSignal {
   return ((globalThis as any)[POLL_ABORT_KEY] as AbortController).signal;
 }
 
+// Survive /reload: clear timers and abort poll loops from the previous module load.
+// /reload re-imports the extension, giving fresh module-level state, but closures from
+// the old module keep running. This runs first among the extension's side effects (before the
+// status config read below), so a failed load still clears the previous one. See https://github.com/HazAT/pi-interactive-subagents/issues/5
+{
+  stopTimer(WIDGET_INTERVAL_KEY);
+  stopTimer(STATUS_INTERVAL_KEY);
+  const prevAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
+  if (prevAbort) prevAbort.abort();
+  (globalThis as any)[POLL_ABORT_KEY] = new AbortController();
+}
+
 export const statusConfig = loadStatusConfig();
 
 export const PANE_CLOSED = "tmux pane closed";

@@ -54,10 +54,7 @@ import {
   runningSubagents,
   setLatestCtx,
   setLatestPi,
-  STATUS_INTERVAL_KEY,
   onWidgetRefresh,
-  stopTimer,
-  WIDGET_INTERVAL_KEY,
   type RunningSubagent,
 } from "./state.ts";
 
@@ -146,16 +143,6 @@ import {
 
 export { registerToolExtension };
 
-// Survive /reload: clear timers and abort poll loops from the previous module load.
-// /reload re-imports this file, giving fresh module-level state, but closures from
-// the old module keep running. See https://github.com/HazAT/pi-interactive-subagents/issues/5
-{
-  stopTimer(WIDGET_INTERVAL_KEY);
-  stopTimer(STATUS_INTERVAL_KEY);
-  const prevAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
-  if (prevAbort) prevAbort.abort();
-  (globalThis as any)[POLL_ABORT_KEY] = new AbortController();
-}
 onWidgetRefresh(updateWidget);
 
 /** Custom session entry recording flock mode on/off (`/flock on|off`). */
