@@ -42,7 +42,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-1b | One glyph set across child card, widget, legend; widget prefers the child's published `working`/`ready` phase over activity data so colours agree | done (aa0d5e4) | follow-up of U-1 |
 | U-3 | Flock panel (one lead widget: goal, counts, switches, child rows; replaces card + Subagents box + footer) and `/flock` dashboard overlay (child list + details + key actions incl. direct order/info/answer/cancel with display-only note to lead) | done (ab163ac) | user-approved design |
 | U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
-| U-3c | Dashboard lists closed children too (reopen with `m`) | todo | follow-up of U-3 |
+| U-3c | Dashboard lists closed children too (reopen with `m`) | done (f34420d) | follow-up of U-3 |
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | replaced by U-8 (a36d4db) | user request |
 | U-6 | Show `~/` paths in human-facing views (panel, dashboard, borders, approval, progress); model-facing text stays absolute | done (98c3b06) | user request |
@@ -65,7 +65,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | todo | S–M |
 | UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | done (fdb9089) | S |
-| UX-10 | Closed children in dashboard with reopen (= U-3c) | todo | M |
+| UX-10 | Closed children in dashboard with reopen (= U-3c) | done (f34420d) | M |
 | UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
 
 ## Simplification audit (simplify, 2026-12-06)
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-3c/UX-10 merged (f34420d): dashboard lists this session's closed children (`○ name closed`, last report chip persisted in the registry), `m` → order editor → reopen via the same `messageChild()` path as `subagent_message`. Includes finished auto-exit children. Reopen still always asks for approval (open question to user). 333/333.
 - UX-9 + 19 merged (fdb9089): close notes/confirm show `Left behind: worktree … on branch … (merged · clean)` + exact cleanup command; `/flock worktrees` / dashboard `w` lists and prunes merged+clean+not-live after one confirm (node_modules link, worktree remove, branch -d; never force). Liveness = this session's children + child panes server-wide (`list-panes -a`); re-checked at prune; tmux error → keep. Not seen: other tmux sockets. 330/330.
 - Item 22 merged (7a12ac5): all imports `@earendil-works/pi-*` + `typebox` (Pi 1.8 docs; legacy names only work via Pi's virtualModules/jiti aliases). devDeps `@earendil-works/* ^1.8.0`, `typebox 1.3.27` pinned (caret pulled a 2nd copy). `npm pack --dry-run` 48 files / 152 kB. npm audit: 4 issues from Pi's own deps (zod). Not tried: real `pi install` from the tarball. 327/327.
 - P1-9 dropped (user): auto-approve keeps resetting to manual at session start; no persistence.
