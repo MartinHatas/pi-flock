@@ -62,7 +62,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | done (03aa32e) | S, bug-like |
 | UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | done (1f8f469) | S |
 | UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | done (8 merged 66e54aa; 9 won't do) | M |
-| UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
+| UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | done (b6bfc57) | M |
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | done (a4f2235) | S–M |
 | UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | done (fdb9089) | S |
 | UX-10 | Closed children in dashboard with reopen (= U-3c) | done (f34420d) | M |
@@ -113,7 +113,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 13 | `subagent_report` renderer with status chip and collapsed sections | done (b2bbdc1) | |
 | 14 | `/orchestrate close <name>` | done (a4e8711) | |
 | 15 | `Alt+1..9` focus child by badge | todo | |
-| 16 | `/progress` per-child table: last report status, branch/commit, open questions | todo | |
+| 16 | `/progress` per-child table: last report status, branch/commit, open questions | done (b6bfc57) | |
 | 17 | Context window from model registry, not hardcoded | todo | |
 
 ## P2b: immersive UI and pane space (user request)
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX-7 + 16 merged (b6bfc57): orders.json entries `{state, goal?, text?}` (first line ≤120 chars; old formats read); `x` picks among open orders (running first), confirm `Cancel order 7 for api? — <first line>`; details list each open order `7 · working · <first line>` under `orders` (fixes `order order 7`). 339/339.
 - UX-8 merged (a4f2235): palette `word` per state is the single source (working, asking, needs approval, reported, ready to close, interrupted, failed, stalled, idle; card badges upper-case, READY→IDLE); UI shows `order N` / `question N`, never `m-N` (test); model-facing text keeps wo/q/m ids; switch `flock ●/○` (user's choice in-pane). Nits left: dashboard detail `order    order 7`; reply hint keeps literal `re: "q-3"`. 338/338. Close-note cleanup command used for contract-relay worktree: works.
 - Item 12 merged (8013cc0): report with real `Contract changes:` → amber `⇄ Contract changes · relay verbatim to …` block on the card; ≤3-line model note listing candidate consumers (other repos, live + closed); dashboard `m` offers a pre-filled relay order (normal approval). Limits: persistent children only, path-based repo identity, relay from live providers only. 336/336.
 - Reopen follows auto mode (b6c6c91, user decision): `resumeSubagent` gets `launchAutoApprove()` (lead: auto && flock on; child: lead pane's `@pi-lead-auto`); manual still asks. 334/334.
