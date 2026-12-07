@@ -3657,7 +3657,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(full[1], "◎ Smoke test");
     assert.equal(full[3], "↪ Waiting for an answer · type it here, or /flock → a in the lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.question.ansi} ↪ Waiting`), "amber");
-    assert.match(full[4], /^answer here, or \/flock → a in lead ─+ Ctrl\+Alt\+O tools$/, "footer names the next step");
+    assert.match(full[4], /^answer here, or \/flock → a in lead ─+ \/flock → Tools list$/, "footer names the next step");
     const compact = child.progressLines(60, { terminal: { rows: 14 } });
     assert.equal(compact.length, 1);
     assert.match(compact[0], /^\? svc-a · answer here, or \/flock → a in lead$/);
@@ -3675,12 +3675,12 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
     assert.equal(card()[3], "↪ Reported · read it above, then /flock → Back to lead to reply");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.review.ansi} ↪ Reported`), "magenta");
-    assert.match(card()[4], /^read the report · \/flock → lead ─+ Ctrl\+Alt\+O tools$/);
+    assert.match(card()[4], /^read the report · \/flock → lead ─+ \/flock → Tools list$/);
     assert.equal(compact(), "● svc-a · read the report · /flock → lead");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
     assert.equal(card()[3], "↪ Done · /quit closes this pane, or /flock → Back to lead");
-    assert.match(card()[4], /^\/quit to close · \/flock → lead ─+ Ctrl\+Alt\+O tools$/);
+    assert.match(card()[4], /^\/quit to close · \/flock → lead ─+ \/flock → Tools list$/);
     assert.equal(compact(), "✓ svc-a · /quit to close · /flock → lead");
 
     child.fire("input", { text: "[orchestrator order] Goal: Ship it", source: "extension" });
@@ -3695,7 +3695,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     // Idle and working have no step: the footer stays /flock.
     child.fire("agent_start");
     assert.ok(!card().some((line: string) => line.startsWith("↪")), card().join("\n"));
-    assert.match(card().at(-1)!, /^\/flock ─+ Ctrl\+Alt\+O tools$/);
+    assert.match(card().at(-1)!, /^\/flock ─+ \/flock → Tools list$/);
     // Stop the spinner and pulse timers this test started.
     child.fire("session_shutdown");
   });

@@ -2,7 +2,7 @@ import { registerProgress, showProgress, type ProgressState } from "./progress.t
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 /**
  * Extension loaded into sub-agents.
- * - Shows agent identity + available tools as a styled widget above the editor (toggle with Ctrl+Alt+O)
+ * - Shows agent identity + available tools as a styled widget above the editor (toggle with /flock → Tools list)
  * - Provides an `ask_question` tool: questions for the orchestrator go through the parent;
  *   questions for the user open a dialog in this pane (U-8)
  *
@@ -120,7 +120,7 @@ export default function (pi: ExtensionAPI) {
       next: nextStep(goalState, dialogsOpen > 0),
     };
   };
-  const refreshProgress = registerProgress(pi, progressState, { compact: autoExit ? "always" : "auto", hint: "Ctrl+Alt+O tools", focused: paneFocused });
+  const refreshProgress = registerProgress(pi, progressState, { compact: autoExit ? "always" : "auto", hint: "/flock → Tools list", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
@@ -137,7 +137,7 @@ export default function (pi: ExtensionAPI) {
         const label = subagentAgent || subagentName;
         const agentTag = label ? theme.bold(theme.fg("accent", `[${label}]`)) : "";
         const countInfo = theme.fg("dim", ` — ${toolNames.length} available`);
-        const hint = theme.fg("muted", "  (Ctrl+Alt+O to collapse)");
+        const hint = theme.fg("muted", "  (/flock → Tools list to collapse)");
 
         const toolList = toolNames
           .map((name: string) => theme.fg("dim", name))
@@ -455,7 +455,7 @@ export default function (pi: ExtensionAPI) {
     recorder.sessionShutdown((event as any).reason);
   });
 
-  // Toggle expand/collapse with Ctrl+Alt+O
+  // Toggle expand/collapse: /flock → Tools list, or the shortcut below
   const toggleTools = (ctx: ExtensionContext) => {
     expanded = !expanded;
     renderWidget(ctx, null);
