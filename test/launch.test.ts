@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import {
   getSessionId,
+  readNameRegistry,
   readSubagentLoadout,
   registerName,
   writeSubagentLoadout,
@@ -1295,6 +1296,30 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         syncBuiltinESMExports();
       }
       assert.equal(splits(), 0, "no pane");
+    }));
+
+    it("A2-8 review 2: a spawn whose name can't be registered opens no pane; a launch that fails later leaves no name", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await lead.launch("unsaved"), "registry");
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+      }
+      assert.equal(splits(), 0, "no pane");
+      // Registered, then the pane split fails: the name is free again.
+      assert.equal(await lead.launch("unsaved"), "launched");
+      assert.equal(splits(), 1);
+      assert.equal(readNameRegistry(join(lead.sessionDir, "artifacts", "s")).unsaved, undefined);
     }));
 
     it("A2-8 review: a reopen whose registry entry is gone by the time it gets its id opens no pane (no second wo-1)", withFakeTmux(async ({ splits }) => {

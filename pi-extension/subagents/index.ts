@@ -33,10 +33,10 @@ import {
 
 import {
   closedChildren,
-  getSessionId,
   readNameRegistry,
   readSubagentLoadout,
-  registerName,
+  registerNameOrThrow,
+  unregisterName,
 } from "./session.ts";
 import {
   classifyStatus,
@@ -621,7 +621,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             launchCwd = canonicalDir(worktree.cwd);
           }
           if (launchCwd) launchingDirectories.add(launchCwd);
-          running = await launchSubagent(params, ctx, { sourceCwd: cwd });
+          // Persist name → session so subagent_message({ name }) can resume this subagent after it finishes
+          // (and after a pi restart): before its pane opens, and a spawn whose entry can't be saved doesn't run (A2-8).
+          let unregistered: string | undefined;
+          const register = (sessionFile: string) => {
+            try {
+              registerNameOrThrow(parentArtifactDir, params.name!, { sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: tmuxSocket() });
+            } catch (error: any) {
+              unregistered = `Cannot launch "${params.name}": could not save it in the name registry in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). No pane created. Retry.`;
+              throw error;
+            }
+          };
+          try {
+            running = await launchSubagent(params, ctx, { sourceCwd: cwd, register });
+          } catch (error) {
+            if (unregistered) return fail(unregistered, "registry");
+            unregisterName(parentArtifactDir, params.name!); // a failed launch leaves no name behind
+            throw error;
+          }
           labelChild(running, ctx.sessionManager.getSessionId());
         } finally {
           if (launchCwd && (!isolate || worktree)) launchingDirectories.delete(launchCwd);
@@ -629,15 +646,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           if (reservedName) reservedNames.delete(reservedName);
         }
 
-        // Persist name → session so subagent_message({ name }) can resume this
-        // subagent after it finishes (and after a pi restart). Done at launch,
-        // not completion, so the handle exists even if the parent dies mid-run.
-        registerName(parentArtifactDir, running.name, {
-          sessionFile: running.sessionFile,
-          sessionId: getSessionId(running.sessionFile),
-          lastOrder: 1,
-          tmuxSocket: tmuxSocket(),
-        });
         running.registryDir = parentArtifactDir;
         setOrderState(running, FIRST_ORDER, "queued", running.task);
 

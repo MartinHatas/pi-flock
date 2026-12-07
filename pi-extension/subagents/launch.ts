@@ -230,7 +230,7 @@ export function goalEnvParts(persistent: boolean, text: string): string[] {
 export function launchSubagent(
   params: typeof SubagentParams.static,
   ctx: LaunchContext,
-  options?: { surface?: string; sourceCwd?: string },
+  options?: LaunchOptions,
 ): Promise<RunningSubagent> {
   return closeOrphanOnThrow((track) => launchInPane(params, ctx, track, options));
 }
@@ -250,6 +250,8 @@ export async function closeOrphanOnThrow<T>(
 }
 
 type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
+/** `register`: called with the child's session file before its pane opens; a throw fails the launch. */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -361,7 +363,7 @@ async function launchInPane(
   params: typeof SubagentParams.static,
   ctx: LaunchContext,
   track: (surface: string) => string,
-  options?: { surface?: string; sourceCwd?: string },
+  options?: LaunchOptions,
 ): Promise<RunningSubagent> {
   const startTime = Date.now();
   const id = Math.random().toString(16).slice(2, 10);
@@ -397,6 +399,8 @@ async function launchInPane(
   // Use pre-created surface (parallel mode) or create a new one.
   // For new surfaces, pause briefly so the shell is ready before sending the command.
   const surfacePreCreated = !!options?.surface;
+  // Before any pane: a child that can't be registered doesn't run (A2-8).
+  options?.register?.(subagentSessionFile);
   const surface = options?.surface ?? track(createSurface(params.name, targetCwdForSession));
   if (!surfacePreCreated) {
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));

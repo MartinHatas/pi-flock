@@ -156,10 +156,29 @@ export function registerName(
   }
 }
 
+/** Register `name` as registerName does, but throw when it can't be saved: a spawn must not run without its entry (A2-8). */
+export function registerNameOrThrow(artifactDir: string, name: string, entry: NameRegistryEntry): void {
+  writeRegistryEntry(artifactDir, readNameRegistry(artifactDir), name, entry);
+}
+
+/** Drop `name` from the registry (a launch that failed after registering it); best effort. */
+export function unregisterName(artifactDir: string, name: string): void {
+  try {
+    const registry = readNameRegistry(artifactDir);
+    if (!(name in registry)) return;
+    delete registry[name];
+    writeRegistry(artifactDir, registry);
+  } catch {}
+}
+
 /** Write `registry` with `name` set to `entry`; throws when it can't be saved. */
 function writeRegistryEntry(artifactDir: string, registry: NameRegistry, name: string, entry: NameRegistryEntry): void {
-  mkdirSync(artifactDir, { recursive: true });
   registry[name] = entry;
+  writeRegistry(artifactDir, registry);
+}
+
+function writeRegistry(artifactDir: string, registry: NameRegistry): void {
+  mkdirSync(artifactDir, { recursive: true });
   const p = nameRegistryPath(artifactDir);
   const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
   try {
