@@ -57,9 +57,9 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | UX-1 | Lead needs you, wherever you are: lead border `● NEEDS YOU` + tmux message/bell for approvals, user questions, direct-ask dialog (absorbs 11) | done (0d59b0d) | after U-5 |
-| UX-2 | Child card next-step lines for review/done/failed; `Back to lead` in child `/flock` | todo | S |
-| UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | todo | S |
-| UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | todo | S, bug-like |
+| UX-2 | Child card next-step lines for review/done/failed; `Back to lead` in child `/flock` | done (03aa32e) | S |
+| UX-3 | Failed/stalled get a next step, auto-select, highlighted key; stop shrinking them | done (03aa32e) | S |
+| UX-4 | Keep READY TO CLOSE after a local turn (persist last report phase until next order) | done (03aa32e) | S, bug-like |
 | UX-5 | Warp: README troubleshooting (Option as Meta), no Ctrl+Alt hints on screen; mouse mode in quick start | todo | S |
 | UX-6 | Fewer approvals: batch dialog (8) + opt-in persisted auto (9) | todo | M |
 | UX-7 | Cancel picks the right order and shows its first line (store first line in orders.json) | todo | M |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- UX-2/3/4 merged (03aa32e): next-step lines for review/done/failed (`nextStep()`), child `/flock` → Back to lead (first item, `/flock lead`, `focusLeadPane`), dashboard Attention gains failed (urgency question>review>failed>done, key `p` highlighted), panel counts stalled/failed; last report outcome kept across local turns until next order. INTERRUPTED has no next step yet. Back to lead not tried in real tmux. 314/314.
 - Nudge scope merged (ca6a30a): git merge/commit/push/tag/worktree/branch no longer counted; git apply/am/restore/cherry-pick/revert/rm/mv/checkout -- counted; python/node scripts that write count quoted file literals (shortcut: reads count too); allow list CHANGELOG.md, BACKLOG.md, rm of .worktrees/*/node_modules. Not covered: perl -pi, bash -c, git reset/stash. 310/310.
 - UX-1 merged (0d59b0d): `setLeadAttention` → `@pi-lead-attention`, lead border `● NEEDS YOU` (amber reverse), bell + display-message once per prompt; launch/reopen approval (cleared in finally) and the lead's `ask_user_question` (tool events). Label needs flock border installed (first child); before that bell+message only. Not yet checked live. 309/309. Follow-up candidate: nudge ignores merge/push/bookkeeping (false positive seen this batch).
 - subagent-done split merged (80d2d70): 1035 → 543 lines (default export 495); new child-inbox (121), child-report (168), child-phase (89, badges + next-step texts), child-question (106), child-activity (45); re-exported via `export *`, no importer changes; same handlers/tools via Pi's loader. 307/307. Unblocks UX-2/3/4.
