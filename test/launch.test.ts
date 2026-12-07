@@ -1,0 +1,1053 @@
+// launch.ts and watch.ts: interruption, exit reporting, multi-repo spawns, clone on demand.
+import {
+  testApi,
+  createTestDir,
+  withTempDir,
+  restoreEnvVar,
+  withMockedNow,
+  createMockExtensionApi,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { describe, it, after, beforeEach, afterEach, mock } from "node:test";
+import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { spawnSync } from "node:child_process";
+import {
+  getSessionId,
+  readSubagentLoadout,
+  registerName,
+  writeSubagentLoadout,
+} from "../pi-extension/subagents/session.ts";
+import { shellEscape } from "../pi-extension/subagents/tmux.ts";
+import { classifyStatus, createStatusState, observeStatus } from "../pi-extension/subagents/status.ts";
+import * as subagentsModule from "../pi-extension/subagents/index.ts";
+
+describe("subagent interruption", () => {
+  function makeRunning(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "a1",
+      name: "Worker",
+      task: "",
+      surface: "pane-1",
+      startTime: 0,
+      sessionFile: "worker.jsonl",
+      interactive: false,
+      statusState: createStatusState({ startTimeMs: 0 }),
+      ...overrides,
+    };
+  }
+
+  describe("occupied cwd never redirects to another child (P-5)", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    let dir = "";
+    let inbox = "";
+    beforeEach(() => {
+      runningMap.clear();
+      dir = testApi.canonicalDir(createTestDir("pi-occupied-"));
+      const sessionFile = join(dir, "y.jsonl");
+      inbox = `${sessionFile}.inbox`;
+      runningMap.set("y1", makeRunning({ id: "y1", name: "svc-y", persistent: true, cwd: dir, sessionFile }));
+    });
+    after(() => runningMap.clear());
+    const inboxLines = () => existsSync(inbox) ? readFileSync(inbox, "utf8").trim().split("\n") : [];
+
+    for (const name of ["svc-y", undefined]) {
+      it(`reuses the running child when name is ${name ?? "omitted"}`, () => {
+        const result = testApi.handleOccupiedSpawn({ name, task: "do x" }, runningMap.get("y1"), dir);
+        assert.ok(result.content[0].text.startsWith(`Reused running child "svc-y" in ${dir}; no new pane.`));
+        assert.equal(result.details.status, "steered");
+        assert.equal(result.details.reused, true);
+        assert.deepEqual(inboxLines(), [JSON.stringify({ v: 2, id: "wo-1", kind: "order", text: "do x" })]);
+      });
+    }
+
+    it("refuses a spawn with a different name and delivers nothing", () => {
+      const result = testApi.handleOccupiedSpawn({ name: "svc-x", task: "do x" }, runningMap.get("y1"), dir);
+      assert.equal(
+        result.content[0].text,
+        `Directory ${dir} already has running child "svc-y". Send the order to it with subagent_message({ name: "svc-y" }), or spawn with a distinct intent (new worktree) or worktree: true.`,
+      );
+      assert.deepEqual(result.details, { error: "occupied", existing: "svc-y" });
+      assert.deepEqual(inboxLines(), []);
+    });
+
+    it("refuses to reopen a closed child into a cwd held by another and delivers nothing", () => {
+      const result = testApi.occupiedReopenError("svc-x", dir);
+      assert.equal(result.content[0].text, `Cannot reopen "svc-x": ${dir} is in use by running child "svc-y". Message "svc-y" instead, or close it first.`);
+      assert.deepEqual(result.details, { error: "occupied", existing: "svc-y" });
+      assert.equal(testApi.occupiedReopenError("svc-x", join(dir, "elsewhere")), undefined);
+      assert.deepEqual(inboxLines(), []);
+    });
+
+    it("still steers a running child by exact name", () => {
+      const result = testApi.handleSubagentSteer({ name: "svc-y", message: "go" });
+      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered", messageId: "wo-1", kind: "order" });
+      assert.deepEqual(inboxLines(), [JSON.stringify({ v: 2, id: "wo-1", kind: "order", text: "go" })]);
+    });
+  });
+
+  it("registers subagent_message and not the old interrupt/resume tools", () => {
+    const { api, registeredTools } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const names = registeredTools.map((tool) => tool.name);
+    assert.equal(names.includes("subagent_message"), true);
+    assert.equal(names.includes("subagent_interrupt"), false);
+    assert.equal(names.includes("subagent_resume"), false);
+  });
+
+  it("resolves a running subagent by exact name and reports ambiguity", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    runningMap.clear();
+
+    try {
+      runningMap.set("a1", makeRunning({ id: "a1", name: "Worker", surface: "a1", sessionFile: "a1.jsonl" }));
+      runningMap.set("b2", makeRunning({ id: "b2", name: "Worker", surface: "b2", sessionFile: "b2.jsonl" }));
+      runningMap.set("c3", makeRunning({ id: "c3", name: "Scout", surface: "c3", sessionFile: "c3.jsonl" }));
+
+      const byName = testApi.resolveRunningByName("Scout");
+      assert.equal(byName.running.id, "c3");
+
+      const ambiguous = testApi.resolveRunningByName("Worker");
+      assert.match(ambiguous.error, /Ambiguous subagent name/);
+
+      const missing = testApi.resolveRunningByName("Ghost");
+      assert.match(missing.error, /No running subagent named "Ghost"/);
+    } finally {
+      runningMap.clear();
+    }
+  });
+
+  it("uniqueRunningName suffixes defaulted names that collide with running subagents", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    runningMap.clear();
+
+    try {
+      // No collision: base name is returned untouched.
+      assert.equal(testApi.uniqueRunningName("worker"), "worker");
+
+      runningMap.set("a1", makeRunning({ id: "a1", name: "worker", surface: "a1" }));
+      assert.equal(testApi.uniqueRunningName("worker"), "worker-2");
+
+      runningMap.set("b2", makeRunning({ id: "b2", name: "worker-2", surface: "b2" }));
+      assert.equal(testApi.uniqueRunningName("worker"), "worker-3");
+
+      // A distinct base is unaffected by the worker collisions.
+      assert.equal(testApi.uniqueRunningName("scout"), "scout");
+    } finally {
+      runningMap.clear();
+    }
+  });
+
+  it("uniqueRunningName also avoids names already taken in the persistent registry", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const reserved = testApi.reservedNames as Set<string>;
+    runningMap.clear();
+    reserved.clear();
+
+    try {
+      // A finished subagent's name lives in the registry even though nothing is
+      // running — a fresh default must skip it so names stay unique session-wide.
+      const registryNames = new Set(["worker", "worker-2"]);
+      assert.equal(testApi.uniqueRunningName("worker", registryNames), "worker-3");
+      // A name not in the registry (or running/reserved) is unaffected.
+      assert.equal(testApi.uniqueRunningName("scout", registryNames), "scout");
+      // An empty registry behaves like before.
+      assert.equal(testApi.uniqueRunningName("worker", new Set()), "worker");
+    } finally {
+      runningMap.clear();
+      reserved.clear();
+    }
+  });
+
+  it("uniqueRunningName also avoids names reserved by in-flight parallel spawns", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const reserved = testApi.reservedNames as Set<string>;
+    runningMap.clear();
+    reserved.clear();
+
+    try {
+      // Simulate the first parallel spawn reserving its default name before it
+      // has registered in runningSubagents.
+      reserved.add(testApi.uniqueRunningName("scout")); // "scout"
+      // The second spawn, running concurrently, must not reuse it.
+      assert.equal(testApi.uniqueRunningName("scout"), "scout-2");
+      reserved.add("scout-2");
+      assert.equal(testApi.uniqueRunningName("scout"), "scout-3");
+    } finally {
+      runningMap.clear();
+      reserved.clear();
+    }
+  });
+
+  it("steers a running subagent by typing into its pane (newlines flattened)", () => {
+    let sentSurface = "";
+    let sentText = "";
+    const running = makeRunning();
+
+    const result = testApi.steerSubagent(running, "do this\nthen that", (surface: string, text: string) => {
+      sentSurface = surface;
+      sentText = text;
+    });
+
+    assert.deepEqual(result, { ok: true });
+    assert.equal(sentSurface, "pane-1");
+    assert.equal(sentText, "do this then that");
+  });
+
+  it("returns an explicit error when steering delivery fails", () => {
+    const running = makeRunning();
+
+    const result = testApi.steerSubagent(running, "hi", () => {
+      throw new Error("mux write failed");
+    });
+
+    assert.match(result.error, /Failed to deliver message/);
+  });
+
+  it("delivers a steer message and forces local status waiting", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    let sentSurface = "";
+    let sentText = "";
+    runningMap.clear();
+
+    const activeState = observeStatus(
+      createStatusState({ startTimeMs: 0 }),
+      {
+        snapshot: "present",
+        updatedAt: 5_000,
+        sequence: 1,
+        phase: "active",
+        active: true,
+        activeScope: "tool",
+        activeSince: 5_000,
+        activityLabel: "bash",
+      },
+      5_000,
+    );
+
+    try {
+      runningMap.set("a1", makeRunning({ statusState: activeState }));
+
+      const result = withMockedNow(20_000, () =>
+        testApi.handleSubagentSteer({ name: "Worker", message: "keep going" }, (surface: string, text: string) => {
+          sentSurface = surface;
+          sentText = text;
+        }),
+      );
+
+      assert.equal(sentSurface, "pane-1");
+      assert.equal(sentText, "keep going");
+      assert.match(result.content[0].text, /^Order wo-1 queued for "Worker"\./);
+      assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered", messageId: "wo-1", kind: "order" });
+      const snapshot = classifyStatus(runningMap.get("a1").statusState, 20_000);
+      assert.equal(snapshot.kind, "waiting");
+      assert.equal(runningMap.has("a1"), true);
+    } finally {
+      runningMap.clear();
+    }
+  });
+
+  it("requires a message when steering", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    runningMap.clear();
+    try {
+      runningMap.set("a1", makeRunning());
+      const result = testApi.handleSubagentSteer({ name: "Worker", message: "  " }, () => {});
+      assert.match(result.content[0].text, /`message` is required/);
+    } finally {
+      runningMap.clear();
+    }
+  });
+
+  it("leaves status unchanged when steering delivery fails in the tool path", () => {
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    runningMap.clear();
+
+    const activeState = observeStatus(
+      createStatusState({ startTimeMs: 0 }),
+      {
+        snapshot: "present",
+        updatedAt: 5_000,
+        sequence: 1,
+        phase: "active",
+        active: true,
+        activeScope: "tool",
+        activeSince: 5_000,
+        activityLabel: "bash",
+      },
+      5_000,
+    );
+
+    try {
+      runningMap.set("a1", makeRunning({ statusState: activeState }));
+
+      const result = withMockedNow(20_000, () =>
+        testApi.handleSubagentSteer({ name: "Worker", message: "go" }, () => {
+          throw new Error("mux write failed");
+        }),
+      );
+
+      assert.match(result.content[0].text, /Failed to deliver message/);
+      assert.equal(classifyStatus(runningMap.get("a1").statusState, 20_000).kind, "active");
+    } finally {
+      runningMap.clear();
+    }
+  });
+
+  it("formats exit code 130 as an ordinary failure", () => {
+    const presentation = testApi.resolveResultPresentation(
+      {
+        exitCode: 130,
+        elapsed: 61,
+        summary: "Sub-agent exited with code 130",
+        sessionFile: "/tmp/subagent.jsonl",
+        sessionId: "019f-abc",
+      },
+      "Worker",
+    );
+
+    assert.match(presentation, /failed \(exit code 130\)/);
+    assert.doesNotMatch(presentation, /interrupted/);
+    // Follow-ups reference the name (not the session id).
+    assert.match(presentation, /subagent_message\(\{ name: "Worker"/);
+    assert.doesNotMatch(presentation, /Session id:/);
+  });
+
+  it("renders a clear provider/agent error when errorMessage is set", () => {
+    // Previously, an overload retry-exhaustion produced exitCode 0 with a
+    // stale summary — the orchestrator thought the subagent finished
+    // quickly. With the error sidecar plumbed through, the presentation
+    // must call out the failure, include the underlying error, and tell the
+    // orchestrator how to recover.
+    const presentation = testApi.resolveResultPresentation(
+      {
+        exitCode: 1,
+        elapsed: 14,
+        summary: "ignored when errorMessage is present",
+        sessionFile: "/tmp/subagent.jsonl",
+        sessionId: "019f-xyz",
+        errorMessage: "Anthropic 529 Overloaded after 3 retries",
+      },
+      "Worker",
+    );
+
+    assert.match(presentation, /Sub-agent "Worker" failed/);
+    assert.match(presentation, /provider\/agent error — auto-retry exhausted/);
+    assert.match(presentation, /Error: Anthropic 529 Overloaded after 3 retries/);
+    assert.match(presentation, /subagent_message\(\{ name: "Worker"/);
+    assert.doesNotMatch(presentation, /Session id:/);
+    assert.doesNotMatch(presentation, /ignored when errorMessage is present/);
+  });
+});
+
+describe("child exit reporting", () => {
+  const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const result = { name: "repo", task: "", summary: "Last report again", exitCode: 0, elapsed: 90, sessionFile: "/tmp/repo.jsonl", sessionId: "s1" };
+
+  it("posts a display-only closed note when the user closes a persistent child", () => {
+    for (const exit of [result, { ...result, exitCode: 1, errorMessage: "tmux pane closed" }]) {
+      const note = testApi.userClosedNote({ name: "repo", persistent: true }, exit);
+      assert.equal(note.options.triggerTurn, false);
+      assert.equal(note.message.customType, "subagent_result");
+      assert.equal(note.message.content, 'Sub-agent "repo" closed by the user');
+      assert.equal(note.message.details.closed, true);
+      assert.doesNotMatch(JSON.stringify(note), /Last report again/);
+    }
+  });
+
+  it("keeps waking the orchestrator for auto-exit children and persistent failures", () => {
+    assert.equal(testApi.userClosedNote({ name: "w", persistent: false }, result), undefined);
+    assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, { ...result, exitCode: 1, errorMessage: "529 Overloaded" }), undefined);
+    assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, { ...result, exitCode: 1, error: "boom" }), undefined);
+  });
+
+  describe("one completion handler for spawn, reopen and reconnect", () => {
+    const source = ["index.ts", "watch.ts", "launch.ts"].map((file) => readFileSync(new URL(`../pi-extension/subagents/${file}`, import.meta.url), "utf8")).join("\n");
+
+    it("routes all three watchers through reportWhenDone", () => {
+      assert.equal(source.match(/\breportWhenDone\(running[,)]/g)?.length, 3);
+      assert.equal(source.match(/\bwatchSubagent\(running[,)]/g)?.length, 1);
+    });
+
+    it("sends the same full result card with details for every path", () => {
+      withTempDir((dir) => {
+        const sessionFile = join(dir, "w.jsonl");
+        const exit = { ...result, name: "w", sessionFile, exitCode: 1, errorMessage: "529 Overloaded", stats: { turns: 2 } };
+        const children = {
+          spawn: { name: "w", agent: "worker", task: "do it", sessionFile },
+          reopen: { name: "w", agent: "worker", task: "again", sessionFile },
+          reconnect: { name: "w", agent: "worker", task: "", sessionFile, persistent: true },
+        };
+        for (const [path, child] of Object.entries(children)) {
+          const final = testApi.completionMessage(child, exit);
+          assert.equal(final.message.customType, "subagent_result", path);
+          assert.deepEqual(final.options, { triggerTurn: true, deliverAs: "steer" }, path);
+          assert.match(final.message.content, /Sub-agent "w" failed/, path);
+          assert.deepEqual(final.message.details, {
+            name: "w", task: child.task, agent: "worker", exitCode: 1, elapsed: 90, sessionFile,
+            sessionId: "s1", errorMessage: "529 Overloaded", stats: { turns: 2 },
+          }, path);
+        }
+      });
+    });
+
+    it("keeps the quiet close note for a persistent child the user closed", () => {
+      withTempDir((dir) => {
+        const child = { name: "repo", agent: "repo", task: "", sessionFile: join(dir, "repo.jsonl"), persistent: true };
+        const final = testApi.completionMessage(child, result);
+        assert.equal(final.message.content, 'Sub-agent "repo" closed by the user');
+        assert.equal(final.options.triggerTurn, false);
+      });
+    });
+  });
+
+  it("reports undrained inbox messages once on close and keeps them in an undelivered file", async () => {
+    const dir = createTestDir("pi-undelivered-");
+    const sessionFile = join(dir, "repo.jsonl");
+    writeFileSync(`${sessionFile}.inbox.taken.7.1`, '{"v":2,"text":"first"}\n');
+    writeFileSync(`${sessionFile}.inbox`, `${JSON.stringify({ v: 2, text: "x".repeat(600) })}\n\n`);
+    const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
+    const note = testApi.closeNote({ name: "repo", agent: "repo", sessionFile, persistent: true }, quiet, 42);
+    assert.equal(note.message.customType, "subagent_undelivered");
+    assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
+    assert.match(note.message.content, /^Sub-agent "repo" closed by the user with open work\.\n\n2 undelivered message\(s\):/);
+    assert.match(note.message.content, /1\. first\n\n2\. x{500}…\n/);
+    assert.doesNotMatch(note.message.content, /x{501}/);
+    assert.match(note.message.content, /subagent_message/);
+    assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.undelivered-42"]);
+    assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 2);
+    // Moved away: a second watcher end reports only the quiet note.
+    assert.equal(testApi.closeNote({ name: "repo", sessionFile, persistent: true }, quiet), quiet);
+
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_undelivered");
+    (await import("@mariozechner/pi-coding-agent")).initTheme();
+    const collapsed = renderer(note.message, { expanded: false }, theme).render(100).join("\n");
+    assert.match(collapsed, /closed with 2 undelivered message\(s\)/);
+    assert.match(collapsed, /first/);
+    assert.doesNotMatch(collapsed, /x{50}/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the quiet closed note when the inbox is empty", () => {
+    const dir = createTestDir("pi-undelivered-");
+    const sessionFile = join(dir, "repo.jsonl");
+    writeFileSync(`${sessionFile}.inbox`, "\n");
+    const quiet = testApi.userClosedNote({ name: "repo", persistent: true }, result);
+    assert.equal(testApi.closeNote({ name: "repo", sessionFile, persistent: true }, quiet), quiet);
+    assert.ok(existsSync(`${sessionFile}.inbox`));
+    assert.equal(testApi.userClosedNote({ name: "repo", persistent: true }, result).options.triggerTurn, false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("renders a closed note without a summary", () => {
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_result");
+    const note = testApi.userClosedNote({ name: "repo", persistent: true }, result);
+    const text = renderer(note.message, { expanded: true }, theme).render(100).join("\n");
+    assert.match(text, /closed by the user/);
+    assert.doesNotMatch(text, /✗|failed/);
+  });
+
+  it("presents a closed pane as a pane close, not a provider error", () => {
+    const presentation = testApi.resolveResultPresentation({ ...result, exitCode: 1, errorMessage: "tmux pane closed" }, "Worker");
+    assert.match(presentation, /Sub-agent "Worker" failed after 1m 30s \(pane closed before it finished\)/);
+    assert.doesNotMatch(presentation, /provider|auto-retry/);
+
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_result");
+    const text = renderer(
+      { content: presentation, details: { name: "Worker", exitCode: 1, elapsed: 90, errorMessage: "tmux pane closed" } },
+      { expanded: true },
+      theme,
+    ).render(100).join("\n");
+    assert.match(text, /failed \(pane closed\)/);
+    assert.doesNotMatch(text, /provider/);
+  });
+
+  it("closes a pane created by a launch that then fails", async () => {
+    const closed: string[] = [];
+    await assert.rejects(
+      testApi.closeOrphanOnThrow(async (track: (s: string) => string) => {
+        track("%42");
+        throw new Error("send failed");
+      }, (surface: string) => closed.push(surface)),
+      /send failed/,
+    );
+    assert.deepEqual(closed, ["%42"]);
+
+    assert.equal(await testApi.closeOrphanOnThrow(async (track: (s: string) => string) => track("%43"), (s: string) => closed.push(s)), "%43");
+    await assert.rejects(testApi.closeOrphanOnThrow(async () => { throw new Error("before pane"); }, (s: string) => closed.push(s)));
+    assert.deepEqual(closed, ["%42"]);
+  });
+});
+
+describe("subagent startup delay", () => {
+  it("defaults to 500ms when no env var is set", () => {
+    assert.ok(testApi, "expected subagents test helpers to be exported");
+    assert.equal(typeof testApi.getShellReadyDelayMs, "function");
+
+    const original = process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS;
+    delete process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS;
+    try {
+      assert.equal(testApi.getShellReadyDelayMs(), 500);
+    } finally {
+      if (original == null) delete process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS;
+      else process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS = original;
+    }
+  });
+
+  it("uses PI_SUBAGENT_SHELL_READY_DELAY_MS when it is set", () => {
+    assert.ok(testApi, "expected subagents test helpers to be exported");
+    assert.equal(typeof testApi.getShellReadyDelayMs, "function");
+
+    const original = process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS;
+    process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS = "2500";
+    try {
+      assert.equal(testApi.getShellReadyDelayMs(), 2500);
+    } finally {
+      if (original == null) delete process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS;
+      else process.env.PI_SUBAGENT_SHELL_READY_DELAY_MS = original;
+    }
+  });
+});
+
+describe("multi-repo orchestration", () => {
+  it("spawning tools are registered inactive until flock mode is on", () => {
+    const { api, registeredTools, registeredCommands } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    for (const name of ["subagent", "subagent_message", "subagents_list"]) {
+      assert.equal(registeredTools.find((t) => t.name === name)?.defaultActive, false, name);
+    }
+    assert.ok(registeredCommands.find((c) => c.name === "flock"));
+  });
+
+  it("/flock toggles spawning tools and persists the state", async () => {
+    const { api, registeredCommands } = createMockExtensionApi();
+    let active = ["read", "bash"];
+    const entries: any[] = [];
+    api.getActiveTools = () => active;
+    api.setActiveTools = (names: string[]) => { active = names; };
+    api.appendEntry = (customType: string, data: any) => entries.push({ customType, data });
+    (subagentsModule as any).default(api);
+    const cmd = registeredCommands.find((c) => c.name === "flock");
+    const ctx = { ui: { notify() {} }, sessionManager: { getBranch: () => [] } };
+
+    await cmd.handler("on", ctx);
+    assert.deepEqual([...active].sort(), ["bash", "read", "subagent", "subagent_message", "subagents_list"]);
+    await cmd.handler("off", ctx);
+    assert.deepEqual(active, ["read", "bash"]);
+    assert.deepEqual(entries.map((e) => e.data.on), [true, false]);
+  });
+
+  it("delivers steers to pi children through the session inbox, not the pane", async () => {
+    const { drainInbox } = await import("../pi-extension/subagents/subagent-done.ts");
+    const dir = createTestDir("pi-inbox-");
+    const running = {
+      id: "p1", name: "svc-a", task: "", surface: "pane-9", startTime: 0,
+      sessionFile: join(dir, "a.jsonl"), interactive: true, persistent: true,
+      statusState: createStatusState({ startTimeMs: 0 }),
+    };
+    assert.deepEqual(testApi.steerSubagent(running, "Goal: x\nScope: y"), { ok: true });
+    assert.deepEqual(testApi.steerSubagent(running, "second"), { ok: true });
+    // Newlines survive (no pane typing); both queued messages come out in order.
+    const sent: string[][] = [];
+    const texts = (messages: any[]) => messages.map((message) => message.text);
+    assert.deepEqual(texts(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); })), ["Goal: x\nScope: y", "second"]);
+    assert.deepEqual(drainInbox(running.sessionFile, (messages) => { sent.push(texts(messages)); }), []);
+    assert.deepEqual(sent, [["Goal: x\nScope: y", "second"]]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("re-queues inbox lines in order when the send throws, and delivers them next tick", async () => {
+    const { drainInbox } = await import("../pi-extension/subagents/subagent-done.ts");
+    const dir = createTestDir("pi-inbox-");
+    const sessionFile = join(dir, "a.jsonl");
+    const inbox = `${sessionFile}.inbox`;
+    writeFileSync(inbox, '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n');
+    assert.deepEqual(drainInbox(sessionFile, () => {
+      // The parent appends while the send is in flight; it must stay behind the re-queued lines.
+      writeFileSync(inbox, '{"v":2,"text":"three"}\n', { flag: "a" });
+      throw new Error("send failed");
+    }), []);
+    assert.equal(readFileSync(inbox, "utf8"), '{"v":2,"text":"one"}\n{"v":2,"text":"two"}\n{"v":2,"text":"three"}\n');
+    const sent: string[][] = [];
+    const texts = (messages: any[]) => messages.map((message) => message.text);
+    assert.deepEqual(texts(drainInbox(sessionFile, (messages) => { sent.push(texts(messages)); })), ["one", "two", "three"]);
+    assert.deepEqual(sent, [["one", "two", "three"]]);
+    assert.deepEqual(readdirSync(dir), []);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("re-queues a crashed child's taken files in front of the inbox on start", async () => {
+    const { listTakenFiles, requeueInFront } = await import("../pi-extension/subagents/subagent-done.ts");
+    const dir = createTestDir("pi-inbox-");
+    const inbox = join(dir, "a.jsonl.inbox");
+    writeFileSync(`${inbox}.taken.1.20`, '{"text":"b"}\n');
+    writeFileSync(`${inbox}.taken.1.3`, '{"text":"a"}\n');
+    writeFileSync(inbox, '{"text":"c"}\n');
+    requeueInFront(inbox, listTakenFiles(inbox));
+    assert.equal(readFileSync(inbox, "utf8"), '{"text":"a"}\n{"text":"b"}\n{"text":"c"}\n');
+    assert.deepEqual(readdirSync(dir), ["a.jsonl.inbox"]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("orchestrator mode is on by default at top level, shows the flock panel (no footer, card or old widget) and honours a persisted off", () => {
+    const boot = (entries: any[], subagentSession?: string) => {
+      const { api, fire } = createMockExtensionApi();
+      let active = ["read"];
+      const status: Record<string, string | undefined> = {};
+      const widgets = new Map<string, any>();
+      api.getActiveTools = () => active;
+      api.setActiveTools = (names: string[]) => { active = names; };
+      (subagentsModule as any).default(api);
+      const saved = process.env.PI_SUBAGENT_SESSION;
+      if (subagentSession) process.env.PI_SUBAGENT_SESSION = subagentSession;
+      else delete process.env.PI_SUBAGENT_SESSION;
+      try {
+        fire("session_start", {}, {
+          hasUI: true,
+          ui: { setStatus: (key: string, text?: string) => { status[key] = text; }, setWidget: (key: string, w: any) => widgets.set(key, w) },
+          sessionManager: { getBranch: () => entries },
+        });
+      } finally {
+        restoreEnvVar("PI_SUBAGENT_SESSION", saved);
+      }
+      const panel = () => widgets.get("flock-panel")?.(null, {}).render(100).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+      return { active, status, widgets, panel };
+    };
+
+    const fresh = boot([]);
+    assert.ok(fresh.active.includes("subagent"));
+    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · mode ● auto ○ · /flock"]);
+    assert.deepEqual([...fresh.widgets.keys()], ["flock-panel"], "no workflow-progress card, no subagent-status box");
+    assert.equal(fresh.status.orchestrator, undefined, "no footer status");
+    assert.equal(fresh.status["auto-approve"], undefined);
+    assert.equal(fresh.status["orchestrator-goal"], undefined);
+
+    const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
+    assert.equal(off.active.includes("subagent"), false);
+    assert.deepEqual(off.panel(), ["🦆 flock off · /flock"]);
+
+    const child = boot([], "/tmp/child.jsonl");
+    assert.equal(child.active.includes("subagent"), false);
+    assert.equal(child.widgets.get("flock-panel"), undefined, "children keep their own card");
+    assert.equal(child.status.orchestrator, undefined);
+  });
+
+  it("canonicalDir treats a symlinked path and its target as one directory", async () => {
+    const { symlinkSync, realpathSync } = await import("node:fs");
+    const dir = createTestDir("pi-canon-");
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    assert.equal(testApi.canonicalDir(join(dir, "link")), realpathSync(join(dir, "real")));
+    assert.equal(testApi.canonicalDir(join(dir, "real", "..", "real")), realpathSync(join(dir, "real")));
+    // Missing dirs fall back to a plain resolve instead of throwing.
+    assert.equal(testApi.canonicalDir("/nonexistent/x/../y"), "/nonexistent/y");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("names artifact and script files exactly as before the slug/stamp helpers", () => {
+    const { slug, stamp } = testApi;
+    // The inline chain slug() replaced; file names must not change.
+    const legacy = (name: string) => name
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, "")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+    for (const name of ["Scout", "repo: API v2", "  Fix -- the  bug!  ", "über-child", "---", "", "a_b.c"]) {
+      assert.equal(slug(name, "subagent"), legacy(name) || "subagent", name);
+      assert.equal(slug(name, "resume"), legacy(name) || "resume", name);
+    }
+    assert.equal(slug(undefined, "subagent"), "subagent");
+    assert.equal(slug("My Child", "subagent"), "my-child");
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-06T20:52:32.123Z") });
+    try {
+      assert.equal(stamp(), "2026-12-06T20-52-32");
+      assert.equal(stamp(), new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19));
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("passes the work order goal to persistent children on launch and resume", () => {
+    const { goalEnvParts } = testApi;
+    assert.deepEqual(goalEnvParts(true, "Intent: x\nGoal: Ship it\n"), [`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`]);
+    assert.deepEqual(goalEnvParts(true, "no header"), []);
+    assert.deepEqual(goalEnvParts(false, "Goal: Ship it"), []);
+  });
+
+  describe("buildChildCommand", () => {
+    const { buildChildCommand } = testApi;
+    const loadout = {
+      agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null,
+      spawnable: ["scout"], autoExit: false, cwd: "/tmp/repo", agentDir: "/tmp/agent", intent: "fix", sourceCwd: "/tmp/src",
+    };
+    const build = (dir: string, resume: boolean) => buildChildCommand({
+      id: resume ? "r1" : "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout,
+      order: resume ? "wo-2" : "wo-1", task: "Goal: Ship it", prompt: "Goal: Ship it", autoExit: false, interactive: true,
+      cwd: "/tmp/repo", startTime: 0, resume,
+    });
+    const envKeys = (command: string) => [...command.matchAll(/(?:^| )(PI_[A-Z_]+)=/g)].map((m) => m[1]);
+
+    it("gives spawn and resume the same env, including PI_SUBAGENT_SURFACE", () => {
+      withTempDir((dir) => {
+        const spawn = build(dir, false);
+        const resume = build(dir, true);
+        assert.deepEqual(envKeys(resume.command), envKeys(spawn.command));
+        assert.ok(resume.command.includes(`PI_SUBAGENT_SURFACE=${shellEscape("%7")}`));
+        assert.ok(resume.command.includes("PI_SUBAGENT_ORDER=wo-2"));
+        assert.ok(resume.command.includes(`PI_SUBAGENT_GOAL=${shellEscape("Ship it")}`));
+        assert.ok(resume.command.startsWith(`cd ${shellEscape("/tmp/repo")} && `));
+      });
+    });
+
+    it("keeps the spawn and resume file names and builds the same running record", () => {
+      withTempDir((dir) => {
+        const spawn = build(dir, false);
+        const resume = build(dir, true);
+        assert.equal(spawn.script.scriptPath, join(dir, "subagent-scripts", "svc-s1.sh"));
+        assert.match(resume.script.scriptPath, /subagent-scripts\/svc-resume-\d+\.sh$/);
+        assert.match(spawn.command, /context\/svc-[\d-T]+\.md/);
+        assert.match(resume.command, /subagent-resume\/svc-[\d-T]+\.md/);
+        assert.match(resume.script.scriptPreamble, /# Resume message file: /);
+        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, ...record } = spawn.running;
+        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, ...resumed } = resume.running;
+        assert.deepEqual(resumed, record);
+        assert.deepEqual(record, {
+          name: "svc", task: "Goal: Ship it", agent: "repo", surface: "%7", startTime: 0, sessionFile: join(dir, "child.jsonl"),
+          interactive: true, persistent: true, cwd: "/tmp/repo", sourceCwd: "/tmp/src", intent: "fix",
+        });
+      });
+    });
+  });
+
+  it("resumes persistent sessions as persistent, others as autonomous", () => {
+    assert.deepEqual(testApi.resolveResumeLaunchBehavior({ autoExit: false }), { autoExit: false, interactive: true });
+    assert.deepEqual(testApi.resolveResumeLaunchBehavior({ autoExit: true }), { autoExit: true, interactive: false });
+  });
+
+  it("ships a persistent repo agent with the full default toolset", () => {
+    const repo = testApi.discoverAgentDefinitions().find((a: any) => a.name === "repo");
+    assert.ok(repo);
+    assert.equal(repo.autoExit, false);
+    assert.equal(repo.tools, undefined);
+  });
+});
+
+it("detaches both auto-exit and persistent pane watchers on reload", () => {
+  const { shouldCloseAfterWatchError, CLOSE_ON_SHUTDOWN } = testApi;
+  assert.equal(shouldCloseAfterWatchError(false, AbortSignal.abort()), false);
+  assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort()), false);
+  assert.equal(shouldCloseAfterWatchError(false, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), true);
+  assert.equal(shouldCloseAfterWatchError(true, AbortSignal.abort(CLOSE_ON_SHUTDOWN)), false);
+});
+
+describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)", () => {
+  const checkout = () => import("../pi-extension/subagents/checkout.ts");
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  let root = "";
+  let savedWorkspace: string | undefined;
+  let savedTmux: string | undefined;
+  const git = async (cwd: string, ...args: string[]) => {
+    const { execFileSync } = await import("node:child_process");
+    return execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  };
+  /** A bare repo standing in for the remote; `seed` pushes one commit to `main`. */
+  const bareRemote = async (name: string, seed: boolean) => {
+    const bare = join(root, "remotes", `${name}.git`);
+    mkdirSync(bare, { recursive: true });
+    await git(bare, "init", "-q", "--bare", "-b", "main");
+    if (seed) {
+      const work = join(root, "seed", name);
+      mkdirSync(work, { recursive: true });
+      await git(work, "init", "-q", "-b", "main");
+      writeFileSync(join(work, "README.md"), "seed\n");
+      await git(work, "add", "README.md");
+      await git(work, "commit", "-qm", "seed");
+      await git(work, "push", "-q", bare, "main");
+    }
+    return `file://${bare}`;
+  };
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  // The tool paths check for tmux before approval; without it those cases are skipped.
+  const tmuxInstalled = spawnSync("sh", ["-c", "command -v tmux"]).status === 0;
+  const hasTmux = () => tmuxInstalled;
+
+  beforeEach(() => {
+    root = testApi.canonicalDir(createTestDir("pi-lead-spawn-"));
+    savedWorkspace = process.env.PI_FLOCK_WORKSPACE;
+    savedTmux = process.env.TMUX;
+    process.env.PI_FLOCK_WORKSPACE = join(root, "workspace");
+    // A socket that doesn't exist: the tool passes its tmux check, but no test can reach a real tmux server.
+    process.env.TMUX = join(root, "no-tmux-socket") + ",0,0";
+    runningMap.clear();
+  });
+  afterEach(() => {
+    restoreEnvVar("PI_FLOCK_WORKSPACE", savedWorkspace);
+    restoreEnvVar("TMUX", savedTmux);
+    runningMap.clear();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Drive the `subagent` or `subagent_message` tool up to the approval preview, then approve or cancel. */
+  async function runTool(toolName: string, params: Record<string, unknown>, opts: { approve?: boolean; goal?: object; cwd?: string } = {}) {
+    const { api, registeredTools } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    (subagentsModule as any).default(api);
+    const tool = registeredTools.find((t) => t.name === toolName);
+    const sessionDir = join(root, "lead-sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    const previews: string[] = [];
+    const branch = opts.goal ? [{ type: "custom", customType: "pi-orchestrator-goal", data: opts.goal }] : [];
+    const ctx = {
+      cwd: opts.cwd ?? root, hasUI: true,
+      sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead", getBranch: () => branch },
+      ui: {
+        notify() {}, setStatus() {}, setWidget() {},
+        custom: (factory: Function) => new Promise((done) => {
+          const component = factory({ terminal: { rows: 400 }, requestRender() {} }, {}, {}, done);
+          // The frame body only: drop the title and hint rows and the side borders.
+          previews.push(component.render(400).slice(1, -1).map((line: string) => strip(line).replace(/^│ ?| *│$/g, "").trimEnd()).join("\n"));
+          component.handleInput(opts.approve ? "\r" : "\x1b");
+          component.dispose();
+        }),
+      },
+    };
+    const result = await tool.execute("call", params, undefined, undefined, ctx);
+    return { result, previews, sessionDir };
+  }
+
+  it("names the clone after the repo for https, ssh and file URLs, and rejects anything else", async () => {
+    const { repoName } = await checkout();
+    assert.equal(repoName("https://example.com/group/new-service.git"), "new-service");
+    assert.equal(repoName("git@example.com:group/sub/new-service.git"), "new-service");
+    assert.equal(repoName("ssh://git@example.com/group/new-service"), "new-service");
+    assert.equal(repoName("file:///tmp/remotes/svc.git"), "svc");
+    for (const bad of ["new-service", "/tmp/svc.git", "https://example.com/", "https://example.com/a b.git", "https://example.com/.."]) {
+      assert.equal(repoName(bad), undefined, bad);
+    }
+  });
+
+  it("clones into the workspace root, reuses a clone with the same origin by fetching, and refuses a different origin", async () => {
+    const { planClone, ensureClone } = await checkout();
+    const url = await bareRemote("svc", true);
+    const plan = planClone(url);
+    assert.deepEqual(plan, { path: join(root, "workspace", "svc"), cwd: join(root, "workspace", "svc"), exists: false });
+    assert.equal(await ensureClone(url, plan.path), "cloned");
+    assert.equal(readFileSync(join(plan.path, "README.md"), "utf8"), "seed\n");
+    // The same origin, with or without `.git`, is reused and fetched, never re-cloned.
+    assert.equal(planClone(url.replace(/\.git$/, "")).exists, true);
+    writeFileSync(join(plan.path, "local.txt"), "kept");
+    assert.equal(await ensureClone(url, plan.path), "fetched");
+    assert.equal(readFileSync(join(plan.path, "local.txt"), "utf8"), "kept");
+    // cwd wins when it is the clone or inside it; outside it is an error.
+    assert.equal(planClone(url, join(plan.path, "pkg")).cwd, join(plan.path, "pkg"));
+    assert.throws(() => planClone(url, join(root, "elsewhere")), /must be .*svc or lie inside it/);
+    // A different repo with the same name: error, nothing touched.
+    const other = await bareRemote(join("other", "svc"), true);
+    assert.throws(() => planClone(other), new RegExp(`is a clone of ${url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}, not `));
+    mkdirSync(join(root, "workspace", "plain"));
+    assert.throws(() => planClone("https://example.com/g/plain.git"), /not a Git clone with an origin/);
+    assert.throws(() => planClone("not a url"), /git URL/);
+  });
+
+  it("defaults the workspace root to ~/workspace", async () => {
+    const { workspaceRoot } = await checkout();
+    delete process.env.PI_FLOCK_WORKSPACE;
+    assert.equal(workspaceRoot(), testApi.canonicalDir(join(homedir(), "workspace")));
+  });
+
+  it("returns a clone failure as a tool error after approval and never creates a pane", async () => {
+    if (!hasTmux()) return;
+    const url = `file://${join(root, "remotes", "missing.git")}`;
+    const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: build it", repo: url }, { approve: true });
+    assert.equal(previews.length, 1);
+    assert.match(previews[0], new RegExp(`Clone: ${url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} → `));
+    assert.equal(result.details.error, "clone failed");
+    assert.match(result.content[0].text, /^Could not clone .*missing\.git into .*workspace\/missing: [\s\S]+\nNo pane created\.$/);
+    assert.equal(runningMap.size, 0);
+    assert.equal(existsSync(join(root, "workspace", "missing")), false);
+  });
+
+  it("detects repos without commits: fresh git init, empty remote, and not after the first commit", async () => {
+    const { hasNoCommits, remoteIsEmpty, ensureClone } = await checkout();
+    const local = join(root, "local");
+    mkdirSync(local);
+    assert.equal(hasNoCommits(local), false, "not a Git checkout");
+    await git(local, "init", "-q");
+    assert.equal(hasNoCommits(local), true);
+    writeFileSync(join(local, "a.txt"), "a");
+    await git(local, "add", "a.txt");
+    await git(local, "commit", "-qm", "first");
+    assert.equal(hasNoCommits(local), false);
+    const empty = await bareRemote("empty", false);
+    assert.equal(await remoteIsEmpty(empty), true);
+    assert.equal(await remoteIsEmpty(await bareRemote("seeded", true)), false);
+    assert.equal(await remoteIsEmpty(`file://${join(root, "nowhere.git")}`), false, "unreachable is not empty; the clone reports it");
+    const clone = join(root, "workspace", "empty");
+    assert.equal(await ensureClone(empty, clone), "cloned");
+    assert.equal(hasNoCommits(clone), true);
+  });
+
+  it("launches into an empty checkout without a worktree, also with worktree: true", async () => {
+    if (!hasTmux()) return;
+    const { EMPTY_REPO_ORDER, EMPTY_REPO_PREVIEW } = await checkout();
+    const repo = join(root, "fresh");
+    mkdirSync(repo);
+    await git(repo, "init", "-q");
+    for (const extra of [{}, { worktree: true }, { intent: "first" }]) {
+      const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", cwd: repo, ...extra });
+      assert.equal(result.details.error, "approval required", JSON.stringify(extra));
+      assert.match(previews[0], new RegExp(`^${EMPTY_REPO_PREVIEW}$`, "m"));
+      assert.doesNotMatch(previews[0], /Git worktree/);
+      assert.ok(previews[0].replace(/\n/g, " ").includes(EMPTY_REPO_ORDER.slice(0, 60)));
+    }
+    assert.equal(existsSync(join(repo, ".worktrees")), false);
+    // A second spawn before anything is committed: the existing "occupied" error, worktree or not.
+    runningMap.set("e1", { id: "e1", name: "first", persistent: true, cwd: repo, sessionFile: join(root, "e1.jsonl"), statusState: createStatusState({ startTimeMs: 0 }) });
+    for (const extra of [{}, { worktree: true }, { intent: "second" }]) {
+      const { result, previews } = await runTool("subagent", { agent: "repo", name: "other", task: "Goal: more", cwd: repo, ...extra });
+      assert.deepEqual(result.details, { error: "occupied", existing: "first" }, JSON.stringify(extra));
+      assert.equal(previews.length, 0);
+    }
+  });
+
+  it("accepts intent and worktree for any persistent profile (ops) and rejects them for auto-exit ones", async () => {
+    const repo = join(root, "infra");
+    mkdirSync(repo);
+    await git(repo, "init", "-q");
+    const rejected = await runTool("subagent", { agent: "scout", name: "look", task: "x", cwd: repo, intent: "deploy" });
+    assert.equal(rejected.result.details.error, "invalid intent profile");
+    assert.equal(rejected.result.content[0].text, "Intent and worktree options require a persistent profile (e.g. repo, ops).");
+    assert.equal(rejected.previews.length, 0);
+    if (!hasTmux()) return;
+    for (const extra of [{ intent: "deploy" }, { worktree: true }]) {
+      const { result, previews } = await runTool("subagent", { agent: "ops", name: "infra", task: "Goal: plan", cwd: repo, ...extra });
+      assert.equal(result.details.error, "approval required", JSON.stringify(extra));
+      assert.match(previews[0], /^Profile: ops$/m);
+    }
+  });
+
+  it("previews a not-yet-cloned empty remote as a clone with no worktree", async () => {
+    if (!hasTmux()) return;
+    const { EMPTY_REPO_PREVIEW } = await checkout();
+    const url = await bareRemote("brand-new", false);
+    const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", repo: url, worktree: true });
+    assert.equal(result.details.error, "approval required");
+    const lines = previews[0].split("\n");
+    assert.deepEqual(lines.slice(0, 4), ["Profile: repo", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
+    assert.equal(existsSync(join(root, "workspace", "brand-new")), false, "nothing is cloned before approval");
+  });
+
+  it("builds the preview lines with a home-relative clone path, worktree note and read-first list", async () => {
+    const { launchPreviewLines, EMPTY_REPO_PREVIEW } = await checkout();
+    const clonePath = join(homedir(), "workspace", "svc");
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: clonePath, clone: "git@example.com:g/svc.git", clonePath, empty: true, isolate: false, readFirst: ["/notes/handoff.md", "/notes/handoff.md"] }), [
+      "Profile: repo",
+      "Clone: git@example.com:g/svc.git → ~/workspace/svc",
+      "Directory: ~/workspace/svc",
+      EMPTY_REPO_PREVIEW,
+      "Read first:",
+      "  /notes/handoff.md",
+    ]);
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: "/r", intent: "api", empty: false, isolate: true, readFirst: [] }), [
+      "Profile: repo", "Directory: /r", "Intent: api", "Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD.",
+    ]);
+  });
+
+  it("validates context_files and lists them, not their contents, under Read these first", async () => {
+    const { checkContextFiles, expandHome, withReadFirst } = await checkout();
+    const handoff = join(root, "HANDOFF.md");
+    writeFileSync(handoff, "secret context");
+    assert.deepEqual(checkContextFiles([handoff]), { files: [handoff] });
+    assert.equal(expandHome("~/x/y.md"), join(homedir(), "x", "y.md"));
+    const missing = join(root, "missing.md");
+    assert.match(checkContextFiles([handoff, missing, "relative.md"]).error!, new RegExp(`Not found or not readable: ${missing.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}, relative\\.md$`));
+    assert.equal(withReadFirst("Goal: x\n", [handoff, handoff]), `Goal: x\n\nRead these first:\n- ${handoff}`);
+    assert.equal(withReadFirst("Goal: x", []), "Goal: x");
+    if (!hasTmux()) return;
+    const bad = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [missing] });
+    assert.equal(bad.result.details.error, "invalid context_files");
+    assert.match(bad.result.content[0].text, /missing\.md/);
+    assert.equal(bad.previews.length, 0);
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "house rules");
+    const { previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] }, { goal: { objective: "o", criteria: [], status: "active", notes } });
+    assert.ok(previews[0].includes(`Read first:\n  ${handoff}\n  ${notes}`), previews[0]);
+    assert.ok(previews[0].includes(`Goal: x\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
+    assert.ok(!previews[0].includes("secret context"));
+  });
+
+  it("stores context_files in the loadout and lists them again, with lead notes, when the child reopens", async () => {
+    const { launchSubagent } = await import("../pi-extension/subagents/launch.ts");
+    const handoff = join(root, "HANDOFF.md");
+    writeFileSync(handoff, "h");
+    const sessionDir = join(root, "lead-sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    const ctx = { cwd: root, sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead" } };
+    delete process.env.TMUX; // The loadout is written before the pane command; sending it then fails without tmux.
+    await assert.rejects(launchSubagent({ agent: "repo", name: "svc", task: "Goal: x", cwd: root, context_files: [handoff] } as any, ctx, { surface: "%none" }), /tmux is required/);
+    const childSessions = join(process.env.PI_CODING_AGENT_DIR!, "sessions", `--${root.replace(/^\//, "").replace(/[/\\:]/g, "-")}--`);
+    const [sidecar] = readdirSync(childSessions).filter((file) => file.endsWith(".loadout.json"));
+    const childSession = join(childSessions, sidecar.replace(/\.loadout\.json$/, ""));
+    assert.deepEqual(readSubagentLoadout(childSession)?.contextFiles, [handoff]);
+    rmSync(childSessions, { recursive: true, force: true });
+
+    if (!hasTmux()) return;
+    process.env.TMUX = join(root, "no-tmux-socket") + ",0,0";
+    // Reopen through subagent_message: the first message lists the stored files and the goal's notes.
+    const session = join(root, "svc.jsonl");
+    writeFileSync(session, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+    writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, contextFiles: [handoff], agentDir: null });
+    registerName(join(sessionDir, "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" }, { goal: { objective: "o", criteria: [], status: "active", notes } });
+    assert.match(result.content[0].text, /not approved/);
+    assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
+  });
+
+  it("adds the goal's lead notes to orders sent to a running child, not to info or answers", async () => {
+    if (!hasTmux()) return;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const sessionFile = join(root, "run.jsonl");
+    runningMap.set("r1", { id: "r1", name: "svc", persistent: true, cwd: root, surface: "%none", sessionFile, statusState: createStatusState({ startTimeMs: 0 }) });
+    const goal = { objective: "o", criteria: [], status: "active", notes };
+    await runTool("subagent_message", { name: "svc", message: "Goal: next" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "fyi", kind: "info" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "yes", kind: "answer", re: "q-1" }, { goal });
+    await runTool("subagent_message", { name: "svc", message: "Goal: paused goal" }, { goal: { ...goal, status: "paused" } });
+    const texts = readFileSync(`${sessionFile}.inbox`, "utf8").trim().split("\n").map((line) => JSON.parse(line).text);
+    assert.deepEqual(texts, [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi", "yes", "Goal: paused goal"]);
+  });
+
+  it("/flock goal notes stores a readable notes file on the goal", async () => {
+    const { runGoal, goalNotes } = await import("../pi-extension/subagents/goal.ts");
+    const { api } = createMockExtensionApi();
+    const entries: unknown[] = [];
+    api.appendEntry = (customType: string, data: unknown) => entries.push({ type: "custom", customType, data });
+    const notices: string[] = [];
+    const ctx = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notices.push(text) } } as any;
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    await runGoal(api, ctx, "notes", notes);
+    assert.match(notices.at(-1)!, /No goal/);
+    await runGoal(api, ctx, "set", "ship it");
+    await runGoal(api, ctx, "notes", join(root, "missing.md"));
+    assert.match(notices.at(-1)!, /Usage: \/flock goal notes/);
+    await runGoal(api, ctx, "notes", notes);
+    assert.deepEqual((entries.at(-1) as any).data, { objective: "ship it", criteria: [], status: "active", notes });
+    assert.deepEqual(goalNotes(ctx), [notes]);
+    await runGoal(api, ctx, "show");
+    assert.match(notices.at(-1)!, new RegExp(`Notes: ${notes.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`));
+    await runGoal(api, ctx, "pause");
+    assert.deepEqual(goalNotes(ctx), [], "only an active goal adds notes");
+  });
+});

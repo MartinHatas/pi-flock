@@ -1,0 +1,357 @@
+// User questions in the child's own pane (U-8): question-dialog.ts, child-question.ts.
+import { testApi, setEnv, settle, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { visibleWidth } from "@mariozechner/pi-tui";
+import { createStatusState } from "../pi-extension/subagents/status.ts";
+import * as subagentsModule from "../pi-extension/subagents/index.ts";
+import * as paletteModule from "../pi-extension/subagents/palette.ts";
+
+describe("user questions in the child's own pane (U-8)", () => {
+  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  const UP = "\x1b[A";
+  const DOWN = "\x1b[B";
+
+  describe("question-dialog.ts", async () => {
+    const { QuestionDialog, askInPane } = await import("../pi-extension/subagents/question-dialog.ts");
+    const open = (q: any) => {
+      const answers: Array<string | undefined> = [];
+      const dialog = new QuestionDialog({ requestRender() {}, terminal: { rows: 40 } }, { id: "q-3", ...q }, (answer: string | undefined) => answers.push(answer));
+      const type = (text: string) => { for (const ch of text) dialog.handleInput(ch); };
+      return { dialog, answers, type, text: (width = 60) => strip(dialog.render(width)).join("\n") };
+    };
+    const options = [{ label: "v1", description: "keeps old clients" }, { label: "v2" }, { label: "both" }];
+
+    it("renders in the flock frame, amber, every line exactly the width", () => {
+      const { dialog, text } = open({ question: "Ship v1 or v2 of the odds endpoint?", options });
+      const raw = dialog.render(60);
+      assert.ok(raw.every((line: string) => visibleWidth(line) === 60));
+      assert.ok(raw[0].startsWith(`${paletteModule.PALETTE.question.ansi}╭`), "amber frame");
+      const lines = text().split("\n");
+      assert.match(lines[0], /^╭ \? QUESTION FOR YOU · q-3 ─+╮$/);
+      assert.match(lines[1], /^│ Ship v1 or v2 of the odds endpoint\? +│$/);
+      assert.match(text(), /│ › 1\. v1 +│\n│      keeps old clients +│\n│   2\. v2 +│\n│   3\. both +│\n│   Other… +│/);
+      assert.match(lines.at(-1)!, /^╰ ↑↓ move · Enter pick · Esc cancel ─+╯$/);
+    });
+
+    it("text: types an answer and Enter sends it; Esc cancels", () => {
+      let d = open({ question: "Which branch?" });
+      assert.match(d.text(), /Enter send · Esc cancel/);
+      d.dialog.handleInput("\r");
+      assert.deepEqual(d.answers, [], "an empty answer is not sent");
+      d.type("main");
+      assert.match(d.text(), /main/);
+      d.dialog.handleInput("\r");
+      assert.deepEqual(d.answers, ["main"]);
+      d = open({ question: "Which branch?" });
+      d.dialog.handleInput("\x1b");
+      assert.deepEqual(d.answers, [undefined]);
+    });
+
+    it("single: Enter picks the option under the cursor; Esc cancels", () => {
+      let d = open({ question: "Which?", options });
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(UP);
+      assert.match(d.text(), /› 2\. v2/);
+      d.dialog.handleInput("\r");
+      assert.deepEqual(d.answers, ["v2"]);
+      d = open({ question: "Which?", options });
+      d.dialog.handleInput("\x1b");
+      assert.deepEqual(d.answers, [undefined]);
+    });
+
+    it("Other…: types its own answer; Esc in the editor goes back to the list", () => {
+      const d = open({ question: "Which?", options });
+      for (let i = 0; i < 9; i++) d.dialog.handleInput(DOWN);
+      assert.match(d.text(), /› Other…/, "the cursor stops on the last item");
+      d.dialog.handleInput("\r");
+      assert.match(d.text(), /Your answer:[\s\S]*Enter save · Esc back/);
+      d.type("v3");
+      d.dialog.handleInput("\x1b");
+      assert.deepEqual(d.answers, []);
+      assert.match(d.text(), /› Other…/);
+      d.dialog.handleInput("\r");
+      d.type("v3");
+      d.dialog.handleInput("\r");
+      assert.deepEqual(d.answers, ["v3"]);
+    });
+
+    it("multi: checkboxes toggle with Space or Enter; Submit joins picks and Other with `, `", () => {
+      const d = open({ question: "Where?", options, multiSelect: true });
+      assert.match(d.text(), /› \[ \] 1\. v1[\s\S]*\[ \] Other…[\s\S]*○ Submit[\s\S]*Space toggle/);
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(" ");
+      d.dialog.handleInput(UP);
+      d.dialog.handleInput(UP);
+      d.dialog.handleInput("\r");
+      assert.match(d.text(), /\[x\] 1\. v1[\s\S]*\[ \] 2\. v2[\s\S]*\[x\] 3\. both/);
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(" ");
+      d.dialog.handleInput(" ");
+      assert.match(d.text(), /\[ \] 2\. v2/, "Space twice unticks");
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput("\r");
+      d.type("staging");
+      d.dialog.handleInput("\r");
+      assert.match(d.text(), /\[x\] Other… — staging[\s\S]*✓ Submit \(3 selected\)/);
+      assert.deepEqual(d.answers, [], "Other saves, it doesn't submit");
+      d.dialog.handleInput(DOWN);
+      d.dialog.handleInput("\r");
+      assert.deepEqual(d.answers, ["v1, both, staging"]);
+      const empty = open({ question: "Where?", options, multiSelect: true });
+      for (let i = 0; i < 9; i++) empty.dialog.handleInput(DOWN);
+      empty.dialog.handleInput("\r");
+      assert.deepEqual(empty.answers, [], "nothing picked: Submit does nothing");
+      empty.dialog.handleInput("\x1b");
+      assert.deepEqual(empty.answers, [undefined]);
+    });
+
+    it("askInPane shows one dialog at a time and closes on abort", async () => {
+      const shown: Array<(answer: string | undefined) => void> = [];
+      const ui = { custom: (factory: any) => new Promise((resolve) => { factory({ requestRender() {}, terminal: { rows: 40 } }, {}, {}, resolve); shown.push(resolve as any); }) };
+      const first = askInPane(ui as any, { id: "q-1", question: "One?" });
+      const controller = new AbortController();
+      const second = askInPane(ui as any, { id: "q-2", question: "Two?" }, controller.signal);
+      await settle();
+      assert.equal(shown.length, 1, "the second waits");
+      shown[0]("yes");
+      assert.equal(await first, "yes");
+      await settle();
+      assert.equal(shown.length, 2);
+      controller.abort();
+      assert.equal(await second, undefined);
+    });
+  });
+
+  describe("ask_question in the child", () => {
+    /** A repo child with a UI in fake tmux pane %99; tmux calls land in `log`. */
+    async function bootUiChild() {
+      const tmux = fakeTmux({ pane: "%99" });
+      const { dir, log } = tmux;
+      const restoreEnv = setEnv({
+        PI_SUBAGENT_SESSION: join(dir, "child.jsonl"),
+        PI_SUBAGENT_AUTO_EXIT: undefined,
+        PI_SUBAGENT_NAME: "api",
+        PI_SUBAGENT_AGENT: "repo",
+        PI_SUBAGENT_ORDER: "wo-7",
+        PI_SUBAGENT_GOAL: undefined,
+        PI_FLOCK_REDUCED_MOTION: "1",
+      });
+      const widgets = new Map<string, any>();
+      const dialogs: Array<{ component: any; resolve: (answer: string | undefined) => void }> = [];
+      const ctx = {
+        hasUI: true, isIdle: () => true, abort() {}, shutdown() {},
+        sessionManager: { getBranch: () => [] },
+        ui: {
+          setWidget: (key: string, w: any) => widgets.set(key, w), setStatus() {},
+          custom: (factory: any) => new Promise((resolve) => {
+            dialogs.push({ component: factory({ requestRender() {}, terminal: { rows: 40 } }, {}, {}, resolve), resolve });
+          }),
+        },
+      };
+      const { tools, fire: fireAll } = await loadChildExtension();
+      const fire = (event: string, payload: any = {}) => { fireAll(event, payload, ctx); };
+      fire("session_start");
+      fire("agent_start");
+      const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, inverse: (t: string) => t };
+      const { deliverReports } = await import("../pi-extension/subagents/reports.ts");
+      return {
+        dir, ctx, dialogs, tools,
+        ask: (params: any, context: any = ctx, signal?: AbortSignal) => tools.get("ask_question").execute("q", params, signal, undefined, context),
+        card: () => strip(widgets.get("workflow-progress")(null, theme).render(120)).join("\n"),
+        phases: () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").map((line) => line.match(/@pi-child-phase (\w+)/)?.[1]).filter(Boolean),
+        tmuxLog: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+        reports: () => { const out: any[] = []; deliverReports(process.env.PI_SUBAGENT_SESSION!, (p) => out.push(p)); return out; },
+        askDir: () => join(dir, "child.jsonl.ask.d"),
+        cleanup: () => {
+          fire("session_shutdown");
+          restoreEnv();
+          tmux.restore();
+        },
+      };
+    }
+
+    it("blocks on a dialog in its own pane, returns the answer, publishes question then the previous phase, and notes both ends for the lead", async () => {
+      const child = await bootUiChild();
+      try {
+        const pending = child.ask({ question: "Ship v1 or v2?", audience: "user", options: [{ label: "v1" }, { label: "v2" }] });
+        await settle();
+        assert.equal(child.dialogs.length, 1, "dialog open in the pane");
+        assert.deepEqual(child.phases(), ["ready", "working", "question"]);
+        assert.match(child.card(), /\? WAITING FOR ANSWER · wo-7/);
+        assert.match(child.card(), /↪ answer the question below/);
+        // The bell flashes a tmux message from the child pane.
+        await tmuxIdle();
+        assert.match(child.tmuxLog(), /display-message -t %99 api asks you: Ship v1 or v2\?/);
+        assert.deepEqual(child.reports(), [
+          { v: 2, re: "wo-7", state: "accepted" },
+          { v: 2, re: "wo-7", state: "asked-user", id: "q-1", question: "Ship v1 or v2?", report: "asks YOU in its pane q-1 (re wo-7): Ship v1 or v2?" },
+        ]);
+        assert.ok(!existsSync(child.askDir()), "not routed through the lead");
+        let settled = false;
+        void pending.then(() => { settled = true; });
+        await settle();
+        assert.equal(settled, false, "the tool blocks until answered");
+        child.dialogs[0].component.handleInput("\x1b[B");
+        child.dialogs[0].component.handleInput("\r");
+        const out = await pending;
+        assert.equal(out.content[0].text, "User answered: v2");
+        assert.deepEqual(out.details, { id: "q-1", re: "wo-7", audience: "user", question: "Ship v1 or v2?", answer: "v2" });
+        assert.deepEqual(child.phases(), ["ready", "working", "question", "working"], "back to the phase before the dialog");
+        assert.doesNotMatch(child.card(), /answer the question below/);
+        assert.deepEqual(child.reports(), [{ v: 2, re: "wo-7", state: "user-answered", id: "q-1", answer: "v2", report: "answered q-1: v2" }]);
+
+        // Esc: the tool says so, and the lead's note records the cancel.
+        const cancelled = child.ask({ question: "Free text?", audience: "user" });
+        await settle();
+        child.dialogs[1].component.handleInput("\x1b");
+        assert.equal((await cancelled).content[0].text, "User cancelled the question.");
+        assert.deepEqual(child.reports().map(({ state, id, report }) => [state, id, report]), [
+          ["asked-user", "q-2", "asks YOU in its pane q-2 (re wo-7): Free text?"],
+          ["user-answered", "q-2", "q-2 cancelled by the user"],
+        ]);
+      } finally {
+        child.cleanup();
+      }
+    });
+
+    it("orchestrator questions stay routed through the lead, even with a UI", async () => {
+      const child = await bootUiChild();
+      try {
+        const out = await child.ask({ question: "Which port?" });
+        assert.match(out.content[0].text, /^Question q-1 sent to the orchestrator\./);
+        assert.equal(child.dialogs.length, 0);
+        assert.equal(readdirSync(child.askDir()).length, 1);
+      } finally {
+        child.cleanup();
+      }
+    });
+
+    it("headless: a user question falls back to the lead (today's steer path)", async () => {
+      const child = await bootUiChild();
+      try {
+        const out = await child.ask({ question: "Ship?", audience: "user" }, { hasUI: false });
+        assert.match(out.content[0].text, /^Question q-1 sent to the user \(via the orchestrator; this pane has no UI\)\./);
+        assert.equal(child.dialogs.length, 0);
+        const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
+        const asked: any[] = [];
+        deliverQuestions(join(child.dir, "child.jsonl"), (q) => asked.push(q));
+        assert.deepEqual(asked.map(({ id, audience }) => [id, audience]), [["q-1", "user"]]);
+        assert.deepEqual(child.reports().filter((r) => r.state !== "accepted"), [], "no pane notes");
+      } finally {
+        child.cleanup();
+      }
+    });
+  });
+
+  describe("in the lead", () => {
+    const makeChild = (dir: string) => ({
+      id: "api", name: "api", agent: "repo", task: "", surface: "%pi-test-u8", startTime: Date.now(), interactive: true, persistent: true,
+      sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
+      statusState: createStatusState({ startTimeMs: 0 }),
+    });
+
+    function withLead(run: (env: { dir: string; api: any; sentMessages: any[]; renderers: any[]; notes: string[]; tmuxLog: () => string; bells: () => number }) => Promise<void>) {
+      return async () => {
+        const tmux = fakeTmux({ pane: "%98" });
+        const { dir } = tmux;
+        const prev = { isTTY: Object.getOwnPropertyDescriptor(process.stdout, "isTTY"), write: process.stdout.write };
+        let bells = 0;
+        // Count the bell without writing it into the test runner's output.
+        Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+        process.stdout.write = ((chunk: any, ...rest: any[]) => (chunk === "\x07" ? (bells++, true) : prev.write.call(process.stdout, chunk, ...rest))) as any;
+        const { api, sentMessages, registeredMessageRenderers, fire } = createMockExtensionApi();
+        (subagentsModule as any).default(api);
+        const notes: string[] = [];
+        fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
+        runningMap.clear();
+        try {
+          await run({ dir, api, sentMessages, renderers: registeredMessageRenderers, notes, tmuxLog: tmux.text, bells: () => bells });
+        } finally {
+          runningMap.clear();
+          process.stdout.write = prev.write;
+          if (prev.isTTY) Object.defineProperty(process.stdout, "isTTY", prev.isTTY);
+          else delete (process.stdout as any).isTTY;
+          tmux.restore();
+        }
+      };
+    }
+
+    it("shows both notes dim without a turn, and the panel row says to answer in the child's pane", withLead(async ({ dir, sentMessages, renderers }) => {
+      const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+      const child: any = makeChild(dir);
+      runningMap.set(child.id, child);
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "asked-user", id: "q-3", question: "Ship v1 or v2?", report: "asks YOU in its pane q-3 (re wo-7): Ship v1 or v2?" });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+        ["subagent_user_question", 'Sub-agent "api": asks YOU in its pane q-3 (re wo-7): Ship v1 or v2?', { triggerTurn: false }],
+      ]);
+      const { renderer } = renderers.find((entry: any) => entry.name === "subagent_user_question");
+      assert.ok(renderer(sentMessages[0].message, {}, {}).render(100).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": asks YOU in its pane q-3`), "dim");
+
+      const phases = new Map([[child.surface, "question"]]);
+      const lines = strip(testApi.renderFlockPanelLines([child], 120, phases, { flockOn: true, autoApprove: false }));
+      assert.ok(lines.some((line) => /asking · q-3 → YOU │$/.test(line)));
+      assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
+      assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
+      const [row] = testApi.dashboardView([child], { flockOn: true, autoApprove: false }, phases).children;
+      assert.deepEqual(row.questions, [{ id: "q-3", re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]);
+
+      sentMessages.length = 0;
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", answer: "v2", report: "answered q-3: v2" });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
+        ["subagent_user_question", 'Sub-agent "api": answered q-3: v2', { triggerTurn: false }],
+      ]);
+      assert.equal(child.questions.size, 0);
+    }));
+
+    it("a question still open in the pane gets a toast and a bell in the lead, never a model steer", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {
+      const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+      const MIN = 60_000;
+      const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
+      const child: any = makeChild(dir);
+      runningMap.set(child.id, child);
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "asked-user", id: "q-1", question: "Ship?", report: "asks YOU in its pane q-1 (re wo-7): Ship?" });
+      testApi.deliverPendingReport(child);
+      sentMessages.length = 0;
+      const phases = new Map([[child.surface, "question"]]);
+      testApi.sendDueReminders(api, 0, phases, config);
+      testApi.sendDueReminders(api, 10 * MIN, phases, config);
+      testApi.sendDueReminders(api, 30 * MIN, phases, config);
+      assert.deepEqual(sentMessages, [], "no steer to the model");
+      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to q-1 (re wo-7). Answer it in its pane: /flock → Enter.']);
+      assert.equal(bells(), 1, "one bell");
+      await tmuxIdle();
+      assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
+    }));
+
+    it("orchestrator questions still steer the lead model, and so does a headless child's user question", withLead(async ({ dir, sentMessages, notes }) => {
+      const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+      const child: any = makeChild(dir);
+      runningMap.set(child.id, child);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", audience: "user", name: "api", agent: "repo", question: "Ship?" });
+      testApi.deliverPendingQuestion(child);
+      assert.deepEqual(sentMessages.map(({ options }) => options), [{ triggerTurn: true, deliverAs: "steer" }, { triggerTurn: true, deliverAs: "steer" }]);
+      assert.match(sentMessages[1].message.content, /ask the user \(ask_user_question\)/);
+      assert.deepEqual(notes, ["warning: api asks you: Ship? — /flock then a, or answer in its pane"]);
+      assert.ok([...child.questions.values()].every((q: any) => !q.inPane), "routed questions are answered with a");
+    }));
+  });
+
+  it("the lead-side ask dialog is gone", () => {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    assert.ok(!existsSync(join(root, "pi-extension/subagents/ask-dialog.ts")));
+    for (const file of ["pi-extension/subagents/index.ts", "pi-extension/subagents/flock-command.ts", "pi-extension/subagents/flock-dashboard.ts", "README.md", "PROTOCOL.md"]) {
+      assert.doesNotMatch(readFileSync(join(root, file), "utf8"), /ask-dialog|askDialog|PI_FLOCK_ASK_DIALOG/, file);
+    }
+  });
+});
