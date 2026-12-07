@@ -398,7 +398,7 @@ export default function (pi: ExtensionAPI) {
     runMessages = [...(runMessages ?? []), ...(((event as any).messages as any[] | undefined) ?? [])];
   });
 
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_settled", (event, ctx) => {
     if (!runMessages) return;
     const messages = runMessages;
     runMessages = undefined;
@@ -408,10 +408,11 @@ export default function (pi: ExtensionAPI) {
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    const aborted = !shouldAutoExitOnAgentEnd(messages);
+    // Esc ends the run as aborted even when the last attempt was an error Pi was about to retry.
+    const aborted = !!(event as any)?.aborted || !shouldAutoExitOnAgentEnd(messages);
     let reportStatus: ReportStatus | undefined;
     const cancelled = !!cancelRequested && cancelRequested === openOrderId;
-    const errorInfo = findLatestAssistantError(messages);
+    const errorInfo = aborted ? null : findLatestAssistantError(messages);
     if (cancelled) {
       awaitingAnswer = false;
       pendingQuestions = new Set();
@@ -452,7 +453,7 @@ export default function (pi: ExtensionAPI) {
       !awaitingAnswer &&
       !hasPendingChildren &&
       autoExit &&
-      shouldAutoExitOnAgentEnd(messages);
+      !aborted;
 
     if (shouldExit) {
       // Surface stopReason: "error" turns (auto-retry exhausted, provider

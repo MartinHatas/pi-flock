@@ -554,6 +554,25 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(existsSync(`${scout.sessionFile}.exit`), false, "the retried error is not the result");
   });
 
+  it("A2-5: Esc while Pi waits to retry an error ends the run as interrupted, not failed", async () => {
+    const overloaded = [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }];
+    const repo = await bootChild("repo");
+    repo.fire("session_start");
+    repo.fire("input", { text: "[orchestrator order wo-1]\nGoal: x", source: "extension" });
+    piRun(repo.fire, [overloaded], { aborted: true });
+    assert.deepEqual(repo.takeReports().map((report: any) => [report.aborted, report.fields.status]), [[true, "unknown"]]);
+    assert.match(repo.progressLines()[0], /Ⅱ INTERRUPTED/);
+    repo.fire("session_shutdown");
+
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    let shutdowns = 0;
+    scout.ctx.shutdown = () => { shutdowns++; };
+    piRun(scout.fire, [overloaded], { aborted: true });
+    assert.equal(shutdowns, 0, "stays open, as after any Esc");
+    assert.equal(existsSync(`${scout.sessionFile}.exit`), false, "no failure sidecar");
+  });
+
   it("keeps READY TO CLOSE through local turns until the next order arrives (UX-4)", async () => {
     const child = await bootChild("repo");
     child.fire("session_start");
