@@ -41,7 +41,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | U-2 | tmux borders: replace tmux 3.8 default `[f][z][x]` buttons with labelled ones, lead pane label, border coloured by phase, spinner while working | done (11d4698) | user: f/z/x unclear |
 | U-1b | One glyph set across child card, widget, legend; widget prefers the child's published `working`/`ready` phase over activity data so colours agree | done (aa0d5e4) | follow-up of U-1 |
 | U-3 | Flock panel (one lead widget: goal, counts, switches, child rows; replaces card + Subagents box + footer) and `/flock` dashboard overlay (child list + details + key actions incl. direct order/info/answer/cancel with display-only note to lead) | done (ab163ac) | user-approved design |
-| U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | todo | follow-up of U-3 |
+| U-3b | Goal checks can be marked accepted (`n/total` in panel and dashboard) | done (36b6def) | follow-up of U-3 |
 | U-3c | Dashboard lists closed children too (reopen with `m`) | done (f34420d) | follow-up of U-3 |
 | U-4 | Guided next steps: panel second line + urgent hint, dashboard auto-select and question banner, recommended key highlighted, `m` offers Answer first, notify on user question, child card says how to answer | done (8b46252) | live test: user could not find how to answer, sent an order instead |
 | U-5 | Immediate question dialog in the lead for user-audience questions (options/multiSelect on ask_question, queued dialogs, no model detour, `PI_FLOCK_ASK_DIALOG`) | replaced by U-8 (a36d4db) | user request |
@@ -142,6 +142,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- U-3b merged (36b6def): `/flock goal check <n>` / `uncheck <n>` (user only; no model tool), `accepted: boolean[]` in the goal entry; panel `◎ … · 2/5 checks`, dashboard ✓/• numbered list, `g` menu toggle. Gap: accepted states not yet in the lead's `orchestrator_goal` prompt or `/flock progress`. 340/340.
 - UX-7 + 16 merged (b6bfc57): orders.json entries `{state, goal?, text?}` (first line ≤120 chars; old formats read); `x` picks among open orders (running first), confirm `Cancel order 7 for api? — <first line>`; details list each open order `7 · working · <first line>` under `orders` (fixes `order order 7`). 339/339.
 - UX-8 merged (a4f2235): palette `word` per state is the single source (working, asking, needs approval, reported, ready to close, interrupted, failed, stalled, idle; card badges upper-case, READY→IDLE); UI shows `order N` / `question N`, never `m-N` (test); model-facing text keeps wo/q/m ids; switch `flock ●/○` (user's choice in-pane). Nits left: dashboard detail `order    order 7`; reply hint keeps literal `re: "q-3"`. 338/338. Close-note cleanup command used for contract-relay worktree: works.
 - Item 12 merged (8013cc0): report with real `Contract changes:` → amber `⇄ Contract changes · relay verbatim to …` block on the card; ≤3-line model note listing candidate consumers (other repos, live + closed); dashboard `m` offers a pre-filled relay order (normal approval). Limits: persistent children only, path-based repo identity, relay from live providers only. 336/336.
