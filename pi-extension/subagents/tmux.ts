@@ -16,6 +16,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PALETTE, type StatePhase } from "./palette.ts";
+import { UNMERGED_TITLE } from "./child-phase.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -618,8 +619,8 @@ const LEGACY_BORDER_PREFIXES = [
 
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
-  // Current layout, then the right-aligned-zoom layout (with today's and the previous phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
-  for (const words of [PHASE_WORDS, PREVIOUS_PHASE_WORDS]) for (const zoomLeft of [true, false]) {
+  // Current layout, then the right-aligned-zoom layout (with today's and earlier phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
+  for (const words of [PHASE_WORDS, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS]) for (const zoomLeft of [true, false]) {
     const [head, tail] = childBorderFormat("\0", zoomLeft, words).split("\0");
     for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
       if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
@@ -630,10 +631,13 @@ export function ourBorderFallback(format: string): string | undefined {
 }
 
 /** Phase word after the badge, in the state colour (the palette word; done stands out upper-cased); the spinner only shows while working. */
-const PHASE_WORDS: Array<[StatePhase, string]> = (Object.keys(PALETTE) as StatePhase[]).map((phase) => [phase,
+const PHASE_WORDS_BEFORE_UNMERGED: Array<[StatePhase, string]> = (Object.keys(PALETTE) as StatePhase[]).map((phase) => [phase,
   phase === "working" ? `#{?@pi-child-spin,#{@pi-child-spin} ,}${PALETTE.working.word}`
   : phase === "done" ? `${PALETTE.done.glyph} ${PALETTE.done.word.toUpperCase()}`
   : PALETTE[phase].word]);
+/** A2-22: a done child whose worktree branch isn't merged sets `@pi-child-unmerged`; its border reads like its card (`✓ DONE · NOT MERGED`). */
+const PHASE_WORDS: Array<[StatePhase, string]> = PHASE_WORDS_BEFORE_UNMERGED.map(([phase, word]) => [phase,
+  phase === "done" ? `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}` : word]);
 /** Words the previous version wrote, so its borders are still recognised and upgraded. */
 const PREVIOUS_PHASE_WORDS: Array<[StatePhase, string]> = [
   ["working", "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],

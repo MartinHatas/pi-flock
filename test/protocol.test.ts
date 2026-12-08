@@ -224,6 +224,19 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(lines, ["Info from the lead", "fyi: api moved to wo-2's branch"], "the text itself stays verbatim");
   });
 
+  it("shows orders and answers under a plain heading; the model keeps the envelope (A2-22)", async () => {
+    const { markdownTransformers } = await loadChildExtension();
+    assert.equal(markdownTransformers.length, 1);
+    const [{ transformer, options }] = markdownTransformers;
+    assert.deepEqual(options, { messageTypes: ["user"] }, "user messages only");
+    assert.equal(transformer("[orchestrator order wo-7]\nGoal: x"), "**Order from the lead · order 7**\n\nGoal: x");
+    assert.equal(transformer("[orchestrator order]\nGoal: x"), "**Order from the lead**\n\nGoal: x");
+    // Several answers land in one message.
+    assert.equal(transformer("[orchestrator answer re q-2]\nv2\n\n[orchestrator answer]\nok"), "**Answer from the lead · question 2**\n\nv2\n\n**Answer from the lead**\n\nok");
+    // Typed text and a header mid-line stay as they are.
+    for (const text of ["fix wo-7 please", "see [orchestrator order wo-7] above", "[orchestrator info m-3]\nfyi"]) assert.equal(transformer(text), text);
+  });
+
   it("continues the current order with an answer and sends one report for it", async () => {
     const child = await bootV2Child();
     child.start("task");
