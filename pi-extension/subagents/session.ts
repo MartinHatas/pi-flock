@@ -125,17 +125,28 @@ export function nameRegistryPath(artifactDir: string): string {
   return join(artifactDir, "subagent-registry.json");
 }
 
-/** Read a spawner session's name registry, or {} if absent/corrupt. */
+/** Read a spawner session's name registry, or {} if absent/corrupt. For display; writes use readRegistryForWrite. */
 export function readNameRegistry(artifactDir: string): NameRegistry {
   try {
-    const p = nameRegistryPath(artifactDir);
-    if (!existsSync(p)) return {};
-    const parsed = JSON.parse(readFileSync(p, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as NameRegistry;
+    return readRegistryForWrite(artifactDir);
   } catch {
     return {};
   }
+}
+
+/** The registry a write starts from: {} only when the file doesn't exist; a read or parse error throws, so no write replaces it (A2-8). */
+function readRegistryForWrite(artifactDir: string): NameRegistry {
+  const p = nameRegistryPath(artifactDir);
+  let raw: string;
+  try {
+    raw = readFileSync(p, "utf8");
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return {};
+    throw error;
+  }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${p} is not a name registry`);
+  return parsed as NameRegistry;
 }
 
 /**
@@ -149,7 +160,7 @@ export function registerName(
   entry: NameRegistryEntry,
 ): void {
   try {
-    writeRegistryEntry(artifactDir, readNameRegistry(artifactDir), name, entry);
+    writeRegistryEntry(artifactDir, readRegistryForWrite(artifactDir), name, entry);
   } catch {
     // Best-effort: a failed registration only means resume-by-name won't find
     // this subagent later; it never breaks the spawn itself.
@@ -158,13 +169,13 @@ export function registerName(
 
 /** Register `name` as registerName does, but throw when it can't be saved: a spawn must not run without its entry (A2-8). */
 export function registerNameOrThrow(artifactDir: string, name: string, entry: NameRegistryEntry): void {
-  writeRegistryEntry(artifactDir, readNameRegistry(artifactDir), name, entry);
+  writeRegistryEntry(artifactDir, readRegistryForWrite(artifactDir), name, entry);
 }
 
 /** Drop `name` from the registry (a launch that failed after registering it); best effort. */
 export function unregisterName(artifactDir: string, name: string): void {
   try {
-    const registry = readNameRegistry(artifactDir);
+    const registry = readRegistryForWrite(artifactDir);
     if (!(name in registry)) return;
     delete registry[name];
     writeRegistry(artifactDir, registry);
@@ -198,8 +209,7 @@ function writeRegistry(artifactDir: string, registry: NameRegistry): void {
  * out without it would be handed out again (A2-8).
  */
 export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string {
-  const p = nameRegistryPath(artifactDir);
-  const registry: NameRegistry = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
+  const registry = readRegistryForWrite(artifactDir);
   const entry = registry[name];
   if (!entry || typeof entry.sessionFile !== "string") throw new Error(`no entry for "${name}" in the name registry`);
   const key = kind === "order" ? "lastOrder" : "lastMessage";

@@ -1298,6 +1298,33 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.equal(splits(), 0, "no pane");
     }));
 
+    it("A2-8 review 3: a registry that can't be read is not overwritten by a spawn", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const registryDir = join(lead.sessionDir, "artifacts", "s");
+      const registryFile = join(registryDir, "subagent-registry.json");
+      registerName(registryDir, "kept", { sessionFile: join(root, "kept.jsonl"), sessionId: null, lastOrder: 3 });
+      const before = readFileSync(registryFile, "utf8");
+      const read = fs.readFileSync;
+      (fs as any).readFileSync = (path: any, ...rest: any[]) => {
+        if (String(path) === registryFile) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return (read as any)(path, ...rest);
+      };
+      syncBuiltinESMExports();
+      let outcome: string;
+      try {
+        outcome = await lead.launch("fresh");
+      } finally {
+        (fs as any).readFileSync = read;
+        syncBuiltinESMExports();
+      }
+      assert.equal(outcome, "registry");
+      assert.equal(splits(), 0, "no pane");
+      assert.equal(readFileSync(registryFile, "utf8"), before, "the registry is untouched");
+    }));
+
     it("A2-8 review 2: a spawn whose name can't be registered opens no pane; a launch that fails later leaves no name", withFakeTmux(async ({ splits }) => {
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");

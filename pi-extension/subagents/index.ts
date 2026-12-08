@@ -628,7 +628,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             try {
               registerNameOrThrow(parentArtifactDir, params.name!, { sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: tmuxSocket() });
             } catch (error: any) {
-              unregistered = `Cannot launch "${params.name}": could not save it in the name registry in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). No pane created. Retry.`;
+              unregistered = `Cannot launch "${params.name}": could not update the name registry in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). No pane created.`;
               throw error;
             }
           };
