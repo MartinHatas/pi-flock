@@ -904,7 +904,17 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
   });
 
   /** Drive the `subagent` or `subagent_message` tool up to the approval preview, then approve or cancel. */
-  async function runTool(toolName: string, params: Record<string, unknown>, opts: { approve?: boolean; goal?: object; cwd?: string } = {}) {
+  /** A Pi model registry where `models` maps `provider/id` to whether it has auth; unlisted models are unknown. */
+  const fakeRegistry = (models: Record<string, boolean>) => ({
+    find: (provider: string, id: string) => (`${provider}/${id}` in models ? { provider, id, reasoning: true } : undefined),
+    hasConfiguredAuth: (model: { provider: string; id: string }) => models[`${model.provider}/${model.id}`],
+    getError: () => undefined,
+  });
+  /** Every model is known and has auth. */
+  const allAvailable = { find: (provider: string, id: string) => ({ provider, id, reasoning: true }), hasConfiguredAuth: () => true, getError: () => undefined };
+  const defaultModel = { provider: "openai", id: "gpt-default", reasoning: true, thinkingLevelMap: {} };
+
+  async function runTool(toolName: string, params: Record<string, unknown>, opts: { approve?: boolean; goal?: object; cwd?: string; modelRegistry?: object } = {}) {
     const { api, registeredTools } = createMockExtensionApi();
     api.getActiveTools = () => ["subagent"];
     (subagentsModule as any).default(api);
@@ -914,7 +924,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     const previews: string[] = [];
     const branch = opts.goal ? [{ type: "custom", customType: "pi-orchestrator-goal", data: opts.goal }] : [];
     const ctx = {
-      cwd: opts.cwd ?? root, hasUI: true,
+      cwd: opts.cwd ?? root, hasUI: true, modelRegistry: opts.modelRegistry ?? allAvailable, model: defaultModel,
       sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead", getBranch: () => branch },
       ui: {
         notify() {}, setStatus() {}, setWidget() {},
@@ -1225,6 +1235,99 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     assert.deepEqual(queuedInbox(sessionFile).map((message) => message.text), [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi"]);
     // The lead's quiet note keeps the user's first line only.
     assert.deepEqual(sent, ['You sent order wo-1 to "svc": Goal: next', 'You sent info m-1 to "svc": fyi']);
+  });
+
+  describe("pinned model or the user's default (A2-22)", () => {
+    const pin = "github-copilot/claude-opus-5.5";
+    const fallbackNote = `model ${pin} unavailable → using your default openai/gpt-default`;
+
+    it("keeps an available pin, swaps an unknown or unauthed one for the default, never an explicit one, and keeps the pin when the registry errors", async () => {
+      const { resolveLaunchModel } = await import("../pi-extension/subagents/launch.ts");
+      const ctx = (modelRegistry: object, model: object | null = defaultModel) => ({ modelRegistry, model }) as any;
+      const profile = { model: pin, thinking: "high", explicit: false };
+      assert.deepEqual(resolveLaunchModel(ctx(fakeRegistry({ [pin]: true })), profile), { model: pin, thinking: "high", notes: [] });
+      for (const models of [{}, { [pin]: false }]) {
+        assert.deepEqual(resolveLaunchModel(ctx(fakeRegistry(models)), profile), { model: "openai/gpt-default", thinking: "high", notes: [fallbackNote] }, JSON.stringify(models));
+      }
+      // The profile's thinking level only when the default supports it.
+      for (const model of [{ provider: "openai", id: "plain", reasoning: false }, { provider: "openai", id: "plain", reasoning: true, thinkingLevelMap: { high: null } }]) {
+        assert.deepEqual(resolveLaunchModel(ctx(fakeRegistry({}), model), profile), {
+          model: "openai/plain", thinking: null,
+          notes: [`model ${pin} unavailable → using your default openai/plain`, "thinking high not supported by openai/plain → dropped"],
+        });
+      }
+      // The lead asked for this model: kept when available, an error when not.
+      assert.deepEqual(resolveLaunchModel(ctx(fakeRegistry({ [pin]: true })), { ...profile, explicit: true }), { model: pin, thinking: "high", notes: [] });
+      assert.deepEqual(resolveLaunchModel(ctx(fakeRegistry({ [pin]: false })), { ...profile, explicit: true }), {
+        error: `Model ${pin} is unavailable (no auth configured for github-copilot). It was requested explicitly with \`model\`, so pi-flock won't swap in your default. Configure it in Pi, or launch without \`model\` to use the profile's model. No pane created.`,
+      });
+      assert.match((resolveLaunchModel(ctx(fakeRegistry({})), { ...profile, explicit: true }) as any).error, /unavailable \(not in Pi's model registry\)/);
+      // A registry that throws, or failed to load models.json, can't rule the pin out: kept, with a note.
+      const throwing = { find() { throw new Error("catalog offline"); } };
+      assert.deepEqual(resolveLaunchModel(ctx(throwing), profile), { model: pin, thinking: "high", notes: [`model ${pin} not checked (model registry error: catalog offline) → keeping it`] });
+      const unloaded = { ...fakeRegistry({}), getError: () => "models.json: bad JSON" };
+      assert.deepEqual(resolveLaunchModel(ctx(unloaded), profile).notes, [`model ${pin} not checked (model registry error: models.json: bad JSON) → keeping it`]);
+      // No default to fall back to; no pin, or a bare id Pi resolves itself: untouched.
+      assert.match((resolveLaunchModel(ctx(fakeRegistry({}), null as any), profile) as any).error, /and you have no default model to use instead/);
+      for (const model of [null, "claude-opus-5.5"]) {
+        assert.deepEqual(resolveLaunchModel(ctx(throwing), { model, thinking: null, explicit: false }), { model, thinking: null, notes: [] });
+      }
+    });
+
+    it("spawns and reopens on the default when the profile's model is unavailable, says so in the preview and result, and keeps the pin for later", async () => {
+      const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = split-window ] && echo %9\nexit 0` });
+      const restoreEnv = setEnv({ PI_SUBAGENT_SHELL_READY_DELAY_MS: "0" });
+      const stop = async () => {
+        for (const running of runningMap.values()) running.abortController?.abort();
+        for (let i = 0; runningMap.size && i < 500; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        runningMap.clear();
+      };
+      try {
+        const unavailable = fakeRegistry({});
+        const repo = join(root, "svc");
+        mkdirSync(repo);
+        const spawn = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: repo }, { approve: true, modelRegistry: unavailable });
+        assert.deepEqual(spawn.previews[0].split("\n").slice(0, 2), ["Profile: repo", fallbackNote]);
+        assert.ok(spawn.result.content[0].text.endsWith(`\n${fallbackNote}`), spawn.result.content[0].text);
+        assert.deepEqual(spawn.result.details.modelNotes, [fallbackNote]);
+        assert.match(readFileSync(spawn.result.details.launchScriptFile, "utf8"), / --model 'openai\/gpt-default:high' /);
+        const loadout = readSubagentLoadout(spawn.result.details.sessionFile)!;
+        assert.deepEqual([loadout.model, loadout.thinking, loadout.explicitModel], [pin, "high", undefined], "the sidecar keeps the pin");
+        await stop();
+
+        // Reopen: the same rule, checked again.
+        writeFileSync(spawn.result.details.sessionFile, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+        const reopen = await runTool("subagent_message", { name: "svc", message: "Goal: more" }, { approve: true, modelRegistry: unavailable });
+        assert.deepEqual(reopen.previews[0].split("\n").slice(0, 2), [`Directory: ${repo}`, fallbackNote]);
+        assert.ok(reopen.result.content[0].text.endsWith(`\n${fallbackNote}`), reopen.result.content[0].text);
+        assert.match(readFileSync(reopen.result.details.launchScriptFile, "utf8"), / --model 'openai\/gpt-default:high' /);
+        await stop();
+        // Once the provider is set up, the reopen runs the pin again, with no note.
+        const pinned = await runTool("subagent_message", { name: "svc", message: "Goal: again" }, { approve: true });
+        assert.ok(!pinned.previews[0].includes("unavailable"), pinned.previews[0]);
+        assert.match(readFileSync(pinned.result.details.launchScriptFile, "utf8"), new RegExp(` --model '${pin}:high' `));
+      } finally {
+        await stop();
+        restoreEnv();
+        tmux.restore();
+      }
+    });
+
+    it("fails a launch or reopen whose explicit model is unavailable, before any preview", async () => {
+      const unavailable = fakeRegistry({ [pin]: false });
+      const spawn = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, model: pin }, { modelRegistry: unavailable });
+      assert.equal(spawn.result.details.error, "model unavailable");
+      assert.match(spawn.result.content[0].text, /^Model github-copilot\/claude-opus-5\.5 is unavailable \(no auth configured for github-copilot\)\. It was requested explicitly/);
+      assert.deepEqual(spawn.previews, []);
+
+      const session = join(root, "svc.jsonl");
+      writeFileSync(session, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+      writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: pin, thinking: "high", explicitModel: true, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(join(root, "lead-sessions", "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
+      const reopen = await runTool("subagent_message", { name: "svc", message: "Goal: more" }, { modelRegistry: unavailable });
+      assert.match(reopen.result.content[0].text, /^Cannot reopen "svc": Model github-copilot\/claude-opus-5\.5 is unavailable/);
+      assert.deepEqual(reopen.previews, []);
+    });
   });
 
   describe("nested and batched launch approval (P1-7, P1-8)", () => {

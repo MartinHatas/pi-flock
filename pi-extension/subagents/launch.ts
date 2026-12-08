@@ -215,6 +215,58 @@ export function resolveResumeLaunchBehavior(
 /** Id of the spawn task: every new child name starts its order counter here. */
 export const FIRST_ORDER = "wo-1";
 
+/** The model and thinking level a child launches with, and the preview/result lines that explain a change. */
+export type LaunchModel = { model: string | null; thinking: string | null; notes: string[] };
+
+/** Pi's rule (pi-ai getSupportedThinkingLevels): null maps a level off; xhigh/max need an explicit mapping. */
+function supportsThinking(model: { reasoning: boolean; thinkingLevelMap?: Record<string, unknown> }, level: string): boolean {
+  if (level === "off") return true;
+  const mapped = model.thinkingLevelMap?.[level];
+  return model.reasoning && (level === "xhigh" || level === "max" ? mapped != null : mapped !== null);
+}
+
+/**
+ * A2-22: launch (spawn and reopen) with the pinned model when Pi knows it and has auth for it, else with the
+ * user's default (the lead's model; Pi saves a model switch as the default). A model the lead asked for
+ * (`explicit`) is never replaced: unavailable, it is an error. A registry that errors keeps the pin, with a note.
+ */
+export function resolveLaunchModel(
+  ctx: Pick<ExtensionContext, "modelRegistry" | "model">,
+  pin: { model: string | null; thinking: string | null; explicit: boolean },
+): LaunchModel | { error: string } {
+  const kept: LaunchModel = { model: pin.model, thinking: pin.thinking, notes: [] };
+  const slash = pin.model?.indexOf("/") ?? -1;
+  // A bare model id (no provider) is left to Pi's own resolution.
+  if (!pin.model || slash < 1) return kept;
+  let reason: string | undefined;
+  try {
+    const found = ctx.modelRegistry.find(pin.model.slice(0, slash), pin.model.slice(slash + 1));
+    // models.json failed to load: a custom model may be missing only because of that.
+    const loadError = found ? undefined : ctx.modelRegistry.getError();
+    if (loadError) throw new Error(loadError);
+    if (!found) reason = "not in Pi's model registry";
+    else if (!ctx.modelRegistry.hasConfiguredAuth(found)) reason = `no auth configured for ${found.provider}`;
+  } catch (error) {
+    return { ...kept, notes: [`model ${pin.model} not checked (model registry error: ${(error as Error)?.message ?? error}) → keeping it`] };
+  }
+  if (!reason) return kept;
+  if (pin.explicit) {
+    return { error: `Model ${pin.model} is unavailable (${reason}). It was requested explicitly with \`model\`, so pi-flock won't swap in your default. Configure it in Pi, or launch without \`model\` to use the profile's model. No pane created.` };
+  }
+  const fallback = ctx.model;
+  if (!fallback) {
+    return { error: `Model ${pin.model} is unavailable (${reason}) and you have no default model to use instead. Pick a model in Pi or pass \`model\`. No pane created.` };
+  }
+  const name = `${fallback.provider}/${fallback.id}`;
+  const notes = [`model ${pin.model} unavailable → using your default ${name}`];
+  const thinking = pin.thinking && supportsThinking(fallback, pin.thinking) ? pin.thinking : null;
+  if (pin.thinking && !thinking) notes.push(`thinking ${pin.thinking} not supported by ${name} → dropped`);
+  return { model: name, thinking, notes };
+}
+
+/** Model notes appended to a launch's tool result, one per line. */
+export const notesText = (notes: readonly string[]) => notes.map((note) => `\n${note}`).join("");
+
 /** Persistent children show the work order's Goal line; pass it on launch and resume. */
 export function goalEnvParts(persistent: boolean, text: string): string[] {
   const goal = persistent ? workOrderGoal(text) : "";
@@ -250,8 +302,8 @@ export async function closeOrphanOnThrow<T>(
 }
 
 type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
-/** `register`: called with the child's session file before its pane opens; a throw fails the launch. */
-type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void };
+/** `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel. */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -445,6 +497,7 @@ async function launchInPane(
     toolAllowlist,
     model: effectiveModel ?? null,
     thinking: effectiveThinking ?? null,
+    ...(params.model ? { explicitModel: true } : {}),
     systemPromptMode: systemPromptMode ?? null,
     identity: identityInSystemPrompt ? identity : null,
     spawnable: agentDefs?.subagentAgents ?? null,
@@ -458,8 +511,10 @@ async function launchInPane(
   writeSubagentLoadout(subagentSessionFile, loadout);
 
   // Artifact-backed handoff: the wrapper instructions arrive as the initial user message.
+  // The sidecar keeps the pin, so a reopen checks it again; this launch runs the resolved model.
   const { command, script, running } = buildChildCommand({
-    id, name: params.name, surface, sessionFile: subagentSessionFile, artifactDir, loadout,
+    id, name: params.name, surface, sessionFile: subagentSessionFile, artifactDir,
+    loadout: options?.model ? { ...loadout, model: options.model.model, thinking: options.model.thinking } : loadout,
     order: FIRST_ORDER, task: params.task, prompt: fullTask, skills: effectiveSkills,
     autoExit: loadout.autoExit, interactive: effectiveInteractive, cwd: targetCwdForSession, startTime,
   });
@@ -544,6 +599,11 @@ export async function resumeSubagent(
 
   // The reopen is a new first message: list the spawn's context files (and lead notes) again.
   message = withReadFirst(message, [...(loadout.contextFiles ?? []), ...(params.readFirst ?? [])]);
+  const launchModel = resolveLaunchModel(ctx, { model: loadout.model, thinking: loadout.thinking, explicit: !!loadout.explicitModel });
+  if ("error" in launchModel) {
+    const err = `Cannot reopen "${requestedName}": ${launchModel.error}`;
+    return { content: [{ type: "text" as const, text: err }], details: { error: err } };
+  }
   const { autoExit, interactive } = resolveResumeLaunchBehavior(loadout);
   const resumedSessionId = entry.sessionId ?? getSessionId(sessionPath) ?? requestedName;
 
@@ -566,6 +626,7 @@ export async function resumeSubagent(
   try {
     const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
       `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
+      ...launchModel.notes,
     ], message, !!params.autoApprove, pi.events);
     if (approvedTask === undefined) {
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
@@ -592,7 +653,8 @@ export async function resumeSubagent(
     const artifactDir = getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId());
     // Resume in the original cwd with the snapshot's sandbox, config dir and spawn whitelist.
     const built = buildChildCommand({
-      id, name, surface, sessionFile: sessionPath, artifactDir, loadout,
+      id, name, surface, sessionFile: sessionPath, artifactDir,
+      loadout: { ...loadout, model: launchModel.model, thinking: launchModel.thinking },
       order: orderId, task: message, prompt: params.message ? message : undefined,
       autoExit, interactive, cwd: resumeCwd ?? loadout.cwd ?? undefined, startTime, resume: true,
     });
@@ -612,7 +674,7 @@ export async function resumeSubagent(
   reportWhenDone(running, { fromEntry: entryCountBefore, sessionId: resumedSessionId });
 
   return {
-    content: [{ type: "text", text: `Order ${orderId} queued for "${name}"; its session reopens in a new pane. Expect exactly one report on ${orderId}.` }],
+    content: [{ type: "text", text: `Order ${orderId} queued for "${name}"; its session reopens in a new pane. Expect exactly one report on ${orderId}.${notesText(launchModel.notes)}` }],
     details: {
       messageId: orderId,
       id,
@@ -621,6 +683,7 @@ export async function resumeSubagent(
       sessionFile: sessionPath,
       launchScriptFile: running.launchScriptFile,
       status: "started",
+      ...(launchModel.notes.length ? { modelNotes: launchModel.notes } : {}),
     },
   };
 }

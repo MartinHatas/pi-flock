@@ -49,6 +49,8 @@ export interface SubagentLoadout {
   model: string | null;
   /** Thinking level appended to the model as `model:level`, or null. */
   thinking: string | null;
+  /** The lead passed `model`: a reopen never swaps it for the default (A2-22). */
+  explicitModel?: boolean;
   /** How the identity text was applied: append/replace, or null. */
   systemPromptMode: "append" | "replace" | null;
   /** The system-prompt/identity text, only when it lived in the system prompt. */

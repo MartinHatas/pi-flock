@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fixed: a bundled profile whose model your Pi doesn't know or has no auth for (`github-copilot/claude-opus-5.5` for `repo`) no longer fails at once. Spawn and reopen run your default model instead, keep the profile's thinking level when it supports it, and say so in the preview, tool result and started line: `model github-copilot/claude-opus-5.5 unavailable → using your default <provider>/<model>`. A model passed as `model` is never swapped; unavailable, the launch fails with a clear error.
 - Fixed: a long question in a short child pane no longer pushes its title or key hint off screen. The dialog fits the pane (rows minus 8), keeps the selected option or the typed answer in view, and Page Up/Page Down scroll the question (`18–23 of 26` on the top edge, `PgUp/Dn scroll` in the hint).
 - Fixed: the dashboard's details and `?` help were cut off at the bottom with no way to read the rest. Page Up/Page Down now scroll that column without changing the selected child (`↑↓ select · PgUp/Dn scroll 1–8 of 31 · Esc close`).
 - Fixed: the lead's panel could grow to 27 lines with a dozen children asking or awaiting approval. It now takes at most 10 lines (or a third of the terminal), keeps the most urgent children and one `↳` instruction, and sums up the rest as `+5 more · 3 working · 2 asking · /flock`.

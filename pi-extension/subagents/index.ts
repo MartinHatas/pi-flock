@@ -145,8 +145,10 @@ import {
   launchingDirectories,
   launchingIntents,
   launchSubagent,
+  notesText,
   occupiedReopenError,
   reservedNames,
+  resolveLaunchModel,
   resolveResumeLaunchBehavior,
   resumeSubagent,
   slug,
@@ -182,6 +184,11 @@ function muxUnavailableResult() {
 }
 
 /** Names in this session's child registry: running and closed children. */
+/** A launch result's model notes (A2-22), one warning line each under the started/resumed line. */
+function modelNoteLines(details: { modelNotes?: string[] } | undefined, theme: { fg(color: "warning", text: string): string }): string {
+  return (details?.modelNotes ?? []).map((note) => "\n" + theme.fg("warning", note)).join("");
+}
+
 function registryNames(ctx: ExtensionContext): string[] {
   const sessionDir = ctx.sessionManager.getSessionDir?.();
   const sessionId = ctx.sessionManager.getSessionId?.();
@@ -544,6 +551,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text", text: `A matching child is already launching in ${cwd}. Send a follow-up after launch.` }], details: { error: "directory launch in progress" } };
         }
         let isolate = !empty && Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
+        const launchModel = resolveLaunchModel(ctx, { model: params.model ?? spawnDefs?.model ?? null, thinking: spawnDefs?.thinking ?? null, explicit: !!params.model });
+        if ("error" in launchModel) return fail(launchModel.error, "model unavailable");
 
         // Validate prerequisites (need mux + a session file to derive the
         // artifact dir that hosts this session's name registry).
@@ -603,7 +612,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const approvedTask = await approvePane(ctx, _signal, `Launch ${params.name}`, launchPreviewLines({
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
-            intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
+            intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst, modelNotes: launchModel.notes,
           }), params.task, launchAutoApprove(), pi.events);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
@@ -633,7 +642,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             }
           };
           try {
-            running = await launchSubagent(params, ctx, { sourceCwd: cwd, register });
+            running = await launchSubagent(params, ctx, { sourceCwd: cwd, register, model: launchModel });
           } catch (error) {
             if (unregistered) return fail(unregistered, "registry");
             unregisterName(parentArtifactDir, params.name!); // a failed launch leaves no name behind
@@ -665,7 +674,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
                 (worktree ? `Isolated worktree: ${worktree.path}; branch: ${worktree.branch} (committed HEAD only). ` : "") +
                 `Do NOT generate or assume any results — you have no idea what the sub-agent will do or produce. ` +
                 `The results will be delivered to you automatically as a steer message when the sub-agent finishes. ` +
-                `Until then, move on to other work or tell the user you're waiting.`,
+                `Until then, move on to other work or tell the user you're waiting.` +
+                notesText(launchModel.notes),
             },
           ],
           details: {
@@ -677,6 +687,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             launchScriptFile: running.launchScriptFile,
             status: "started",
             messageId: FIRST_ORDER,
+            ...(launchModel.notes.length ? { modelNotes: launchModel.notes } : {}),
           },
         };
       },
@@ -730,7 +741,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             theme.fg("accent", "⟳") +
               " " +
               theme.fg("toolTitle", theme.bold(name)) +
-              theme.fg("dim", " — started"),
+              theme.fg("dim", " — started") +
+              modelNoteLines(details, theme),
             0,
             0,
           );
@@ -906,7 +918,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             theme.fg("accent", "⟳") +
               " " +
               theme.fg("toolTitle", theme.bold(details.name ?? "Resume")) +
-              theme.fg("dim", " — resumed"),
+              theme.fg("dim", " — resumed") +
+              modelNoteLines(details, theme),
             0,
             0,
           );

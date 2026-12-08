@@ -49,7 +49,7 @@ Then ask the lead session for a first child, on a model you already use in Pi (`
 
 > Start a `repo` agent named `api` in `/absolute/path/to/api` with model `<provider>/<model>`. Ask it to read `AGENTS.md` and find the test command without editing files.
 
-Without `with model …`, the `repo` profile runs its own model, `github-copilot/claude-opus-5.5`, and the child fails at once if GitHub Copilot isn't set up in your Pi. pi-flock doesn't switch to your default model. To change a profile's model for good, see [Profiles](#profiles).
+Without `with model …`, the `repo` profile runs its own model, `github-copilot/claude-opus-5.5`. If your Pi doesn't know that model or has no auth for it, the child runs your default model instead (the lead's current one), and the launch preview says so on its own line: `model github-copilot/claude-opus-5.5 unavailable → using your default <provider>/<model>`. A model you name with `model` is never swapped; if it's unavailable, the launch fails. To change a profile's model for good, see [Profiles](#profiles).
 
 You will see:
 
@@ -418,7 +418,7 @@ Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A
 
 Any persistent profile (`auto-exit: false`, including your own) works like `repo`: intents, worktrees, the work order's goal and the full child card.
 
-Models are defaults. Override one with your own `~/.pi/agent/agents/<name>.md` or the spawn's `model` param.
+Models are defaults. Override one with your own `~/.pi/agent/agents/<name>.md` or the spawn's `model` param. At spawn and at reopen, pi-flock looks the profile's model up in the lead's Pi model registry. If it is unknown or has no auth, the child runs your default model, with the profile's thinking level when that model supports it (otherwise the preview adds `thinking high not supported by <provider>/<model> → dropped`). The preview, the tool result and the lead's `started` line show the swap. A model only a project's own `.pi/agent/models.json` defines looks unknown to the lead, so that child gets your default too. If the registry lookup fails, the pin is kept and the preview notes `model … not checked (model registry error: …) → keeping it`.
 
 The helper profiles are adapted from [pi-subagents](https://github.com/nicobailon/pi-subagents/tree/main/agents). Its external-CLI profiles (`claude-code`, `codex-exec`, `cursor-agent` and their `-writer` variants) are left out because pi-flock runs only Pi children and has no CLI runners.
 
@@ -485,7 +485,8 @@ Every report, question to the lead and result starts a turn in the lead; acks an
 | New panes open, but the shell eats or garbles the launch command | Your shell init (direnv, devenv) is slow. Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
 | After a reload, a child is missing from the panel | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
 | A close message lists `undelivered message(s)`, `may have been delivered already` or `Orders accepted but never reported` | The child closed with open work. pi-flock lists it and keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Messages the child took just before it stopped may or may not have run; after a restart the child reports them the same way and doesn't run them again. Check what ran, then resend with `subagent_message`, which reopens the child. |
-| A bundled profile fails at once with a provider or model error | You haven't configured its provider (`github-copilot` or `openai-codex`). Configure it in Pi, pass `model` on the spawn, or copy the profile to `~/.pi/agent/agents/` with a model you have. |
+| A launch says `model … unavailable → using your default …` | Pi doesn't know the profile's model or has no auth for its provider (`github-copilot` or `openai-codex`). Configure it in Pi to get the profile's model back (a reopen checks again), or copy the profile to `~/.pi/agent/agents/` with a model you have. |
+| A launch fails with `Model … is unavailable (…). It was requested explicitly …` | The spawn's `model` param names a model you can't use, so nothing launched. Configure it in Pi or spawn without `model`. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
 | `Ctrl+Alt+F` / `Ctrl+Alt+O` do nothing (common in Warp) | The terminal sends Option as a character, not Meta, so Pi never sees the shortcut. Use `/flock` instead; in a child pane, `/flock` → **Tools list** replaces `Ctrl+Alt+O`. To get the shortcuts, make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
 | Pane border buttons (`[⤢ zoom]`, `[⧉ float]`, `[✕ close]`) don't react to clicks | tmux mouse mode is off. Add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on`. |
