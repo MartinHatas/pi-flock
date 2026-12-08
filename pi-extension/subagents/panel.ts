@@ -489,10 +489,11 @@ export function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): P
  * Autoclose: a persistent child is finished when its last report is done, its
  * phase is done (not working, asking or awaiting approval) and nothing is open
  * for it (orders, questions, inbox). An unmerged worktree doesn't keep it open;
- * the close note's left-behind lines name it.
+ * the close note's left-behind lines name it. A2-32: the lead's run that took the
+ * report must have ended, and nothing was sent to the child since (autoCloseWait).
  */
 export function isFinished(agent: RunningSubagent, phase: string | undefined): boolean {
-  if (!agent.persistent || agent.lastReport?.status !== "done" || phase !== "done") return false;
+  if (!agent.persistent || agent.lastReport?.status !== "done" || phase !== "done" || agent.autoCloseWait) return false;
   if (agent.questions?.size) return false;
   const { accepted, queued } = openOrders(agent);
   if (accepted.length || queued.length) return false;

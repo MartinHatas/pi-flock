@@ -1428,4 +1428,81 @@ describe("/flock autoclose", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("A2-32: a done report closes only after the lead's run that took it ends; anything the lead sends the child in that run keeps it open", async () => {
+    const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake-tmux,1,0" });
+    const { live } = await import("../pi-extension/subagents/state.ts");
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { handleSubagentSteer } = await import("../pi-extension/subagents/orders.ts");
+    const savedCtx = live.ctx;
+    const dir = createTestDir();
+    try {
+      const pi = createMockExtensionApi();
+      let active = ["read"];
+      pi.api.getActiveTools = () => active;
+      pi.api.setActiveTools = (tools: string[]) => { active = tools; };
+      (subagentsModule as any).default(pi.api);
+      pi.lead.ctx.hasUI = true; // the panel, which holds the autoclose switch, runs only with a UI
+      pi.startSession();
+      await pi.registeredCommands.find((c) => c.name === "flock").handler("autoclose on", pi.lead.ctx);
+      pi.lead.holdRuns(); // the lead stays busy in the run a report starts until settle()
+      let n = 0;
+      const child = () => {
+        const name = `c${++n}`;
+        const agent: any = {
+          id: name, name, agent: "repo", task: "", surface: `%${n}`, startTime: 0, interactive: true, persistent: true,
+          sessionFile: join(dir, `${name}.jsonl`), statusState: createStatusState({ startTimeMs: 0 }), orders: new Map(), idSeq: { order: 1, message: 0 },
+        };
+        runningMap.set(agent.id, agent);
+        setOrderState(agent, "wo-1", "accepted");
+        return agent;
+      };
+      const report = (agent: any, re: string) => {
+        queueReport(agent.sessionFile, { v: 2, re, state: "report", report: "Status: done", aborted: false, fields: { status: "done" } } as any);
+        deliverPendingReport(agent);
+      };
+      const killed = () => tmux.calls().filter((line) => line.startsWith("kill-pane")).map((line) => line.split(" ").at(-1));
+      const tick = (agent: any) => closeFinishedChildren([agent], new Map([[agent.surface, "done"]]));
+      const consumeInbox = (agent: any) => rmSync(`${agent.sessionFile}.inbox.d`, { recursive: true, force: true });
+
+      const quiet = child();
+      report(quiet, "wo-1");
+      assert.equal(quiet.lastReport.status, "done", "the lead has the report");
+      tick(quiet);
+      assert.deepEqual(killed(), [], "open while the lead's run that took it goes on");
+      pi.lead.settle();
+      tick(quiet);
+      assert.deepEqual(killed(), [quiet.surface], "closed once that run ended with nothing sent to it");
+
+      const followed = child();
+      report(followed, "wo-1");
+      const order = handleSubagentSteer({ name: followed.name, kind: "order", message: "one more fix before merge" });
+      assert.equal(order.details.messageId, "wo-2");
+      pi.lead.settle();
+      consumeInbox(followed);
+      setOrderState(followed, order.details.messageId, "accepted");
+      tick(followed);
+      assert.deepEqual(killed(), [quiet.surface], "a follow-up order in that run keeps it open");
+      assert.equal(runningMap.get(followed.id), followed, "the same child takes it, no reopen");
+      report(followed, order.details.messageId);
+      tick(followed);
+      pi.lead.settle();
+      tick(followed);
+      assert.deepEqual(killed(), [quiet.surface, followed.surface], "its next done report closes it after the lead's run");
+
+      const informed = child();
+      report(informed, "wo-1");
+      handleSubagentSteer({ name: informed.name, kind: "info", message: "FYI" });
+      pi.lead.settle();
+      consumeInbox(informed);
+      tick(informed);
+      assert.deepEqual(killed(), [quiet.surface, followed.surface], "an info in that run keeps it open after the child read it");
+      assert.equal(informed.autoClosed, undefined);
+    } finally {
+      runningMap.clear();
+      live.ctx = savedCtx;
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

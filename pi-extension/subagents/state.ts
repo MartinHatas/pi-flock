@@ -100,6 +100,11 @@ export interface RunningSubagent {
   mergedCheckedAt?: number;
   /** Closed by `/flock autoclose`; its close note says so. */
   autoClosed?: boolean;
+  /**
+   * A2-32: why autoclose holds this child's latest report. `lead-run`: the lead's run that took it
+   * hasn't ended. `message`: the lead (or the user) sent the child something since; the next report decides.
+   */
+  autoCloseWait?: "lead-run" | "message";
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
