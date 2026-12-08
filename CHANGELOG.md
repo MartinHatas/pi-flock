@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 - Fixed: a done child in a flock worktree whose branch isn't merged had a `✓ READY TO CLOSE` border while its card said `✓ DONE · NOT MERGED`. The border now says `✓ DONE · NOT MERGED` too, from the card's own merge check; the child publishes it as `@pi-child-unmerged` and `@pi-child-phase` stays `done`, so the lead's `done · not merged` row is unchanged. Border formats from earlier versions are upgraded in place.
 - Changed: a child's pane shows the lead's orders and answers under a heading, `Order from the lead · order 7` and `Answer from the lead · question 2`, instead of the raw `[orchestrator order wo-7]` header, as info already did (`Info from the lead`). The model still reads the envelope. Needs a Pi with `registerMarkdownTransformer`; older Pi keeps the raw header.
 - Added: lead shortcuts for the three switches: `Ctrl+Alt+D` toggles delegate (flock mode), `Ctrl+Alt+S` autospawn and `Ctrl+Alt+C` autoclose. Each runs the same path as dashboard `o`, `u` and `d`, with the same confirmation (delegate off with children open or autospawn on) and notes (autospawn needs flock mode on). Child panes don't get them. The dashboard `?` help lists them next to `o`, `u` and `d`.
