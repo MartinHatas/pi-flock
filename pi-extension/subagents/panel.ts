@@ -3,7 +3,7 @@ import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_I
 import { frameEdge, frameRow } from "./frame.ts";
 import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
-import { firstQuestion, mostUrgent, type Attention, type DashboardView } from "./flock-dashboard.ts";
+import { firstQuestion, mostUrgent, urgency, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, syncLeadAttention } from "./tmux.ts";
 import { humanIds } from "./display.ts";
@@ -58,7 +58,8 @@ const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_IN
 const MAX_DETAILED_WIDGET_ROWS = 6;
 const DUCK_FRAMES = ["🦆  ", "🦆· ", "🦆··"];
 const DUCK_FRAME_MS = 400;
-const MAX_WIDGET_ROWS = 12;
+/** The panel's height, frame included: at most this many lines, and at most a third of the terminal. */
+const MAX_PANEL_LINES = 10;
 
 /** `merged`: undefined outside a flock worktree; for a worktree child, whether its branch is merged (false until checked). */
 export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
@@ -291,8 +292,50 @@ export function childRows(agents: RunningSubagent[], phases: Map<string, string>
   });
 }
 
+/** Panel line budget for a terminal `rows` tall (10 when unknown); never under 4: header, goal, one line, bottom. */
+export function panelLineBudget(rows?: number): number {
+  return Math.max(4, Math.min(MAX_PANEL_LINES, rows ? Math.floor(rows / 3) : MAX_PANEL_LINES));
+}
+
+type PanelRow = ReturnType<typeof childRows>[number];
+const rowUrgency = ({ agent, state }: PanelRow) => urgency({ attention: ROW_ATTENTION[state], questions: rowQuestions(agent) });
+
+/**
+ * A child's panel lines. `detailed`: its latest text inline or on its own line, and its guide;
+ * `full`: the guide for a question or approval only; `guide`: one line plus its guide; `line`: one line.
+ */
+function panelRowLines({ agent, state, label }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
+  const detailed = mode === "detailed";
+  const elapsed = formatElapsedMMSS(agent.startTime);
+  // The checkout lives on the child's own card; the row stays one line.
+  // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
+  const tag = agent.intent || (agent.agent !== "repo" ? agent.agent : undefined);
+  const agentTag = tag ? ` (${tag})` : "";
+  const orders = humanIds(openOrdersLabel(agent));
+  const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
+  const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
+  const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
+  if (mode === "line") return [frameRow(left, right, width)];
+
+  // A question or approval always gets its guide line; a report's only while rows have room for two lines.
+  const guide = mode === "guide" || state === "asking" || state === "approval" || detailed ? rowGuide(agent, state, width) : undefined;
+  if (guide) return [frameRow(left, right, width), frameRow(guide, "", width)];
+  if (mode === "guide") return [frameRow(left, right, width)];
+
+  // Latest assistant text, unless a tool is running (the tool label says more): inline when it fits, else its own line.
+  const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
+  const snippet = text ? `${ICON_DIM}${text}${RST}` : "";
+  if (snippet && width - 2 - visibleWidth(left) - visibleWidth(right) >= MIN_INLINE_SNIPPET) {
+    return [frameRow(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width)];
+  }
+  if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
+    return [frameRow(left, "", width), frameRow(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width)];
+  }
+  return [frameRow(left, right, width), ...(snippet ? [frameRow(`   ↳ ${snippet} `, "", width)] : [])];
+}
+
 /** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
-export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoApprove: false }): string[] {
+export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoApprove: false }, termRows?: number): string[] {
   if (width <= 0) return [];
   if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
   const now = Date.now();
@@ -307,45 +350,26 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     lines.push(frameRow(truncateToWidth(objective, Math.max(0, width - 2 - visibleWidth(checks)), "…") + checks, "", width));
   }
 
-  // Many children: one line each, attention rows first, the rest summarised.
-  const overflow = rows.length > MAX_WIDGET_ROWS;
-  const ordered = sortWidgetRows(rows, overflow);
-  const shown = overflow ? ordered.slice(0, MAX_WIDGET_ROWS - 1) : ordered;
-  const hidden = overflow ? ordered.slice(MAX_WIDGET_ROWS - 1) : [];
+  // UX2-12: budget screen lines, not children. Rows first get their snippet and guide lines; over budget each row
+  // gets one line, the most urgent keeps its guide, and the least urgent collapse into one summary line.
   const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
-
-  for (const { agent, state, label } of shown) {
-    const elapsed = formatElapsedMMSS(agent.startTime);
-    // The checkout lives on the child's own card; the row stays one line.
-    // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
-    const tag = agent.intent || (agent.agent !== "repo" ? agent.agent : undefined);
-    const agentTag = tag ? ` (${tag})` : "";
-    const orders = humanIds(openOrdersLabel(agent));
-    const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-    const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-    const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
-
-    // A question or approval always gets its guide line; a report's only while rows have room for two lines.
-    const guide = state === "asking" || state === "approval" || detailed ? rowGuide(agent, state, width) : undefined;
-    if (guide) {
-      lines.push(frameRow(left, right, width), frameRow(guide, "", width));
-      continue;
+  const room = panelLineBudget(termRows) - lines.length - 1;
+  const ordered = sortWidgetRows(rows, false);
+  const full = ordered.flatMap((row) => panelRowLines(row, width, now, detailed ? "detailed" : "full"));
+  if (full.length <= room) lines.push(...full);
+  else {
+    const byUrgency = [...ordered].sort((a, b) => rowUrgency(b) - rowUrgency(a));
+    const guided = byUrgency[0] && rowUrgency(byUrgency[0]) > 0 && rowGuide(byUrgency[0].agent, byUrgency[0].state, width) ? byUrgency[0] : undefined;
+    // Everyone fits on one line each: the guide comes along only if there is a line left for it.
+    let keep = ordered.length <= room ? ordered.length : room - 1;
+    const withGuide = !!guided && (keep < ordered.length ? keep >= 2 : keep < room);
+    if (withGuide && keep < ordered.length) keep--;
+    const kept = new Set(byUrgency.slice(0, Math.max(0, keep)));
+    for (const row of sortWidgetRows(ordered.filter((row) => kept.has(row)), true)) {
+      lines.push(...panelRowLines(row, width, now, withGuide && row === guided ? "guide" : "line"));
     }
-
-    // Latest assistant text, unless a tool is running (the tool label says more): inline when it fits, else its own line.
-    const text = detailed && !agent.activity?.toolActive ? agent.activity?.lastText : undefined;
-    const snippet = text ? `${ICON_DIM}${text}${RST}` : "";
-    if (snippet && width - 2 - visibleWidth(left) - visibleWidth(right) >= MIN_INLINE_SNIPPET) {
-      lines.push(frameRow(`${left}${ICON_DIM}↳ ${text}${RST} `, right, width));
-    } else if (detailed && visibleWidth(left) + visibleWidth(right) > width - 2) {
-      lines.push(frameRow(left, "", width), frameRow(`   ↳${right}${snippet ? `${snippet} ` : ""}`, "", width));
-    } else {
-      lines.push(frameRow(left, right, width));
-      if (snippet) lines.push(frameRow(`   ↳ ${snippet} `, "", width));
-    }
-  }
-  if (hidden.length) {
-    lines.push(frameRow(` … +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state))} `, "", width));
+    const hidden = ordered.filter((row) => !kept.has(row));
+    if (hidden.length) lines.push(frameRow(` +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state), undefined, RST)} · ${ICON_DIM}/flock${RST} `, "", width));
   }
 
   lines.push(frameEdge(panelHint(ordered), "", width, "╰╯"));
@@ -427,7 +451,7 @@ export function updateWidget() {
     return {
       invalidate() {},
       render(width: number) {
-        return renderFlockPanelLines([...runningSubagents.values()], width, live.childPhases, panel);
+        return renderFlockPanelLines([...runningSubagents.values()], width, live.childPhases, panel, tui?.terminal?.rows);
       },
     };
   }, { placement: "aboveEditor" });

@@ -547,6 +547,48 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /Keys · unlit keys/);
   });
 
+  it("scrolls the details and ? help with PgUp/PgDn, apart from the child selection (UX2-08)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const data = dashboardData();
+    data.children[1].report.text = Array.from({ length: 30 }, (_, i) => `report line ${i + 1}`).join("\n");
+    const picks: unknown[] = [];
+    const view = new FlockDashboard({ terminal: { rows: 20 }, requestRender() {} }, () => data, (pick: any) => picks.push(pick), "web");
+    const text = () => view.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+    const PGUP = "\x1b[5~";
+    const PGDN = "\x1b[6~";
+    // The ? help is taller than a 20-row terminal's dashboard: its last line shows only after PgDn.
+    view.handleInput("?");
+    let lines = text();
+    assert.equal(lines.length, 16);
+    assert.doesNotMatch(lines.join("\n"), /Esc +close the dashboard/);
+    assert.match(lines.at(-1)!, /^╰ ↑↓ select · PgUp\/Dn scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+    let seen = lines.join("\n");
+    for (let i = 0; i < 9; i++) {
+      view.handleInput(PGDN);
+      seen += text().join("\n");
+    }
+    lines = text();
+    assert.equal(lines.length, 16);
+    assert.match(lines.join("\n"), /Esc +close the dashboard/);
+    assert.match(seen, /PgUp\/Dn +scroll the details or this help/);
+    assert.match(lines.at(-1)!, /PgUp\/Dn scroll \d+–(\d+) of \1 · Esc close/, "scrolled to the end");
+    // The details scroll too; the selection stays on web and the list still shows both children.
+    view.handleInput("?");
+    assert.match(text().join("\n"), /QUESTION 2 FOR YOU/);
+    assert.doesNotMatch(text().join("\n"), /report line 30/);
+    for (let i = 0; i < 9; i++) view.handleInput(PGDN);
+    lines = text();
+    assert.match(lines.join("\n"), /… 24 more lines/);
+    assert.match(lines.join("\n"), /› \? ◆6 web/);
+    assert.match(lines.join("\n"), /  ⠋ ◆5 api/);
+    view.handleInput(PGUP);
+    view.handleInput("\r");
+    assert.deepEqual(picks, [{ action: "focus", name: "web" }]);
+    // Another child starts at the top of its details.
+    view.handleInput("\x1b[A");
+    assert.match(text().at(-1)!, /^╰ ↑↓ select · Esc close ─+╯$/);
+  });
+
   it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {
     let h = harness({}, [], [["l"]]);
     await h.run("");

@@ -181,12 +181,12 @@ describe("subagents widget rendering", () => {
         const many = Array.from({ length: 30 }, (_, i) => child(i, now, activeTool(now)));
         many[29] = { ...child(29, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
         const lines = testApi.renderFlockPanelLines(many, width);
-        assert.equal(lines.length, 12 + 2);
+        assert.equal(lines.length, 10, "the panel's line budget, frame included");
         assert.ok(lines.every((line: string) => visibleWidth(line) <= width), `width ${width}`);
         const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
         if (width < 60) continue;
         assert.match(plain[1], /✗ 00:30  child-number-29/, "stalled child stays visible");
-        assert.match(plain[12], /\+19 more · 19 working/);
+        assert.match(plain[8], /^│ \+23 more · 23 working · \/flock +│$/);
       }
     } finally {
       Date.now = originalNow;
@@ -641,6 +641,29 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(accepted[1], /^│ ◎ Ship odds-api v2 contract · 1\/2 checks +│$/);
     const none = strip(testApi.renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, criteria: [] } }));
     assert.match(none[1], /^│ ◎ Ship odds-api v2 contract · no checks +│$/);
+  }));
+
+  it("budgets screen lines, not children: 10 at most or a third of the terminal, one urgent guide, the rest summarised (UX2-12)", withLead((dir) => {
+    const asking = Array.from({ length: 6 }, (_, i) => makeChild(dir, `ask${i}`, `%${i + 1}`, { questions: new Map([[`q-${i + 1}`, { audience: "user", question: `Pick ${i}?` }]]) }));
+    const approving = Array.from({ length: 6 }, (_, i) => makeChild(dir, `app${i}`, `%${i + 11}`));
+    const working = makeChild(dir, "busy", "%30");
+    const phases = new Map([...asking.map((c: any) => [c.surface, "question"]), ...approving.map((c: any) => [c.surface, "approval"]), ["%30", "working"]] as Array<[string, string]>);
+    const render = (rows?: number) => strip(testApi.renderFlockPanelLines([working, ...asking, ...approving], 120, phases, { ...on, goal }, rows));
+    for (const [rows, budget] of [[undefined, 10], [60, 10], [24, 8], [9, 4]] as const) {
+      const lines = render(rows);
+      assert.equal(lines.length, budget, `rows ${rows}`);
+      assert.match(lines[1], /◎ Ship odds-api v2 contract/);
+      assert.match(lines.at(-1)!, /^╰ \? ask0 needs your answer · \/flock then a ─+╯$/, "the hint stays");
+    }
+    const lines = render();
+    // Header, goal, the most urgent row and its guide, 4 more rows, the summary, the hint.
+    assert.match(lines[2], /\? .*ask0 .*asking · question 1 → YOU │$/);
+    assert.match(lines[3], /^│   ↳ asks YOU: "Pick 0\?" · \/flock → a to answer +│$/);
+    assert.equal(lines.filter((line) => line.includes("↳")).length, 1, "one urgent instruction");
+    assert.ok(lines.slice(4, 8).every((line) => /asking|needs approval/.test(line)), "the most urgent rows stay; working is summarised");
+    assert.match(lines[8], /^│ \+8 more · 1 working · 1 asking · 6 needs approval · \/flock +│$/);
+    // Too short for a guide: rows and the summary only.
+    assert.deepEqual(render(15).slice(2, 4).map((line) => line.replace(/ +│$/, "")), [lines[2].replace(/ +│$/, ""), "│ +12 more · 1 working · 5 asking · 6 needs approval · /flock"]);
   }));
 
   it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {

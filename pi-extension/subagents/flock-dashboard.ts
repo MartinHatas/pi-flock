@@ -179,6 +179,10 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
 export class FlockDashboard {
   private selected: string | undefined;
   private help = false;
+  /** UX2-08: the details/help column scrolls on its own (PgUp/PgDn); a new child or the help starts at the top. */
+  private detailOffset = 0;
+  private detailPage = 1;
+  private detailKey: string | undefined;
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
@@ -206,6 +210,10 @@ export class FlockDashboard {
     const view = this.view();
     const child = this.current(view);
     if (matchesKey(data, "escape")) return this.done(undefined);
+    if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
+      this.detailOffset += matchesKey(data, "pageUp") ? -this.detailPage : this.detailPage;
+      return this.tui.requestRender();
+    }
     if (matchesKey(data, "up") || matchesKey(data, "down")) {
       const index = view.children.indexOf(child!);
       const next = view.children[Math.max(0, Math.min(view.children.length - 1, index + (matchesKey(data, "up") ? -1 : 1)))];
@@ -242,12 +250,20 @@ export class FlockDashboard {
     const rightWidth = inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
-    const right = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
-      .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, rightWidth - 1)) : [""]))
-      .slice(0, bodyHeight);
+    const details = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
+      .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, rightWidth - 1)) : [""]));
+    const detailKey = this.help ? "?" : child?.name;
+    if (detailKey !== this.detailKey) this.detailOffset = 0;
+    this.detailKey = detailKey;
+    this.detailPage = bodyHeight;
+    this.detailOffset = Math.max(0, Math.min(this.detailOffset, details.length - bodyHeight));
+    const right = details.slice(this.detailOffset, this.detailOffset + bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) =>
       `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
-    const bottom = frameEdge(dim("↑↓ select · Esc close"), "", width, "╰╯");
+    const scroll = details.length > bodyHeight
+      ? `PgUp/Dn scroll ${this.detailOffset + 1}–${this.detailOffset + right.length} of ${details.length} · `
+      : "";
+    const bottom = frameEdge(dim(`↑↓ select · ${scroll}Esc close`), "", width, "╰╯");
 
     return [
       top,
@@ -392,6 +408,7 @@ function helpLines(): string[] {
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
     "",
     `${ACCENT}↑ ↓${RESET}      select a child`,
+    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help`,
     ...DASHBOARD_KEYS.map(({ label, text }) => `${ACCENT}${label.padEnd(8)}${RESET} ${text}`),
     `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`,
   ];
