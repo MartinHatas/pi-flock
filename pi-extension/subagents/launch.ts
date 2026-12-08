@@ -350,7 +350,7 @@ export function buildChildCommand(c: {
 
   // The loadout's config dir and spawn allowlist: the child resolves the same agents/extensions.
   const agentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR;
-  // P1-7: the top lead's pane, passed down every level; nested launches follow its auto-approval mode.
+  // P1-7: the top lead's pane, passed down every level; nested launches follow its autospawn switch.
   const leadPane = process.env.PI_SUBAGENT_LEAD_PANE ?? process.env.TMUX_PANE;
   const scriptPath = join(
     artifactDir,
@@ -544,8 +544,8 @@ export async function resumeSubagent(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   requestedName: string,
-  /** `autoApprove`: the launch auto mode (as for a new launch); true skips the preview. */
-  params: { message: string; readFirst?: readonly string[]; autoApprove?: boolean },
+  /** `autoSpawn`: the autospawn switch (as for a new launch); true skips the preview. */
+  params: { message: string; readFirst?: readonly string[]; autoSpawn?: boolean },
   _signal: AbortSignal | undefined,
 ): Promise<AgentToolResult<unknown>> {
   // ── Resume a finished session by name ──
@@ -627,7 +627,7 @@ export async function resumeSubagent(
     const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
       `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
       ...launchModel.notes,
-    ], message, !!params.autoApprove, pi.events);
+    ], message, !!params.autoSpawn, pi.events);
     if (approvedTask === undefined) {
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
     }

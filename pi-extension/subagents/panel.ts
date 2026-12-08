@@ -190,12 +190,12 @@ const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the three switches. */
-type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoApprove: boolean; autoClose?: boolean; leadEdits?: string };
+type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} auto ${switchDot(panel.autoApprove)} close ${switchDot(!!panel.autoClose)}`;
+const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -335,7 +335,7 @@ function panelRowLines({ agent, state, label }: PanelRow, width: number, now: nu
 }
 
 /** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
-export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoApprove: false }, termRows?: number): string[] {
+export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number): string[] {
   if (width <= 0) return [];
   if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
   const now = Date.now();
@@ -386,7 +386,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     recap: panel.recap,
     leadEdits: panel.leadEdits,
     flockOn: panel.flockOn,
-    autoApprove: panel.autoApprove,
+    autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
     children: [...rows.map(({ agent, state, label, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
@@ -424,7 +424,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
 }
 
 /** Panel state cached once per slow tick and on goal or mode changes; frames in between only re-render. */
-let panelState: PanelState = { flockOn: false, autoApprove: false };
+let panelState: PanelState = { flockOn: false, autoSpawn: false };
 let panelStateStampedAt = 0;
 export const panelStateAt = () => panelStateStampedAt;
 let readPanelState: () => PanelState = () => panelState;
@@ -486,7 +486,7 @@ export function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): P
 }
 
 /**
- * Auto-close: a persistent child is finished when its last report is done, its
+ * Autoclose: a persistent child is finished when its last report is done, its
  * phase is done (not working, asking or awaiting approval) and nothing is open
  * for it (orders, questions, inbox). An unmerged worktree doesn't keep it open;
  * the close note's left-behind lines name it.
@@ -503,7 +503,7 @@ export function isFinished(agent: RunningSubagent, phase: string | undefined): b
 let closeChild: (agent: RunningSubagent) => void = () => {};
 export const setAutoCloser = (close: (agent: RunningSubagent) => void) => { closeChild = close; };
 
-/** With auto-close on, close each finished child once; runs on the slow widget tick. */
+/** With autoclose on, close each finished child once; runs on the slow widget tick. */
 export function closeFinishedChildren(agents: Iterable<RunningSubagent> = runningSubagents.values(), phases = live.childPhases): void {
   if (!panelState.autoClose) return;
   for (const agent of agents) {

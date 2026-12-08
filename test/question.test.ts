@@ -381,11 +381,11 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(renderer(sentMessages[0].message, {}, {}).render(100).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": asks YOU in its pane question 3`), "dim");
 
       const phases = new Map([[child.surface, "question"]]);
-      const lines = strip(renderFlockPanelLines([child], 120, phases, { flockOn: true, autoApprove: false }));
+      const lines = strip(renderFlockPanelLines([child], 120, phases, { flockOn: true, autoSpawn: false }));
       assert.ok(lines.some((line) => /asking · question 3 → YOU │$/.test(line)));
       assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
       assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
-      const [row] = dashboardView([child], { flockOn: true, autoApprove: false }, phases).children;
+      const [row] = dashboardView([child], { flockOn: true, autoSpawn: false }, phases).children;
       assert.deepEqual(row.questions, [{ id: "q-3", re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]);
 
       sentMessages.length = 0;
@@ -418,9 +418,9 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(!JSON.stringify(sentMessages).includes(SECRET), "no answer in lead messages or details");
       const { renderer } = renderers.find((entry: any) => entry.name === "subagent_user_question");
       assert.ok(sentMessages.every(({ message }) => !renderer(message, {}, {}).render(200).join("").includes(SECRET)));
-      const lines = strip(renderFlockPanelLines([child], 120, new Map([[child.surface, "working"]]), { flockOn: true, autoApprove: false }));
+      const lines = strip(renderFlockPanelLines([child], 120, new Map([[child.surface, "working"]]), { flockOn: true, autoSpawn: false }));
       assert.ok(!lines.join("\n").includes(SECRET));
-      assert.ok(!JSON.stringify(dashboardView([child], { flockOn: true, autoApprove: false }, new Map()).children).includes(SECRET));
+      assert.ok(!JSON.stringify(dashboardView([child], { flockOn: true, autoSpawn: false }, new Map()).children).includes(SECRET));
     }));
 
     it("a question still open in the pane gets a toast and a bell in the lead, never a model steer", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {
@@ -470,10 +470,10 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.deepEqual([...(child.questions ?? [])], [["q-3", { re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]]);
         assert.equal(runningMap.get("web").questions?.size ?? 0, 0, "a close settles the child's questions");
         const phases = new Map([["%5", "review"], ["%6", "question"]]);
-        const lines = strip(renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoApprove: false }));
+        const lines = strip(renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoSpawn: false }));
         assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
         assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
-        const view = dashboardView([...runningMap.values()], { flockOn: true, autoApprove: false }, phases);
+        const view = dashboardView([...runningMap.values()], { flockOn: true, autoSpawn: false }, phases);
         assert.equal(mostUrgent(view.children)?.name, "api", "the dashboard opens on the question, not web's report");
       } finally {
         fire("session_shutdown", { reason: "reload" });

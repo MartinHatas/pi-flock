@@ -125,7 +125,7 @@ Focus the child (`/flock focus <name>`, or click the pane) and review its work t
 
 A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. A worktree child that reported done before its branch is merged reads `done · not merged` in the lead (green `✓`, but no `· /flock → c to close` and no highlighted `c`): merge the branch first, or close it anyway. A question, approval, report or failure always shows before either, so a merged child that asks again reads `asking`, not `ready to close`. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
 
-**Auto-close.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once its last report says `Status: done`; its worktree branch doesn't need to be merged. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": reported done.`, followed by any left-behind lines (which say when the branch is not merged), and its card says `auto-closed: reported done` where a user close says `closed by the user`. Auto-close is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
+**Autoclose.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once its last report says `Status: done`; its worktree branch doesn't need to be merged. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": reported done.`, followed by any left-behind lines (which say when the branch is not merged), and its card says `auto-closed: reported done` where a user close says `closed by the user`. Autoclose is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
 
 A child that ran in a pi-flock worktree leaves it behind. The close confirmation and the lead's close note say what is left and how to remove it:
 
@@ -140,7 +140,7 @@ Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and
 
 - **Reload or resume the lead.** Reload or resume the same lead session in the same tmux window, and the lead reconnects to every live child pane it started. Reload never kills panes, including auto-exit children still working. Reports queued while the lead was away arrive when it reconnects. A child that closed while the lead was away has no pane to reconnect to: the lead delivers its queued reports and questions at start, then one close note for its open orders and unread inbox.
 - **Reload a child.** `/reload` in a child's pane keeps its open order, pending questions and last report: it still takes queued orders, and a turn you type afterwards stays yours.
-- **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none in auto mode). A persistent child resumes as persistent.
+- **Reopen a closed child.** Send it an order or answer by name, or select it in the [Flock dashboard](#flock-dashboard) and press `m`. Pi resumes its saved session with the same tools and model, in a new pane, after a launch preview (none with autospawn on). A persistent child resumes as persistent.
 - **Killed panes.** Killing a pane in tmux removes the child from the panel. Unfinished work stays unfinished.
 
 ### Upgrading
@@ -153,11 +153,11 @@ After updating pi-flock, `/reload` the lead, then restart or reopen its children
 
 Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll (a long preview shows `↑↓ PgUp/Dn scroll` on its last line), `E` to edit the work order, Enter to approve, Esc to cancel. If the launch is aborted while its editor is open (Esc in the lead), the editor closes too.
 
-`/flock auto on` skips the preview for new launches, including worktree creation, and for reopening a closed child (by `subagent_message` or the dashboard's `m`). Reloading, switching sessions or turning orchestrator mode off resets auto-approval to off. Follow-ups to an open child never ask.
+`/flock autospawn on` skips the preview for new launches, including worktree creation, and for reopening a closed child (by `subagent_message` or the dashboard's `m`). Reloading, switching sessions or turning orchestrator mode off turns autospawn off. Follow-ups to an open child never ask.
 
 **Several launches at once.** When the lead starts several children together (parallel `subagent` calls in one turn, or one codemode `Promise.allSettled` batch), you get one dialog for all of them: `╭ ◆ APPROVE · 3 launches ╮`, each launch numbered with its details and work order, and `Enter approve all · R one by one · Esc cancel all` (in a narrow pane `Enter approve all · R each · Esc cancel all`, then `Enter all · R each · Esc cancel all`). `R` walks through the launches in the usual single preview, where `E` edits one work order and Esc skips just that launch. A launch that clones a repository (`repo`) checks the remote first and can arrive too late for the shared dialog; it then gets its own.
 
-**Children launching children.** A child that may spawn (for example `worker` starting a `scout`) follows the lead's current auto mode, read when it launches. The lead publishes `/flock auto` as the `@pi-lead-auto` option on its tmux pane; children find that pane through `PI_SUBAGENT_LEAD_PANE`, passed down every level. In auto mode the child launches without asking. In manual mode the preview opens in the child's own pane: its card shows `◆ NEEDS APPROVAL` and `↪ approve or cancel the launch below`, its border phase reads `needs approval`, and the bell rings once with `<name> needs approval: Launch <child>`. The lead's panel row says `needs approval` with `↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there`, and the panel hint `<name> waits for your approval · /flock then Enter`. The lead's own border is not marked; that `● NEEDS YOU` is for the lead's own dialogs.
+**Children launching children.** A child that may spawn (for example `worker` starting a `scout`) follows the lead's current autospawn switch, read when it launches. The lead publishes `/flock autospawn` as the `@pi-lead-autospawn` option on its tmux pane; children find that pane through `PI_SUBAGENT_LEAD_PANE`, passed down every level. With autospawn on the child launches without asking. With it off the preview opens in the child's own pane: its card shows `◆ NEEDS APPROVAL` and `↪ approve or cancel the launch below`, its border phase reads `needs approval`, and the bell rings once with `<name> needs approval: Launch <child>`. The lead's panel row says `needs approval` with `↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there`, and the panel hint `<name> waits for your approval · /flock then Enter`. The lead's own border is not marked; that `● NEEDS YOU` is for the lead's own dialogs.
 
 ### Same directory, worktrees
 
@@ -194,21 +194,21 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 The lead shows one panel above its editor:
 
 ```
-╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ───── flock ● auto ○ close ○ ╮
-│ ◎ Ship odds-api v2 contract · checks 3                                               │
-│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                     working │
-│ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                        asking · question 2 → YOU │
-│   ↳ asks YOU in its pane: "Ship v1 or v2 of the o…" · /flock → Enter to answer there │
-│ ✓ 12:34  ◆7 docs (/r/docs)             ready to close · merged · /flock → c to close │
-╰ ? web needs your answer · /flock then Enter ─────────────────────────────────────────╯
+╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ── flock ● autospawn ○ autoclose ○ ╮
+│ ◎ Ship odds-api v2 contract · checks 3                                                     │
+│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                          working │
+│ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                              asking · question 2 → YOU │
+│   ↳ asks YOU in its pane: "Ship v1 or v2 of the odds-ap…" · /flock → Enter to answer there │
+│ ✓ 12:34  ◆7 docs (/r/docs)                   ready to close · merged · /flock → c to close │
+╰ ? web needs your answer · /flock then Enter ───────────────────────────────────────────────╯
 ```
 
-- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `flock` is flock mode: on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `auto` is launch auto-approval. `close` is [auto-close](#close). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
+- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `flock` is flock mode: on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and how many acceptance checks you accepted, e.g. `◎ Ship odds-api v2 · 2/5 checks` (`no checks` without any). No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. Ready-to-close rows sort to the bottom.
 - **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · flock ● auto ○ close ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · flock ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -242,7 +242,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode). When another live child in a different repo reported contract changes, `m` also offers `Relay contract from web (order 2) — new order with its contract changes verbatim`: the order editor opens pre-filled with `Goal: adopt the contract change reported by web.` and `Contract (verbatim from web's report on order 2):` followed by the text; edit it and send it like any order (a closed child reopens through the same preview) |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped with autospawn on). When another live child in a different repo reported contract changes, `m` also offers `Relay contract from web (order 2) — new order with its contract changes verbatim`: the order editor opens pre-filled with `Goal: adopt the contract change reported by web.` and `Contract (verbatim from web's report on order 2):` followed by the text; edit it and send it like any order (a closed child reopens through the same preview) |
 | `a` | Answer the child's question to the lead; with several, pick the question. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel an order of the child (asks first: `Cancel order 7 for api? — <first line>`). With several open orders, pick one first (`Cancel which order of api?`); the running one is listed first, so Enter takes it |
 | `c` | Close the child (asks first) |
@@ -250,8 +250,8 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
-| `d` | Auto-close on or off (see [Close](#close)) |
-| `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / auto-approve on or off. Turning flock off while children are open or auto-approve is on asks first, and says that open children keep working in their panes and can still report. |
+| `d` | Autoclose on or off (see [Close](#close)) |
+| `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. |
 | `?` | What to do in each state, and the key help |
 | `PgUp` / `PgDn` | Scroll the details or the `?` help |
 | `Esc` | Close the dashboard |
@@ -397,7 +397,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. Needs flock mode on. |
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
-| `/flock auto on\|off` | Skip or restore launch approval. |
+| `/flock autospawn on\|off` | Skip or restore launch approval. |
 | `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. |
 
 Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
@@ -517,7 +517,7 @@ If you installed Amos Blomqvist's package, remove it too, so Pi loads one copy.
 
 Only the name changed. Running sessions and saved state keep working because these identifiers stay the same: `PI_SUBAGENT_*` variables, tmux `@pi-child-*` options, session entry types, `globalThis.__pi_interactive_subagents`, `Symbol.for("pi-subagents/…")` keys and tool names.
 
-The commands moved under one `/flock` command: `/orchestrate [on|off|auto on|off|focus|peek]` → `/flock on|off|auto|focus|peek`, `/subagent <agent> [task]` → `/flock spawn <agent> [task]`, `/goal set|criterion|status|pause|resume|complete|clear` → `/flock goal set|check|show|pause|resume|complete|clear`, `/progress` → `/flock progress`.
+The commands moved under one `/flock` command: `/orchestrate [on|off|auto on|off|focus|peek]` → `/flock on|off|auto|focus|peek` (`auto` is now `autospawn`), `/subagent <agent> [task]` → `/flock spawn <agent> [task]`, `/goal set|criterion|status|pause|resume|complete|clear` → `/flock goal set|check|show|pause|resume|complete|clear`, `/progress` → `/flock progress`.
 
 ## Credits and license
 

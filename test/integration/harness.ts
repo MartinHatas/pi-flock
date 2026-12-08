@@ -200,7 +200,7 @@ export function untrackSurface(env: TestEnv, surface: string): void {
  * Start a pi session in a mux surface with the subagents extension loaded.
  * Returns immediately — the pi process runs asynchronously in the surface.
  *
- * `/flock auto on` runs first so child launches skip the approval dialog
+ * `/flock autospawn on` runs first so child launches skip the approval dialog
  * (no human in the loop); the task follows as the second CLI message.
  *
  * The command ends with a sentinel so we can detect when pi exits:
@@ -226,7 +226,7 @@ export function startPi(
     `-e ${shellEscape(EXTENSION_SOURCE)}`,
     `--model ${shellEscape(model)}`,
     extra,
-    shellEscape("/flock auto on"),
+    shellEscape("/flock autospawn on"),
     shellEscape(task),
   ]
     .filter(Boolean)

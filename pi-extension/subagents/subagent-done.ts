@@ -540,7 +540,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerShortcut("ctrl+alt+o", { description: "Toggle subagent tools widget", handler: toggleTools });
 
   // /flock in a child pane: an `inChild` state makes runFlock use only these host methods.
-  const childState = () => ({ inChild: { persistent: !autoExit, toolsShown: expanded }, children: [], flockOn: false, autoApprove: false });
+  const childState = () => ({ inChild: { persistent: !autoExit, toolsShown: expanded }, children: [], flockOn: false, autoSpawn: false });
   const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools" | "backToLead"> = {
     state: childState,
     progress: (ctx) => showProgress(ctx, progressState()),

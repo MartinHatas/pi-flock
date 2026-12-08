@@ -19,7 +19,7 @@ describe("/flock command (flock-command.ts)", async () => {
   const profiles = [{ name: "repo", description: "Per-repo agent" }, { name: "scout", description: "Read-only recon" }];
   /** Dashboard data for the two children: api works on wo-7 (wo-8 queued), web asks q-2 for the user. */
   const dashboardData = (over: any = {}) => ({
-    title: "🦆 FLOCK · 1 active · 1 asking", flockOn: true, autoApprove: false,
+    title: "🦆 FLOCK · 1 active · 1 asking", flockOn: true, autoSpawn: false,
     children: [
       { name: "api", glyph: "⠋", identity: "◆5 api", status: "active · bash 12s", cwd: "/r/api", branch: "pi-intent/api-1", order: "wo-7", queued: ["wo-8"], snippet: "running npm test", questions: [], reminded: false },
       { name: "web", glyph: "?", identity: "◆6 web", status: "asking 2m · q-2 → YOU", cwd: "/r/web", queued: [], questions: [{ id: "q-2", re: "wo-3", audience: "user", question: "v1 or v2?" }], reminded: true, report: { re: "wo-2", chip: "◐ partial", text: "Status: partial\nChanges: x" } },
@@ -37,7 +37,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const calls: string[] = [];
     /** Bodies of the confirm dialogs, in order. */
     const confirms: string[] = [];
-    const s = { children: [], flockOn: true, autoApprove: false, ...state };
+    const s = { children: [], flockOn: true, autoSpawn: false, ...state };
     const next = (kind: string, title: string, options?: string[]) => {
       calls.push(`${kind}:${title}${options ? ` [${options.join(" | ")}]` : ""}`);
       return answers.shift();
@@ -71,7 +71,7 @@ describe("/flock command (flock-command.ts)", async () => {
       nameTaken: (_: any, name: string) => (name.toLowerCase() === "api" ? `A closed child is already named "api".` : undefined),
       spawn: (_: any, profile: string, task: string, name?: string) => calls.push(`spawn ${profile}${name ? ` as ${name}` : ""}: ${task}`),
       setFlock: (_: any, on: boolean) => calls.push(`flock ${on}`),
-      setAuto: (_: any, on: boolean) => calls.push(`auto ${on}`),
+      setAutoSpawn: (_: any, on: boolean) => calls.push(`autospawn ${on}`),
       setAutoClose: (_: any, on: boolean) => calls.push(`autoclose ${on}`),
       message: (_: any, name: string, kind: string, text: string, re?: string) => calls.push(`message ${kind} ${name}${re ? ` re ${re}` : ""}: ${text}`),
       reopen: async (_: any, name: string, order: string) => { calls.push(`reopen ${name}: ${order}`); },
@@ -102,8 +102,8 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
-    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "auto on", "auto off", "autoclose on", "autoclose off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "auto true", "auto false", "autoclose true", "autoclose false"]);
+    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
+    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
@@ -114,7 +114,7 @@ describe("/flock command (flock-command.ts)", async () => {
     }
   });
 
-  it("o asks before flock off when children are open or auto-approval is on, and says what keeps running (UX-11)", async () => {
+  it("o asks before flock off when children are open or autospawn is on, and says what keeps running (UX-11)", async () => {
     const run = async (state: any, answers: unknown[] = []) => {
       const h = harness(state, answers, [["o"], []]);
       await h.run("");
@@ -125,9 +125,9 @@ describe("/flock command (flock-command.ts)", async () => {
       calls: ["dashboard", "confirm:Turn flock mode off?", "dashboard"],
       confirms: [`2 children stay open in their panes, keep working and can still report.\n${keeps}`],
     });
-    assert.deepEqual((await run({ children: children.slice(0, 1), autoApprove: true }, [true])), {
+    assert.deepEqual((await run({ children: children.slice(0, 1), autoSpawn: true }, [true])), {
       calls: ["dashboard", "confirm:Turn flock mode off?", "flock false", "dashboard"],
-      confirms: [`1 child stays open in its pane, keeps working and can still report.\nAuto-approval turns off.\n${keeps}`],
+      confirms: [`1 child stays open in its pane, keeps working and can still report.\nAutospawn turns off.\n${keeps}`],
     });
     // Nothing running and manual approval: no question; turning flock on never asks.
     assert.deepEqual((await run({})).calls, ["dashboard", "flock false", "dashboard"]);
@@ -184,8 +184,8 @@ describe("/flock command (flock-command.ts)", async () => {
     await h.run("focus");
     assert.deepEqual(h.calls, ["notify:No open children."]);
 
-    // No select menu any more: no args, unknown args and `auto` without on/off open the dashboard overlay.
-    for (const args of ["", "bogus words", "orchestrate on", "auto"]) {
+    // No select menu any more: no args, unknown args (including the old `auto on`) and `autospawn` without on/off open the dashboard overlay.
+    for (const args of ["", "bogus words", "orchestrate on", "auto on", "autospawn"]) {
       h = harness();
       await h.run(args);
       assert.deepEqual(h.calls, ["dashboard"]);
@@ -268,7 +268,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
     assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
-    assert.deepEqual(await run(["u"]), ["dashboard", "auto true", "dashboard"]);
+    assert.deepEqual(await run(["u"]), ["dashboard", "autospawn true", "dashboard"]);
     assert.deepEqual(await run(["d"]), ["dashboard", "autoclose true", "dashboard"]);
     assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
     assert.deepEqual(await run(["s"], ["scout — Read-only recon", "", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "input:Name for the scout child (lowercase; empty: scout-2)", "editor:Task for scout (empty: wait for instructions)", "spawn scout as scout-2: map auth", "dashboard"]);
@@ -357,7 +357,7 @@ describe("/flock command (flock-command.ts)", async () => {
     await ignored(["a"]); // api has no question
     await ignored([DOWN, "x"]); // web has no open order
     await ignored(["z", "1", " ", "\t"]);
-    await ignored(["s", "u"], dashboardData({ flockOn: false })); // spawn and auto need flock mode
+    await ignored(["s", "u"], dashboardData({ flockOn: false })); // spawn and autospawn need flock mode
     await ignored(["\r", "p", "m", "a", "x", "c"], dashboardData({ children: [] })); // child keys need a child
     await ignored([DOWN, DOWN, DOWN, "?", "?"]); // moving past the end and toggling help run nothing
   });
@@ -374,7 +374,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ flock ● auto ○ close ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ flock ● autospawn ○ autoclose ○ ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);
@@ -635,9 +635,9 @@ describe("/flock command (flock-command.ts)", async () => {
   });
 
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
-    const state = { children, flockOn: true, autoApprove: false };
+    const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "auto ", "autoclose "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
@@ -645,7 +645,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal uncheck", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
     assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check, or accept check <n>", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
-    assert.deepEqual(complete("auto "), ["auto on|Launch without asking", "auto off|Ask before each launch"]);
+    assert.deepEqual(complete("autospawn "), ["autospawn on|Launch without asking", "autospawn off|Ask before each launch"]);
     assert.deepEqual(complete("autoclose o")!.map((item) => item.split("|")[0]), ["autoclose on", "autoclose off"]);
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);

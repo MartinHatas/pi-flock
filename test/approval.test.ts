@@ -251,14 +251,14 @@ describe("lead needs you (UX-1)", () => {
     assert.deepEqual(await attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);
     assert.deepEqual((await messages()).map((line) => line.split(": ")[1]), ["Launch api", "Reopen api", "Launch web"]);
 
-    // Auto-approval and headless launches never wait on the user.
+    // Autospawn and headless launches never wait on the user.
     assert.equal(await approvePane(ctx, undefined, "auto", [], "task", true), "task");
     assert.equal(await approvePane({ ...ctx, hasUI: false }, undefined, "headless", [], "task"), undefined);
     assert.equal((await attention()).length, 6);
   }));
 
-  it("publishes /flock auto on the lead pane as @pi-lead-auto for nested launches; flock off and a new session clear it (P1-7)", withFakeLeadTmux(async ({ calls }) => {
-    const tmux = () => calls().filter((line) => line.includes("@pi-lead-auto"));
+  it("publishes /flock autospawn on the lead pane as @pi-lead-autospawn for nested launches; flock off and a new session clear it (P1-7)", withFakeLeadTmux(async ({ calls }) => {
+    const tmux = () => calls().filter((line) => line.includes("@pi-lead-autospawn"));
     const pi = createMockExtensionApi();
     let active = ["subagent"];
     pi.api.getActiveTools = () => active;
@@ -267,17 +267,17 @@ describe("lead needs you (UX-1)", () => {
     (subagentsModule as any).default(pi.api);
     const ctx = { hasUI: true, ui: { notify() {}, setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [] } };
     const flock = pi.registeredCommands.find((c) => c.name === "flock");
-    await flock.handler("auto on", ctx);
-    await flock.handler("auto off", ctx);
-    await flock.handler("auto on", ctx);
+    await flock.handler("autospawn on", ctx);
+    await flock.handler("autospawn off", ctx);
+    await flock.handler("autospawn on", ctx);
     await flock.handler("off", ctx);
     pi.fire("session_start", {}, ctx);
     assert.deepEqual(tmux(), [
-      "set-option -p -t %98 @pi-lead-auto 1",
-      "set-option -p -u -t %98 @pi-lead-auto",
-      "set-option -p -t %98 @pi-lead-auto 1",
-      "set-option -p -u -t %98 @pi-lead-auto",
-      "set-option -p -u -t %98 @pi-lead-auto",
+      "set-option -p -t %98 @pi-lead-autospawn 1",
+      "set-option -p -u -t %98 @pi-lead-autospawn",
+      "set-option -p -t %98 @pi-lead-autospawn 1",
+      "set-option -p -u -t %98 @pi-lead-autospawn",
+      "set-option -p -u -t %98 @pi-lead-autospawn",
     ]);
   }));
 

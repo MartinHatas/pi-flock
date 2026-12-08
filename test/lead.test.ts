@@ -303,7 +303,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
   it("dashboard top shows lead-may and lead edits", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
-    const view = { title: "FLOCK", flockOn: true, autoApprove: false, children: [], leadEdits: "lead edits: deploy 3", goal: { objective: "ship it", criteria: [], status: "active", leadMay: ["push", "deploy"] } };
+    const view = { title: "FLOCK", flockOn: true, autoSpawn: false, children: [], leadEdits: "lead edits: deploy 3", goal: { objective: "ship it", criteria: [], status: "active", leadMay: ["push", "deploy"] } };
     const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(100).map(strip).join("\n");
     assert.match(lines, /Lead may also: push, deploy/);
     assert.match(lines, /lead edits: deploy 3/);

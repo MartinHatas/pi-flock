@@ -19,8 +19,8 @@ import {
   markLeadPane,
   unmarkLeadPane,
   setLeadAttention,
-  setLeadAutoApprove,
-  leadAutoApprove,
+  setLeadAutoSpawn,
+  leadAutoSpawn,
   paneBadge,
   readChildPanes,
   allChildPaneCwds,
@@ -196,17 +196,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     };
   }
 
-  let autoApprove = false;
+  let autoSpawn = false;
   /** `/flock autoclose`: close finished persistent children; off at every session start, never persisted. */
   let autoClose = false;
   // Children read the lead's mode from its pane when they launch children of their own (P1-7).
-  const setAutoApprove = (on: boolean) => {
-    autoApprove = on;
-    setLeadAutoApprove(on);
+  const applyAutoSpawn = (on: boolean) => {
+    autoSpawn = on;
+    setLeadAutoSpawn(on);
   };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
-  const launchAutoApprove = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoApprove() : autoApprove && isOrchestrating());
+  const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
@@ -216,7 +216,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       goal: ctx ? readGoal(ctx) : undefined,
       recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
       flockOn: isOrchestrating(),
-      autoApprove,
+      autoSpawn,
       autoClose,
       leadEdits: leadRole.editsLabel(),
     };
@@ -228,7 +228,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const active = new Set(pi.getActiveTools());
     for (const tool of SPAWNING_TOOLS) on ? active.add(tool) : active.delete(tool);
     pi.setActiveTools([...active]);
-    if (!on && autoApprove) setAutoApprove(false);
+    if (!on && autoSpawn) applyAutoSpawn(false);
     if (refresh) updateWidget();
   };
 
@@ -237,7 +237,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     live.ctx = ctx;
     // Handoffs belong to the session that sent them; their files are read again for this one.
     dropHandoffs();
-    autoApprove = false;
+    autoSpawn = false;
     autoClose = false;
     // Restore flock mode persisted in this session branch.
     let orchestrate: boolean | undefined;
@@ -509,7 +509,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
             intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst, modelNotes: launchModel.notes,
-          }), params.task, launchAutoApprove(), pi.events);
+          }), params.task, launchAutoSpawn(), pi.events);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
@@ -735,7 +735,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: err }], details: { error: err } };
     }
 
-    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: goalNotes(ctx), autoApprove: launchAutoApprove() }, _signal);
+    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: goalNotes(ctx), autoSpawn: launchAutoSpawn() }, _signal);
   }
 
   // ── subagent_message tool ──
@@ -857,7 +857,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }),
         goal: readGoal(ctx),
         flockOn: isOrchestrating(),
-        autoApprove,
+        autoSpawn,
         autoClose,
       };
     },
@@ -935,22 +935,22 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.appendEntry(ORCHESTRATE_ENTRY, { on });
       ctx.ui.notify(`Flock mode ${on ? "on" : "off"}`, "info");
     },
-    setAuto: (ctx, on) => {
+    setAutoSpawn: (ctx, on) => {
       if (!ctx.hasUI || !isOrchestrating()) {
-        ctx.ui.notify("Auto-approval requires flock mode in the parent pane.", "warning");
+        ctx.ui.notify("Autospawn requires flock mode in the parent pane.", "warning");
         return;
       }
-      setAutoApprove(on);
+      applyAutoSpawn(on);
       updateWidget();
-      ctx.ui.notify(autoApprove ? "Auto-approval on: new children and worktrees can launch without asking." : "Auto-approval off: new launches require approval.", "info");
+      ctx.ui.notify(autoSpawn ? "Autospawn on: new children and worktrees can launch without asking." : "Autospawn off: new launches require approval.", "info");
     },
     setAutoClose: (ctx, on) => {
       autoClose = on;
       updateWidget();
-      ctx.ui.notify(on ? "Auto-close on: a child closes once it reports done." : "Auto-close off: finished children stay open until you close them.", "info");
+      ctx.ui.notify(on ? "Autoclose on: a child closes once it reports done." : "Autoclose off: finished children stay open until you close them.", "info");
     },
   };
-  // Auto-close goes through dashboard `c`'s close, so the close note is the same.
+  // Autoclose goes through dashboard `c`'s close, so the close note is the same.
   setAutoCloser((agent) => { if (live.ctx) flockHost.close(live.ctx, agent.name); });
   if (!process.env.PI_SUBAGENT_SESSION) {
     pi.registerCommand("flock", {

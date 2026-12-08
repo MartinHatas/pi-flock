@@ -175,9 +175,9 @@ function flush() {
  * Ask the user to approve a launch in this pane; resolves to the (possibly edited) work order, or undefined.
  * Requests arriving within BATCH_WINDOW_MS of each other share one dialog; dialogs never overlap.
  */
-export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], task: string, autoApprove = false, events?: Events): Promise<string | undefined> {
+export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], task: string, autoSpawn = false, events?: Events): Promise<string | undefined> {
   if (!ctx.hasUI || signal?.aborted) return Promise.resolve(undefined);
-  if (autoApprove) return Promise.resolve(task.trim() ? task : undefined);
+  if (autoSpawn) return Promise.resolve(task.trim() ? task : undefined);
   return new Promise((resolve, reject) => {
     pending ??= { ctx, events, requests: [] };
     pending.requests.push({ signal, title, details, task, resolve, reject });

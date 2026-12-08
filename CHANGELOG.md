@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Changed: `/flock auto on|off` is renamed `/flock autospawn on|off`, with no alias (`/flock auto` now opens the dashboard like any unknown subcommand). The header switches read `flock ● autospawn ○ autoclose ○` instead of `auto`/`close`, and notes, dashboard key help (`u`, `d`) and docs say autospawn and autoclose. The lead's tmux pane option is now `@pi-lead-autospawn`; lead and children must run the same pi-flock version.
 - Fixed: a bundled profile whose model your Pi doesn't know or has no auth for (`github-copilot/claude-opus-5.5` for `repo`) no longer fails at once. Spawn and reopen run your default model instead, keep the profile's thinking level when it supports it, and say so in the preview, tool result and started line: `model github-copilot/claude-opus-5.5 unavailable → using your default <provider>/<model>`. A model passed as `model` is never swapped; unavailable, the launch fails with a clear error.
 - Fixed: a long question in a short child pane no longer pushes its title or key hint off screen. The dialog fits the pane (rows minus 8), keeps the selected option or the typed answer in view, and Page Up/Page Down scroll the question (`18–23 of 26` on the top edge, `PgUp/Dn scroll` in the hint).
 - Fixed: the dashboard's details and `?` help were cut off at the bottom with no way to read the rest. Page Up/Page Down now scroll that column without changing the selected child (`↑↓ select · PgUp/Dn scroll 1–8 of 31 · Esc close`).

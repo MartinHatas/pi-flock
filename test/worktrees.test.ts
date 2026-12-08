@@ -63,7 +63,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       notify: (text: string) => { calls.push(`notify:${text}`); },
     } } as any;
     const host = {
-      state: () => ({ children: [], flockOn: true, autoApprove: false }),
+      state: () => ({ children: [], flockOn: true, autoSpawn: false }),
       worktrees: () => flockWorktrees([repo], live),
       pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt, live),
     } as any;
@@ -170,7 +170,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     // The close confirmation lists the same lines.
     const confirms: string[] = [];
     const ctx = { ui: { confirm: async (_: string, message: string) => { confirms.push(message); return false; }, notify() {} } } as any;
-    const host = { state: () => ({ children: [{ name: "api", label: "api" }], flockOn: true, autoApprove: false }), leftBehind: () => final.message.details.leftBehind } as any;
+    const host = { state: () => ({ children: [{ name: "api", label: "api" }], flockOn: true, autoSpawn: false }), leftBehind: () => final.message.details.leftBehind } as any;
     await runFlock("close api", ctx, host);
     assert.equal(confirms[0], ["Kills the pane; the close is reported like any other.", ...final.message.details.leftBehind].join("\n"));
   });
@@ -209,7 +209,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     // The list names the reason.
     const notes: string[] = [];
     const ctx = { ui: { confirm: async () => true, notify: (text: string) => { notes.push(text); } } } as any;
-    const host = { state: () => ({ children: [], flockOn: true, autoApprove: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+    const host = { state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
     const { worktreeLine } = await import("../pi-extension/subagents/flock-command.ts");
     assert.match(worktreeLine(states[ignored.branch]), /^• keep .* · merged into main · ignored files · no child running$/);
     assert.match(worktreeLine(states[file.branch]), /^• keep .* · merged into main · node_modules is not a symlink · no child running$/);

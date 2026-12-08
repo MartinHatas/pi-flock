@@ -611,7 +611,7 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · flock ● auto ○ close ○ · /flock"]);
+    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · flock ● autospawn ○ autoclose ○ · /flock"]);
     assert.deepEqual([...fresh.widgets.keys()], ["flock-panel"], "no workflow-progress card, no subagent-status box");
     assert.equal(fresh.status.orchestrator, undefined, "no footer status");
     assert.equal(fresh.status["auto-approve"], undefined);
@@ -1301,15 +1301,15 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
   });
 
   describe("nested and batched launch approval (P1-7, P1-8)", () => {
-    /** Fake tmux: `show-options` prints the lead's `@pi-lead-auto` from `mode`; a split prints no pane id, so an approved launch fails right there. */
-    function withFakeTmux(run: (tmux: { setLeadAuto: (on: boolean) => void; splits: () => number }) => Promise<void>) {
+    /** Fake tmux: `show-options` prints the lead's `@pi-lead-autospawn` from `mode`; a split prints no pane id, so an approved launch fails right there. */
+    function withFakeTmux(run: (tmux: { setLeadAutoSpawn: (on: boolean) => void; splits: () => number }) => Promise<void>) {
       return async () => {
         if (!hasTmux()) return;
-        const mode = join(root, "lead-auto");
+        const mode = join(root, "lead-autospawn");
         writeFileSync(mode, "");
         const tmux = fakeTmux({ pane: null, script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = show-options ] && cat '${mode}'\nexit 0` });
         try {
-          await run({ setLeadAuto: (on) => writeFileSync(mode, on ? "1\n" : ""), splits: () => tmux.calls().filter((line) => line.startsWith("split-window")).length });
+          await run({ setLeadAutoSpawn: (on) => writeFileSync(mode, on ? "1\n" : ""), splits: () => tmux.calls().filter((line) => line.startsWith("split-window")).length });
         } finally {
           tmux.restore();
         }
@@ -1348,21 +1348,21 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       return { launch, reopen, flock, dialogs, sessionDir };
     }
 
-    it("a child follows the lead's current auto mode: asks in manual mode, skips the dialog in auto mode, and follows a switch after launch", withFakeTmux(async ({ setLeadAuto, splits }) => {
+    it("a child follows the lead's current autospawn switch: asks with it off, skips the dialog with it on, and follows a switch after launch", withFakeTmux(async ({ setLeadAutoSpawn, splits }) => {
       const restore = setEnv({ PI_SUBAGENT_SESSION: join(root, "child.jsonl"), PI_SUBAGENT_LEAD_PANE: "%98", PI_SUBAGENT_AGENT: undefined });
       try {
         // Manual (the lead's default): the child asks in its own pane.
         const manual = launcher(["\x1b"]);
         assert.equal(await manual.launch("look"), "approval required");
         assert.deepEqual(manual.dialogs, ["╭ ◆ APPROVE · Launch look ╮"]);
-        // The lead turns auto on after this child launched: its next launch skips the dialog.
-        setLeadAuto(true);
+        // The lead turns autospawn on after this child launched: its next launch skips the dialog.
+        setLeadAutoSpawn(true);
         const auto = launcher();
         assert.equal(await auto.launch("look"), "launched");
         assert.deepEqual(auto.dialogs, []);
         assert.equal(splits(), 1);
         // And back off.
-        setLeadAuto(false);
+        setLeadAutoSpawn(false);
         const off = launcher(["\x1b"]);
         assert.equal(await off.launch("look"), "approval required");
         assert.equal(off.dialogs.length, 1);
@@ -1371,15 +1371,15 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       }
     }));
 
-    it("the lead's auto mode reaches children only through its own pane option", withFakeTmux(async ({ setLeadAuto }) => {
+    it("the lead's autospawn switch reaches children only through its own pane option", withFakeTmux(async ({ setLeadAutoSpawn }) => {
       // Not a child (no PI_SUBAGENT_SESSION): the lead pane option is ignored; the lead's own switch decides.
-      setLeadAuto(true);
+      setLeadAutoSpawn(true);
       const lead = launcher(["\x1b"]);
       assert.equal(await lead.launch("look"), "approval required");
       assert.equal(lead.dialogs.length, 1);
     }));
 
-    it("reopening a closed child follows the lead's auto mode: asks in manual mode, opens the pane without a dialog in auto mode", withFakeTmux(async ({ splits }) => {
+    it("reopening a closed child follows the lead's autospawn switch: asks with it off, opens the pane without a dialog with it on", withFakeTmux(async ({ splits }) => {
       const lead = launcher(["\x1b"]);
       const sessionFile = join(root, "svc.jsonl");
       writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
@@ -1389,8 +1389,8 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.equal(await lead.reopen("svc"), "approval required");
       assert.deepEqual(lead.dialogs, ["╭ ◆ APPROVE · Reopen svc ╮"]);
       assert.equal(splits(), 0);
-      // Auto: no dialog, the pane opens (the fake split prints no pane id, so it fails right after).
-      await lead.flock("auto on");
+      // Autospawn on: no dialog, the pane opens (the fake split prints no pane id, so it fails right after).
+      await lead.flock("autospawn on");
       assert.equal(await lead.reopen("svc"), "launched");
       assert.equal(lead.dialogs.length, 1, "no second dialog");
       assert.equal(splits(), 1);
@@ -1404,7 +1404,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-save" }) + "\n");
       writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
       registerName(join(lead.sessionDir, "artifacts", "s"), "svc-save", { sessionFile, sessionId: "svc-save", lastOrder: 1 });
-      await lead.flock("auto on");
+      await lead.flock("autospawn on");
       const rename = fs.renameSync;
       (fs as any).renameSync = (from: string, to: string) => {
         if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
@@ -1424,7 +1424,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
       const lead = launcher();
-      await lead.flock("auto on");
+      await lead.flock("autospawn on");
       const registryDir = join(lead.sessionDir, "artifacts", "s");
       const sessionFile = join(root, "svc-moved.jsonl");
       writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-moved" }) + "\n");
@@ -1454,7 +1454,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
       const lead = launcher();
-      await lead.flock("auto on");
+      await lead.flock("autospawn on");
       const registryDir = join(lead.sessionDir, "artifacts", "s");
       const registryFile = join(registryDir, "subagent-registry.json");
       registerName(registryDir, "kept", { sessionFile: join(root, "kept.jsonl"), sessionId: null, lastOrder: 3 });
@@ -1481,7 +1481,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
       const lead = launcher();
-      await lead.flock("auto on");
+      await lead.flock("autospawn on");
       const rename = fs.renameSync;
       (fs as any).renameSync = (from: string, to: string) => {
         if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
