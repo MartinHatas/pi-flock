@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fixed: a long question in a short child pane no longer pushes its title or key hint off screen. The dialog fits the pane (rows minus 8), keeps the selected option or the typed answer in view, and Page Up/Page Down scroll the question (`18–23 of 26` on the top edge, `PgUp/Dn scroll` in the hint).
+- Fixed: the dashboard's details and `?` help were cut off at the bottom with no way to read the rest. Page Up/Page Down now scroll that column without changing the selected child (`↑↓ select · PgUp/Dn scroll 1–8 of 31 · Esc close`).
+- Fixed: the lead's panel could grow to 27 lines with a dozen children asking or awaiting approval. It now takes at most 10 lines (or a third of the terminal), keeps the most urgent children and one `↳` instruction, and sums up the rest as `+5 more · 3 working · 2 asking · /flock`.
 - Added: `/flock autoclose on|off` (dashboard `d`, header `close ●/○`) closes a persistent child once its last report is done (an unmerged worktree doesn't keep it open), never while it works or has an open order, question, approval or unread inbox. Same close as `c`; the quiet note reads `Auto-closed "api": reported done.` plus any left-behind worktree lines. Off at every session start.
 - Fixed: a launch aborted while you edit its work order (`E`) now closes the editor; before, that launch and every later approval waited until you closed the editor by hand.
 - Fixed: the launch approval footer keeps all three keys in a narrow pane. Scroll keys moved to their own line (`↑↓ PgUp/Dn scroll`), and a narrow batch footer reads `Enter approve all · R each · Esc cancel all` (or `Enter all · R each · Esc cancel all`); before, a 50-column pane cut off `Esc cancel all`.

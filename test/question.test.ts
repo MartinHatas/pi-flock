@@ -114,6 +114,43 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.deepEqual(empty.answers, [undefined]);
     });
 
+    it("pages a long question in a short pane: the frame and hint stay, the selected option stays in view (UX2-08)", () => {
+      const answers: Array<string | undefined> = [];
+      const question = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the long question.`).join("\n");
+      const dialog = new QuestionDialog({ requestRender() {}, terminal: { rows: 16 } }, { id: "q-3", question, options }, (answer: string | undefined) => answers.push(answer));
+      const text = () => strip(dialog.render(60));
+      // 16 rows: 8 for the dialog (frame included), the rest for the card above and Pi's footer.
+      let lines = text();
+      assert.equal(lines.length, 8);
+      assert.match(lines[0], /^╭ \? QUESTION 3 FOR YOU ─+ 18–23 of 26 ╮$/);
+      assert.match(lines.at(-1)!, /^╰ ↑↓ move · Enter pick · PgUp\/Dn scroll · Esc cancel ─+╯$/);
+      assert.match(lines.join("\n"), /› 1\. v1 +│\n│      keeps old clients/, "the selected option and its description show");
+      dialog.handleInput(DOWN);
+      dialog.handleInput(DOWN);
+      dialog.handleInput(DOWN);
+      lines = text();
+      assert.equal(lines.length, 8);
+      assert.match(lines.at(-2)!, /› Other…/, "the cursor scrolls the body");
+      // PgUp reads the question from the top; an arrow key brings the cursor back.
+      for (let i = 0; i < 5; i++) dialog.handleInput("\x1b[5~");
+      lines = text();
+      assert.match(lines[1], /^│ Line 1 of the long question\. +│$/);
+      assert.match(lines[0], /1–6 of 26 ╮$/);
+      dialog.handleInput("\x1b[6~");
+      assert.match(text()[1], /^│ Line 7 of/);
+      dialog.handleInput(UP);
+      assert.match(text().join("\n"), /› 3\. both/);
+      dialog.handleInput("\r");
+      assert.deepEqual(answers, ["both"]);
+      // Typing an answer keeps the editor in view.
+      const typed = new QuestionDialog({ requestRender() {}, terminal: { rows: 16 } }, { id: "q-4", question }, () => {});
+      for (const ch of "main") typed.handleInput(ch);
+      lines = strip(typed.render(60));
+      assert.equal(lines.length, 8);
+      assert.match(lines.join("\n"), /main/);
+      assert.match(lines.at(-1)!, /Enter send · PgUp\/Dn scroll · Esc cancel/);
+    });
+
     it("askInPane shows one dialog at a time and closes on abort", async () => {
       const shown: Array<(answer: string | undefined) => void> = [];
       const ui = { custom: (factory: any) => new Promise((resolve) => { factory({ requestRender() {}, terminal: { rows: 40 } }, {}, {}, resolve); shown.push(resolve as any); }) };

@@ -39,6 +39,11 @@ export class QuestionDialog {
   /** Typing the free-text answer: always for a question without options, else after picking "Other…". */
   private editing: boolean;
   private readonly picked = new Set<number>();
+  /** First body line shown; the body pages when it is taller than the pane (UX2-08). */
+  private offset = 0;
+  private page = 1;
+  /** Arrow keys and typing bring the cursor back into view; PgUp/PgDn read the question freely. */
+  private follow = true;
   private other = "";
   private readonly tui: Tui;
   private readonly q: DialogQuestion;
@@ -79,6 +84,12 @@ export class QuestionDialog {
   }
 
   handleInput(data: string) {
+    if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
+      this.offset += matchesKey(data, "pageUp") ? -this.page : this.page;
+      this.follow = false;
+      return this.tui.requestRender();
+    }
+    this.follow = true;
     if (this.editing) {
       if (matchesKey(data, "escape")) {
         // Without options Esc cancels; after "Other…" it goes back to the list.
@@ -115,8 +126,11 @@ export class QuestionDialog {
     const inner = width - 4;
     const wrap = (text: string, indent = "") => wrapTextWithAnsi(text, Math.max(1, inner - indent.length)).map((line) => ` ${indent}${line}`);
     const body: FrameLine[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ""];
+    // The lines that must stay in view: the selected option and its description, or the answer editor.
+    let focus = [0, 0];
     this.items.forEach((item, i) => {
       const here = i === this.cursor && !this.editing;
+      if (here) focus = [body.length, body.length];
       const mark = here ? amber("›") : " ";
       let label: string;
       if (item.kind === "submit") {
@@ -131,16 +145,26 @@ export class QuestionDialog {
       }
       body.push(` ${mark} ${here ? `${BOLD}${AMBER}${stripVTControlCharacters(label)}${RESET}` : label}`);
       if (item.description) body.push(...wrap(dim(clean(item.description)), "     "));
+      if (here) focus = [focus[0], body.length - 1];
     });
     if (this.editing) {
       if (this.items.length) body.push("", dim(" Your answer:"));
+      focus = [body.length - (this.items.length ? 1 : 0), body.length];
       body.push(...this.editor.render(Math.max(1, inner)).map((line) => ` ${line}`));
+      focus = [focus[0], body.length - 1];
     }
+    // Room for the card above and Pi's footer below; the frame's edges always show, so the hint does too.
+    this.page = Math.max(4, this.tui.terminal.rows - 8) - 2;
+    const pages = body.length > this.page;
+    if (this.follow) this.offset = Math.max(Math.min(this.offset, focus[0]), focus[1] - this.page + 1);
+    this.offset = Math.max(0, Math.min(this.offset, body.length - this.page));
+    const scroll = pages ? "PgUp/Dn scroll · " : "";
     const hint = this.editing
-      ? this.items.length ? "Enter save · Esc back" : "Enter send · Esc cancel"
-      : this.multi ? "↑↓ move · Space toggle · Enter pick/submit · Esc cancel" : "↑↓ move · Enter pick · Esc cancel";
+      ? this.items.length ? `Enter save · ${scroll}Esc back` : `Enter send · ${scroll}Esc cancel`
+      : this.multi ? `↑↓ move · Space toggle · Enter pick/submit · ${scroll}Esc cancel` : `↑↓ move · Enter pick · ${scroll}Esc cancel`;
     const title = `${BOLD}${AMBER}${PALETTE.question.glyph} ${humanIds(this.q.id).toUpperCase()} FOR YOU${RESET}`;
-    return frameBox({ title, body, hint: dim(hint) }, width, AMBER);
+    const right = pages ? dim(`${this.offset + 1}–${Math.min(this.offset + this.page, body.length)} of ${body.length}`) : "";
+    return frameBox({ title, right, body: body.slice(this.offset, this.offset + this.page), hint: dim(hint) }, width, AMBER);
   }
 }
 
