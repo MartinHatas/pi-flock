@@ -98,7 +98,7 @@ describe("subagent discovery", () => {
   });
 
   it("bundled helper profiles all resolve as non-interactive (auto-exit)", () => {
-    for (const name of ["delegate", "evidence-auditor", "oracle", "researcher", "reviewer", "scout", "worker"]) {
+    for (const name of ["evidence-auditor", "helper", "oracle", "researcher", "reviewer", "scout", "worker"]) {
       const defs = loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(
@@ -124,7 +124,7 @@ describe("subagent discovery", () => {
   });
 
   it("bundled profiles other than worker are not granted spawning tools", () => {
-    for (const name of ["delegate", "evidence-auditor", "ops", "oracle", "repo", "researcher", "reviewer", "scout"]) {
+    for (const name of ["evidence-auditor", "helper", "ops", "oracle", "repo", "researcher", "reviewer", "scout"]) {
       const defs = loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(defs.subagentAgents, undefined, `${name} should not declare subagent_agents`);
@@ -139,7 +139,7 @@ describe("subagent discovery", () => {
       repo: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
       ops: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
       worker: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
-      delegate: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
+      helper: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       scout: { model: "github-copilot/claude-haiku-4.5", thinking: "low", tools: "read, grep, find, ls, safe_bash", autoExit: true },
       researcher: { model: "github-copilot/claude-sonnet-5.5", thinking: "medium", tools: "read, web_search, web_fetch", autoExit: true },
       "evidence-auditor": { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, web_search, web_fetch", autoExit: true },
