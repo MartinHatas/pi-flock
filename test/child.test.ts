@@ -7,6 +7,7 @@ import {
   loadChildExtension,
   fakeTmux,
   piRun,
+  tmuxIdle,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
@@ -691,7 +692,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const open = await cardIn(worktree("open").path, "%45");
       assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/);
       assert.ok(open.progressLines().some((line) => line.includes("merge this worktree's branch, then /quit closes this pane")));
-      await until(() => !process.getActiveResourcesInfo().includes("ProcessWrap"));
+      await tmuxIdle();
       assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/, "the merge check says not merged");
       // The border says the same; the phase stays `done` for the lead, which checks the merge itself.
       assert.deepEqual(unmergedFlags(), ["set-option -p -t %45 @pi-child-unmerged 1"]);

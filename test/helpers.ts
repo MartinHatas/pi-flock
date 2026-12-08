@@ -3,7 +3,8 @@
 import "./hermetic-env.ts";
 import { afterEach } from "node:test";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
@@ -318,12 +319,26 @@ export async function loadChildExtension(configure: (api: any) => void = () => {
   };
 }
 
-/** Waits until every child process this test process spawned (async `execFile` tmux calls) has exited. */
+/**
+ * Async child processes (`execFile` tmux calls) still running, each with a promise that settles on its `close`,
+ * which is when execFile calls back. Process exit (`ProcessWrap` gone) comes earlier, before stdio drains.
+ */
+const running = new Map<ChildProcess, Promise<void>>();
+subscribe("child_process", ({ process: child }: any) => {
+  running.set(child, new Promise((resolve) => child.once("close", () => { running.delete(child); resolve(); })));
+});
+
+/**
+ * Waits until every async child process this test process spawned has closed and called back. A callback that
+ * spawns another (a queued tmux write) is waited for too: it runs before the awaited close resolves.
+ */
 export async function tmuxIdle(timeoutMs = 10_000) {
-  const started = Date.now();
-  while (process.getActiveResourcesInfo().includes("ProcessWrap")) {
-    if (Date.now() - started > timeoutMs) throw new Error("tmux calls still running");
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(reject, timeoutMs, new Error("tmux calls still running")); });
+  try {
+    while (running.size) await Promise.race([...running.values(), deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
