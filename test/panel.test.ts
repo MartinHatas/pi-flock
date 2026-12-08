@@ -573,11 +573,8 @@ it("uses one glyph set from the palette in the widget, legend and child card", (
 
 it("says one word per state on the panel, legend, child card and border (UX-8)", async () => {
   const { PALETTE } = paletteModule;
-  const { goalBadges } = await import("../pi-extension/subagents/child-phase.ts");
   assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.word])),
     { working: "working", question: "asking", approval: "needs approval", review: "reported", done: "ready to close", interrupted: "interrupted", failed: "failed", ready: "idle" });
-  for (const [phase, badge] of Object.entries(goalBadges)) assert.equal(badge.label, PALETTE[phase as keyof typeof PALETTE].word.toUpperCase(), phase);
-  assert.equal(goalBadges.ready.label, "IDLE");
   // Activity-only states share their phase's word: active is working, waiting is idle.
   assert.equal(formatStateCounts(["active", "working", "waiting", "idle", "starting"]), "2 working · 2 idle · 1 starting");
 });
@@ -1199,7 +1196,7 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
           let widget: any;
           const tui = { terminal: { rows: 40 }, requestRender() {} };
           const next = phase === "question" ? { full: "Waiting for an answer · type it here", short: "answer here" } : undefined;
-          registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: PALETTE[phase].glyph, color: "accent", phase, identity: "◆5 api", order: "wo-7", location: "~/workspace/api", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }), { compact: "auto" });
+          registerProgress(api, () => ({ title: phase.toUpperCase(), phase, identity: "◆5 api", order: "wo-7", location: "~/workspace/api", objective: "Ship the frame", summary: "api", ...(next ? { next } : {}) }));
           fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => (withRecap ? [recap] : []) }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } });
           const full = widget.render(100);
           const plain = full.map(strip);

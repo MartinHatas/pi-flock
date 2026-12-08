@@ -37,7 +37,7 @@ import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
-import { childPhase, createBorderSpinner, goalBadges, nextStep, UNMERGED_BADGE, UNMERGED_NEXT_STEP, type ChildPhase } from "./child-phase.ts";
+import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
@@ -132,17 +132,13 @@ export default function (pi: ExtensionAPI) {
     });
   };
   // Every child gets the full card in roomy panes and a two-line card in small ones.
-  const progressState = (): ProgressState => {
+  const progressState = (): ProgressState & { phase: ChildPhase } => {
     checkMerged();
     const unmerged = goalState === "done" && !!worktree && !merged;
-    const badge = unmerged ? { ...goalBadges.done, ...UNMERGED_BADGE } : goalBadges[goalState];
     return {
-      title: badge.label,
-      glyph: badge.glyph,
-      color: badge.color,
+      title: unmerged ? UNMERGED_TITLE : cardTitle(goalState),
       phase: goalState,
       spinning: goalState === "working",
-      attention: "attention" in badge,
       objective: scopedGoal,
       summary: subagentName || subagentAgent,
       identity: cardIdentity(),
@@ -152,7 +148,7 @@ export default function (pi: ExtensionAPI) {
       next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0),
     };
   };
-  const refreshProgress = registerProgress(pi, progressState, { compact: "auto", hint: "/flock → Tools list", focused: paneFocused });
+  const refreshProgress = registerProgress(pi, progressState, { hint: "/flock → Tools list", focused: paneFocused });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
