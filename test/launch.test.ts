@@ -189,35 +189,19 @@ describe("subagent interruption", () => {
     }
   });
 
-  it("steers a running subagent by typing into its pane (newlines flattened)", () => {
-    let sentSurface = "";
-    let sentText = "";
-    const running = makeRunning();
-
-    const result = steerSubagent(running, "do this\nthen that", (surface: string, text: string) => {
-      sentSurface = surface;
-      sentText = text;
-    });
-
-    assert.deepEqual(result, { ok: true });
-    assert.equal(sentSurface, "pane-1");
-    assert.equal(sentText, "do this then that");
-  });
-
   it("returns an explicit error when steering delivery fails", () => {
-    const running = makeRunning();
+    // The inbox dir can't be made under a file.
+    const running = makeRunning({ sessionFile: "/dev/null/worker.jsonl" });
 
-    const result = steerSubagent(running, "hi", () => {
-      throw new Error("mux write failed");
-    });
+    const result = steerSubagent(running, "hi");
 
     assert.match(result.error, /Failed to deliver message/);
   });
 
   it("delivers a steer message and forces local status waiting", () => {
     const runningMap = runningSubagents as Map<string, any>;
-    let sentSurface = "";
-    let sentText = "";
+    const dir = createTestDir();
+    const sessionFile = join(dir, "worker.jsonl");
     runningMap.clear();
 
     const activeState = observeStatus(
@@ -236,17 +220,11 @@ describe("subagent interruption", () => {
     );
 
     try {
-      runningMap.set("a1", makeRunning({ statusState: activeState }));
+      runningMap.set("a1", makeRunning({ statusState: activeState, sessionFile }));
 
-      const result = withMockedNow(20_000, () =>
-        handleSubagentSteer({ name: "Worker", message: "keep going" }, (surface: string, text: string) => {
-          sentSurface = surface;
-          sentText = text;
-        }),
-      );
+      const result = withMockedNow(20_000, () => handleSubagentSteer({ name: "Worker", message: "keep going" }));
 
-      assert.equal(sentSurface, "pane-1");
-      assert.equal(sentText, "keep going");
+      assert.deepEqual(queuedInbox(sessionFile).map((message) => message.text), ["keep going"]);
       assert.match(result.content[0].text, /^Order wo-1 queued for "Worker"\./);
       assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered", messageId: "wo-1", kind: "order" });
       const snapshot = classifyStatus(runningMap.get("a1").statusState, 20_000);
@@ -254,6 +232,7 @@ describe("subagent interruption", () => {
       assert.equal(runningMap.has("a1"), true);
     } finally {
       runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -262,7 +241,7 @@ describe("subagent interruption", () => {
     runningMap.clear();
     try {
       runningMap.set("a1", makeRunning());
-      const result = handleSubagentSteer({ name: "Worker", message: "  " }, () => {});
+      const result = handleSubagentSteer({ name: "Worker", message: "  " });
       assert.match(result.content[0].text, /`message` is required/);
     } finally {
       runningMap.clear();
@@ -289,13 +268,9 @@ describe("subagent interruption", () => {
     );
 
     try {
-      runningMap.set("a1", makeRunning({ statusState: activeState }));
+      runningMap.set("a1", makeRunning({ statusState: activeState, sessionFile: "/dev/null/worker.jsonl" }));
 
-      const result = withMockedNow(20_000, () =>
-        handleSubagentSteer({ name: "Worker", message: "go" }, () => {
-          throw new Error("mux write failed");
-        }),
-      );
+      const result = withMockedNow(20_000, () => handleSubagentSteer({ name: "Worker", message: "go" }));
 
       assert.match(result.content[0].text, /Failed to deliver message/);
       assert.equal(classifyStatus(runningMap.get("a1").statusState, 20_000).kind, "active");

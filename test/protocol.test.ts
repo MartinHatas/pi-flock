@@ -274,7 +274,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     await child.ask("v1 or v2?");
     child.end("Asked.");
     const running = { name: "svc", surface: "%none", sessionFile: child.sessionFile } as any;
-    assert.deepEqual(steerSubagent(running, "fyi", undefined, { id: "m-1", kind: "info" }), { ok: true });
+    assert.deepEqual(steerSubagent(running, "fyi", { id: "m-1", kind: "info" }), { ok: true });
     // The parent's send opens its file, the child takes the inbox, then the send writes and returns success.
     const real = { appendFileSync: fs.appendFileSync, writeFileSync: fs.writeFileSync };
     let raced = false;
@@ -289,7 +289,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     Object.assign(fs, { appendFileSync: racing("appendFileSync"), writeFileSync: racing("writeFileSync") });
     syncBuiltinESMExports();
     try {
-      assert.deepEqual(steerSubagent(running, "v2", undefined, { id: "m-2", kind: "answer", re: "wo-1" }), { ok: true });
+      assert.deepEqual(steerSubagent(running, "v2", { id: "m-2", kind: "answer", re: "wo-1" }), { ok: true });
     } finally {
       Object.assign(fs, real);
       syncBuiltinESMExports();
@@ -779,7 +779,7 @@ describe("protocol v2 inbox under concurrent writers (A1-03)", () => {
         const { steerSubagent } = await import(${JSON.stringify(orders)});
         const running = { name: "svc", surface: "%none", sessionFile: ${JSON.stringify(sessionFile)} };
         for (let i = 0; i < 100; i++) {
-          const sent = steerSubagent(running, "${name}-" + i, undefined, { id: "${name}-" + i, kind: "info" });
+          const sent = steerSubagent(running, "${name}-" + i, { id: "${name}-" + i, kind: "info" });
           if (!sent.ok) throw new Error(sent.error);
         }`]);
       const received: string[] = [];

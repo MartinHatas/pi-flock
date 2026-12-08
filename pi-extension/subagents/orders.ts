@@ -6,7 +6,7 @@ import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.
 import { workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { ringBell, sendCommand } from "./tmux.ts";
+import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
@@ -134,24 +134,17 @@ export function resolveRunningByName(name: string):
  * Deliver a follow-up message to a running subagent. Pi children get it via
  * their inbox, one file per message (submitted by subagent-done.ts as a follow-up
  * turn) so it survives whatever the pane UI is doing — open selectors, half
- * typed input, scrolled views. Callers that inject `send` type into the pane
- * instead, newlines collapsed because
- * each newline submits a turn in the child's TUI editor.
+ * typed input, scrolled views.
  */
 export function steerSubagent(
   running: RunningSubagent,
   message: string,
-  send?: (surface: string, command: string) => void,
   envelope: { id: string; kind: MessageKind; re?: string } = { id: "", kind: "order" },
 ): { ok: true } | { error: string } {
   const text = message.trim();
   try {
-    if (send) {
-      (send ?? sendCommand)(running.surface, text.replace(/\s*\n\s*/g, " "));
-    } else {
-      const { id, kind, re } = envelope;
-      queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text });
-    }
+    const { id, kind, re } = envelope;
+    queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text });
     return { ok: true };
   } catch (error: any) {
     return {
@@ -180,10 +173,7 @@ function queuedMessageText(name: string, id: string, kind: MessageKind, re?: str
   }
 }
 
-export function handleSubagentSteer(
-  params: { name?: string; message?: string; kind?: string; re?: string },
-  send?: (surface: string, command: string) => void,
-) {
+export function handleSubagentSteer(params: { name?: string; message?: string; kind?: string; re?: string }) {
   const message = params.message?.trim() ?? "";
   const kind = (params.kind ?? "order") as MessageKind;
   const re = params.re?.trim() || undefined;
@@ -210,7 +200,7 @@ export function handleSubagentSteer(
     const text = `Message not sent to "${running.name}": could not save its id in ${running.registryDir} (${error?.code ?? error?.message ?? error}). Retry.`;
     return { content: [{ type: "text" as const, text }], details: { error: text, id: running.id, name: running.name } };
   }
-  const steer = steerSubagent(running, message, send, { id: messageId, kind, re });
+  const steer = steerSubagent(running, message, { id: messageId, kind, re });
   if ("error" in steer) {
     return {
       content: [{ type: "text" as const, text: steer.error }],
@@ -238,8 +228,8 @@ export function handleSubagentSteer(
  * path (ids, envelope, orders.json, inbox, question tracking), then a display-only
  * note so the lead's model sees it on its next turn.
  */
-export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string }, send?: (surface: string, command: string) => void) {
-  const result = handleSubagentSteer(params, send);
+export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string }) {
+  const result = handleSubagentSteer(params);
   const details = result.details as { error?: string; name?: string; messageId?: string };
   if (details.error) return result;
   noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message });
@@ -267,7 +257,6 @@ export function handleOccupiedSpawn(
   params: { name?: string; task: string },
   existing: { name: string },
   cwd: string,
-  send?: (surface: string, command: string) => void,
 ) {
   const requested = params.name?.trim();
   if (requested && requested !== existing.name) {
@@ -276,7 +265,7 @@ export function handleOccupiedSpawn(
       `subagent_message({ name: "${existing.name}" }), or spawn with a distinct intent (new worktree) or worktree: true.`;
     return { content: [{ type: "text" as const, text: err }], details: { error: "occupied", existing: existing.name } };
   }
-  const result = handleSubagentSteer({ name: existing.name, message: params.task }, send);
+  const result = handleSubagentSteer({ name: existing.name, message: params.task });
   if ("error" in result.details) return result;
   return {
     content: [{ type: "text" as const, text: `Reused running child "${existing.name}" in ${cwd}; no new pane. ${result.content[0].text}` }],

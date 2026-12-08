@@ -824,7 +824,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.equal(render(older).trim(), '✉ You sent answer re question 1 to "api": use v2');
 
     // A close with an undelivered info message: the steer keeps `m-5`, the card doesn't.
-    steerSubagent(child, "fyi", undefined, { id: "m-5", kind: "info" });
+    steerSubagent(child, "fyi", { id: "m-5", kind: "info" });
     const note = closeNote(child, userClosedNote(child, { exitCode: 0, elapsed: 1, sessionFile: child.sessionFile }));
     assert.match(note.message.content, /\[orchestrator info m-5\] fyi/);
     child.questions = new Map([["q-3", { re: "wo-1", audience: "user", question: "v2?" }]]);
