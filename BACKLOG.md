@@ -176,6 +176,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-29 | P3 | "maybe delivered" note in the child pane still lists raw `[orchestrator order …]` lines inside its `Info from the lead` box (A2-22 leftover); render them with `leadHeadings` | done | S |
 | A2-30 | P3 | Naming clash: bundled profile `delegate` vs header switch `delegate` (flock mode). Decide: rename the profile, or leave | done | S |
 | A2-31 | P2 | UX-1 approval-border test (test/approval.test.ts) flaked again in one full run during ux11-rest (A2-19 fixed it once); passes alone. Find the remaining timing dependency | done | S |
+| A2-32 | P2 | Autoclose too eager: fires ~1 s after `Status: done`, so the user can't look at the pane and every lead follow-up reopens the session (seen 3× today). User decision: close only after the lead's model has received the report and ended its turn without sending that child a new order | todo | S |
 
 ## Log
 
