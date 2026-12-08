@@ -8,7 +8,7 @@ import { frameRow } from "./frame.ts";
 import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
-import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
+import { createIntentWorktree, flockWorktreeAt, flockWorktrees, isWorktreeMerged, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -110,7 +110,6 @@ import {
   closeFinishedChildren,
   dashboardView,
   formatStateCounts,
-  isWorktreeMerged,
   legendLines,
   panelHeader,
   panelStateAt,

@@ -325,7 +325,7 @@ describe("/flock command (flock-command.ts)", async () => {
     data.children[1].report = report;
     data.children.push({ name: "web-docs", glyph: "✓", identity: "◆7 web-docs", status: "reported", cwd: cwd("web/.worktrees/docs"), queued: [], questions: [], reminded: false });
     data.children.push({ name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: cwd("old"), queued: [], questions: [], reminded: false });
-    const prefill = "Goal: adopt the contract change reported by web.\n\nContract (verbatim from web's report on wo-2):\nGET /v2/odds returns price as a string\n";
+    const prefill = "Goal: adopt the contract change reported by web.\n\nContract (verbatim from web's report on order 2):\nGET /v2/odds returns price as a string\n";
     const relay = "Relay contract from web (order 2) — new order with its contract changes verbatim";
     const run = async (keys: string[], answers: unknown[]) => {
       const h = harness({}, answers, [keys, []], data);

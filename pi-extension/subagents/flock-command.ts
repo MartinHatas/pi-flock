@@ -287,7 +287,7 @@ export function contractRelays(children: DashboardView["children"], target: { na
 
 /** The relay order's starting text; the user completes it before it is sent. */
 export const relayOrder = ({ from, re, text }: ContractRelay) =>
-  `Goal: adopt the contract change reported by ${from}.\n\nContract (verbatim from ${from}'s report${re ? ` on ${re}` : ""}):\n${text}\n`;
+  `Goal: adopt the contract change reported by ${from}.\n\nContract (verbatim from ${from}'s report${re ? ` on ${humanIds(re)}` : ""}):\n${text}\n`;
 
 /** Question text on one line, cut to `max` characters. */
 const shorten = (text: string, max: number) => {

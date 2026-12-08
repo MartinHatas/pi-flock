@@ -203,6 +203,18 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(child.reports(), []);
   });
 
+  it("shows info under a plain heading, never the m-N header the model reads (UX2-11)", async () => {
+    const { initTheme } = await import("@earendil-works/pi-coding-agent");
+    initTheme("dark", false);
+    const { registeredMessageRenderers } = await loadChildExtension();
+    const renderer = registeredMessageRenderers.find((entry: any) => entry.name === "orchestrator_info")?.renderer;
+    assert.ok(renderer, "the child renders orchestrator_info itself");
+    const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+    const lines = renderer({ customType: "orchestrator_info", content: "[orchestrator info m-3]\nfyi: api moved to wo-2's branch", display: true }, { expanded: false, outputPad: 1 }, theme)
+      .render(60).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+    assert.deepEqual(lines, ["Info from the lead", "fyi: api moved to wo-2's branch"], "the text itself stays verbatim");
+  });
+
   it("continues the current order with an answer and sends one report for it", async () => {
     const child = await bootV2Child();
     child.start("task");

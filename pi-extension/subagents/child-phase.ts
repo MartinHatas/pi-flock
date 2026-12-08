@@ -103,3 +103,6 @@ export const goalBadges = {
   interrupted: { ...badge("interrupted"), color: "warning" },
   failed: { ...badge("failed"), color: "error" },
 } as const;
+/** A2-21: `done` in a flock worktree whose branch isn't merged yet; the lead's row says the same (`done · not merged`). */
+export const UNMERGED_BADGE = { label: "DONE · NOT MERGED" };
+export const UNMERGED_NEXT_STEP = { full: "Not merged · merge this worktree's branch, then /quit closes this pane", short: "merge the branch, then /quit" };

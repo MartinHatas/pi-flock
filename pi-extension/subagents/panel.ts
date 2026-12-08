@@ -1,6 +1,4 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { frameEdge, frameRow } from "./frame.ts";
 import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
@@ -14,6 +12,7 @@ import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
 import type { ClosedChild } from "./session.ts";
+import { isWorktreeMerged, runGit } from "./worktree.ts";
 import {
   live,
   refreshChildPhases,
@@ -434,30 +433,7 @@ export function updateWidget() {
   }, { placement: "aboveEditor" });
 }
 
-const execFileAsync = promisify(execFile);
-type GitRunner = (cwd: string, args: string[]) => Promise<string>;
-const runGit: GitRunner = async (cwd, args) => (await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout;
 const MERGED_CHECK_INTERVAL_MS = 10_000;
-
-/**
- * True when the worktree's branch has commits, all of them are in the source
- * checkout's HEAD, and nothing is left uncommitted except an untracked
- * `node_modules` symlink. Any git error means "not merged".
- */
-export async function isWorktreeMerged(cwd: string, sourceCwd: string, git: GitRunner = runGit): Promise<boolean> {
-  try {
-    const dirty = (await git(cwd, ["status", "--porcelain"])).split("\n").filter((line) => line && line !== "?? node_modules");
-    if (dirty.length) return false;
-    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
-    // The oldest HEAD reflog entry is the commit the worktree was created at; no new commits → nothing merged.
-    const base = (await git(cwd, ["reflog", "show", "--format=%H", "HEAD"])).trim().split("\n").at(-1);
-    if (!base || base === head) return false;
-    await git(sourceCwd, ["merge-base", "--is-ancestor", head, "HEAD"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** Kick off best-effort, non-blocking merged checks for worktree children, at most every 10s each. */
 function refreshMergedChecks(now: number) {

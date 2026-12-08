@@ -45,9 +45,11 @@ tmux new -A -s pi 'pi'
 
 Turn on tmux mouse mode so the [pane border buttons](#pane-borders) take clicks: add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on` in the running server.
 
-Then ask the lead session for a first child:
+Then ask the lead session for a first child, on a model you already use in Pi (`/model` lists them):
 
-> Start a `repo` agent named `api` in `/absolute/path/to/api`. Ask it to read `AGENTS.md` and find the test command without editing files.
+> Start a `repo` agent named `api` in `/absolute/path/to/api` with model `<provider>/<model>`. Ask it to read `AGENTS.md` and find the test command without editing files.
+
+Without `with model …`, the `repo` profile runs its own model, `github-copilot/claude-opus-5.5`, and the child fails at once if GitHub Copilot isn't set up in your Pi. pi-flock doesn't switch to your default model. To change a profile's model for good, see [Profiles](#profiles).
 
 You will see:
 
@@ -176,7 +178,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 | --- | --- | --- | --- |
 | `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
 | `answer` (with `re: "q-3"`) | `m-N` | `[orchestrator answer re q-3]`; continues the current order | None |
-| `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one | None |
+| `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one; its pane shows it as `Info from the lead` | None |
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
 
 - A persistent child runs one order at a time and starts the next only after it reports the previous one. Answers, info and cancels go through at once.
@@ -238,7 +240,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | --- | --- |
 | `Enter` | Focus the child's pane (closes the dashboard) |
 | `p` | Peek at the child's screen |
-| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode). When another live child in a different repo reported contract changes, `m` also offers `Relay contract from web (order 2) — new order with its contract changes verbatim`: the order editor opens pre-filled with `Goal: adopt the contract change reported by web.` and `Contract (verbatim from web's report on wo-2):` followed by the text; edit it and send it like any order (a closed child reopens through the same preview) |
+| `m` | Message the child: pick answer (offered first while a question to the lead is open), new order or info, then write it in the editor. On a closed child the key reads `m reopen`: write its next order in the editor (`Order for api (reopens its session in a new pane)`) and it reopens like a lead `subagent_message`, after the same launch preview (skipped in auto mode). When another live child in a different repo reported contract changes, `m` also offers `Relay contract from web (order 2) — new order with its contract changes verbatim`: the order editor opens pre-filled with `Goal: adopt the contract change reported by web.` and `Contract (verbatim from web's report on order 2):` followed by the text; edit it and send it like any order (a closed child reopens through the same preview) |
 | `a` | Answer the child's question to the lead; with several, pick the question. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel an order of the child (asks first: `Cancel order 7 for api? — <first line>`). With several open orders, pick one first (`Cancel which order of api?`); the running one is listed first, so Enter takes it |
 | `c` | Close the child (asks first) |
@@ -291,6 +293,7 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | `? ASKING` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (compact card: `answer here, or /flock → a in lead`) |
 | `● REPORTED` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (compact card: `read the report · /flock → lead`) |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Ready to close · /quit closes this pane, or /flock → Back to lead` (compact card: `/quit to close · /flock → lead`) |
+| `✓ DONE · NOT MERGED` | Same, in a flock worktree whose branch isn't merged into the main checkout's current branch yet, or that has uncommitted changes (the lead's row reads `done · not merged`; checked at most every 10 s). Next step: `Not merged · merge this worktree's branch, then /quit closes this pane` (compact card: `merge the branch, then /quit`) |
 | `Ⅱ INTERRUPTED` | Turn aborted. Next step: `Interrupted · type here to continue, or /flock → Back to lead` (compact card: `type to continue · /flock → lead`) |
 | `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (compact card: `see the error · /flock → lead`) |
 
