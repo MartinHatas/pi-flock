@@ -31,12 +31,13 @@ export const infoBody = (content: string) => content.replace(/^\[orchestrator in
  * A2-22: the pane shows an order's or answer's `[orchestrator …]` header as a plain heading
  * (`Order from the lead · order 7`, `Answer from the lead · question 2`). Display only: the model keeps the envelope.
  * A2-29: a header opening a numbered item (`1. [orchestrator order wo-2] Goal: two`, the maybe-delivered note) is replaced inline.
+ * Info reads `Info from the lead` without its m-N id, as in the info box (A2-17).
  */
 export const leadHeadings = (markdown: string) =>
-  markdown.replace(/^(\d+\. )?\[orchestrator (order|answer)(?: re)?(?: ([\w-]+))?\]($| )/gm, (match, item: string | undefined, kind: string, id: string | undefined, end: string) => {
+  markdown.replace(/^(\d+\. )?\[orchestrator (order|answer|info)(?: re)?(?: ([\w-]+))?\]($| )/gm, (match, item: string | undefined, kind: string, id: string | undefined, end: string) => {
     if (!item && end) return match; // typed text that merely starts with a header
-    const ref = id ? humanIds(id).trim() : "";
-    const heading = `**${kind === "order" ? "Order" : "Answer"} from the lead${ref ? ` · ${ref}` : ""}**`;
+    const ref = id && kind !== "info" ? humanIds(id).trim() : "";
+    const heading = `**${kind[0].toUpperCase()}${kind.slice(1)} from the lead${ref ? ` · ${ref}` : ""}**`;
     return item ? `${item}${heading}${end}` : `${heading}\n`;
   });
 
