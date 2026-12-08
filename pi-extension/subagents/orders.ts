@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
@@ -681,8 +682,11 @@ function resumeSavedCloses(running: OrderTracking): { paths: Set<string>; orders
   return covered;
 }
 
-/** A terminal message; `envelope`: its file in the child's `.reports/` when it was saved there to be retried (sendFinal). */
-export type FinalMessage = ParentMessage & { envelope?: string };
+/**
+ * A terminal message; `envelope`: its file in the child's `.reports/` when it was saved there to be retried (sendFinal).
+ * `onConfirm`: the close to run once the lead has it, when it couldn't be saved.
+ */
+export type FinalMessage = ParentMessage & { envelope?: string; onConfirm?: () => void };
 
 /**
  * The ONE terminal message for a closed child. `result` is what the close
@@ -690,9 +694,9 @@ export type FinalMessage = ParentMessage & { envelope?: string };
  * lines the child never took and orders it accepted but never reported are
  * listed in a single `subagent_undelivered` steer instead. Every open order is
  * closed here: this message (or an auto-exit child's final result) is its reply.
- * `finish` completes the message (e.g. worktree lines). A2-6: the steer is saved
+ * `finish` completes the message (e.g. worktree lines). A2-6: the message is saved
  * in the child's `.reports/` (`envelope`) before the inbox is moved and the
- * orders closed; if it can't be saved, neither happens and the next close lists them again.
+ * orders closed; if it can't be saved, both wait until the lead has it (`onConfirm`).
  */
 export function closeNote(
   running: Pick<RunningSubagent, "name" | "agent" | "sessionFile" | "persistent" | "orders">,
@@ -712,13 +716,21 @@ export function closeNote(
   const unreported = running.persistent
     ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
     : [];
-  const closeOrders = () => {
-    for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  const closeOrders = [...accepted, ...queued];
+  // Saved before anything is closed; unsaved, it is sent from memory and the close runs once the lead has it.
+  const saveThenClose = (final: ParentMessage, plan: ClosePlan): FinalMessage => {
+    let envelope: string;
+    try {
+      envelope = saveFinal(running.sessionFile, final, plan);
+    } catch {
+      return { ...final, onConfirm: () => runClosePlan(plan, running) };
+    }
+    runClosePlan(plan, running);
+    return { ...final, envelope };
   };
   const error = undelivered.errors.join("; ");
   if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) {
-    closeOrders();
-    return finish(result);
+    return closeOrders.length ? saveThenClose(finish(result), { lines: [], files: [], archives: [], orders: closeOrders }) : finish(result);
   }
 
   const show = (line: InboxMessage) => {
@@ -756,15 +768,7 @@ export function closeNote(
     },
     options: { triggerTurn: true, deliverAs: "steer" },
   });
-  let envelope: string;
-  const plan = { ...undelivered.plan, orders: [...accepted, ...queued] };
-  try {
-    envelope = saveFinal(running.sessionFile, note, plan);
-  } catch {
-    return note;
-  }
-  runClosePlan(plan, running);
-  return { ...note, envelope };
+  return saveThenClose(note, { ...undelivered.plan, orders: closeOrders });
 }
 
 /** Save a terminal message in the child's `.reports/` (CloseEnvelope), with its close's plan; returns its file. Throws when it can't. */
@@ -784,17 +788,19 @@ function closeEnvelopeMessage(payload: CloseEnvelope): ParentMessage {
 
 /**
  * Send a child's terminal message (close note or result card): saved in its `.reports/` first (closeNote
- * already did when it moved the inbox) and delivered like a report (A2-4), so Esc or a lead restart doesn't
- * lose it. Sent once, unsaved, only when it can't be saved.
+ * already did when it closed something) and delivered like a report (A2-4), so Esc or a lead restart doesn't
+ * lose it. One that can't be saved is retried from memory for this lead session.
  */
 export function sendFinal(sessionFile: string, final: FinalMessage): void {
-  const { envelope, ...message } = final;
+  const { envelope, onConfirm, ...message } = final;
   let file = envelope;
-  try {
-    file ??= saveFinal(sessionFile, message);
-  } catch {}
-  if (file) handOff(file, sessionFile, () => message);
-  else live.pi?.sendMessage(message.message, message.options);
+  if (!file && !onConfirm) {
+    try {
+      file = saveFinal(sessionFile, message);
+    } catch {}
+  }
+  // Unsaved: kept in memory and retried like a saved one for this lead session.
+  handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, () => ({ ...message, apply: onConfirm }));
 }
 
 /**

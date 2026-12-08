@@ -1224,15 +1224,15 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       assert.deepEqual(notes(lead), ["api", "web"]);
       assert.deepEqual(queuedFiles(`${web.sessionFile}.reports`), []);
 
-      // Can't be saved: the inbox and orders stay for the next close; the note still goes.
+      // Can't be saved: the note goes from memory, and the inbox and orders are closed once the lead has it.
       const db = register("db", "/tmp/flock-test.sock");
       mkdirSync(`${db.sessionFile}.reports`);
       fs.chmodSync(`${db.sessionFile}.reports`, 0o500);
       start();
       fs.chmodSync(`${db.sessionFile}.reports`, 0o700);
       assert.ok(notes(lead).includes("db"));
-      assert.equal(queuedInbox(db.sessionFile).length, 1);
-      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "accepted");
+      assert.equal(queuedInbox(db.sessionFile).length, 0);
+      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "reported");
     } finally {
       runningMap.clear();
       tmux.restore();
@@ -1359,9 +1359,37 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       testApi.setOrderState(child, "wo-1", "accepted");
       testApi.setOrderState(child, "wo-2", "accepted");
       const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
-      assert.equal(testApi.closeNote(child, result), result);
+      const final = testApi.closeNote(child, result);
+      assert.deepEqual([final.message, final.options], [result.message, result.options]);
+      assert.ok(existsSync(final.envelope), "saved before its orders close");
       assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review 3: an auto-exit result that can't be saved closes its orders only once the lead has it, and Esc doesn't lose it", async () => {
+    const dir = createTestDir("pi-v2-auto-unsaved-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir, { persistent: false });
+      testApi.setOrderState(child, "wo-1", "accepted");
+      mkdirSync(`${child.sessionFile}.reports`);
+      fs.chmodSync(`${child.sessionFile}.reports`, 0o500);
+      const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
+      const final = testApi.closeNote(child, result);
+      assert.equal(final.envelope, undefined);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "accepted", "open until the lead has its reply");
+      lead.start();
+      testApi.sendFinal(child.sessionFile, final);
+      lead.abort(); // Esc in the busy lead, then the run settles: the result goes now.
+      lead.settle(); // the run it started settles: confirmed
+      assert.deepEqual(lead.entries.map((entry) => entry.content), ["done"]);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+    } finally {
+      fs.chmodSync(`${dir}/api.jsonl.reports`, 0o700);
       rmSync(dir, { recursive: true, force: true });
     }
   });
