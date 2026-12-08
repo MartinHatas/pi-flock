@@ -195,7 +195,7 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `flock ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)}`;
+const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
