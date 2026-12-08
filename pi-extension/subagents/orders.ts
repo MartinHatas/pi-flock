@@ -9,8 +9,8 @@ import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
-import { formatElapsed, oneLine } from "./renderers.ts";
-import { humanIds } from "./display.ts";
+import { formatElapsed } from "./renderers.ts";
+import { humanIds, oneLine } from "./display.ts";
 import {
   live,
   observeRunningSubagent,

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
+import { oneLine } from "./display.ts";
 
 export type SubagentActivityPhase = "starting" | "active" | "waiting" | "done";
 export type SubagentActivityScope = "agent" | "turn" | "provider" | "streaming" | "tool";
@@ -104,7 +104,7 @@ export function assistantSnippet(message: unknown): string | undefined {
   const content = (message as { content?: unknown } | null | undefined)?.content;
   if (!Array.isArray(content)) return undefined;
   const text = content.findLast((part) => part?.type === "text" && typeof part.text === "string")?.text as string | undefined;
-  const line = text?.split(/\r?\n/).map((l) => stripVTControlCharacters(l).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).at(-1);
+  const line = text?.split(/\r?\n/).map(oneLine).filter(Boolean).at(-1);
   if (!line) return undefined;
   return line.length <= LAST_TEXT_MAX_LENGTH ? line : `…${line.slice(-(LAST_TEXT_MAX_LENGTH - 1))}`;
 }

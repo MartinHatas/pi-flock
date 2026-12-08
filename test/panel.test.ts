@@ -1166,9 +1166,9 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     const { frameBox, frameRow } = await import("../pi-extension/subagents/frame.ts");
     const coloured = `${paletteModule.PALETTE.working.ansi}a coloured title that is long${paletteModule.RESET}`;
     for (const width of [1, 2, 3, 4, 5, 10, 20, 47, 120]) {
-      const lines = frameBox({ title: coloured, right: "~/workspace/api", body: [" ◎ a goal that is far too long to fit in a narrow pane", [" left", "right "], ""], hint: "/flock", hintRight: "tools" }, width);
+      const lines = frameBox({ title: coloured, right: "~/workspace/api", body: [" ◎ a goal that is far too long to fit in a narrow pane", " left", ""], hint: "/flock", hintRight: "tools" }, width);
       assert.equal(lines.length, 5, `width ${width}`);
-      for (const line of lines) assert.equal(visibleWidth(line), width, `width ${width}: ${JSON.stringify(strip(line))}`);
+      for (const line of [...lines, frameRow(" left", "right ", width)]) assert.equal(visibleWidth(line), width, `width ${width}: ${JSON.stringify(strip(line))}`);
     }
     const twenty = frameBox({ title: "title", body: [" ◎ a goal that is far too long"], hint: "/flock" }, 20).map(strip);
     assert.deepEqual(twenty, ["╭ title ───────────╮", "│ ◎ a goal that is…│", "╰ /flock ──────────╯"]);

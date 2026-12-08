@@ -32,13 +32,13 @@ import {
 import { focusLeadPane, paneBadge, ringBell } from "./tmux.ts";
 import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion } from "./palette.ts";
-import { displayPath } from "./display.ts";
+import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
-import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
+import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
 

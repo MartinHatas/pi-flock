@@ -1,10 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { stripVTControlCharacters } from "node:util";
 import { stateFg } from "./progress.ts";
 import type { StatePhase } from "./palette.ts";
-import { displayPath, humanIds } from "./display.ts";
+import { displayPath, humanIds, oneLine } from "./display.ts";
 import { formatReportChip, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
 import { PANE_CLOSED } from "./state.ts";
@@ -59,9 +58,6 @@ export function formatUsageSegments(stats: SessionStats): string[] {
   if (stats.cost) segs.push(`$${stats.cost.toFixed(3)}`);
   return segs;
 }
-
-/** Child text on one line, with control sequences removed so it can't break the panel. */
-export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
 /** A closed child's worktree, branch, state and cleanup command (UX-9); shown in full, so the command can be copied. */
 const leftBehindLines = (details: { leftBehind?: unknown }): string[] =>

@@ -1,5 +1,9 @@
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+
+/** Text on one line, control sequences removed, so child and user text can't break a panel, overlay, bell or note. */
+export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
 /**
  * Path for human eyes: `~` or `~/…` under `home`, anything else unchanged.
