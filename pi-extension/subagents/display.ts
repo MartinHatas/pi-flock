@@ -1,9 +1,17 @@
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 /** Text on one line, control sequences removed, so child and user text can't break a panel, overlay, bell or note. */
 export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
+
+/** `prefix` and `text` wrapped to `width`, continuation lines indented under the text. The text's own line breaks stay; each line is cleaned like `oneLine`. */
+export function hangingWrap(prefix: string, text: string, width = Infinity): string[] {
+  const indent = " ".repeat(visibleWidth(prefix));
+  const rows = text.split(/\r?\n/).map(oneLine).filter(Boolean).flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - indent.length)));
+  return (rows.length ? rows : [""]).map((row, i) => (i ? indent : prefix) + row);
+}
 
 /**
  * Path for human eyes: `~` or `~/…` under `home`, anything else unchanged.

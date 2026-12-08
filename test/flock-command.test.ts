@@ -425,6 +425,26 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.ok(view.render(30).every((line: string) => visibleWidth(line) === 30));
   });
 
+  it("wraps a long goal check under its text, keeps its line breaks and caps it at 3 rows (UX-11)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const plainText = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+    const criteria = ["provider and consumer contract tests pass on main", "docs\nchangelog", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"];
+    const data = dashboardData({ children: [], goal: { objective: "Ship it", criteria, status: "active", accepted: [true] } });
+    const lines = plainText(new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data, () => {}).render(32));
+    const start = lines.findIndex((line) => line.includes("✓ 1."));
+    assert.deepEqual(lines.slice(start, start + 8).map((line) => line.slice(1, -1).trimEnd()), [
+      "   ✓ 1. provider and consumer",
+      "        contract tests pass on",
+      "        main",
+      "   • 2. docs",
+      "        changelog",
+      "   • 3. one two three four",
+      "        five six seven eight",
+      "        nine ten eleven twelv…",
+    ]);
+    assert.match(lines[start + 8], /↳ No recap yet/);
+  });
+
   it("renders at every narrow width without throwing, each line exactly as wide (S2-02)", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     for (const data of [dashboardData(), dashboardData({ children: [] })]) {

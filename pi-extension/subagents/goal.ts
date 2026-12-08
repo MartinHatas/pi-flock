@@ -1,6 +1,7 @@
 import { PROGRESS_CHANGED } from "./progress.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkContextFiles } from "./checkout.ts";
+import { hangingWrap } from "./display.ts";
 
 export const goalBadges = {
   active: { label: "◉ IN PROGRESS", color: "accent" },
@@ -24,9 +25,9 @@ export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "uncheck",
 export const goalChecks = (goal: Pick<Goal, "criteria" | "accepted">) =>
   goal.criteria.length ? `${goal.criteria.filter((_, i) => goal.accepted?.[i]).length}/${goal.criteria.length} checks` : "no checks";
 
-/** Numbered checks, `✓` when accepted: `✓ 1. tests pass`, `• 2. docs`. */
-export const checkLines = (goal: Pick<Goal, "criteria" | "accepted">) =>
-  goal.criteria.map((criterion, i) => `${goal.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion}`);
+/** Numbered checks, `✓` when accepted: `✓ 1. tests pass`, `• 2. docs`; wrapped to `width` and at the check's own line breaks, indented under its text. */
+export const checkLines = (goal: Pick<Goal, "criteria" | "accepted">, width?: number) =>
+  goal.criteria.flatMap((criterion, i) => hangingWrap(`${goal.accepted?.[i] ? "✓" : "•"} ${i + 1}. `, criterion, width));
 
 /** `Lead may also: a, b` for the goal show and dashboard, or undefined. */
 export const leadMayLine = (goal?: Pick<Goal, "leadMay">) => (goal?.leadMay?.length ? `Lead may also: ${goal.leadMay.join(", ")}` : undefined);
@@ -46,7 +47,9 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   const current = readGoal(ctx);
   if (command === "show") {
     const leadMay = leadMayLine(current);
-    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${checkLines(current).map((line) => `\n${line}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
+    // Pi's note pads one column each side; it rewraps (without the indent) only when the terminal gets narrower.
+    const width = process.stdout.columns ? process.stdout.columns - 2 : undefined;
+    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${checkLines(current, width).map((line) => `\n${line}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;

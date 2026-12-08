@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Changed: a long goal check wraps onto continuation lines indented under its text in the dashboard top (at most 3 rows a check, the last ending in `…`) and in `/flock goal show`, instead of being cut off at the edge. Line breaks in a check stay line breaks there and in `/flock progress`. The lead's panel row still shows the goal on one line.
 - Changed: the launch and reopen previews (and the batch approval dialog) always name the model the child will run, after any fallback: `Model: github-copilot/claude-opus-5.5 · thinking high` for a profile pin or an explicit `model`, `Model: openai/gpt-5 (your default)` for a profile without one. A fallback still adds its `model … unavailable → using your default …` note under it.
 
 ## [0.3.0] - 2026-12-08
