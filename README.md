@@ -113,7 +113,7 @@ A name belongs to one child for the whole session, live or closed, and names ign
 
 A child calls `ask_question` when it needs a decision. Each question gets an id (`q-3`) and names the order it belongs to.
 
-- **For you** (`audience: "user"`): a dialog opens in the child's own pane, under its card. Pick one of the child's options (checkboxes when several may apply), `Other…` to type your own answer, or Esc to cancel. A question without options is a text box. A dialog taller than the pane (its rows minus 8, left for the card and Pi's footer) pages its body: the selected option and its description, or the answer you type, stay in view, Page Up/Page Down scroll the question, the top edge shows where you are (`18–23 of 26`) and the hint adds `PgUp/Dn scroll`. While the dialog is open, the card shows `? ASKING` and `↪ answer the question below`, the pane border gets a reversed ` ● `, and the bell rings once. Your answer goes straight back to the child, which carries on. The lead's model is not woken: it gets dim notes (`Sub-agent "api": asks YOU in its pane q-3 (re wo-7): …`, then `answered q-3 (re wo-7): …` or `cancelled q-3 (re wo-7): …` with the question, never your answer; on screen they read `question 3` and `order 7`), and the panel row says `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there`. A question still open after `PI_FLOCK_QUESTION_REMIND_MS` gets a toast and one bell in the lead.
+- **For you** (`audience: "user"`): a dialog opens in the child's own pane, under its card. Pick one of the child's options (checkboxes when several may apply), `Other…` to type your own answer, or Esc to cancel. A question without options is a text box. A dialog taller than the pane (its rows minus 8, left for the card) pages its body: the selected option and its description, or the answer you type, stay in view, Page Up/Page Down scroll the question, the top edge shows where you are (`18–23 of 26`) and the hint adds `PgUp/Dn scroll`. While the dialog is open, the card shows `? ASKING` and `↪ answer the question below`, the pane border gets a reversed ` ● `, and the bell rings once. Your answer goes straight back to the child, which carries on. The lead's model is not woken: it gets dim notes (`Sub-agent "api": asks YOU in its pane q-3 (re wo-7): …`, then `answered q-3 (re wo-7): …` or `cancelled q-3 (re wo-7): …` with the question, never your answer; on screen they read `question 3` and `order 7`), and the panel row says `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there`. A question still open after `PI_FLOCK_QUESTION_REMIND_MS` gets a toast and one bell in the lead.
 - **For the lead** (default): the child stops and shows `? ASKING`. The lead sees `Sub-agent "api" asks q-3 (re wo-7)` (on screen: `asks question 3 on order 7`) and replies with an `answer` message with `re: "q-3"`. You can answer it yourself with `a` in the dashboard, or by typing in the child pane. With several questions pending, the child waits until each is answered by id; an answer without `re`, or your own reply in the child pane, clears them all. A busy lead (in a long tool call or a launch approval) gets the question only when its run ends, so you get a toast and a bell at once instead: `api asks the lead question 3: … — the lead is busy and gets it when its run ends; to answer now: /flock then a`. A question answered before it reached the lead's model goes to it as a dim record (`asked question 3 · settled, no reply needed`), never as a question to answer. Its reminder (`PI_FLOCK_QUESTION_REMIND_MS`) counts from when the lead got it and says so: `Reminder: "api" still waits for your answer to q-3 (re wo-7), delivered to you 10m ago.`
 - A child without a UI sends a question for you to the lead instead, and the lead's model asks you and relays the answer.
 
@@ -208,7 +208,7 @@ The lead shows one panel above its editor:
 │ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                                 asking · question 2 → YOU │
 │   ↳ asks YOU in its pane: "Ship v1 or v2 of the odds-ap…" · /flock → Enter to answer there    │
 │ ✓ 12:34  ◆7 docs (/r/docs)                      ready to close · merged · /flock → c to close │
-╰ ? web needs your answer · /flock then Enter ──────────────────────────────────────────────────╯
+╰ ? web needs your answer · /flock then Enter ──── ⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k ╯
 ```
 
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `delegate` is flock mode (`/flock on|off`, dashboard `o`): on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
@@ -216,7 +216,8 @@ The lead shows one panel above its editor:
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. Ready-to-close rows sort to the bottom.
 - **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
+- **Bottom right:** what Pi's footer showed: the git branch, the model and thinking level, the session cost and the context use, e.g. `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k` (see [Pi's footer](#pis-footer)).
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`. Both end in the same footer bits, right-aligned.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -291,10 +292,10 @@ Each child shows its own card above its editor, in the same frame as the lead's 
 ╭ ◆5 api · ⠋ WORKING · order 7 ───────────────────────────────────────── ~/workspace/api ╮
 │ ◎ Ship odds-api v2 contract                                                            │
 │ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
-╰ /flock → Tools list ───────────────────────────────────────────────────────────────────╯
+╰ /flock → Tools list ─────────────────────── claude-opus-5.5 • high · $0.84 · 8.1%/1.0M ╯
 ```
 
-The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The footer names that next step, with `/flock → Tools list` on the right; with no next step, `/flock → Tools list` alone.
+The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The bottom edge names that next step, with `/flock → Tools list` on the right; with no next step, `/flock → Tools list` alone. Its right end shows the model and thinking level, the session cost and the context use (see [Pi's footer](#pis-footer)); `/flock → Tools list` beside a next step goes first when they don't fit.
 
 | Badge | Phase |
 | --- | --- |
@@ -310,7 +311,16 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 
 The last report's outcome (`REPORTED` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it, and so does a follow-up report you get from a `REPORTED` child.
 
-In panes under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─╯`. Auto-exit children get the same card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
+In panes under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─ <footer bits> ╯`. Auto-exit children get the same card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
+
+### Pi's footer
+
+pi-flock replaces Pi's two-line footer with an empty one in the lead and in every child, so each pane gets those 2 lines back. The useful parts move to the frames pi-flock already draws:
+
+- **Lead:** the right end of the panel's bottom edge, or of its one-line form (no children, `🦆 flock off`): `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k`.
+- **Child:** the right end of its card's bottom edge, compact card included, without the branch (the card shows the checkout): `claude-opus-5.5 • high · $0.84 · 8.1%/1.0M`.
+
+The numbers are Pi's own: the cost sums every entry, sub-agent usage included, and the context use comes from Pi's context usage (amber over 70%, red over 90%; `?%` right after a compaction). When the edge is too narrow the branch drops first, then the model, then the cost; the context use goes last. Pi's token counts (`↑ ↓ R W CH`), the cwd line, the `(auto)` compaction mark and other extensions' `setStatus` texts are no longer shown. In a session without a UI Pi keeps its own footer.
 
 ### Pane borders
 

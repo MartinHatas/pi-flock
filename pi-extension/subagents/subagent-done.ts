@@ -41,6 +41,7 @@ import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STE
 import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
+import { footerBits, registerFooter } from "./footer.ts";
 
 /** Turn state a child hands to its next instance across `/reload` (A2-7). */
 const RELOAD_STATE = Symbol.for("pi-flock/child-reload-state");
@@ -158,7 +159,9 @@ export default function (pi: ExtensionAPI) {
       next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0),
     };
   };
-  const refreshProgress = registerProgress(pi, progressState, { hint: "/flock → Tools list", focused: paneFocused });
+  // Pi's footer is replaced; the card's bottom edge shows model, cost and context % (the checkout is on the card already).
+  registerFooter(pi);
+  const refreshProgress = registerProgress(pi, progressState, { hint: "/flock → Tools list", focused: paneFocused, stats: (ctx) => footerBits(ctx) });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
     refreshProgress();
@@ -262,9 +265,6 @@ export default function (pi: ExtensionAPI) {
     }
     renderWidget(ctx, null);
     publishPhase();
-    const badge = paneBadge(process.env.TMUX_PANE ?? "");
-    // The card and pane border already carry the name; the footer only matches the pane colour.
-    if (badge && ctx.hasUI) ctx.ui.setStatus("repo-child", `${badge.ansi}${badge.label}\x1b[0m`);
 
     // Orchestrator messages arrive through a file inbox, not tmux keystrokes,
     // so delivery never depends on what the pane UI is showing.

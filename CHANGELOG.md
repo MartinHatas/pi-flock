@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Changed: pi-flock replaces Pi's two-line footer with an empty one in the lead and in every child, so each pane gets 2 lines back. The useful parts move to flock's own frames: the lead's panel ends its bottom edge (or its one-line form, `🦆 flock off` included) with `⎇ main · claude-opus-5.5 • medium · $39.63 · 40.7%/1.0M`, and a child's card (compact card included) ends its bottom edge with the same without the branch. Cost and context use are Pi's own (sub-agent usage included; amber over 70%, red over 90%). A narrow edge drops the branch, then the model, then the cost, and keeps the context use longest. Pi's token counts, cache stats, cwd line, `(auto)` compaction mark and other extensions' `setStatus` texts no longer show. A session without a UI keeps Pi's footer.
 - Fixed: `/flock autoclose` closed a done child about a second after its report reached the lead, before you could look at its pane, and a follow-up the lead sent right after (`one more fix before merge`) had to reopen it in a new pane. Now it waits until the lead's run that took the report has ended, and a child the lead (or you) sent an order, answer or info since the report stays open until its next done report. A report that reaches an idle lead without starting a run closes at the next refresh, as before. Working, asking, approval, open-order and unread-inbox children still stay open; the close note and card are unchanged.
 
 ## [0.4.0] - 2026-12-08

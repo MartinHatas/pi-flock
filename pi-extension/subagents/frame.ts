@@ -1,5 +1,5 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { ACCENT, RESET } from "./palette.ts";
+import { ACCENT, PALETTE, RESET } from "./palette.ts";
 
 /**
  * The rounded frame shared by the lead's flock panel and each child's card:
@@ -46,4 +46,41 @@ export function frameBox(box: { title: string; right?: string; body: string[]; h
     ...box.body.map((line) => frameRow(line, "", width, color)),
     frameEdge(box.hint ?? "", box.hintRight ?? "", width, "╰╯", color),
   ];
+}
+
+/** Narrowest left text kept beside right-side bits. */
+const MIN_LEFT = 4;
+const BIT_SEPARATOR = `${PALETTE.ready.ansi} · ${RESET}`;
+
+/** The bits that fit in `room` columns, joined with a dim ` · `; bits drop from the front, so the last one stays longest. */
+export function fitBits(bits: string[], room: number): string {
+  for (let i = 0; i < bits.length; i++) {
+    const text = bits.slice(i).join(BIT_SEPARATOR);
+    if (visibleWidth(text) <= room) return text;
+  }
+  return "";
+}
+
+/** Right-side bits beside `leftWidth` columns in `avail`: whatever fits after left and one column, but the last bit may cut left down to MIN_LEFT. */
+function bitsBeside(bits: string[], leftWidth: number, avail: number): string {
+  const last = bits.length ? visibleWidth(bits.at(-1)!) : 0;
+  return fitBits(bits, Math.max(avail - leftWidth - 1, Math.min(last, avail - MIN_LEFT - 1)));
+}
+
+/** The right side of an edge `width` wide: the bits that fit beside `left`. */
+export function edgeBits(left: string, bits: string[], width: number): string {
+  return bitsBeside(bits, left ? visibleWidth(left) + 2 : 0, width - 4);
+}
+
+/** frameEdge with right-side bits that fit beside `left`. */
+export function frameEdgeBits(left: string, bits: string[], width: number, corners: "╭╮" | "╰╯", color = ACCENT): string {
+  return frameEdge(left, edgeBits(left, bits, width), width, corners, color);
+}
+
+/** A plain line: `left`, then the bits that fit, right-aligned. */
+export function lineWithBits(left: string, bits: string[], width: number): string {
+  const right = bitsBeside(bits, visibleWidth(left), width);
+  if (!right) return truncateToWidth(left, width, "…");
+  const cut = truncateToWidth(left, width - visibleWidth(right) - 1, "…");
+  return `${cut}${" ".repeat(Math.max(1, width - visibleWidth(cut) - visibleWidth(right)))}${right}`;
 }
