@@ -374,7 +374,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ flock ● autospawn ○ autoclose ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);

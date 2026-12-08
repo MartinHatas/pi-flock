@@ -611,7 +611,7 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · flock ● autospawn ○ autoclose ○ · /flock"]);
+    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock"]);
     assert.deepEqual([...fresh.widgets.keys()], ["flock-panel"], "no workflow-progress card, no subagent-status box");
     assert.equal(fresh.status.orchestrator, undefined, "no footer status");
     assert.equal(fresh.status["auto-approve"], undefined);

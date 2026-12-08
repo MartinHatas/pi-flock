@@ -77,14 +77,14 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
   { key: "l", label: "l", action: "legend", text: "what the colours mean" },
-  { key: "o", label: "o", action: "flock", text: "flock mode on/off: on, the lead delegates to children; off, a plain pi session" },
+  { key: "o", label: "o", action: "flock", text: "delegate on/off (flock mode): on, the lead hands work to children; off, a plain pi session" },
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "flock", autospawn: "autospawn", autoclose: "autoclose", help: "keys",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", help: "keys",
 };
 
 /** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
@@ -239,7 +239,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split: number) =>
       `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
-    const switches = `flock ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)}`;
+    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)}`;
     const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);

@@ -200,21 +200,21 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 The lead shows one panel above its editor:
 
 ```
-╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ── flock ● autospawn ○ autoclose ○ ╮
-│ ◎ Ship odds-api v2 contract · checks 3                                                     │
-│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                          working │
-│ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                              asking · question 2 → YOU │
-│   ↳ asks YOU in its pane: "Ship v1 or v2 of the odds-ap…" · /flock → Enter to answer there │
-│ ✓ 12:34  ◆7 docs (/r/docs)                   ready to close · merged · /flock → c to close │
-╰ ? web needs your answer · /flock then Enter ───────────────────────────────────────────────╯
+╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ── delegate ● autospawn ○ autoclose ○ ╮
+│ ◎ Ship odds-api v2 contract · checks 3                                                        │
+│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                             working │
+│ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                                 asking · question 2 → YOU │
+│   ↳ asks YOU in its pane: "Ship v1 or v2 of the odds-ap…" · /flock → Enter to answer there    │
+│ ✓ 12:34  ◆7 docs (/r/docs)                      ready to close · merged · /flock → c to close │
+╰ ? web needs your answer · /flock then Enter ──────────────────────────────────────────────────╯
 ```
 
-- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `flock` is flock mode: on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
+- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `delegate` is flock mode (`/flock on|off`, dashboard `o`): on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and how many acceptance checks you accepted, e.g. `◎ Ship odds-api v2 · 2/5 checks` (`no checks` without any). No goal, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. Ready-to-close rows sort to the bottom.
 - **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · flock ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -257,7 +257,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
 | `d` | Autoclose on or off (see [Close](#close)) |
-| `o` / `u` | Flock mode (`flock` switch: on, the lead delegates to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. |
+| `o` / `u` | Delegate on or off: the `delegate` switch is flock mode (on, the lead hands work to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. |
 | `?` | What to do in each state, and the key help |
 | `PgUp` / `PgDn` | Scroll the details or the `?` help |
 | `Esc` | Close the dashboard |
