@@ -159,7 +159,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-12 | P1 | States: merged/done beats live asking/approval, `Status: done` alone shows green close on unmerged worktree (UX2-02); pruned child still offers `m reopen` (UX2-03) | done (02fe60f) | M |
 | A2-13 | P1 | Flock off still injects goal delegation text and `/flock spawn` still starts a turn (UX2-05) | done (7f817b8) | S |
 | A2-14 | P1 | Lead reload loses open in-pane question state (UX2-06); hung tool never becomes `stalled` (UX2-07) | done (858ae5e) | M |
-| A2-15 | P2 | Approval: abort during edit stalls the batch (A1-12); batch footer hides `Esc cancel all` at ~50 cols (UX2-09) | todo | S |
+| A2-15 | P2 | Approval: abort during edit stalls the batch (A1-12); batch footer hides `Esc cancel all` at ~50 cols (UX2-09) | done (6250be2) | S |
 | A2-16 | P2 | Short panes: question dialog has no height budget, dashboard detail/help can't scroll (UX2-08); panel caps children not lines (UX2-12) | todo | M |
 | A2-17 | P2 | Ids leak: `[orchestrator info m-N]` in child, `wo-N` in relay editor heading (UX2-11); README quick start assumes the Copilot model (UX2-10) | todo | S |
 | A2-18 | P2 | Simplify (~160–230 lines): test-only exports/`export *` (S2-04), write-only activity fields (S2-05), pane-typing transport (S2-06), one order record (S2-07), card modes (S2-08), `oneLine` copies + frameBox tuples (S2-09), duplicate phase tests (S2-10) | todo | M |
@@ -169,6 +169,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 ## Log
 
+- A2-15 merged (6250be2): work-order editor runs in ctx.ui.custom (Pi's ExtensionEditorComponent) and closes on abort; batch footer keeps the three decision keys (`R each`/`Enter all` when narrow), scroll keys on their own row. Note: Ctrl+G uses $VISUAL/$EDITOR, not Pi's external-editor setting. 408/408.
 - A2-11/A2-12 merged (02fe60f): dashboard `m` orders carry goal notes (shared `liveMessage`); dashboard borders via frameEdge, no crash at tiny widths; `childRows` carries the status label and all open orders (progress = dashboard); live asking/approval/reported/failed beat done/merged; unmerged done worktree child shows `done · not merged` (no close hint); closed child with removed checkout: `checkout removed; spawn a fresh child`, reopen refused. Auto-close unchanged. Follow-up A2-21 (child card). 406/406.
 - A2-14 merged (858ae5e): lead reload restores open in-pane questions from `subagent_user_question` notes (asked without answered/cancelled, cleared by a later result/close); tool silent ≥5 min shows `working · bash 6m silent · /flock → p` (still working); Legend/README say what `stalled` detects. Skipped: `p` highlight for silent tools, reminder clock restarts at reload. 400/400.
 - A2-20 merged (0ca2a94): relay candidates need an existing cwd and a different git common dir (worktrees/subfolders of the provider's repo excluded), max 5 + `+N more`; `internal…`/`no change crosses…` skips the note. Gaps: card still says relay for internal changes; sync git rev-parse per candidate. 398/398.
