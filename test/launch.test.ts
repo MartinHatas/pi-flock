@@ -1298,6 +1298,36 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.equal(splits(), 0, "no pane");
     }));
 
+    it("A2-6 review 3: a reopen saves its new tmux server in the same registry write as its order id", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const registryDir = join(lead.sessionDir, "artifacts", "s");
+      const sessionFile = join(root, "svc-moved.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-moved" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(registryDir, "svc-moved", { sessionFile, sessionId: "svc-moved", lastOrder: 1, tmuxSocket: "/tmp/old-server" });
+      const restore = setEnv({ TMUX: "/tmp/new-server,1,0" });
+      // Every registry write after the first fails.
+      let writes = 0;
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp") && writes++ > 0) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await lead.reopen("svc-moved"), "launched");
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+        restore();
+      }
+      assert.equal(splits(), 1);
+      assert.deepEqual([readNameRegistry(registryDir)["svc-moved"].lastOrder, readNameRegistry(registryDir)["svc-moved"].tmuxSocket], [2, "/tmp/new-server"]);
+    }));
+
     it("A2-8 review 3: a registry that can't be read is not overwritten by a spawn", withFakeTmux(async ({ splits }) => {
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");

@@ -206,15 +206,15 @@ function writeRegistry(artifactDir: string, registry: NameRegistry): void {
  * answer/info/cancel. The counter lives in the registry entry so ids keep
  * increasing across reload and reopen. Throws when `name` has no entry, or
  * the registry can't be read or the new counter can't be saved: an id handed
- * out without it would be handed out again (A2-8).
+ * out without it would be handed out again (A2-8). `update`: other fields saved in the same write.
  */
-export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string {
+export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message", update: Partial<NameRegistryEntry> = {}): string {
   const registry = readRegistryForWrite(artifactDir);
   const entry = registry[name];
   if (!entry || typeof entry.sessionFile !== "string") throw new Error(`no entry for "${name}" in the name registry`);
   const key = kind === "order" ? "lastOrder" : "lastMessage";
   const next = (Number(entry[key]) || 0) + 1;
-  writeRegistryEntry(artifactDir, registry, name, { ...entry, [key]: next });
+  writeRegistryEntry(artifactDir, registry, name, { ...entry, ...update, [key]: next });
   return `${kind === "order" ? "wo" : "m"}-${next}`;
 }
 

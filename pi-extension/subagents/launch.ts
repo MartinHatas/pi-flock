@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./subagent-done.ts";
 import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
-import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, registerName, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
+import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";
 import { getSubagentActivityFile } from "./activity.ts";
 import {
@@ -566,17 +566,15 @@ export async function resumeSubagent(
     }
     message = approvedTask;
     // The reopen message is the child's next order (an answer to a closed child reopens it as one).
-    // Allocated before the pane: an id that can't be saved fails the reopen (A2-8).
+    // Allocated before the pane: an id that can't be saved fails the reopen (A2-8). Its pane opens on this tmux
+    // server, saved in the same write: only this server can tell it ended (A2-6).
     try {
-      orderId = allocateMessageId(parentArtifactDir, name, "order");
+      orderId = allocateMessageId(parentArtifactDir, name, "order", { tmuxSocket: tmuxSocket() });
     } catch (error: any) {
       const err = `Cannot reopen "${name}": could not save its order id in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). Retry.`;
       return { content: [{ type: "text", text: err }], details: { error: err } };
     }
     surface = createSurface(name, loadout.cwd ?? ctx.cwd);
-    // A2-6: its pane is on this tmux server now; only this server can tell it ended.
-    const reopened = resolveNameInRegistry(parentArtifactDir, name);
-    if (reopened) registerName(parentArtifactDir, name, { ...reopened, tmuxSocket: tmuxSocket() });
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   } finally {
     if (resumeCwd) launchingDirectories.delete(resumeCwd);
