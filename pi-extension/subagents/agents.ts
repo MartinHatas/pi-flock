@@ -24,7 +24,7 @@ export const SubagentParams = Type.Object({
         "A different name for an occupied directory is an error; it does not pick the profile — use `agent` for that.",
     }),
   ),
-  model: Type.Optional(Type.String({ description: "Model override (overrides agent default)" })),
+  model: Type.Optional(Type.String({ description: "Model override (overrides agent default). Never swapped for the user's default: an unavailable one fails the launch." })),
   cwd: Type.Optional(
     Type.String({
       description:

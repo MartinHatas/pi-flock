@@ -126,10 +126,11 @@ export const EMPTY_REPO_ORDER =
 
 /** Detail lines of the launch preview. */
 export function launchPreviewLines(p: {
-  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; readFirst: readonly string[];
+  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; readFirst: readonly string[]; modelNotes?: readonly string[];
 }): string[] {
   return [
     `Profile: ${p.agent}`,
+    ...(p.modelNotes ?? []),
     ...(p.clone && p.clonePath ? [`Clone: ${p.clone} → ${displayPath(p.clonePath)}`] : []),
     `Directory: ${displayPath(p.directory)}`,
     ...(p.intent ? [`Intent: ${p.intent}`] : []),
