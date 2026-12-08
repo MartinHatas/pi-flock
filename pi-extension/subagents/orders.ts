@@ -273,7 +273,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
     const phase = phases.get(running.surface);
     // Settled phases mean the child got its answers (e.g. the human answered in the pane).
     if (phase && phase !== "question" && phase !== "working") running.questions?.clear();
-    const questions = [...(running.questions ?? [])].map(([id, { re }]) => ({ id, re }));
+    const questions = [...(running.questions ?? [])].map(([id, { re, inPane, delivered }]) => ({ id, re, inPane, pending: !inPane && !delivered }));
     for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
       if (question && running.questions?.get(question)?.inPane) {
@@ -304,7 +304,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
  * HANDOFF_SENDS times in all. After a lead restart the files are read again:
  * one already in the session takes effect without a resend.
  */
-type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; settled?: () => ParentMessage | undefined; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
@@ -359,6 +359,13 @@ function drainHandoffs(): void {
       handoff.gaveUp = true;
       continue;
     }
+    // A2-26: a question answered while it waited (the lead was busy) goes as a display-only note, never as a question again.
+    const settled = handoff.settled?.();
+    if (settled) {
+      handoff.message = { ...settled.message, details: { ...settled.message.details, envelope } };
+      handoff.options = settled.options;
+      handoff.settled = undefined;
+    }
     waiting = true;
     if (turn(handoff) && turnBusy) continue;
     if (turn(handoff)) turnBusy = true;
@@ -380,13 +387,14 @@ function drainHandoffs(): void {
 /**
  * Send what `build` makes of queued `file` to the lead; it takes effect (`apply`) when confirmed.
  * `re`: the order a terminal report closes, so a close note doesn't list it as unreported meanwhile.
+ * `settled`: what to send instead once the message no longer needs the lead (checked before every send).
  * Returns false: the file stays until then.
  */
-function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string }): false {
+function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string; settled?: Handoff["settled"] }): false {
   const envelope = basename(file);
   if (!handoffs.has(envelope)) {
-    const { message, options, apply = () => {}, re } = build();
-    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, sends: 0 });
+    const { message, options, apply = () => {}, re, settled } = build();
+    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, settled, sends: 0 });
   }
   drainHandoffs();
   return false;
@@ -494,6 +502,10 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
     // A headless child routes the user's question here; tell the user where to answer, once per question.
     if (toUser && fresh && live.ctx?.hasUI) {
       live.ctx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
+    } else if (fresh && live.ctx?.hasUI && !live.ctx.isIdle()) {
+      // A2-26: a busy lead (a long tool call, an approval dialog) sees it only when its run ends; tell the human now.
+      live.ctx.ui.notify(`${name} asks the lead ${humanIds(id)}: ${oneLine(payload.question)} — the lead is busy and gets it when its run ends; to answer now: /flock then a`, "warning");
+      ringBell(`${name} asks the lead: ${oneLine(payload.question).slice(0, 120)}`);
     }
     const reply = `subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" })`;
     const replyHint = `\n\nReply with ${reply} — the same name works whether it is still running or has since exited. It stays open until you reply.`;
@@ -501,23 +513,39 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       ? "\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself."
       : "";
     const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
+    const details = {
+      name,
+      agent: running.agent,
+      question: payload.question,
+      id,
+      ...(re ? { re } : {}),
+      ...(audience ? { audience } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
 
     return {
       message: {
         customType: "subagent_question",
         content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${replyHint}`,
         display: true,
-        details: {
-          name,
-          agent: running.agent,
-          question: payload.question,
-          id,
-          ...(re ? { re } : {}),
-          ...(audience ? { audience } : {}),
-          ...(sessionId ? { sessionId } : {}),
-        },
+        details,
       },
       options: { triggerTurn: true, deliverAs: "steer" },
+      // Its reminder waits until the lead has it (A2-26).
+      apply: () => {
+        const open = running.questions?.get(id);
+        if (open) open.delivered = true;
+      },
+      // Answered (dashboard `a`, or the lead's own reply) or settled by the child before it went: a record, no turn.
+      settled: () => running.questions?.has(id) ? undefined : {
+        message: {
+          customType: "subagent_question",
+          content: `Sub-agent "${name}" asked ${id}${re ? ` (re ${re})` : ""}, settled before it reached you (answered, or the child moved on); no reply needed:\n\n${payload.question}`,
+          display: true,
+          details: { ...details, settled: true },
+        },
+        options: { triggerTurn: false },
+      },
     };
   }));
 }

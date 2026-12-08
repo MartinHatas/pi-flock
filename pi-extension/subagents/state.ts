@@ -108,8 +108,11 @@ export interface RunningSubagent {
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
   reminders?: ReminderClocks;
-  /** P-6 open questions by id: routed to the orchestrator, or (`inPane`, U-8) asked of the user in the child's own pane. */
-  questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean }>;
+  /**
+   * P-6 open questions by id: routed to the orchestrator, or (`inPane`, U-8) asked of the user in the child's own pane.
+   * `delivered`: the question is in the lead's session (A2-26: only then does its reminder run).
+   */
+  questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean; delivered?: boolean }>;
   /** Latest terminal report, for the dashboard. */
   lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
   /** Current git branch of `cwd` (best-effort, refreshed every 10s). */

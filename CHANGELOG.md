@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed: a child's question to a busy lead (a long tool call, a launch approval) waited unseen until the lead's run ended, a `has waited 10m` reminder reached the lead's model before the question itself, and a question you answered meanwhile (dashboard `a`) still reached the model afterwards as a question to answer. Now a question to a busy lead shows a toast and rings the bell at once (`api asks the lead question 1: … — the lead is busy and gets it when its run ends; to answer now: /flock then a`); one answered or settled before it reached the lead goes as a dim, no-turn record (`asked question 1 · settled, no reply needed`); and its reminder starts only once the lead has it and reads `Reminder: "api" still waits for your answer to q-1 (re wo-7), delivered to you 10m ago. Reply with subagent_message(…)`.
+
 ## [0.3.0] - 2026-12-08
 
 - Fixed: a done child in a flock worktree whose branch isn't merged had a `✓ READY TO CLOSE` border while its card said `✓ DONE · NOT MERGED`. The border now says `✓ DONE · NOT MERGED` too, from the card's own merge check; the child publishes it as `@pi-child-unmerged` and `@pi-child-phase` stays `done`, so the lead's `done · not merged` row is unchanged. Border formats from earlier versions are upgraded in place.

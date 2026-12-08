@@ -277,17 +277,21 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         const icon = stateFg("question", "?");
         const ids = [details.id ? humanIds(details.id) : "", details.re ? `on ${humanIds(details.re)}` : ""].filter(Boolean).join(" ");
         const userTag = details.audience === "user" ? ` ${stateFg("question", "→ user")} ${theme.bold(theme.inverse(stateFg("question", " YOU ")))}` : "";
-        const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", `— asks ${ids || "a question"}`)}${userTag}`;
+        // A2-26: a question answered before it reached the lead is a record only.
+        const asks = details.settled ? `— asked ${ids || "a question"} · settled, no reply needed` : `— asks ${ids || "a question"}`;
+        const header = `${icon} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ${theme.fg("dim", asks)}${userTag}`;
 
         const contentLines = [header];
 
         if (options.expanded) {
           contentLines.push("");
           contentLines.push(details.question ?? "");
-          contentLines.push("");
-          contentLines.push(
-            theme.fg("dim", `Reply: subagent_message({ name: "${name}", kind: "answer"${details.id ? `, re: "${details.id}"` : ""}, message: "…" })`),
-          );
+          if (!details.settled) {
+            contentLines.push("");
+            contentLines.push(
+              theme.fg("dim", `Reply: subagent_message({ name: "${name}", kind: "answer"${details.id ? `, re: "${details.id}"` : ""}, message: "…" })`),
+            );
+          }
         } else {
           const preview = (details.question ?? "").split("\n")[0].slice(0, width - 10);
           contentLines.push(theme.fg("dim", preview));
