@@ -122,7 +122,9 @@ export async function withIsolatedAgentEnv(
  * ending (busy) until `settle(true)`; a steer sent in between stays queued for
  * the next run. `abort()` is both at once. `settle()` fires agent_settled; a
  * turn-starting message sent while its handlers run is sent after them, as Pi
- * defers it.
+ * defers it. `settleAsync()` is a settle whose handlers include a slow async one:
+ * until the returned function runs, the lead looks idle, but a turn-starting
+ * message sent meanwhile is still held.
  */
 function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknown) {
   const entries: any[] = [];
@@ -158,17 +160,18 @@ function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknow
     hasPendingMessages: () => steers.length > 0,
     sessionManager: { getEntries: () => [...entries], getBranch: () => [...entries], getSessionId: () => undefined, getSessionDir: () => undefined },
   };
-  const settle = (aborted = false) => {
+  /** agent_settled; the returned function ends it (another extension's async handler still running until then). */
+  const settleAsync = (aborted = false) => {
     busy = false;
     noTurn.splice(0).forEach(append);
     settling = true;
-    try {
-      fire("agent_settled", { type: "agent_settled", aborted }, ctx);
-    } finally {
+    fire("agent_settled", { type: "agent_settled", aborted }, ctx);
+    return () => {
       settling = false;
-    }
-    for (const [message, options] of deferred.splice(0)) send(message, options);
+      for (const [message, options] of deferred.splice(0)) send(message, options);
+    };
   };
+  const settle = (aborted = false) => settleAsync(aborted)();
   return {
     entries,
     steers,
@@ -177,6 +180,7 @@ function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknow
     start() { busy = true; },
     turn() { steers.splice(0).forEach(append); },
     escape() { steers.length = 0; },
+    settleAsync,
     abort() { steers.length = 0; settle(true); },
     holdRuns() { hold = true; },
     failRuns(n: number) { failing = n; },

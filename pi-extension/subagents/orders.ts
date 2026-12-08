@@ -311,16 +311,21 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
  * Pi keeps a steer sent to a busy lead in memory, where Esc drops it or a later
  * run takes it, so it could be neither confirmed nor resent safely. A
  * display-only one goes any time (Pi appends it when the turn ends). A sent
- * message not in the session once the lead is idle again was lost (its run
- * failed to start, or Esc came before it was appended): sent again, up to
+ * message is lost once a lead run settled after it without it in the session
+ * (Esc came before it was appended), or no run took it up in time (its run
+ * failed to start); see inFlight. Then it is sent again, up to
  * HANDOFF_SENDS times in all. After a lead restart the files are read again:
  * one already in the session takes effect without a resend.
  */
-type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; sends: number; gaveUp?: boolean };
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
+/** A send no lead run took up (its run failed to start) counts as lost after this long. */
+const ATTEMPT_TIMEOUT_MS = 30_000;
 let drainTimer: ReturnType<typeof setTimeout> | undefined;
+/** agent_settled count of this lead session: a send is lost once a run that followed it settled without it. */
+let settles = 0;
 
 function inLeadSession(envelope: string): boolean {
   const entries = (live.ctx?.sessionManager.getEntries() ?? []) as Array<{ type: string; details?: { envelope?: unknown } }>;
@@ -339,15 +344,26 @@ function confirmHandoff(envelope: string, handoff: Handoff): boolean {
   return true;
 }
 
+/**
+ * The last send of `handoff` may still land: Pi reports idle while agent_settled handlers run but holds a
+ * turn-starting send until they finish, so looking idle proves nothing. It is lost once a run settled after
+ * it (the run it started, or the one that took it up) without it being in the session, or once no run took it
+ * up within ATTEMPT_TIMEOUT_MS while the lead was idle.
+ */
+function inFlight(handoff: Handoff, idle: boolean): boolean {
+  const { attempt } = handoff;
+  return !!attempt && settles === attempt.settles && !(idle && Date.now() - attempt.at >= ATTEMPT_TIMEOUT_MS);
+}
+
 /** Confirm what reached the lead session; send what is due (see Handoff). */
 function drainHandoffs(): void {
   const idle = !live.ctx || live.ctx.isIdle();
-  let turnBusy = !idle;
+  const turn = (handoff: Handoff) => handoff.options.triggerTurn !== false;
   let waiting = false;
+  for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
+  let turnBusy = !idle || [...handoffs.values()].some((handoff) => turn(handoff) && inFlight(handoff, idle));
   for (const [envelope, handoff] of handoffs) {
-    if (confirmHandoff(envelope, handoff)) continue;
-    // Sent and the lead still busy: it may yet land.
-    if (handoff.sends && !idle) {
+    if (inFlight(handoff, idle)) {
       waiting = true;
       continue;
     }
@@ -357,10 +373,10 @@ function drainHandoffs(): void {
       continue;
     }
     waiting = true;
-    const turn = handoff.options.triggerTurn !== false;
-    if (turn && turnBusy) continue;
-    if (turn) turnBusy = true;
+    if (turn(handoff) && turnBusy) continue;
+    if (turn(handoff)) turnBusy = true;
     handoff.sends++;
+    handoff.attempt = { settles, at: Date.now() };
     live.pi?.sendMessage(handoff.message, handoff.options);
     confirmHandoff(envelope, handoff);
   }
@@ -389,8 +405,9 @@ function handOff(file: string, sessionFile: string, build: () => ParentMessage &
   return false;
 }
 
-/** The lead's run settled: confirm what reached its session, send what is due. */
+/** The lead's run settled: a send it didn't take up is lost; confirm what reached its session, send what is due. */
 export function settleHandoffs(): void {
+  settles++;
   drainHandoffs();
 }
 
