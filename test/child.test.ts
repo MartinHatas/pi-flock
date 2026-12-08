@@ -280,7 +280,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.deepEqual([order, answer, info].map(isOrderText), [true, false, false]);
   });
 
-  async function bootChild(agent?: string, opts: { autoExit?: boolean; pane?: string } = {}) {
+  async function bootChild(agent?: string, opts: { autoExit?: boolean; pane?: string; order?: string } = {}) {
     const dir = createTestDir("pi-report-");
     const sessionFile = join(dir, "child.jsonl");
     const restoreEnv = setEnv({
@@ -289,6 +289,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       PI_SUBAGENT_AUTO_EXIT: opts.autoExit ? "1" : undefined,
       PI_SUBAGENT_GOAL: undefined,
       PI_SUBAGENT_AGENT: agent || undefined,
+      PI_SUBAGENT_ORDER: opts.order,
     });
     const { handlers, tools, shortcuts, commands, closeAfterTest } = await loadChildExtension();
     restoreEnv();
@@ -492,10 +493,10 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     const compact = () => child.progressLines(60, { terminal: { rows: 14 } }).join(" / ");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
-    assert.equal(card()[3], "↪ Reported · read it above, then /flock → Back to lead to reply");
+    assert.equal(card()[3], "↪ Reported · type here to continue, or /flock → Back to lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.review.ansi} ↪ Reported`), "magenta");
-    assert.match(card()[4], /^read the report · \/flock → lead ─+ \/flock → Tools list$/);
-    assert.equal(compact(), "● svc-a / read the report · /flock → lead");
+    assert.match(card()[4], /^type to continue · \/flock → lead ─+ \/flock → Tools list$/);
+    assert.equal(compact(), "● svc-a / type to continue · /flock → lead");
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: done", "extension");
     assert.equal(card()[3], "↪ Ready to close · /quit closes this pane, or /flock → Back to lead");
@@ -620,6 +621,33 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.turn("why partial?", "blocked on x");
     assert.match(child.progressLines()[0], /● REPORTED/);
     assert.deepEqual(child.takeReports().map(({ report }) => report), ["Status: partial"]);
+    child.fire("session_shutdown");
+  });
+
+  it("A2-25: a typed turn ending in a Status line after a non-done report goes to the lead on that order", async () => {
+    const child = await bootChild("repo", { order: "wo-3" });
+    child.fire("session_start");
+    child.turn("Goal: Ship it", "Status: blocked");
+    assert.match(child.progressLines()[0], /● REPORTED/);
+    assert.deepEqual(child.takeReports().map(({ re, report }: any) => [re, report]), [["wo-3", undefined], ["wo-3", "Status: blocked"]], "ack, then the report");
+
+    // No Status line: local, the outcome stays.
+    child.turn("why blocked?", "missing creds");
+    assert.match(child.progressLines()[0], /● REPORTED/);
+    assert.deepEqual(child.takeReports(), []);
+    // Still not done: a second follow-up, then done closes it.
+    child.turn("try again", "Status: partial");
+    assert.match(child.progressLines()[0], /● REPORTED/);
+    child.turn("unblocked, report done", "Status: done\nBranch/commit: uncommitted");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+    assert.deepEqual(child.takeReports().map(({ re, followUp, fields, report }: any) => [re, followUp, fields.status, report]), [
+      ["wo-3", true, "partial", "Status: partial"],
+      ["wo-3", true, "done", "Status: done\nBranch/commit: uncommitted"],
+    ]);
+    // After done, typed turns stay local even with a Status line.
+    child.turn("anything else?", "Status: blocked");
+    assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
+    assert.deepEqual(child.takeReports(), []);
     child.fire("session_shutdown");
   });
 

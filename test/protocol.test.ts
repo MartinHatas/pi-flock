@@ -1382,6 +1382,30 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-25: takes a follow-up report typed in the pane as the order's latest report, not a late one", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-follow-up-");
+    const { api, sentMessages, startSession } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir);
+      setOrderState(child, "wo-1", "accepted");
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: blocked", aborted: false, fields: { status: "blocked" } });
+      deliverPendingReport(child);
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false, fields: { status: "done" }, followUp: true });
+      deliverPendingReport(child);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.details.re, message.details.late, message.details.followUp, options.triggerTurn]), [
+        ["wo-1", undefined, undefined, true], ["wo-1", undefined, true, true],
+      ]);
+      assert.match(sentMessages[1].message.content, /reports on wo-1 \(follow-up typed in its pane\) \[done\]:\n\nStatus: done$/);
+      assert.deepEqual(orderStates(child), { "wo-1": "reported" });
+      assert.equal(child.lastReport.status, "done");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("treats an auto-exit child's final result as the reply to all its open orders", () => {
     const dir = createTestDir("pi-v2-auto-");
     try {

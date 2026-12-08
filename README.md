@@ -20,7 +20,7 @@ You talk to the **lead session** (the parent, or orchestrator). It starts **chil
 
 The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`: the lead answers, or, for a decision only you can make, a dialog opens in the child's own pane. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
 
-You can type into any child pane yourself. Those turns stay local; only work from the lead gets reported back.
+You can type into any child pane yourself. Those turns stay local; only work from the lead gets reported back. One exception: after a child reported anything other than `Status: done`, a turn you type that ends in a report with a `Status:` line goes to the lead as a follow-up report on the same order (for example, you unblock it and it reports `Status: done`).
 
 ```
 ┌─────────────────────────┬──────────────────┬──────────────────┐
@@ -294,13 +294,13 @@ The header holds the badge and name, the phase badge in its state colour, the cu
 | `◉ WORKING` | Running a turn (spinner) |
 | `◆ NEEDS APPROVAL` | A launch of its own waits for your approval in this pane. Next step: `approve or cancel the launch below` |
 | `? ASKING` | Asked a question. With a dialog open in the pane, the card adds `answer the question below`; while it waits for the lead, `Waiting for an answer · type it here, or /flock → a in the lead` (compact card: `answer here, or /flock → a in lead`) |
-| `● REPORTED` | Reported anything other than `Status: done`. Next step: `Reported · read it above, then /flock → Back to lead to reply` (compact card: `read the report · /flock → lead`) |
+| `● REPORTED` | Reported anything other than `Status: done`. Next step: `Reported · type here to continue, or /flock → Back to lead` (compact card: `type to continue · /flock → lead`). A turn you type here that ends in a `Status:` line is sent to the lead as a follow-up report on the same order and replaces this outcome |
 | `✓ READY TO CLOSE` | Reported `Status: done` with nothing queued. Next step: `Ready to close · /quit closes this pane, or /flock → Back to lead` (compact card: `/quit to close · /flock → lead`) |
 | `✓ DONE · NOT MERGED` | Same, in a flock worktree whose branch isn't merged into the main checkout's current branch yet, or that has uncommitted changes (the lead's row reads `done · not merged`; checked at most every 10 s). Next step: `Not merged · merge this worktree's branch, then /quit closes this pane` (compact card: `merge the branch, then /quit`) |
 | `Ⅱ INTERRUPTED` | Turn aborted. Next step: `Interrupted · type here to continue, or /flock → Back to lead` (compact card: `type to continue · /flock → lead`) |
 | `✗ FAILED` | Turn failed. Next step: `Failed · read the error above, retry here, or /flock → Back to lead` (compact card: `see the error · /flock → lead`) |
 
-The last report's outcome (`REPORTED` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it.
+The last report's outcome (`REPORTED` or `READY TO CLOSE`) stays on the card through turns you type in the pane; the next work order replaces it, and so does a follow-up report you get from a `REPORTED` child.
 
 In panes under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─╯`. Auto-exit children get the same card. The tools list stays hidden; run `/flock` in the child and pick **Tools list** to expand it.
 
