@@ -1333,7 +1333,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         };
         assert.deepEqual(await model({ agent: "repo" }), ["Profile: repo", `Model: ${pin} · thinking high`]);
         assert.deepEqual(await model({ agent: "repo", model: "openai/gpt-explicit" }), ["Profile: repo", "Model: openai/gpt-explicit · thinking high"]);
-        assert.deepEqual(await model({ agent: "delegate" }), ["Profile: delegate", "Model: openai/gpt-default (your default)"]);
+        assert.deepEqual(await model({ agent: "helper" }), ["Profile: helper", "Model: openai/gpt-default (your default)"]);
         const { launchModelLine } = await import("../pi-extension/subagents/launch.ts");
         assert.equal(launchModelLine({ model: null, thinking: null, notes: [] }, null), "Model: your default");
       } finally {
