@@ -89,6 +89,8 @@ Branch/commit: …
 Open questions: …
 ```
 
+`Branch/commit:` is `<branch>@<sha>` (`feature/x@abc1234`), or `none` when nothing was committed. The lead reads the branch and commit from that form first; older free-form values (`commit abc1234 on main`) fall back to a positional guess.
+
 Before it opens a pane, the lead shows a launch preview (see [Launch approval](#launch-approval)).
 
 When a report's `Contract changes:` is anything but `none`, `n/a` or empty, the lead's report card shows it verbatim under `⇄ Contract changes · relay verbatim to web, app`, and the lead's model gets this note under the report:

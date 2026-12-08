@@ -121,13 +121,16 @@ function fieldValue(raw: string | undefined): string | undefined {
 }
 
 /**
- * Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`.
- * The branch is taken by position: the first word when it looks like a ref (has a `/` or is
- * followed by `,`, `@` or the end), else the word before `@`, else the word after `on`/`branch`.
- * The commit is the sha after `head`, else the first sha.
+ * Split a `Branch/commit:` value. The strict `<branch>@<sha>` form the profiles ask for wins
+ * (`feature/x@abc1234`). Older children write free text like `feature/x @ abc1234` or
+ * `abc1234 on main (uncommitted)`; for those the branch is taken by position: the first word
+ * when it looks like a ref (has a `/` or is followed by `,`, `@` or the end), else the word
+ * before `@`, else the word after `on`/`branch`. The commit is the sha after `head`, else the first sha.
  */
 function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "commit"> {
   const text = (value ?? "").replace(/[`*]/g, "");
+  const strict = text.trim().match(/^(\S+)@([0-9a-f]{7,40})\b/i);
+  if (strict) return { branch: strict[1], commit: strict[2] };
   const isSha = (token: string) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token);
   const tokens = text.split(/[\s,;@()]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
   const head = tokens.findIndex((token, i) => token.toLowerCase() === "head" && isSha(tokens[i + 1] ?? ""));

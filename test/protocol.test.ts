@@ -600,6 +600,13 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     });
     assert.deepEqual(parseReportFields("**Status: blocked**\nBranch/commit: commit abc1234 on main\nOpen questions: **None**"), { status: "blocked", branch: "main", commit: "abc1234" });
     for (const [value, ref] of [
+      // The strict `<branch>@<sha>` form the profiles ask for (A2-28).
+      ["pi-intent/foo-1234abcd@df59bfd", { branch: "pi-intent/foo-1234abcd", commit: "df59bfd" }],
+      ["`main@4d289e4c0ffee`", { branch: "main", commit: "4d289e4c0ffee" }],
+      ["feature/x@abc1234 (rebased on main)", { branch: "feature/x", commit: "abc1234" }],
+      ["none", {}],
+      // Free text from older children falls back to the positional guess, still wrong here.
+      ["based on review", { branch: "review" }],
       ["commit abc1234 on main", { branch: "main", commit: "abc1234" }],
       ["feature/x @ abc1234", { branch: "feature/x", commit: "abc1234" }],
       ["abc1234 on main (uncommitted)", { branch: "main", commit: "abc1234" }],

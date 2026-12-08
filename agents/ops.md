@@ -36,10 +36,10 @@ Status: done | blocked | partial
 Changes: <files/areas changed, one line each>
 Contract changes: <exact API/schema/event shapes other repos must adopt, or "none">
 Verification: <commands run and results>
-Branch/commit: <branch, commit sha if any, or "uncommitted">
+Branch/commit: <branch>@<sha> of your last commit (feature/x@abc1234), or "none" when nothing was committed
 Open questions: <or "none">
 ```
 
-Keep these labels: the orchestrator reads `Status`, `Contract changes`, `Branch/commit` and `Open questions` from them. Write `none` when a field has nothing.
+Keep these labels: the orchestrator reads `Status`, `Contract changes`, `Branch/commit` and `Open questions` from them. Write `none` when a field has nothing. Uncommitted work goes in `Changes`, not in `Branch/commit`.
 
 Turns the user starts in this pane are NOT reported. Answer the user normally there. Never exit the session yourself; the user closes this pane.
