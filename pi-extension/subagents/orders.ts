@@ -50,8 +50,13 @@ export function orderFirstLine(text: string): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
-/** Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard. */
+/**
+ * Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard.
+ * Read-modify-write of the ledger on disk: another record of the same child (an earlier launch's late report,
+ * confirmed after a reopen) must not write back its stale copy (A2-4).
+ */
 export function setOrderState(running: OrderTracking, id: string, state: OrderState, text?: string): void {
+  running.orders = undefined;
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
   const current = orders.get(id);

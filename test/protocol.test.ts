@@ -1018,6 +1018,28 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-4 review 2: a late report of an earlier launch keeps the orders a reopen added", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-late-ledger-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const old = makeChild(dir);
+      testApi.setOrderState(old, "wo-2", "accepted");
+      lead.start();
+      queueReport(old.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(old); // waits for the busy lead
+      const reopened = makeChild(dir);
+      testApi.setOrderState(reopened, "wo-3", "queued", "Goal: next");
+      lead.settle();
+      testApi.deliverPendingReport(old); // confirmed: the old launch's record closes wo-2
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-2": "reported", "wo-3": "queued" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("A2-4 review: an idle send whose run fails to start is sent again, one turn at a time, at most 3 times", async () => {
     const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-retry-");
