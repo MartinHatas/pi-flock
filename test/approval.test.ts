@@ -318,6 +318,20 @@ describe("lead needs you (UX-1)", () => {
       live.ctx = saved;
     }
   }, 2));
+
+  // A2-31: tmuxIdle returned once the set's process exited, before its callback (on stdio close) sent the queued unset.
+  it("waits for the unset a landed set sends from its callback", async () => {
+    const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\nsleep 0.3 &` });
+    try {
+      setLeadAttention(true, "Launch api");
+      setLeadAttention(false, "");
+      await tmuxIdle();
+      // Under heavy load the set can time out; its retry then writes the wanted state. Either way unset lands last.
+      assert.equal(tmux.calls().filter((line) => line.includes("@pi-lead-attention")).at(-1), UNSET);
+    } finally {
+      tmux.restore();
+    }
+  });
 });
 
 it("auto-approves only when opted in and refuses aborted requests", async () => {
