@@ -281,6 +281,7 @@ export default function (pi: ExtensionAPI) {
         // No inbox dir: each send recreates it, and the tick reads what lands there.
       }
       inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
+      inboxTimer.unref?.(); // Pi's TUI keeps the process alive; a script or test that never shuts down still exits.
     }
   });
 

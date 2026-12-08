@@ -536,6 +536,7 @@ function widgetTick() {
   const states = [...runningSubagents.values()].map((agent) => childWidgetState(agent, now));
   const ms = widgetTickMs(states);
   widgetInterval = ms == null ? null : setTimeout(widgetTick, ms);
+  widgetInterval?.unref?.(); // Pi's TUI keeps the process alive; a script or test that never stops the panel still exits.
   (globalThis as any)[WIDGET_INTERVAL_KEY] = widgetInterval;
 }
 
