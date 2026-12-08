@@ -224,6 +224,21 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(lines, ["Info from the lead", "fyi: api moved to wo-2's branch"], "the text itself stays verbatim");
   });
 
+  it("shows the maybe-delivered note's orders, answers and info as headings, not raw headers (A2-29)", async () => {
+    const { initTheme } = await import("@earendil-works/pi-coding-agent");
+    initTheme("dark", false);
+    const { registeredMessageRenderers } = await loadChildExtension();
+    const renderer = registeredMessageRenderers.find((entry: any) => entry.name === "orchestrator_info")?.renderer;
+    const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
+    const content = "[orchestrator info]\n2 message(s) were taken before a restart:\n\n1. [orchestrator order wo-2] Goal: two\n\n2. [orchestrator answer re q-3] v2\n\n3. [orchestrator info m-4] fyi";
+    const text = renderer({ customType: "orchestrator_info", content, display: true }, { expanded: false, outputPad: 1 }, theme)
+      .render(80).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean).join("\n");
+    assert.doesNotMatch(text, /\[orchestrator/);
+    assert.match(text, /1\. Order from the lead · order 2 Goal: two/);
+    assert.match(text, /2\. Answer from the lead · question 3 v2/);
+    assert.match(text, /3\. Info from the lead fyi/);
+  });
+
   it("shows orders and answers under a plain heading; the model keeps the envelope (A2-22)", async () => {
     const { markdownTransformers } = await loadChildExtension();
     assert.equal(markdownTransformers.length, 1);
@@ -234,7 +249,10 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     // Several answers land in one message.
     assert.equal(transformer("[orchestrator answer re q-2]\nv2\n\n[orchestrator answer]\nok"), "**Answer from the lead · question 2**\n\nv2\n\n**Answer from the lead**\n\nok");
     // Typed text and a header mid-line stay as they are.
-    for (const text of ["fix wo-7 please", "see [orchestrator order wo-7] above", "[orchestrator info m-3]\nfyi"]) assert.equal(transformer(text), text);
+    for (const text of ["fix wo-7 please", "see [orchestrator order wo-7] above", "[orchestrator info m-3] fyi"]) assert.equal(transformer(text), text);
+    // Info reads like the info box, without its m-N id (A2-29).
+    assert.equal(transformer("[orchestrator info m-3]\nfyi"), "**Info from the lead**\n\nfyi");
+    assert.equal(transformer("[orchestrator info]\nfyi"), "**Info from the lead**\n\nfyi");
   });
 
   it("continues the current order with an answer and sends one report for it", async () => {
@@ -600,6 +618,13 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     });
     assert.deepEqual(parseReportFields("**Status: blocked**\nBranch/commit: commit abc1234 on main\nOpen questions: **None**"), { status: "blocked", branch: "main", commit: "abc1234" });
     for (const [value, ref] of [
+      // The strict `<branch>@<sha>` form the profiles ask for (A2-28).
+      ["pi-intent/foo-1234abcd@df59bfd", { branch: "pi-intent/foo-1234abcd", commit: "df59bfd" }],
+      ["`main@4d289e4c0ffee`", { branch: "main", commit: "4d289e4c0ffee" }],
+      ["feature/x@abc1234 (rebased on main)", { branch: "feature/x", commit: "abc1234" }],
+      ["none", {}],
+      // Free text from older children falls back to the positional guess, still wrong here.
+      ["based on review", { branch: "review" }],
       ["commit abc1234 on main", { branch: "main", commit: "abc1234" }],
       ["feature/x @ abc1234", { branch: "feature/x", commit: "abc1234" }],
       ["abc1234 on main (uncommitted)", { branch: "main", commit: "abc1234" }],

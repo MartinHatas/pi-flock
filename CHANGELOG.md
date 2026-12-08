@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Changed: the bundled `delegate` profile is now `helper`; use `agent: helper`. There is no alias. The header switch `delegate` (flock mode) is unchanged.
+- Fixed: the "may have been delivered already" note in a child's pane listed raw `[orchestrator order wo-2]` headers inside its `Info from the lead` box. Its items now read `Order from the lead · order 2`, `Answer from the lead · question 3` and `Info from the lead` (no `m-N` id), like the headings elsewhere in the pane; a standalone `[orchestrator info m-N]` header line reads `Info from the lead` too. The model still reads the envelope.
+- Changed: the `repo` and `ops` profiles ask for `Branch/commit: <branch>@<sha>` (`feature/x@abc1234`), or `none` when nothing was committed, instead of free text. The lead reads that form first, so the report header no longer guesses the branch from words like `based on review`. Free-form values from older children still get the positional guess.
+
 ## [0.3.0] - 2026-12-08
 
 - Fixed: a done child in a flock worktree whose branch isn't merged had a `✓ READY TO CLOSE` border while its card said `✓ DONE · NOT MERGED`. The border now says `✓ DONE · NOT MERGED` too, from the card's own merge check; the child publishes it as `@pi-child-unmerged` and `@pi-child-phase` stays `done`, so the lead's `done · not merged` row is unchanged. Border formats from earlier versions are upgraded in place.

@@ -16,7 +16,7 @@ Look elsewhere if you don't use tmux, want headless or CI fan-out, or want a gen
 
 ## How it works in 60 seconds
 
-You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` and `ops` profiles stay open after each task. The helper profiles (`worker`, `delegate`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
+You talk to the **lead session** (the parent, or orchestrator). It starts **children**: separate Pi processes in tmux panes next to it. Each child runs a **profile**, a Markdown file that sets its model, tools, prompt and lifecycle. The bundled `repo` and `ops` profiles stay open after each task. The auto-exit profiles (`worker`, `helper`, `scout`, `researcher`, `evidence-auditor`, `reviewer`, `oracle`) exit when they finish.
 
 The lead sends each child a **work order**. The child works in its own directory, then sends back a **report** that wakes the lead. If a child needs a decision, it calls `ask_question`: the lead answers, or, for a decision only you can make, a dialog opens in the child's own pane. If two children need the same repository, pi-flock gives the second one a Git **worktree** so they don't share a checkout.
 
@@ -88,6 +88,8 @@ Verification: …
 Branch/commit: …
 Open questions: …
 ```
+
+`Branch/commit:` is `<branch>@<sha>` (`feature/x@abc1234`), or `none` when nothing was committed. The lead reads the branch and commit from that form first; older free-form values (`commit abc1234 on main`) fall back to a positional guess.
 
 Before it opens a pane, the lead shows a launch preview (see [Launch approval](#launch-approval)).
 
@@ -418,7 +420,7 @@ Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A
 | `repo` | Implement and review changes in one repository with your normal Pi setup | Persistent | `github-copilot/claude-opus-5.5` |
 | `ops` | Infrastructure, deploy-repo and secrets work: never prints secrets, asks you before MFA/SSO prompts, changes only through Draft MRs, deploys only when the work order says so | Persistent | `github-copilot/claude-opus-5.5` |
 | `worker` | Implement a task or approved plan with narrow, verified edits; may spawn `scout` and `researcher` | Auto-exit | `openai-codex/gpt-6.2-sol` |
-| `delegate` | Lightweight helper for a self-contained task (read, edit, bash) | Auto-exit | Your default |
+| `helper` | Lightweight helper for a self-contained task (read, edit, bash) | Auto-exit | Your default |
 | `scout` | Read-only codebase recon; returns files, line ranges and key code | Auto-exit | `github-copilot/claude-haiku-4.5` |
 | `researcher` | Web research and a sourced brief | Auto-exit | `github-copilot/claude-sonnet-5.5` |
 | `evidence-auditor` | Read-only check that a brief's key claims match their sources | Auto-exit | `openai-codex/gpt-6.2-sol` |

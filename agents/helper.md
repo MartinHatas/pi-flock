@@ -1,5 +1,5 @@
 ---
-name: delegate
+name: helper
 description: Lightweight general helper on your default model — runs a self-contained task with read/edit/bash tools and returns the result
 tools: read, grep, find, ls, bash, edit, write
 system-prompt: append

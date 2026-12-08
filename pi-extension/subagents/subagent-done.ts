@@ -536,7 +536,7 @@ export default function (pi: ExtensionAPI) {
     const box = new Box(options.outputPad, 1, (text: string) => theme.bg("customMessageBg", text));
     box.addChild(new Text(theme.fg("customMessageLabel", theme.bold("Info from the lead")), 0, 0));
     box.addChild(new Spacer(1));
-    box.addChild(new Markdown(infoBody(typeof message.content === "string" ? message.content : ""), 0, 0, getMarkdownTheme(), { color: (text: string) => theme.fg("customMessageText", text) }));
+    box.addChild(new Markdown(leadHeadings(infoBody(typeof message.content === "string" ? message.content : "")), 0, 0, getMarkdownTheme(), { color: (text: string) => theme.fg("customMessageText", text) }));
     return box;
   });
 
