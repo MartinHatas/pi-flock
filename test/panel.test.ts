@@ -482,7 +482,7 @@ describe("subagent display helpers", () => {
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
         active: "working", working: "working", asking: "question", approval: "approval", review: "review", waiting: "ready",
-        idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+        idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
       };
       assert.deepEqual(testApi.WIDGET_PHASE, expected);
       for (const [state, phase] of Object.entries(expected)) {
@@ -886,6 +886,107 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     rmSync(registerChild(dir, sessionDir, "lead", "gone"));
     assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", agent: "repo", cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
     assert.deepEqual(closedChildren(join(sessionDir, "artifacts", "nobody"), new Set()), []);
+  }));
+
+  it("/flock progress and the dashboard show the same status and every open order; x cancels only the running and queued ones (S2-03)", withLead(async (dir) => {
+    const { FlockDashboard, cancelTargets } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const now = Date.now();
+    // Active for a minute; its bash call started 5 s ago.
+    const observed = observeStatus(createStatusState({ startTimeMs: now - 90_000 }), { snapshot: "present", updatedAt: now - 1000, sequence: 1, phase: "active", active: true, activeScope: "tool", activeSince: now - 60_000, latestEvent: "tool_execution_start", activityLabel: "bash" }, now - 1000);
+    const child = makeChild(dir, "api", "%5", { statusState: observed, activity: { toolActive: true, toolStartedAt: now - 5000 } });
+    testApi.setOrderState(child, "wo-1", "queued", "Old order");
+    testApi.setOrderState(child, "wo-1", "accepted");
+    testApi.setOrderState(child, "wo-2", "queued", "Current order");
+    testApi.setOrderState(child, "wo-2", "accepted");
+    testApi.setOrderState(child, "wo-3", "queued", "Next order");
+    runningMap.set(child.id, child);
+
+    const [row] = testApi.dashboardView([child], on, new Map()).children;
+    assert.equal(strip([row.status])[0], "working · bash 5s");
+    const details = strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => testApi.dashboardView([child], on, new Map()), () => {}).render(120)).join("\n");
+    assert.match(details, /orders +1 · accepted · Old order/);
+    assert.match(details, /│ +2 · working · Current order/);
+    assert.match(details, /│ +3 · queued · Next order/);
+    assert.deepEqual(cancelTargets(row), ["wo-2", "wo-3"], "the child only cancels its running order and queued ones");
+
+    const { api, registeredCommands } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    (subagentsModule as any).default(api);
+    let progress: string[] = [];
+    const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { custom: (factory: Function) => new Promise<void>((done) => {
+      const view = factory({ terminal: { rows: 40 }, requestRender() {} }, theme, {}, done);
+      progress = strip(view.render(200));
+      view.handleInput("\x1b");
+    }) } };
+    await registeredCommands.find((c: any) => c.name === "flock").handler("progress", ctx);
+    assert.ok(progress.some((line) => line.includes("◆5 api · working · bash 5s · open orders: order 1 accepted, order 2 accepted, order 3 queued")), progress.join("\n"));
+  }));
+
+  it("live attention beats merged; an unmerged worktree child that is done reads `done · not merged`, not ready to close; auto-close is unchanged (UX2-02)", withLead(async (dir) => {
+    const { PALETTE } = paletteModule;
+    const { recommendedKey } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const { isFinished } = await import("../pi-extension/subagents/panel.ts");
+    const worktree = (name: string, surface: string, extra: any = {}) =>
+      makeChild(dir, name, surface, { cwd: join(dir, "repo", ".worktrees", name), sourceCwd: join(dir, "repo"), lastReport: { status: "done", chip: "done", text: "Status: done" }, orders: new Map(), ...extra });
+    const asking = worktree("asking", "%1", { merged: true, questions: new Map([["q-1", { re: "wo-2", audience: "user", question: "v1 or v2?" }]]) });
+    const approval = worktree("approval", "%2", { merged: true });
+    const review = worktree("review", "%3", { merged: true });
+    const failed = worktree("failed", "%4", { merged: true });
+    const unmerged = worktree("unmerged", "%5", { merged: false });
+    const unchecked = worktree("unchecked", "%6");
+    const merged = worktree("merged", "%7", { merged: true });
+    const plain = makeChild(dir, "plain", "%8", { lastReport: { status: "done", chip: "done", text: "Status: done" }, orders: new Map() });
+    const phases = new Map([["%1", "question"], ["%2", "approval"], ["%3", "review"], ["%4", "failed"], ["%5", "done"], ["%6", "done"], ["%7", "done"], ["%8", "done"]]);
+    const view = testApi.dashboardView([asking, approval, review, failed, unmerged, unchecked, merged, plain], on, phases);
+    const states = Object.fromEntries(view.children.map((c: any) => [c.name, [strip([c.status])[0], c.attention]]));
+    assert.deepEqual(states, {
+      asking: ["asking · question 1 → YOU", "question"],
+      approval: ["needs approval", "approval"],
+      review: ["reported", "review"],
+      failed: ["failed", "failed"],
+      unmerged: ["done · not merged", undefined],
+      unchecked: ["done · not merged", undefined],
+      merged: ["ready to close · merged", "done"],
+      plain: ["ready to close", "done"],
+    });
+    const done = view.children.find((c: any) => c.name === "unmerged");
+    assert.ok(done.status.startsWith(PALETTE.done.ansi), "in the done colour");
+    assert.equal(recommendedKey(done), undefined, "c is not lit as the next step");
+    const lines = strip(testApi.renderFlockPanelLines([unmerged], 100, phases, on));
+    assert.ok(lines.some((line) => /✓ .*unmerged .* done · not merged │$/.test(line)), lines.join("\n"));
+    assert.match(lines[0], /· 1 done ─/);
+    assert.match(lines.at(-1)!, /^╰ \/flock to open the dashboard ─+╯$/);
+    // Auto-close still follows the phase: a done report with nothing open closes, merged or not; an asking child never does.
+    assert.equal(isFinished(unmerged, "done"), true);
+    assert.equal(isFinished(asking, "question"), false);
+  }));
+
+  it("a closed child whose checkout was pruned keeps its report but can't be reopened (UX2-03)", withLead(async (dir) => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const sessionDir = join(dir, "sessions");
+    const leadDir = join(sessionDir, "artifacts", "lead");
+    const checkout = join(dir, "repo", ".worktrees", "old");
+    mkdirSync(checkout, { recursive: true });
+    const sessionFile = join(dir, "old.jsonl");
+    writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "old-session" }) + "\n");
+    writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: checkout, intent: "fix-login", agentDir: null });
+    registerName(leadDir, "old", { sessionFile, sessionId: "old-session", lastOrder: 1, lastReport: { re: "wo-1", status: "done", chip: "done", text: "" } });
+    assert.equal(closedChildren(leadDir, new Set())[0].checkoutRemoved, undefined);
+    rmSync(checkout, { recursive: true });
+    const closed = closedChildren(leadDir, new Set());
+    assert.equal(closed[0].checkoutRemoved, true);
+
+    const picks: any[] = [];
+    const view = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => testApi.dashboardView([], on, new Map(), closed), (pick: any) => picks.push(pick));
+    const raw = view.render(110);
+    const text = strip(raw).join("\n");
+    assert.match(text, /report +on order 1 ✓ done/);
+    assert.match(text, /checkout removed; spawn a fresh child/);
+    assert.doesNotMatch(text, /m reopens it/);
+    assert.ok(raw.some((line: string) => line.includes(`${paletteModule.PALETTE.ready.ansi}m reopen`)), "m is unlit");
+    view.handleInput("m");
+    assert.deepEqual(picks, []);
   }));
 
   it("/flock lists a closed child after close, m reopens it live in a new pane, and it leaves the closed list (U-3c)", async () => {

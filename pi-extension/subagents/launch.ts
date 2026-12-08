@@ -536,6 +536,12 @@ export async function resumeSubagent(
     return { content: [{ type: "text" as const, text: err }], details: { error: err } };
   }
 
+  // A pruned worktree: reopening would open the pane somewhere else.
+  if (loadout.cwd && !existsSync(loadout.cwd)) {
+    const err = `Cannot reopen "${requestedName}": its checkout ${displayPath(loadout.cwd)} was removed. Spawn a fresh child instead.`;
+    return { content: [{ type: "text" as const, text: err }], details: { error: err } };
+  }
+
   // The reopen is a new first message: list the spawn's context files (and lead notes) again.
   message = withReadFirst(message, [...(loadout.contextFiles ?? []), ...(params.readFirst ?? [])]);
   const { autoExit, interactive } = resolveResumeLaunchBehavior(loadout);

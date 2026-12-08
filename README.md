@@ -121,7 +121,7 @@ Focus the child (`/flock focus <name>`, or click the pane) and review its work t
 
 ### Close
 
-A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
+A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. A worktree child that reported done before its branch is merged reads `done · not merged` in the lead (green `✓`, but no `· /flock → c to close` and no highlighted `c`): merge the branch first, or close it anyway. A question, approval, report or failure always shows before either, so a merged child that asks again reads `asking`, not `ready to close`. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
 
 **Auto-close.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once its last report says `Status: done`; its worktree branch doesn't need to be merged. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": reported done.`, followed by any left-behind lines (which say when the branch is not merged), and its card says `auto-closed: reported done` where a user close says `closed by the user`. Auto-close is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
 
@@ -220,6 +220,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 | `Ⅱ` (orange) | interrupted | Turn aborted |
 | `✗` (red) | stalled / failed | Stalled: no readable activity file for 60 s (the child never got past start, or its file went missing or unreadable); an old but valid file is not a stall. Failed: the turn failed |
 | `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged |
+| `✓` (green) | done · not merged | A worktree child finished its order; its branch isn't merged yet |
 
 Each state has one word, from `palette.ts`, on every surface: panel, dashboard, Legend, child card (upper-cased) and pane border. Orders and questions show as `order 7` and `question 2`; the protocol ids (`wo-7`, `q-2`) stay in what the models read, and message ids (`m-3`) never show on screen.
 
@@ -230,7 +231,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 - **Top:** the goal with `2/5 checks`, its numbered acceptance checks (`✓` accepted, `•` open), what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓. Children closed in this lead session follow the live ones, dimmed (`○ api`), as long as their session can still be reopened.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a failed or stalled child, a child to close; else the first child.
-- **Right:** an open question comes first in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, its open orders one per line (`orders   7 · working · <first line>`, then `8 · queued · <first line>`; the first line is stored with each order in `orders.json`, so orders sent before that show the number and state only), its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their first line (`question 2 on order 7  <first line>`), the last report's status chip (status, `branch <name>@<commit>`) and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.`
+- **Right:** an open question comes first in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, its open orders one per line (`orders   7 · working · <first line>`, then `8 · queued · <first line>`; an earlier order the child accepted but never reported is listed first as `6 · accepted · <first line>`, and `x` can't cancel it; the first line is stored with each order in `orders.json`, so orders sent before that show the number and state only), its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their first line (`question 2 on order 7  <first line>`), the last report's status chip (status, `branch <name>@<commit>`) and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.` When its checkout is gone (a pruned worktree), it says `checkout removed; spawn a fresh child` instead and `m` is dim; a `subagent_message` to it fails with `Cannot reopen "api": its checkout <path> was removed. Spawn a fresh child instead.`
 - **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter`, `p` for a failed or stalled child, or `c`); keys that don't apply to the selection are dim and do nothing.
 
 | Key | Action |
@@ -259,6 +260,7 @@ What to do when a child…
 | `◆` needs approval | `Enter`, approve or cancel its launch in its pane |
 | `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
 | `✓` ready to close | `c` closes it |
+| `✓` done · not merged | Merge its worktree branch, then `c` closes it |
 | `✗` failed or stalled | `p` peeks at what broke; `Enter` focuses its pane |
 | `◉` working | Nothing; `p` peeks, `x` cancels the order. `bash 6m silent`: `p` shows whether the tool hangs |
 
@@ -354,7 +356,7 @@ Pass the repository's Git URL (https or ssh) as `repo`. After you approve the la
 
 `context_files` lists files the child reads first, such as a handoff note or a sibling repo's README. Pass absolute or `~/` paths. Pi checks that each one exists and is readable, then lists the paths (not their contents) in the preview and under `Read these first:` in the work order. They are stored with the child, so a reopen lists them again.
 
-`/flock goal notes <path>` attaches a lead notes file (house rules, commit format, who to ask before a login) to the active goal. Its path is added to `Read these first:` in every new work order and every `subagent_message` order while the goal is active.
+`/flock goal notes <path>` attaches a lead notes file (house rules, commit format, who to ask before a login) to the active goal. Its path is added to `Read these first:` in every new work order, every `subagent_message` order and every order you send with dashboard `m` while the goal is active.
 
 ## Reference
 
@@ -375,7 +377,7 @@ The spawning tools are active only in orchestrator mode.
 | Command | Use |
 | --- | --- |
 | `/flock` | Open the [Flock dashboard](#flock-dashboard). `Ctrl+Alt+F` opens it too. |
-| `/flock progress` | Scrollable text view of the goal (`2/5 checks`, numbered checks), each child's status and the recap. |
+| `/flock progress` | Scrollable text view of the goal (`2/5 checks`, numbered checks), each child's status and open orders (the same as the dashboard's) and the recap. |
 | `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |

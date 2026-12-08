@@ -241,14 +241,20 @@ export function sendUserMessage(params: { name: string; kind: MessageKind; messa
   const result = handleSubagentSteer(params, send);
   const details = result.details as { error?: string; name?: string; messageId?: string };
   if (details.error) return result;
-  const firstLine = params.message.trim().split("\n")[0];
+  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message });
+  return result;
+}
+
+/** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn. */
+export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean }) {
+  const { name, kind, id, re, reopened } = note;
+  const firstLine = note.text.trim().split("\n")[0];
   live.pi?.sendMessage({
     customType: "flock_user_message",
-    content: `You sent ${params.kind} ${details.messageId}${params.re ? ` re ${params.re}` : ""} to "${details.name}"${firstLine ? `: ${firstLine}` : ""}`,
+    content: `${reopened ? `You reopened "${name}" with order ${id}` : `You sent ${kind} ${id}${re ? ` re ${re}` : ""} to "${name}"`}${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
-    details: { name: details.name, kind: params.kind, id: details.messageId, ...(params.re ? { re: params.re } : {}), text: firstLine },
+    details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine },
   }, { triggerTurn: false });
-  return result;
 }
 
 /**

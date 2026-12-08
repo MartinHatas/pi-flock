@@ -39,7 +39,6 @@ import {
   unregisterName,
 } from "./session.ts";
 import {
-  classifyStatus,
   createStatusState,
 } from "./status.ts";
 import {
@@ -81,11 +80,11 @@ import {
   handleOccupiedSpawn,
   handleSubagentSteer,
   messageKindError,
-  openOrders,
   openOrdersLabel,
   resolveRunningByName,
   sendDueReminders,
   sendFinal,
+  noteUserMessage,
   sendUserMessage,
   setOrderState,
   dropHandoffs,
@@ -106,6 +105,7 @@ import {
 } from "./watch.ts";
 
 import {
+  childRows,
   childWidgetState,
   closeFinishedChildren,
   dashboardView,
@@ -275,22 +275,20 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
   function progressState(ctx: ExtensionContext): ProgressState {
     const goal = readGoal(ctx);
-    const children = [...runningSubagents.values()];
     const now = Date.now();
-    const snapshots = children.map((child) => classifyStatus(child.statusState, now));
-    const states = children.map((child) => childWidgetState(child, now));
-    const counts = formatStateCounts(states);
+    // The dashboard's rows: same state, status label and open orders.
+    const rows = childRows([...runningSubagents.values()], live.childPhases, now);
+    const counts = formatStateCounts(rows.map((row) => row.state));
     const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
     return {
       title: badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
-      spinning: snapshots.some(({ kind }) => kind === "active"),
+      spinning: rows.some(({ snapshot }) => snapshot.kind === "active"),
       summary: counts || "No open children",
       details: [
         ...(goal ? checkLines(goal) : []),
-        ...children.map((child, i) => {
-          const { accepted, queued } = openOrders(child);
+        ...rows.map(({ agent: child, label, orders: { accepted, queued } }) => {
           const orders = [...accepted.map((id) => `${humanIds(id)} accepted`), ...queued.map((id) => `${humanIds(id)} queued`)].join(", ");
-          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${widgetRowLabel(states[i], snapshots[i], child.merged).trim()}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
+          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${label.trim()}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
         }),
       ],
     };
@@ -796,6 +794,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
     });
 
+  /** LD-5: an order to a live child lists the goal's lead notes under "Read these first:"; info, answers and cancels go as written. Shared by subagent_message and dashboard `m`. */
+  const liveMessage = (ctx: ExtensionContext, kind: MessageKind | undefined, message: string) =>
+    (kind ?? "order") === "order" && message?.trim() ? withReadFirst(message, goalNotes(ctx)) : message;
+
   /** subagent_message: steer a running child by name, or reopen a closed one; the /flock dashboard reopens through it too. */
   async function messageChild(ctx: ExtensionContext, params: { name: string; message: string; kind?: MessageKind; re?: string }, _signal: AbortSignal | undefined) {
     const requestedName = params.name?.trim();
@@ -817,12 +819,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // ── Steer a running subagent ──
     // A name that matches a currently-running subagent always steers it.
     const runningMatch = Array.from(runningSubagents.values()).find((r) => r.name === requestedName);
-    // LD-5: every order lists the lead's notes under "Read these first:".
-    const notes = goalNotes(ctx);
-    if (runningMatch) {
-      const message = (params.kind ?? "order") === "order" && params.message?.trim() ? withReadFirst(params.message, notes) : params.message;
-      return handleSubagentSteer({ name: requestedName, message, kind: params.kind, re: params.re });
-    }
+    if (runningMatch) return handleSubagentSteer({ name: requestedName, message: liveMessage(ctx, params.kind, params.message), kind: params.kind, re: params.re });
     const kind = params.kind ?? "order";
     const invalidKind = messageKindError(kind, params.re?.trim() || undefined, params.message?.trim() ?? "");
     if (invalidKind) return { content: [{ type: "text" as const, text: invalidKind }], details: { error: invalidKind } };
@@ -831,7 +828,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: err }], details: { error: err } };
     }
 
-    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: notes, autoApprove: launchAutoApprove() }, _signal);
+    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: goalNotes(ctx), autoApprove: launchAutoApprove() }, _signal);
   }
 
   // ── subagent_message tool ──
@@ -1003,7 +1000,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return dashboardView(undefined, undefined, undefined, sessionDir && sessionId ? closedChildren(getArtifactDir(sessionDir, sessionId), open) : []);
     },
     message: (ctx, name, kind, text, re) => {
-      const result = sendUserMessage({ name, kind, message: text, re });
+      const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re });
       if ("error" in result.details) ctx.ui.notify(result.content[0].text, "warning");
     },
     // The subagent_message path: same approval, ids and report tracking as the lead's own reopen.
@@ -1012,13 +1009,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const details = result.details as { error?: string; messageId?: string; status?: string };
       if (details.error) return ctx.ui.notify(result.content[0].text, "warning");
       // Reopened since the dashboard opened: the order was steered to the live child instead.
-      const reopened = details.status === "started";
-      pi.sendMessage({
-        customType: "flock_user_message",
-        content: `${reopened ? `You reopened "${name}" with order ${details.messageId}` : `You sent order ${details.messageId} to "${name}"`}: ${order.split("\n")[0]}`,
-        display: true,
-        details: { name, kind: "order", id: details.messageId, reopened, text: order.split("\n")[0] },
-      }, { triggerTurn: false });
+      noteUserMessage({ name, kind: "order", id: details.messageId!, text: order, reopened: details.status === "started" });
     },
     defaultName: (ctx, profile) => uniqueRunningName(profile, new Set(registryNames(ctx))),
     nameTaken: (ctx, name) => takenNameError(name, registryNames(ctx)),

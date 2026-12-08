@@ -3,6 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
 import { displayPath, humanIds } from "./display.ts";
+import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
 
 /**
@@ -18,6 +19,8 @@ export type DashboardChild = {
   name: string;
   /** Closed in this session: listed dimmed after the live children; `m` reopens it. */
   closed?: boolean;
+  /** A closed child whose saved checkout is gone (pruned): it can't be reopened. */
+  checkoutRemoved?: boolean;
   /** Painted state glyph (live spinner frame). */
   glyph: string;
   /** Painted badge and name, e.g. `◆5 api`. */
@@ -28,8 +31,10 @@ export type DashboardChild = {
   branch?: string;
   intent?: string;
   agent?: string;
-  /** Current (accepted) order, and the queued ones. */
+  /** Current order (the latest accepted one), and the queued ones: what `x` can cancel. */
   order?: string;
+  /** Every accepted, unreported order, oldest first; earlier ones than `order` are listed but can't be cancelled. */
+  accepted?: string[];
   queued: string[];
   /** First line of each open order (orders.json `text`); missing for orders sent before it was stored. */
   orderTexts?: Record<string, string>;
@@ -130,6 +135,7 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }
   { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
   { phase: "review", when: PALETTE.review.word, todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
+  { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
   { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },
   { phase: "working", when: PALETTE.working.word, todo: "nothing; p to peek, x to cancel the order" },
 ];
@@ -144,16 +150,23 @@ export function cancelTargets(child: DashboardChild | undefined): string[] {
   return child ? [...(child.order ? [child.order] : []), ...child.queued] : [];
 }
 
+/** Every open order: the accepted ones (oldest first), then the queued ones. */
+export function openOrderIds(child: Pick<DashboardChild, "order" | "accepted" | "queued">): string[] {
+  return [...(child.accepted ?? (child.order ? [child.order] : [])), ...child.queued];
+}
+
 /** `7 · working · <first line>`: an open order for the details pane and the cancel picker. */
-export function orderLine(child: Pick<DashboardChild, "order" | "orderTexts">, id: string): string {
+export function orderLine(child: Pick<DashboardChild, "order" | "queued" | "orderTexts">, id: string): string {
   const text = child.orderTexts?.[id];
-  return [humanIds(id).replace(/^order /, ""), id === child.order ? PALETTE.working.word : "queued", ...(text ? [oneLine(text)] : [])].join(" · ");
+  const state = id === child.order ? PALETTE.working.word : child.queued.includes(id) ? "queued" : "accepted";
+  return [humanIds(id).replace(/^order /, ""), state, ...(text ? [oneLine(text)] : [])].join(" · ");
 }
 
 /** Whether a key does something for this view and selection; unlit keys are ignored. */
 export function keyEnabled(action: Key["action"], view: DashboardView, child: DashboardChild | undefined): boolean {
   // A closed child has no pane: only `m` (reopen) applies to it.
   if (child?.closed && (action === "focus" || action === "peek" || action === "close")) return false;
+  if (child?.checkoutRemoved && action === "message") return false;
   switch (action) {
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
@@ -216,27 +229,25 @@ export class FlockDashboard {
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
     const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
-    const rule = (left: string, mid: string, right: string, split?: number) =>
-      `${ACCENT}${left}${split === undefined ? "─".repeat(inner) : `${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}`}${right}${RESET}`;
+    const rule = (left: string, mid: string, right: string, split: number) =>
+      `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
     const switches = `flock ${dot(view.flockOn)} auto ${dot(view.autoApprove)} close ${dot(!!view.autoClose)}`;
-    const title = ` ${view.title} `;
-    const fill = Math.max(0, inner - visibleWidth(title) - visibleWidth(switches) - 2);
-    const top = `${ACCENT}╭${RESET}${truncateToWidth(title, Math.max(0, inner - visibleWidth(switches) - 2), "…")}${ACCENT}${"─".repeat(fill)}${RESET} ${switches} ${ACCENT}╮${RESET}`;
+    const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);
     const keys = packKeys(this.keyBar(view, child), inner - 1).map((line) => row(` ${line}`));
-    const leftWidth = Math.max(12, Math.min(32, Math.floor(inner * 0.3)));
+    // The list takes 12–32 columns, but always leaves the details at least 2.
+    const leftWidth = Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
     const rightWidth = inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
     const right = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
-      .flatMap((line) => (line ? wrapTextWithAnsi(line, rightWidth - 1) : [""]))
+      .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, rightWidth - 1)) : [""]))
       .slice(0, bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) =>
       `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
-    const bottomHint = dim(" ↑↓ select · Esc close ");
-    const bottom = `${ACCENT}╰${RESET}${bottomHint}${ACCENT}${"─".repeat(Math.max(0, inner - visibleWidth(bottomHint)))}╯${RESET}`;
+    const bottom = frameEdge(dim("↑↓ select · Esc close"), "", width, "╰╯");
 
     return [
       top,
@@ -326,7 +337,7 @@ function detailLines(child: DashboardChild, width: number): string[] {
     ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
   ];
   // One line per open order, cut to the pane so the list stays compact.
-  const open = cancelTargets(child);
+  const open = openOrderIds(child);
   if (!open.length) lines.push(field("orders", dim("none")));
   open.forEach((id, i) => lines.push(truncateToWidth(field(i ? "" : "orders", orderLine(child, id)), width, "…")));
   if (child.goal) lines.push(field("goal", `◎ ${oneLine(child.goal)}`));
@@ -360,7 +371,7 @@ function closedLines(child: DashboardChild): string[] {
     ...(child.intent ? [field("intent", child.intent)] : []),
     field("report", child.report ? `${child.report.re ? dim(`on ${humanIds(child.report.re)} `) : ""}${child.report.chip}` : dim("none")),
     "",
-    `${ACCENT}${BOLD}m${RESET} reopens it in a new pane: same session, name and cwd.`,
+    child.checkoutRemoved ? dim("checkout removed; spawn a fresh child") : `${ACCENT}${BOLD}m${RESET} reopens it in a new pane: same session, name and cwd.`,
   ];
 }
 

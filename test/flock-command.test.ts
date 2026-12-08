@@ -424,6 +424,16 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.ok(view.render(30).every((line: string) => visibleWidth(line) === 30));
   });
 
+  it("renders at every narrow width without throwing, each line exactly as wide (S2-02)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    for (const data of [dashboardData(), dashboardData({ children: [] })]) {
+      for (let width = 4; width <= 40; width++) {
+        const lines = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data, () => {}).render(width);
+        assert.ok(lines.every((line: string) => visibleWidth(line) === width), `width ${width}`);
+      }
+    }
+  });
+
   it("opens on the child that most needs the user and highlights its next-step key (U-4)", async () => {
     const { FlockDashboard, urgency } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const { PALETTE } = paletteModule;

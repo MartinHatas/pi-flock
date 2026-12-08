@@ -1165,6 +1165,18 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     assert.ok(previews[0].endsWith(`Goal: follow-up\n\nRead these first:\n- ${handoff}\n- ${notes}`), previews[0]);
   });
 
+  it("refuses to reopen a closed child whose checkout was removed, before any preview (UX2-03)", async () => {
+    if (!hasTmux()) return;
+    const checkoutDir = join(root, "pruned");
+    const session = join(root, "svc.jsonl");
+    writeFileSync(session, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
+    writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: checkoutDir, agentDir: null });
+    registerName(join(root, "lead-sessions", "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
+    const { result, previews } = await runTool("subagent_message", { name: "svc", message: "Goal: follow-up" });
+    assert.equal(result.content[0].text, `Cannot reopen "svc": its checkout ${checkoutDir} was removed. Spawn a fresh child instead.`);
+    assert.deepEqual(previews, []);
+  });
+
   it("adds the goal's lead notes to orders sent to a running child, not to info or answers", async () => {
     if (!hasTmux()) return;
     const notes = join(root, "lead-notes.md");
@@ -1178,6 +1190,41 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     await runTool("subagent_message", { name: "svc", message: "Goal: paused goal" }, { goal: { ...goal, status: "paused" } });
     const texts = queuedInbox(sessionFile).map((message) => message.text);
     assert.deepEqual(texts, [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi", "yes", "Goal: paused goal"]);
+  });
+
+  it("adds the goal's lead notes to an order sent with dashboard m to a running child, not to info (S2-01)", async () => {
+    const notes = join(root, "lead-notes.md");
+    writeFileSync(notes, "n");
+    const sessionFile = join(root, "run.jsonl");
+    runningMap.set("r1", { id: "r1", name: "svc", persistent: true, cwd: root, surface: "%none", sessionFile, statusState: createStatusState({ startTimeMs: 0 }) });
+    const { api, registeredCommands } = createMockExtensionApi();
+    api.getActiveTools = () => ["subagent"];
+    const sent: string[] = [];
+    api.sendMessage = (message: any) => { sent.push(message.content); };
+    (subagentsModule as any).default(api);
+    const sessionDir = join(root, "lead-sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    const branch = [{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "o", criteria: [], status: "active", notes } }];
+    /** Dashboard `m` on svc, then `select` picks the kind starting with `kind` and the editor returns `text`. */
+    const send = (kind: string, text: string) => {
+      const keys = ["m"];
+      const ctx = {
+        cwd: root, hasUI: true,
+        sessionManager: { getSessionFile: () => join(sessionDir, "lead.jsonl"), getSessionDir: () => sessionDir, getSessionId: () => "lead", getBranch: () => branch },
+        ui: {
+          notify() {}, setStatus() {}, setWidget() {},
+          select: async (_title: string, items: string[]) => items.find((item) => item.startsWith(kind)),
+          editor: async () => text,
+          custom: (factory: Function) => new Promise((done) => factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done).handleInput(keys.shift() ?? "\x1b")),
+        },
+      };
+      return registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
+    };
+    await send("New order", "Goal: next");
+    await send("Info", "fyi");
+    assert.deepEqual(queuedInbox(sessionFile).map((message) => message.text), [`Goal: next\n\nRead these first:\n- ${notes}`, "fyi"]);
+    // The lead's quiet note keeps the user's first line only.
+    assert.deepEqual(sent, ['You sent order wo-1 to "svc": Goal: next', 'You sent info m-1 to "svc": fyi']);
   });
 
   describe("nested and batched launch approval (P1-7, P1-8)", () => {
