@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed: `/flock autoclose` closed a done child about a second after its report reached the lead, before you could look at its pane, and a follow-up the lead sent right after (`one more fix before merge`) had to reopen it in a new pane. Now it waits until the lead's run that took the report has ended, and a child the lead (or you) sent an order, answer or info since the report stays open until its next done report. A report that reaches an idle lead without starting a run closes at the next refresh, as before. Working, asking, approval, open-order and unread-inbox children still stay open; the close note and card are unchanged.
+
 ## [0.4.0] - 2026-12-08
 
 - Changed: the bundled `delegate` profile is now `helper`; use `agent: helper`. There is no alias. The header switch `delegate` (flock mode) is unchanged.

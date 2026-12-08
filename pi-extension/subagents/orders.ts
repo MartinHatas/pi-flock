@@ -198,6 +198,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
     };
   }
   if (kind === "order") setOrderState(running, messageId, "queued", message);
+  running.autoCloseWait = "message";
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -400,9 +401,13 @@ function handOff(file: string, sessionFile: string, build: () => ParentMessage &
   return false;
 }
 
-/** The lead's run settled: a send it didn't take up is lost; confirm what reached its session, send what is due. */
+/**
+ * The lead's run settled: reports it took may autoclose (A2-32); a send it didn't take up is lost;
+ * confirm what reached its session, send what is due.
+ */
 export function settleHandoffs(): void {
   settles++;
+  for (const running of runningSubagents.values()) if (running.autoCloseWait === "lead-run") running.autoCloseWait = undefined;
   drainHandoffs();
 }
 
@@ -616,6 +621,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
     apply: () => {
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
+      running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
       if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip });
     },
   };
