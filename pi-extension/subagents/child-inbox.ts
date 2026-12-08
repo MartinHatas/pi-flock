@@ -304,8 +304,9 @@ export function inboxPending(sessionFile: string): boolean {
  * (old-version messages, not run; see archiveOldInbox) not listed before, and
  * one `errors` entry per file or archive that could not be read (an unread
  * archive is not in `archives`, so it stays unlisted for the next close).
+ * `skip`: files and archives an earlier close already listed (A2-6).
  */
-export function scanInbox(sessionFile: string): {
+export function scanInbox(sessionFile: string, skip: ReadonlySet<string> = new Set()): {
   undelivered: string[];
   maybeDelivered: string[];
   files: string[];
@@ -322,6 +323,7 @@ export function scanInbox(sessionFile: string): {
   }
   for (const name of names) {
     const file = join(dir, name);
+    if (skip.has(file)) continue;
     if (LEGACY.test(name)) {
       try {
         out.archives.push({ dir: file, messages: oldMessages(oldInboxFiles(file, `${basename(sessionFile)}.inbox`)) });

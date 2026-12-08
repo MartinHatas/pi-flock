@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type CloseEnvelope, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
@@ -539,7 +539,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
     if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
     if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
-    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => closeEnvelopeMessage(payload));
+    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
     return handOff(file, running.sessionFile, () => reportMessage(running, payload));
   });
 }
@@ -618,12 +618,13 @@ export type ParentMessage = { message: { customType: string; content: string; di
 
 /**
  * Inbox messages still queued (`lines`) or taken but not deleted (`maybe`) for a
- * closed child, read without touching them. `errors` names each file that could
- * not be read; the others are still listed. `consume` then moves their raw lines
- * to `file` (`${inbox}.undelivered-<ts>`) and marks pre-upgrade archives listed.
+ * closed child, read without touching them, except what `skip` names. `errors`
+ * names each file that could not be read; the others are still listed. `plan`
+ * moves their raw lines to `${inbox}.undelivered-<ts>` and marks pre-upgrade
+ * archives listed (its `orders` are filled in by the caller).
  */
-function readUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[]; consume: () => void } {
-  const scan = scanInbox(sessionFile);
+function readUndelivered(sessionFile: string, now: number, skip: ReadonlySet<string>): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[]; plan: ClosePlan } {
+  const scan = scanInbox(sessionFile, skip);
   // Pre-upgrade archives stay on disk; renamed `.listed` so the next close doesn't list them again.
   const archives = scan.archives.map(({ dir, messages }) => {
     const ids = messages.map((message) => message.id).filter(Boolean);
@@ -632,23 +633,52 @@ function readUndelivered(sessionFile: string, now: number): { lines: InboxMessag
   const parse = (line: string) => parseInboxLine(line) ?? { kind: "order" as const, text: line };
   const raw = [...scan.undelivered, ...scan.maybeDelivered];
   const file = raw.length ? `${sessionFile}.inbox.undelivered-${now}` : undefined;
-  const consume = () => {
-    for (const { dir } of scan.archives) {
-      try {
-        renameSync(dir, `${dir}.listed`);
-      } catch {} // Listed again at a later close.
-    }
-    if (!file) return;
+  const plan: ClosePlan = { ...(file ? { undelivered: file } : {}), lines: raw, files: file ? scan.files : [], archives: scan.archives.map(({ dir }) => dir), orders: [] };
+  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors, plan };
+}
+
+/** Carry out a close's plan; safe to repeat. A step that fails leaves its files for the saved note's next run. */
+function runClosePlan(plan: ClosePlan, orders: OrderTracking): void {
+  for (const dir of plan.archives) {
+    if (!existsSync(dir)) continue;
     try {
-      appendFileSync(file, raw.join("\n") + "\n");
-      for (const taken of scan.files) {
+      renameSync(dir, `${dir}.listed`);
+    } catch {}
+  }
+  if (plan.undelivered && plan.files.length) {
+    try {
+      if (!statSync(plan.undelivered, { throwIfNoEntry: false })?.isFile()) writeAtomic(plan.undelivered, plan.lines.join("\n") + "\n");
+      for (const taken of plan.files) {
         try {
           unlinkSync(taken);
         } catch {}
       }
-    } catch {} // The note still carries every message; a failed move only leaves the files in place.
-  };
-  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors, consume };
+    } catch {} // Not moved: the inbox files stay until the lines are kept.
+  }
+  for (const id of plan.orders) setOrderState(orders, id, "reported");
+}
+
+/** Finish the plans of this child's saved, not yet delivered closes; what they name is not listed again. */
+function resumeSavedCloses(running: OrderTracking): { paths: Set<string>; orders: Set<string> } {
+  const covered = { paths: new Set<string>(), orders: new Set<string>() };
+  let files: string[] = [];
+  try {
+    files = queuedFiles(`${running.sessionFile}.reports`);
+  } catch {}
+  for (const file of files) {
+    let payload: any;
+    try {
+      payload = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const plan = isCloseEnvelope(payload) ? payload.cleanup : undefined;
+    if (!plan) continue;
+    runClosePlan(plan, running);
+    for (const path of [...plan.files, ...plan.archives]) covered.paths.add(path);
+    for (const id of plan.orders) covered.orders.add(id);
+  }
+  return covered;
 }
 
 /** A terminal message; `envelope`: its file in the child's `.reports/` when it was saved there to be retried (sendFinal). */
@@ -670,9 +700,10 @@ export function closeNote(
   now = Date.now(),
   finish: (note: ParentMessage) => ParentMessage = (note) => note,
 ): FinalMessage {
-  const undelivered = readUndelivered(running.sessionFile, now);
-  // An order whose report is on its way to the lead is not open: the report closes it.
-  const inFlight = reportsInFlight(running.sessionFile);
+  const covered = resumeSavedCloses(running);
+  const undelivered = readUndelivered(running.sessionFile, now, covered.paths);
+  // An order whose report is on its way to the lead is not open: the report closes it. Nor is one a saved close closes.
+  const inFlight = new Set([...reportsInFlight(running.sessionFile), ...covered.orders]);
   const open = openOrders(running);
   const accepted = open.accepted.filter((id) => !inFlight.has(id));
   const queued = open.queued.filter((id) => !inFlight.has(id));
@@ -726,21 +757,21 @@ export function closeNote(
     options: { triggerTurn: true, deliverAs: "steer" },
   });
   let envelope: string;
+  const plan = { ...undelivered.plan, orders: [...accepted, ...queued] };
   try {
-    envelope = saveFinal(running.sessionFile, note);
+    envelope = saveFinal(running.sessionFile, note, plan);
   } catch {
     return note;
   }
-  undelivered.consume();
-  closeOrders();
+  runClosePlan(plan, running);
   return { ...note, envelope };
 }
 
-/** Save a terminal message in the child's `.reports/` (CloseEnvelope); returns its file. Throws when it can't. */
-function saveFinal(sessionFile: string, final: ParentMessage): string {
+/** Save a terminal message in the child's `.reports/` (CloseEnvelope), with its close's plan; returns its file. Throws when it can't. */
+function saveFinal(sessionFile: string, final: ParentMessage, cleanup?: ClosePlan): string {
   const { customType, content, details = {} } = final.message;
   if (customType !== "subagent_undelivered" && customType !== "subagent_result") throw new Error(`not a terminal message: ${customType}`);
-  return enqueue(`${sessionFile}.reports`, { v: 2, state: "closed", customType, triggerTurn: !!final.options.triggerTurn, report: content, details } satisfies CloseEnvelope);
+  return enqueue(`${sessionFile}.reports`, { v: 2, state: "closed", customType, triggerTurn: !!final.options.triggerTurn, report: content, details, ...(cleanup ? { cleanup } : {}) } satisfies CloseEnvelope);
 }
 
 /** The message a saved terminal message (CloseEnvelope) stands for. */

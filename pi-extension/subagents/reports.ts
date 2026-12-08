@@ -76,7 +76,12 @@ export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: s
  * A closed child's terminal message (close note or result card), written by the lead before the close consumes
  * its inbox and orders, or before it is first sent (A2-6), so it outlives a lost send. Only these two types load back.
  */
-export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result"; triggerTurn: boolean; report: string; details: Record<string, unknown> };
+export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result"; triggerTurn: boolean; report: string; details: Record<string, unknown>; cleanup?: ClosePlan };
+/**
+ * What a close does once its message is saved (A2-6): move the inbox `files` (their raw `lines`) to
+ * `undelivered`, mark `archives` listed, close `orders`. Every step can run again; a later close skips what it names.
+ */
+export type ClosePlan = { undelivered?: string; lines: string[]; files: string[]; archives: string[]; orders: string[] };
 export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */

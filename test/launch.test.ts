@@ -432,7 +432,9 @@ describe("child exit reporting", () => {
     assert.match(note.message.content, /subagent_message/);
     assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.d", "repo.jsonl.inbox.undelivered-42", "repo.jsonl.reports"]);
     // A2-6: saved before the inbox moved, to be sent until the lead has it.
-    assert.deepEqual(JSON.parse(readFileSync(note.envelope, "utf8")), { v: 2, state: "closed", customType: "subagent_undelivered", triggerTurn: true, report: note.message.content, details: note.message.details });
+    const saved = JSON.parse(readFileSync(note.envelope, "utf8"));
+    assert.deepEqual(saved, { v: 2, state: "closed", customType: "subagent_undelivered", triggerTurn: true, report: note.message.content, details: note.message.details, cleanup: saved.cleanup });
+    assert.deepEqual([saved.cleanup.undelivered, saved.cleanup.lines.length, saved.cleanup.files.length, saved.cleanup.archives], [join(dir, "repo.jsonl.inbox.undelivered-42"), 4, 4, [join(inbox, "legacy-123")]]);
     assert.deepEqual(readdirSync(inbox), ["0-bad.json", "legacy-123.listed"]);
     assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 4);
 

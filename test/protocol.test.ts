@@ -1267,6 +1267,34 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-6 review 3: a saved close whose inbox move failed finishes it later and never gives a second note", () => {
+    const dir = createTestDir("pi-v2-close-resume-");
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-2", "accepted");
+      queueInboxMessage(child.sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
+      const blocked = `${child.sessionFile}.inbox.undelivered-7`;
+      mkdirSync(blocked); // the inbox move fails
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const first = testApi.closeNote(child, quiet, 7);
+      assert.equal(first.message.customType, "subagent_undelivered");
+      assert.equal(queuedInbox(child.sessionFile).length, 1, "not moved");
+
+      // The lead restarts with the note saved but not yet delivered: closing again lists nothing twice.
+      assert.equal(testApi.closeNote(makeChild(dir), quiet, 8), quiet);
+      assert.equal(queuedInbox(child.sessionFile).length, 1, "still blocked");
+      // Unblocked: the saved plan finishes the move, under its own name.
+      rmSync(blocked, { recursive: true });
+      assert.equal(testApi.closeNote(makeChild(dir), quiet, 9), quiet);
+      assert.equal(queuedInbox(child.sessionFile).length, 0);
+      assert.match(readFileSync(blocked, "utf8"), /Goal: later/);
+      assert.equal(existsSync(`${child.sessionFile}.inbox.undelivered-9`), false);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-2"), "reported");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("closes with ONE message listing unreported orders and undelivered inbox lines", () => {
     const dir = createTestDir("pi-v2-close-");
     runningMap.clear();
