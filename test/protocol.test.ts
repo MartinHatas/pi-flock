@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, afterEach, mock } from "node:test";
 import fs from "node:fs";
 import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -1670,15 +1670,35 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     (subagentsModule as any).default(api);
     startSession();
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
-    const provider = { ...makeChild(dir), cwd: "/r/api" };
-    // Live: the provider, a sibling worktree of its repo, and a consumer; closed: one consumer in the registry.
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { stdio: "ignore" });
+    const repo = (name: string) => {
+      const path = join(dir, name);
+      mkdirSync(path, { recursive: true });
+      git(path, "init", "-q");
+      git(path, "commit", "-q", "--allow-empty", "-m", "init");
+      return path;
+    };
+    const apiRepo = repo("api");
+    const webRepo = repo("web");
+    const appDir = join(dir, "app");
+    mkdirSync(join(apiRepo, "packages", "client"), { recursive: true });
+    mkdirSync(appDir);
+    // A worktree of api outside its folder: same git common dir, other path.
+    git(apiRepo, "worktree", "add", "-q", "-b", "docs", join(dir, "api-docs-wt"));
+    const provider = { ...makeChild(dir), cwd: apiRepo };
+    // Live: the provider, a worktree and a subfolder of its repo, and a consumer; closed: a consumer and a stale child whose cwd is gone.
     runningMap.set("c1", provider);
-    runningMap.set("c2", { ...makeChild(dir), id: "c2", name: "api-docs", cwd: "/r/api/.worktrees/docs" });
-    runningMap.set("c3", { ...makeChild(dir), id: "c3", name: "web", cwd: "/r/web" });
-    const appFile = join(dir, "app.jsonl");
-    writeFileSync(appFile, JSON.stringify({ type: "session", id: "app-session" }) + "\n");
-    writeSubagentLoadout(appFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: "/r/app", agentDir: null } as any);
-    registerName(provider.registryDir, "app", { sessionFile: appFile, sessionId: "app-session", lastOrder: 1 });
+    runningMap.set("c2", { ...makeChild(dir), id: "c2", name: "api-docs", cwd: join(dir, "api-docs-wt") });
+    runningMap.set("c3", { ...makeChild(dir), id: "c3", name: "api-client", cwd: join(apiRepo, "packages", "client") });
+    runningMap.set("c4", { ...makeChild(dir), id: "c4", name: "web", cwd: webRepo });
+    const closed = (name: string, cwd: string) => {
+      const file = join(dir, `${name}.jsonl`);
+      writeFileSync(file, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(file, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd, agentDir: null } as any);
+      registerName(provider.registryDir, name, { sessionFile: file, sessionId: `${name}-session`, lastOrder: 1 });
+    };
+    closed("app", appDir);
+    closed("stale", join(dir, "gone", "old-checkout"));
     try {
       const none = "Status: done\nContract changes: none\nBranch/commit: uncommitted";
       queueReport(provider.sessionFile, { v: 2, re: "wo-1", state: "report", report: none, aborted: false, fields: parseReportFields(none) });
@@ -1688,17 +1708,17 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       testApi.deliverPendingReport(provider);
       const [quiet, relayed] = sentMessages.map(({ message }) => message);
 
-      assert.equal(quiet.content, `Sub-agent "api" [/r/api] reports on wo-1 [done]:\n\n${none}`, "Contract changes: none adds nothing");
+      assert.equal(quiet.content, `Sub-agent "api" [${apiRepo}] reports on wo-1 [done]:\n\n${none}`, "Contract changes: none adds nothing");
       assert.equal(quiet.details.consumers, undefined);
       assert.doesNotMatch(plain(renderer(quiet, { expanded: false }, theme).render(120)), /⇄/);
 
-      assert.equal(relayed.content, `Sub-agent "api" [/r/api] reports on wo-2 [done · contract changes]:\n\n${real}\n\n` + [
+      assert.equal(relayed.content, `Sub-agent "api" [${apiRepo}] reports on wo-2 [done · contract changes]:\n\n${real}\n\n` + [
         "Contract changes reported: pass them verbatim into each consumer's work order.",
-        "Candidate consumers (other repos, this session): web (live, /r/web), app (closed, /r/app).",
+        `Candidate consumers (other repos, this session): web (live, ${webRepo}), app (closed, ${appDir}).`,
         "A closed one reopens when you message it with subagent_message.",
       ].join("\n"));
       assert.equal(relayed.details.fields.contractChanges, contract);
-      assert.deepEqual(relayed.details.consumers, ["web", "app"], "not the provider, nor a worktree of its repo");
+      assert.deepEqual(relayed.details.consumers, ["web", "app"], "not the provider, its repo's worktrees or subfolders, nor a child whose cwd is gone");
       const card = plain(renderer(relayed, { expanded: false }, theme).render(120)).split("\n");
       const at = card.findIndex((line) => line.includes("⇄ Contract changes · relay verbatim to web, app"));
       assert.ok(at > 0, "contract block in the collapsed card");
@@ -1708,4 +1728,37 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       runningMap.clear();
     }
   }));
+
+  it("adds no relay note when the contract change says it stays internal", withFakeTmux(async (dir) => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
+    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const { api, sentMessages, startSession } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const provider = { ...makeChild(dir), cwd: join(dir, "api") };
+    mkdirSync(provider.cwd);
+    runningMap.set("c1", provider);
+    runningMap.set("c2", { ...makeChild(dir), id: "c2", name: "web", cwd: dir });
+    try {
+      const internal = "Status: done\nContract changes: Internal only: the parser type changed, no API or schema change\nVerification: npm test";
+      queueReport(provider.sessionFile, { v: 2, re: "wo-1", state: "report", report: internal, aborted: false, fields: parseReportFields(internal) });
+      testApi.deliverPendingReport(provider);
+      const [message] = sentMessages.map(({ message }) => message);
+      assert.equal(message.content, `Sub-agent "api" [${provider.cwd}] reports on wo-1 [done · contract changes]:\n\n${internal}`);
+      assert.equal(message.details.consumers, undefined);
+    } finally {
+      runningMap.clear();
+    }
+  }));
+
+  it("names at most 5 candidate consumers in the relay note, then +N more", async () => {
+    const { contractRelayNote, isInternalContract } = await import("../pi-extension/subagents/reports.ts");
+    const consumers = Array.from({ length: 7 }, (_, i) => ({ name: `c${i}`, cwd: `/src/c${i}`, closed: i === 6 }));
+    const note = contractRelayNote(consumers).split("\n");
+    assert.equal(note.length, 3);
+    assert.equal(note[1], "Candidate consumers (other repos, this session): c0 (live, /src/c0), c1 (live, /src/c1), c2 (live, /src/c2), c3 (live, /src/c3), c4 (live, /src/c4), +2 more.");
+    for (const text of ["none outside this repo", "Internal only: renamed a private type", "No change crosses the repo boundary"]) assert.ok(isInternalContract(text), text);
+    for (const text of ["GET /v2/odds now returns price as a string", "Added an internal field to the public API"]) assert.ok(!isInternalContract(text), text);
+  });
 });

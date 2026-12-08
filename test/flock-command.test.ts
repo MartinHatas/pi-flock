@@ -2,6 +2,9 @@
 import { testApi, createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
@@ -313,10 +316,15 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("m offers to relay another repo's contract changes as a pre-filled order (item 12)", async () => {
     const report = { re: "wo-2", chip: "✓ done · contract changes", text: "Status: done\nContract changes: GET /v2/odds returns price as a string\nVerification: ok" };
+    // Candidates need an existing cwd.
+    const root = mkdtempSync(join(tmpdir(), "flock-relay-"));
+    const cwd = (path: string) => (mkdirSync(join(root, path), { recursive: true }), join(root, path));
     const data = dashboardData();
+    data.children[0].cwd = cwd("api");
+    data.children[1].cwd = cwd("web");
     data.children[1].report = report;
-    data.children.push({ name: "web-docs", glyph: "✓", identity: "◆7 web-docs", status: "reported", cwd: "/r/web/.worktrees/docs", queued: [], questions: [], reminded: false });
-    data.children.push({ name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: "/r/old", queued: [], questions: [], reminded: false });
+    data.children.push({ name: "web-docs", glyph: "✓", identity: "◆7 web-docs", status: "reported", cwd: cwd("web/.worktrees/docs"), queued: [], questions: [], reminded: false });
+    data.children.push({ name: "old", closed: true, glyph: "○", identity: "old", status: "closed", cwd: cwd("old"), queued: [], questions: [], reminded: false });
     const prefill = "Goal: adopt the contract change reported by web.\n\nContract (verbatim from web's report on wo-2):\nGET /v2/odds returns price as a string\n";
     const relay = "Relay contract from web (order 2) — new order with its contract changes verbatim";
     const run = async (keys: string[], answers: unknown[]) => {
