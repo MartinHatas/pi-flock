@@ -76,11 +76,6 @@ export interface RunningSubagent {
   errorFile?: string;
   activityFile?: string;
   activity?: SubagentActivityState;
-  activityRead?: {
-    ok: boolean;
-    reason?: "missing" | "invalid" | "wrong-id";
-    error?: string;
-  };
   abortController?: AbortController;
   statusState: SubagentStatusState;
   /**
@@ -174,10 +169,6 @@ export function observeRunningSubagent(running: RunningSubagent, observedAt = Da
   const read: ActivityReadResult = activityFile
     ? readSubagentActivityFile(activityFile, running.id)
     : { ok: false, reason: "missing" };
-
-  running.activityRead = read.ok
-    ? { ok: true }
-    : { ok: false, reason: read.reason, error: read.error };
 
   if (read.ok) {
     running.activity = read.activity;

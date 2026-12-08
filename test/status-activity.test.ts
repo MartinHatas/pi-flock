@@ -401,7 +401,6 @@ describe("subagent activity snapshots", () => {
     return {
       version: 1,
       runningChildId: "child-1",
-      createdAt: 1_000,
       updatedAt: 1_000,
       sequence: 1,
       latestEvent: "session_start",
@@ -422,11 +421,11 @@ describe("subagent activity snapshots", () => {
       const msg = (text: string) => ({ role: "assistant", content: [{ type: "text", text: "old block" }, { type: "toolCall" }, { type: "text", text }] });
       const read = () => { const r = readSubagentActivityFile(activityFile, "child-t"); assert.ok(r.ok); return r.activity; };
       recorder.sessionStart();
-      recorder.messageUpdate("text_delta", msg("Looking at\nthe \x1b[31mwidget\x1b[0m code"));
+      recorder.messageUpdate(msg("Looking at\nthe \x1b[31mwidget\x1b[0m code"));
       recorder.agentEndWaiting(); // flush
       assert.equal(read().lastText, "the widget code");
       currentNow = 1_500;
-      recorder.messageUpdate("text_delta", msg("too soon"));
+      recorder.messageUpdate(msg("too soon"));
       recorder.turnStart(); // immediate flush, snippet throttled
       assert.equal(read().lastText, "the widget code");
       currentNow = 1_600;
@@ -453,7 +452,7 @@ describe("subagent activity snapshots", () => {
       });
 
       recorder.sessionStart();
-      recorder.toolExecutionStart("tool-1", "bash");
+      recorder.toolExecutionStart("bash");
 
       const read = readSubagentActivityFile(activityFile, "child-1");
       assert.ok(read.ok);
@@ -495,6 +494,15 @@ describe("subagent activity snapshots", () => {
     });
   });
 
+  it("still reads snapshots from older children that carry fields no one reads", () => {
+    withTempDir((dir) => {
+      mkdirSync(join(dir, "subagent-activity"), { recursive: true });
+      const activityFile = getSubagentActivityFile(dir, "child-1");
+      writeFileSync(activityFile, JSON.stringify(validActivity({ createdAt: 1_000, turnIndex: 2, messageEventType: "text_delta", toolCallId: "t1", toolEndedAt: 1_000 })));
+      assert.equal(readSubagentActivityFile(activityFile, "child-1").ok, true);
+    });
+  });
+
   it("rejects malformed activity fields used by classification and rendering", () => {
     withTempDir((dir) => {
       mkdirSync(join(dir, "subagent-activity"), { recursive: true });
@@ -532,13 +540,13 @@ describe("subagent activity snapshots", () => {
 
       recorder.sessionStart();
       recorder.agentStart();
-      recorder.turnStart(1);
+      recorder.turnStart();
       currentNow = 2_000;
-      recorder.toolExecutionStart("tool-1", "bash");
+      recorder.toolExecutionStart("bash");
       currentNow = 3_000;
-      recorder.toolExecutionEnd("tool-1", "bash");
+      recorder.toolExecutionEnd("bash");
       currentNow = 4_000;
-      recorder.toolResult("tool-1", "bash");
+      recorder.toolResult("bash");
 
       const read = readSubagentActivityFile(activityFile, "child-3");
       assert.ok(read.ok);
@@ -580,7 +588,7 @@ describe("subagent activity snapshots", () => {
 
         recorder.sessionStart();
         currentNow = 1_100;
-        recorder.messageUpdate("delta");
+        recorder.messageUpdate();
         recorder.sessionShutdown("reload");
 
         setTimeout(() => {

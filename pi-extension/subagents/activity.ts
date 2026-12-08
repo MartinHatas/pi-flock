@@ -27,7 +27,6 @@ export type SubagentActivityEvent =
 export interface SubagentActivityState {
   version: 1;
   runningChildId: string;
-  createdAt: number;
   updatedAt: number;
   sequence: number;
   latestEvent: SubagentActivityEvent;
@@ -39,12 +38,8 @@ export interface SubagentActivityState {
   activeScope?: SubagentActivityScope;
   activeSince?: number;
   waitingSince?: number;
-  turnIndex?: number;
-  messageEventType?: string;
-  toolCallId?: string;
   toolName?: string;
   toolStartedAt?: number;
-  toolEndedAt?: number;
   /** Tail of the latest assistant text, one line, ≤ LAST_TEXT_MAX_LENGTH chars. */
   lastText?: string;
 }
@@ -62,17 +57,17 @@ export interface SubagentActivityRecorder {
   agentStart(): void;
   agentEndWaiting(): void;
   agentEndDone(): void;
-  turnStart(turnIndex?: number): void;
-  turnEnd(turnIndex?: number): void;
+  turnStart(): void;
+  turnEnd(): void;
   beforeProviderRequest(): void;
   afterProviderResponse(): void;
   /** `message` is the streaming assistant message; its text feeds `lastText`. */
-  messageUpdate(messageEventType?: string, message?: unknown): void;
-  toolExecutionStart(toolCallId?: string, toolName?: string): void;
-  toolCall(toolCallId?: string, toolName?: string): void;
-  toolExecutionUpdate(toolCallId?: string, toolName?: string): void;
-  toolResult(toolCallId?: string, toolName?: string): void;
-  toolExecutionEnd(toolCallId?: string, toolName?: string): void;
+  messageUpdate(message?: unknown): void;
+  toolExecutionStart(toolName?: string): void;
+  toolCall(toolName?: string): void;
+  toolExecutionUpdate(toolName?: string): void;
+  toolResult(toolName?: string): void;
+  toolExecutionEnd(toolName?: string): void;
   askQuestion(): void;
   sessionShutdown(reason: SubagentShutdownReason): void;
 }
@@ -136,11 +131,6 @@ function validateInteger(object: Record<string, unknown>, fieldName: string): st
   return Number.isInteger(object[fieldName]) ? null : `${fieldName} must be an integer`;
 }
 
-function validateOptionalInteger(object: Record<string, unknown>, fieldName: string): string | null {
-  const value = object[fieldName];
-  return value == null || Number.isInteger(value) ? null : `${fieldName} must be an integer when present`;
-}
-
 function validateBoolean(object: Record<string, unknown>, fieldName: string): string | null {
   return typeof object[fieldName] === "boolean" ? null : `${fieldName} must be a boolean`;
 }
@@ -177,7 +167,6 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
   }
 
   const validationError = [
-    validateFiniteNumber(object, "createdAt"),
     validateFiniteNumber(object, "updatedAt"),
     validateInteger(object, "sequence"),
     validateBoolean(object, "agentActive"),
@@ -186,11 +175,7 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
     validateBoolean(object, "toolActive"),
     validateOptionalFiniteNumber(object, "activeSince"),
     validateOptionalFiniteNumber(object, "waitingSince"),
-    validateOptionalInteger(object, "turnIndex"),
     validateOptionalFiniteNumber(object, "toolStartedAt"),
-    validateOptionalFiniteNumber(object, "toolEndedAt"),
-    validateOptionalActivityString(object, "messageEventType"),
-    validateOptionalActivityString(object, "toolCallId"),
     validateOptionalActivityString(object, "toolName"),
     validateOptionalActivityString(object, "lastText"),
   ].find((error) => error != null);
@@ -314,12 +299,10 @@ export function createSubagentActivityRecorder(params: {
   if (!runningChildId || !activityFile) return createNoopRecorder();
 
   const now = params.now ?? (() => Date.now());
-  const createdAt = now();
   const activity: SubagentActivityState = {
     version: 1,
     runningChildId,
-    createdAt,
-    updatedAt: createdAt,
+    updatedAt: now(),
     sequence: 0,
     latestEvent: "session_start",
     phase: "starting",
@@ -436,20 +419,18 @@ export function createSubagentActivityRecorder(params: {
     agentEndDone() {
       markDone("agent_end");
     },
-    turnStart(turnIndex) {
+    turnStart() {
       record("turn_start", (current, observedAt) => {
         current.agentActive = true;
         current.turnActive = true;
-        if (turnIndex != null) current.turnIndex = turnIndex;
         markActive(current, current.toolActive || current.providerActive ? current.activeScope ?? "turn" : "turn", observedAt);
       }, "immediate");
     },
-    turnEnd(turnIndex) {
+    turnEnd() {
       record("turn_end", (current) => {
         current.turnActive = false;
         current.providerActive = false;
         current.toolActive = false;
-        if (turnIndex != null) current.turnIndex = turnIndex;
         refreshActiveScope(current);
       }, "immediate");
     },
@@ -465,7 +446,7 @@ export function createSubagentActivityRecorder(params: {
         refreshActiveScope(current);
       }, "immediate");
     },
-    messageUpdate(messageEventType, message) {
+    messageUpdate(message) {
       latestMessage = message ?? latestMessage;
       record("message_update", (current, observedAt) => {
         if (observedAt - lastTextAt >= LAST_TEXT_THROTTLE_MS) {
@@ -474,48 +455,41 @@ export function createSubagentActivityRecorder(params: {
         }
         current.agentActive = true;
         current.turnActive = true;
-        current.messageEventType = messageEventType;
         if (!current.toolActive) markActive(current, "streaming", observedAt);
       }, "throttled");
     },
-    toolExecutionStart(toolCallId, toolName) {
+    toolExecutionStart(toolName) {
       record("tool_execution_start", (current, observedAt) => {
         current.toolActive = true;
-        current.toolCallId = toolCallId;
         current.toolName = toolName;
         current.toolStartedAt = observedAt;
         markActive(current, "tool", observedAt, true);
       }, "immediate");
     },
-    toolCall(toolCallId, toolName) {
+    toolCall(toolName) {
       record("tool_call", (current, observedAt) => {
         current.toolActive = true;
-        current.toolCallId = toolCallId ?? current.toolCallId;
         current.toolName = toolName ?? current.toolName;
         markActive(current, "tool", observedAt);
       }, "immediate");
     },
-    toolExecutionUpdate(toolCallId, toolName) {
+    toolExecutionUpdate(toolName) {
       record("tool_execution_update", (current, observedAt) => {
         current.toolActive = true;
-        current.toolCallId = toolCallId ?? current.toolCallId;
         current.toolName = toolName ?? current.toolName;
         markActive(current, "tool", observedAt);
       }, "throttled");
     },
-    toolResult(toolCallId, toolName) {
+    toolResult(toolName) {
       record("tool_result", (current) => {
-        current.toolCallId = toolCallId ?? current.toolCallId;
         current.toolName = toolName ?? current.toolName;
         refreshActiveScope(current);
       }, "immediate");
     },
-    toolExecutionEnd(toolCallId, toolName) {
+    toolExecutionEnd(toolName) {
       record("tool_execution_end", (current, observedAt) => {
         current.toolActive = false;
-        current.toolCallId = toolCallId ?? current.toolCallId;
         current.toolName = toolName ?? current.toolName;
-        current.toolEndedAt = observedAt;
         refreshActiveScope(current);
       }, "immediate");
     },
