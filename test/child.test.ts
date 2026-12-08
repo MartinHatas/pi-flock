@@ -14,10 +14,8 @@ import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from "node
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { classifyStatus, createStatusState } from "../pi-extension/subagents/status.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { queueInboxMessage, formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } from "../pi-extension/subagents/child-inbox.ts";
-import { widgetState, WIDGET_PHASE, widgetGlyph } from "../pi-extension/subagents/panel.ts";
 import { childPhase, createBorderSpinner } from "../pi-extension/subagents/child-phase.ts";
 import { reportSaysDone, workOrderGoal, shouldAutoExitOnAgentEnd, findLatestAssistantError, runningChildrenCount } from "../pi-extension/subagents/child-report.ts";
 
@@ -947,25 +945,6 @@ it("pulses attention states only while the pane is unfocused and puts the tools 
     assert.equal(renders, 4);
   } finally {
     mock.timers.reset();
-  }
-});
-
-it("paints the child card in the same palette colour as the lead widget for every phase", async () => {
-  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
-  const { PALETTE } = paletteModule;
-  const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
-  const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
-  for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
-    const { api, fire } = createMockExtensionApi();
-    let widget: any;
-    registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }));
-    fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
-    assert.ok(widget.render(80)[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} ${PALETTE[phase].ansi}•`), phase);
-    fire("session_shutdown", {}, {});
-    // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
-    const row = widgetState(snapshot, phase);
-    assert.equal(WIDGET_PHASE[row], phase, phase);
-    assert.equal(widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
   }
 });
 

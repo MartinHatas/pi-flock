@@ -1187,8 +1187,13 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     const recap = { type: "custom", customType: "ac-recap", timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), data: { text: "Frame shared, tests green" } };
     const saved = process.env.PI_FLOCK_REDUCED_MOTION;
     process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
     try {
       for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
+        // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
+        const row = widgetState(snapshot, phase);
+        assert.equal(WIDGET_PHASE[row], phase, phase);
+        assert.equal(widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
         for (const withRecap of [true, false]) {
           const { api, fire } = createMockExtensionApi();
           let widget: any;
@@ -1200,7 +1205,7 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
           const plain = full.map(strip);
           assert.ok(full.every((line: string) => visibleWidth(line) === 100), phase);
           assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · order 7 ─+ ~/workspace/api ╮$`), phase);
-          assert.ok(full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
+          assert.ok(full[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} `) && full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
           assert.match(plain[1], /^│ ◎ Ship the frame +│$/);
           assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/recap +│$/);
           if (next) assert.match(plain[3], /^│ ↪ Waiting for an answer · type it here +│$/);
