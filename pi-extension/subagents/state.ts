@@ -103,11 +103,7 @@ export interface RunningSubagent {
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
-  orders?: Map<string, OrderState>;
-  /** `Goal:` line of each order that had one, stored with the orders. */
-  orderGoals?: Map<string, string>;
-  /** First line of each order as sent (orders.json `text`), for the dashboard's order list and cancel confirm. */
-  orderTexts?: Map<string, string>;
+  orders?: Map<string, OrderRecord>;
   /** In-memory id counters, used only when the child has no registry entry. */
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
@@ -125,6 +121,8 @@ export interface RunningSubagent {
 }
 
 export type OrderState = "queued" | "accepted" | "reported" | "cancelled";
+/** One order: its state, its `Goal:` line if it had one, and its first line as sent (the dashboard's order list and cancel confirm). */
+export type OrderRecord = { state: OrderState; goal?: string; text?: string };
 
 /** All currently running subagents, keyed by id. */
 export const runningSubagents = new Map<string, RunningSubagent>();

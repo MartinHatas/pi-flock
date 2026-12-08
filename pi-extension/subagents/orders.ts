@@ -17,6 +17,7 @@ import {
   PANE_CLOSED,
   runningSubagents,
   updateWidget,
+  type OrderRecord,
   type OrderState,
   type RunningSubagent,
   type SubagentResult,
@@ -25,22 +26,18 @@ import {
 const ORDER_STATES = new Set<string>(["queued", "accepted", "reported", "cancelled"]);
 
 /** Orders of a child, restored from `${sessionFile}.orders.json` (written by the parent) on first use. */
-type OrderTracking = Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals" | "orderTexts">;
+type OrderTracking = Pick<RunningSubagent, "sessionFile" | "orders">;
 
-export function childOrders(running: OrderTracking): Map<string, OrderState> {
+export function childOrders(running: OrderTracking): Map<string, OrderRecord> {
   if (running.orders) return running.orders;
   running.orders = new Map();
-  running.orderGoals = new Map();
-  running.orderTexts = new Map();
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
     for (const [id, value] of Object.entries(saved ?? {})) {
       // `"accepted"` (older files) or `{ state, goal?, text? }`.
       const { state, goal, text } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown }) ?? {};
       if (!ORDER_STATES.has(state as string)) continue;
-      running.orders.set(id, state as OrderState);
-      if (typeof goal === "string" && goal) running.orderGoals.set(id, goal);
-      if (typeof text === "string" && text) running.orderTexts.set(id, text);
+      running.orders.set(id, { state: state as OrderState, goal: typeof goal === "string" && goal ? goal : undefined, text: typeof text === "string" && text ? text : undefined });
     }
   } catch {}
   return running.orders;
@@ -62,35 +59,28 @@ export function setOrderState(running: OrderTracking, id: string, state: OrderSt
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
   const current = orders.get(id);
-  if ((current === "reported" || current === "cancelled") && (state === "queued" || state === "accepted")) return;
-  orders.set(id, state);
-  const goals = (running.orderGoals ??= new Map());
-  const texts = (running.orderTexts ??= new Map());
+  if ((current?.state === "reported" || current?.state === "cancelled") && (state === "queued" || state === "accepted")) return;
   const goal = text === undefined ? "" : workOrderGoal(text);
-  if (goal) goals.set(id, goal);
   const first = text === undefined ? "" : orderFirstLine(text);
-  if (first) texts.set(id, first);
+  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text });
   try {
-    const saved = Object.fromEntries([...orders].map(([order, value]) => [order, goals.has(order) || texts.has(order)
-      ? { state: value, ...(goals.has(order) ? { goal: goals.get(order) } : {}), ...(texts.has(order) ? { text: texts.get(order) } : {}) }
-      : value]));
+    // `{ state, goal?, text? }`, or just the state when it has neither; JSON drops the undefined ones.
+    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text ? record : record.state]));
     writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
 }
 
 /** The child's current scoped goal: from the latest started order that had a `Goal:` line, as the child keeps it. */
-export function currentOrderGoal(running: Pick<RunningSubagent, "sessionFile" | "orders" | "orderGoals">): string | undefined {
-  const started = [...childOrders(running)].filter(([id, state]) => (state === "accepted" || state === "reported") && running.orderGoals!.has(id));
-  const last = started.at(-1);
-  return last && running.orderGoals!.get(last[0]);
+export function currentOrderGoal(running: OrderTracking): string | undefined {
+  return [...childOrders(running).values()].filter(({ state, goal }) => (state === "accepted" || state === "reported") && goal).at(-1)?.goal;
 }
 
 /** Open orders of a child: the accepted ones (oldest first) and the queued ones. */
 export function openOrders(running: Pick<RunningSubagent, "sessionFile" | "orders">): { accepted: string[]; queued: string[] } {
   const entries = [...childOrders(running)];
   return {
-    accepted: entries.filter(([, state]) => state === "accepted").map(([id]) => id),
-    queued: entries.filter(([, state]) => state === "queued").map(([id]) => id),
+    accepted: entries.filter(([, { state }]) => state === "accepted").map(([id]) => id),
+    queued: entries.filter(([, { state }]) => state === "queued").map(([id]) => id),
   };
 }
 
@@ -566,7 +556,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
   const { aborted, re, status, fields } = payload;
   // One report per order: an order already closed (by a close note or an earlier report) is final, so a
   // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
-  const current = re ? childOrders(running).get(re) : undefined;
+  const current = re ? childOrders(running).get(re)?.state : undefined;
   const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
   if (late) {
     return {

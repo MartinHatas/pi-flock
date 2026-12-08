@@ -250,7 +250,7 @@ describe("subagents widget rendering", () => {
     delete process.env.PI_FLOCK_REDUCED_MOTION;
     try {
       const { PALETTE } = paletteModule;
-      const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, "accepted"]]) , phase });
+      const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, { state: "accepted" }]]) , phase });
       const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "review")];
       const phases = new Map(agents.map((a) => [a.surface, a.phase]));
       const lines: string[] = renderFlockPanelLines(agents, 140, phases);
@@ -668,7 +668,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   }));
 
   it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {
-    const working = makeChild(dir, "api", "%5", { orders: new Map([["wo-7", "accepted"]]), activity: { toolActive: false, lastText: "running npm test" } });
+    const working = makeChild(dir, "api", "%5", { orders: new Map([["wo-7", { state: "accepted" }]]), activity: { toolActive: false, lastText: "running npm test" } });
     const asking = makeChild(dir, "web", "%6", { questions: new Map([["q-2", { re: "wo-3", audience: "user", question: "v1?" }]]) });
     const done = makeChild(dir, "docs", "%7", { merged: true });
     const phases = new Map([["%5", "working"], ["%6", "question"], ["%7", "done"]]);
@@ -736,7 +736,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   it("shows `needs approval` while a child's own launch approval waits in its pane (P1-7)", withLead(async (dir) => {
     const { PALETTE } = paletteModule;
     const { recommendedKey } = await import("../pi-extension/subagents/flock-dashboard.ts");
-    const repo = makeChild(dir, "api", "%5", { orders: new Map([["wo-2", "accepted"]]), orderGoals: new Map() });
+    const repo = makeChild(dir, "api", "%5", { orders: new Map([["wo-2", { state: "accepted" }]]) });
     const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "done", chip: "done", text: "Status: done" } });
     const phases = new Map([["%5", "approval"], ["%3", "review"]]);
     const render = () => renderFlockPanelLines([review, repo], 110, phases, on);
@@ -1308,7 +1308,7 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     const sessionFile = join(dir, "s.jsonl");
     writeFileSync(`${sessionFile}.orders.json`, JSON.stringify({ "wo-1": "reported", "wo-2": "accepted", "wo-3": "bogus" }));
     const running: any = { sessionFile };
-    assert.deepEqual([...childOrders(running)], [["wo-1", "reported"], ["wo-2", "accepted"]]);
+    assert.deepEqual([...childOrders(running)].map(([id, { state }]) => [id, state]), [["wo-1", "reported"], ["wo-2", "accepted"]]);
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -1389,7 +1389,7 @@ describe("/flock autoclose", () => {
       const unmerged = child({ merged: false });
       const plain = child({ cwd: join(dir, "plain"), sourceCwd: join(dir, "plain"), merged: undefined });
       const asking = child({ questions: new Map([["q-1", { question: "?" }]]) });
-      const ordered = child({ orders: new Map([["wo-2", "accepted"]]) });
+      const ordered = child({ orders: new Map([["wo-2", { state: "accepted" }]]) });
       const working = child();
       const unread = child();
       mkdirSync(`${unread.sessionFile}.inbox.d`);
