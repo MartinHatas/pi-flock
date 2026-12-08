@@ -173,6 +173,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-26 | P1 | Late child questions: a child's ask_question to the lead that arrives while the lead is inside a long tool call (seen: 14-min codemode spawn) is only surfaced after the call; delegate-badge waited 10 min, then the same q-1 was delivered again after it was answered. Surface questions during long calls (notify/bell) and don't re-deliver answered ones | todo | M |
 | A2-27 | P2 | Hang: importing panel.ts from a scratch script never exits (mode-names report), and one full `npm test` hung after the A2-22 merge (not reproduced). Likely a module-level timer/handle; find it, unref or move to init | todo | S |
 | A2-28 | P3 | `parseRef` is still a heuristic after A2-23: `based on review` reads as branch `review`. Consider asking children for a strict `Branch/commit: <branch>@<sha>` form instead | todo | S |
+| A2-29 | P3 | "maybe delivered" note in the child pane still lists raw `[orchestrator order …]` lines inside its `Info from the lead` box (A2-22 leftover); render them with `leadHeadings` | todo | S |
+| A2-30 | P3 | Naming clash: bundled profile `delegate` vs header switch `delegate` (flock mode). Decide: rename the profile, or leave | todo | S |
 
 ## Log
 
