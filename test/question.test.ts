@@ -504,3 +504,122 @@ describe("user questions in the child's own pane (U-8)", () => {
     }
   });
 });
+
+describe("the lead's ask_user_question (flock's question dialog)", () => {
+  const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+  const DOWN = "\x1b[B";
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+
+  /** The lead's tool and a TUI ctx whose dialogs land in `dialogs`. */
+  function leadTool(ctxOverrides: object = {}) {
+    const pi = createMockExtensionApi();
+    (subagentsModule as any).default(pi.api);
+    const tool = pi.registeredTools.find((t) => t.name === "ask_user_question");
+    const dialogs: any[] = [];
+    const ctx = {
+      hasUI: true, mode: "tui",
+      ui: { custom: (factory: any) => new Promise((resolve) => dialogs.push(factory({ requestRender() {}, terminal: { rows: 40 } }, {}, {}, resolve))) },
+      ...ctxOverrides,
+    };
+    const ask = (params: object, signal?: AbortSignal) => tool.execute("t1", params, signal, undefined, ctx);
+    const keys = async (...inputs: string[]) => {
+      await settle();
+      for (const input of inputs) for (const ch of input.startsWith("\x1b") ? [input] : input) dialogs.at(-1).handleInput(ch);
+    };
+    return { tool, ask, keys, dialogs };
+  }
+  const text = (result: any) => result.content[0].text;
+
+  it("is registered in the lead only, with the standalone extension's parameters", () => {
+    const { tool } = leadTool();
+    assert.deepEqual(Object.keys(tool.parameters.properties), ["question", "details", "options", "multiSelect"]);
+    assert.deepEqual(tool.parameters.required, ["question"]);
+    assert.deepEqual(Object.keys(tool.parameters.properties.options.items.properties), ["label", "description", "value"]);
+    assert.ok(tool.promptGuidelines.some((g: string) => /one question per tool call/.test(g)));
+    assert.ok(tool.promptGuidelines.some((g: string) => /\(Recommended\)/.test(g)));
+    assert.ok(tool.promptSnippet);
+    const child = createMockExtensionApi();
+    const restore = setEnv({ PI_SUBAGENT_SESSION: "/tmp/child.jsonl" });
+    try {
+      (subagentsModule as any).default(child.api);
+    } finally {
+      restore();
+    }
+    assert.equal(child.registeredTools.some((t) => t.name === "ask_user_question"), false);
+  });
+
+  it("shows `details` under the question in the flock frame, titled QUESTION FOR YOU", async () => {
+    const { ask, dialogs } = leadTool();
+    const pending = ask({ question: "Which database?", details: "Both are licensed.", options: [{ label: "Postgres" }] });
+    await settle();
+    const lines = strip(dialogs[0].render(60));
+    assert.match(lines[0], /^╭ \? QUESTION FOR YOU ─+╮$/);
+    assert.match(lines.join("\n"), /│ Which database\? +│\n│ +│\n│ Both are licensed\. +│\n│ +│\n│ › 1\. Postgres/);
+    dialogs[0].handleInput("\x1b");
+    await pending;
+  });
+
+  it("single: `User selected: <n>. <label>`, with the value when it differs", async () => {
+    let lead = leadTool();
+    const options = [{ label: "Postgres (Recommended)", value: "pg", description: "already deployed" }, { label: "MySQL" }];
+    let pending = lead.ask({ question: "Which database?", options });
+    await lead.keys("\r");
+    let result = await pending;
+    assert.equal(text(result), "User selected: 1. Postgres (Recommended) (value: pg)");
+    assert.deepEqual(result.details.picked, [{ index: 1, label: "Postgres (Recommended)", value: "pg" }]);
+    assert.equal(lead.tool.renderResult(result, {}, theme).text, "✓ 1. Postgres (Recommended) (value: pg)");
+    lead = leadTool();
+    pending = lead.ask({ question: "Which database?", options });
+    await lead.keys(DOWN, "\r");
+    assert.equal(text(await pending), "User selected: 2. MySQL");
+  });
+
+  it("multi: lists the picked options, then a typed one", async () => {
+    const { ask, keys } = leadTool();
+    const pending = ask({ question: "Where?", multiSelect: true, options: [{ label: "dev", value: "d" }, { label: "", value: "x" }, { label: "prod" }] });
+    // Blank labels are dropped: dev, prod, Other…, Submit.
+    await keys(" ", DOWN, " ", DOWN, "\r", "staging", "\r", DOWN, "\r");
+    assert.equal(text(await pending), "User selected:\n- 1. dev (value: d)\n- 2. prod\nUser answered: staging");
+  });
+
+  it("typed: `User answered: <text>` for a free-text question and for Other…", async () => {
+    let lead = leadTool();
+    let pending = lead.ask({ question: "Which branch?", options: [] });
+    await lead.keys("main", "\r");
+    let result = await pending;
+    assert.equal(text(result), "User answered: main");
+    assert.equal(lead.tool.renderResult(result, {}, theme).text, "✓ main");
+    lead = leadTool();
+    pending = lead.ask({ question: "Which?", options: [{ label: "v1" }] });
+    await lead.keys(DOWN, "\r", "v3", "\r");
+    assert.equal(text(await pending), "User answered: v3");
+  });
+
+  it("cancel: Esc or an aborted call returns `User cancelled the question.`", async () => {
+    const lead = leadTool();
+    let pending = lead.ask({ question: "Which?" });
+    await lead.keys("\x1b");
+    const result = await pending;
+    assert.equal(text(result), "User cancelled the question.");
+    assert.equal(result.details.status, "cancelled");
+    assert.equal(lead.tool.renderResult(result, {}, theme).text, "cancelled");
+    const controller = new AbortController();
+    pending = lead.ask({ question: "Which?" }, controller.signal);
+    await settle();
+    controller.abort();
+    assert.equal(text(await pending), "User cancelled the question.");
+  });
+
+  it("without a terminal UI (print, JSON, RPC) fails with a clear error instead of waiting", async () => {
+    for (const ctx of [{ hasUI: false, mode: "print" }, { hasUI: true, mode: "rpc" }]) {
+      const { ask, dialogs } = leadTool(ctx);
+      await assert.rejects(ask({ question: "Which?" }), /needs Pi's interactive terminal UI/);
+      assert.equal(dialogs.length, 0);
+    }
+  });
+
+  it("renders the call as one line `ask_user_question <question>`", () => {
+    const { tool } = leadTool();
+    assert.equal(tool.renderCall({ question: "Ship v1\nor v2?" }, theme).text, "ask_user_question Ship v1 or v2?");
+  });
+});

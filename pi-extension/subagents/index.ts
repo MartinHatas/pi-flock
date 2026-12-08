@@ -6,6 +6,7 @@ import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
 import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
+import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
@@ -311,6 +312,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     runningSubagents.clear();
     dropHandoffs();
   });
+
+  // The lead asks the user in flock's question dialog, flock mode on or off; children have ask_question.
+  if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool(askUserQuestionTool);
 
   // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
   const askingUser = new Set<string>();
