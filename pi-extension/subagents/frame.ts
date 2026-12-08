@@ -38,15 +38,12 @@ export function frameRow(left: string, right: string, width: number, color = ACC
   return `${color}│${RESET}${cut}${" ".repeat(Math.max(0, inner - visibleWidth(cut) - rightVis))}${right}${color}│${RESET}`;
 }
 
-/** A body line: plain text, or [left, right] with right right-aligned. */
-export type FrameLine = string | [string, string];
-
 /** A whole box: header (title and right-side text), body lines, footer hint. */
-export function frameBox(box: { title: string; right?: string; body: FrameLine[]; hint?: string; hintRight?: string }, width: number, color = ACCENT): string[] {
+export function frameBox(box: { title: string; right?: string; body: string[]; hint?: string; hintRight?: string }, width: number, color = ACCENT): string[] {
   if (width <= 0) return [];
   return [
     frameEdge(box.title, box.right ?? "", width, "╭╮", color),
-    ...box.body.map((line) => (typeof line === "string" ? frameRow(line, "", width, color) : frameRow(line[0], line[1], width, color))),
+    ...box.body.map((line) => frameRow(line, "", width, color)),
     frameEdge(box.hint ?? "", box.hintRight ?? "", width, "╰╯", color),
   ];
 }

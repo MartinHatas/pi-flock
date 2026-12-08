@@ -76,11 +76,6 @@ export interface RunningSubagent {
   errorFile?: string;
   activityFile?: string;
   activity?: SubagentActivityState;
-  activityRead?: {
-    ok: boolean;
-    reason?: "missing" | "invalid" | "wrong-id";
-    error?: string;
-  };
   abortController?: AbortController;
   statusState: SubagentStatusState;
   /**
@@ -108,11 +103,7 @@ export interface RunningSubagent {
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
-  orders?: Map<string, OrderState>;
-  /** `Goal:` line of each order that had one, stored with the orders. */
-  orderGoals?: Map<string, string>;
-  /** First line of each order as sent (orders.json `text`), for the dashboard's order list and cancel confirm. */
-  orderTexts?: Map<string, string>;
+  orders?: Map<string, OrderRecord>;
   /** In-memory id counters, used only when the child has no registry entry. */
   idSeq?: { order: number; message: number };
   /** P-9 reminder clocks per (condition, id). */
@@ -130,6 +121,8 @@ export interface RunningSubagent {
 }
 
 export type OrderState = "queued" | "accepted" | "reported" | "cancelled";
+/** One order: its state, its `Goal:` line if it had one, and its first line as sent (the dashboard's order list and cancel confirm). */
+export type OrderRecord = { state: OrderState; goal?: string; text?: string };
 
 /** All currently running subagents, keyed by id. */
 export const runningSubagents = new Map<string, RunningSubagent>();
@@ -174,10 +167,6 @@ export function observeRunningSubagent(running: RunningSubagent, observedAt = Da
   const read: ActivityReadResult = activityFile
     ? readSubagentActivityFile(activityFile, running.id)
     : { ok: false, reason: "missing" };
-
-  running.activityRead = read.ok
-    ? { ok: true }
-    : { ok: false, reason: read.reason, error: read.error };
 
   if (read.ok) {
     running.activity = read.activity;

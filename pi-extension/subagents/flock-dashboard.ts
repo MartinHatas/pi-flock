@@ -1,8 +1,7 @@
-import { stripVTControlCharacters } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
-import { displayPath, humanIds } from "./display.ts";
+import { displayPath, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
 
@@ -324,8 +323,6 @@ function packKeys(items: string[], width: number): string[] {
 }
 
 const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET}` : `${DIM}○${RESET}`);
-/** Child and user text on one line, with control sequences removed so they can't break the overlay. */
-const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
 /** Boxed amber banner for an open question: who it is for, the full question, and the key to answer it. */
 export function questionBanner(q: DashboardQuestion, width: number): string[] {

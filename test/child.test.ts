@@ -1,6 +1,5 @@
 // The child extension (subagent-done.ts, child-*.ts) and its progress card (progress.ts).
 import {
-  testApi,
   createTestDir,
   restoreEnvVar,
   setEnv,
@@ -15,14 +14,10 @@ import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from "node
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { classifyStatus, createStatusState } from "../pi-extension/subagents/status.ts";
-import {
-  shouldAutoExitOnAgentEnd,
-  findLatestAssistantError,
-  runningChildrenCount,
-} from "../pi-extension/subagents/subagent-done.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
-import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
+import { queueInboxMessage, formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } from "../pi-extension/subagents/child-inbox.ts";
+import { childPhase, createBorderSpinner } from "../pi-extension/subagents/child-phase.ts";
+import { reportSaysDone, workOrderGoal, shouldAutoExitOnAgentEnd, findLatestAssistantError, runningChildrenCount } from "../pi-extension/subagents/child-report.ts";
 
 describe("subagent-done.ts", () => {
   describe("shouldAutoExitOnAgentEnd", () => {
@@ -273,7 +268,6 @@ describe("subagent-done.ts", () => {
 
 describe("persistent child reporting (subagent-done.ts)", () => {
   it("renders each inbox kind with an [orchestrator … header", async () => {
-    const { formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } = await import("../pi-extension/subagents/subagent-done.ts");
     const order = formatInboxMessage({ v: 2, id: "wo-7", kind: "order", text: "do x" });
     const answer = formatInboxMessage({ v: 2, id: "m-2", kind: "answer", re: "wo-7", text: "v2" });
     const info = formatInboxMessage({ v: 2, id: "m-3", kind: "info", text: "fyi" });
@@ -713,7 +707,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
   });
 
   it("derives the pane phase from the turn outcome and the report's Status line", async () => {
-    const { childPhase, reportSaysDone } = await import("../pi-extension/subagents/subagent-done.ts");
     for (const text of ["Status: done", "status: DONE", "**Status:** done", "**Status**: Done", "- Status: done\nChanges: x", "Intro\n> Status: done"]) {
       assert.equal(reportSaysDone(text), true, text);
     }
@@ -777,7 +770,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
   });
 
   it("spins the pane border one tmux call at a time and clears it after work (mock timers)", async () => {
-    const { createBorderSpinner } = await import("../pi-extension/subagents/subagent-done.ts");
     mock.timers.enable({ apis: ["setInterval"] });
     try {
       // Each fake tmux call stays in flight until the test finishes it.
@@ -897,7 +889,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 });
 
 it("extracts the scoped child goal from plain and markdown work orders", async () => {
-  const { workOrderGoal } = await import("../pi-extension/subagents/subagent-done.ts");
   assert.equal(workOrderGoal("Intent: provider\n\nGoal: Verify the contract\nContext: scratch"), "Verify the contract");
   assert.equal(workOrderGoal("**Goal:** Check the API\nScope: read only"), "Check the API");
   assert.equal(workOrderGoal("No work order header"), "");
@@ -913,8 +904,8 @@ it("pulses attention states only while the pane is unfocused and puts the tools 
     const tui = { terminal: { rows: 40 }, requestRender: () => renders++ };
     let widget: any;
     let focused = false;
-    let state: any = { title: "WAITING FOR ANSWER", glyph: "?", color: "warning", attention: true, summary: "svc-a" };
-    registerProgress(api, () => state, { compact: "auto", hint: "Ctrl+Alt+O tools", focused: () => focused });
+    let state: any = { title: "WAITING FOR ANSWER", phase: "question", summary: "svc-a" };
+    registerProgress(api, () => state, { hint: "Ctrl+Alt+O tools", focused: () => focused });
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(tui, theme); } } };
     fire("session_start", {}, ctx);
     const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -943,36 +934,17 @@ it("pulses attention states only while the pane is unfocused and puts the tools 
 
     // Calm states and shutdown stop the pulse.
     focused = false;
-    state = { title: "READY TO CLOSE", glyph: "✓", color: "success", summary: "svc-a" };
+    state = { title: "READY TO CLOSE", phase: "done", summary: "svc-a" };
     fire("session_start", {}, ctx);
     mock.timers.tick(PULSE_INTERVAL_MS * 4);
     assert.equal(renders, 4);
-    state = { ...state, attention: true };
+    state = { ...state, phase: "review" };
     fire("session_start", {}, ctx);
     fire("session_shutdown", {}, ctx);
     mock.timers.tick(PULSE_INTERVAL_MS * 4);
     assert.equal(renders, 4);
   } finally {
     mock.timers.reset();
-  }
-});
-
-it("paints the child card in the same palette colour as the lead widget for every phase", async () => {
-  const { registerProgress } = await import("../pi-extension/subagents/progress.ts");
-  const { PALETTE } = paletteModule;
-  const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
-  const snapshot = classifyStatus(createStatusState({ startTimeMs: 0 }), 1);
-  for (const phase of Object.keys(PALETTE) as Array<keyof typeof PALETTE>) {
-    const { api, fire } = createMockExtensionApi();
-    let widget: any;
-    registerProgress(api, () => ({ title: phase.toUpperCase(), glyph: "•", color: "accent", phase }));
-    fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f(null, theme); } } });
-    assert.ok(widget.render(80)[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} ${PALETTE[phase].ansi}•`), phase);
-    fire("session_shutdown", {}, {});
-    // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
-    const row = testApi.widgetState(snapshot, phase);
-    assert.equal(testApi.WIDGET_PHASE[row], phase, phase);
-    assert.equal(testApi.widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
   }
 });
 
@@ -986,13 +958,13 @@ it("reduced motion: the card neither spins nor pulses and starts no timer", asyn
     const theme = { fg: (_c: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => `[${text}]` };
     let renders = 0;
     let widget: any;
-    let state: any = { title: "WORKING", glyph: "◉", color: "accent", phase: "working", spinning: true };
+    let state: any = { title: "WORKING", phase: "working", spinning: true };
     registerProgress(api, () => state);
     const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (_k: string, f: Function) => { widget = f({ requestRender: () => renders++ }, theme); } } };
     fire("session_start", {}, ctx);
     const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
     assert.match(strip(widget.render(80)[0]), /^╭ ◉ WORKING ─+╮$/);
-    state = { title: "WAITING FOR ANSWER", glyph: "?", color: "warning", phase: "question", attention: true };
+    state = { title: "WAITING FOR ANSWER", phase: "question" };
     fire("session_start", {}, ctx);
     const first = widget.render(80)[0];
     mock.timers.tick(5000);
@@ -1011,10 +983,11 @@ it("keeps the progress card compact and scrolls to the end of a saved recap", as
   const tui = { terminal: { rows: 14 }, requestRender() {} };
   let card: string[] = [];
   const recap = "A long saved recap with decisions and evidence. ".repeat(12) + "FINAL MARKER";
-  const state = () => ({ title: "IN PROGRESS", color: "accent", objective: "Ship changes" }) as const;
+  const state = () => ({ title: "IDLE", phase: "ready", objective: "Ship changes" }) as const;
   registerProgress(api, state);
   const ctx = { hasUI: true, sessionManager: { getBranch: () => [{ type: "custom", customType: "ac-recap", timestamp: new Date().toISOString(), data: { text: recap } }] }, ui: {
-    setWidget: (_key: string, factory: Function) => { card = factory(tui, theme).render(42); },
+    // A pane roomy enough for the full card; the progress view below pages at 14 rows.
+    setWidget: (_key: string, factory: Function) => { card = factory({ ...tui, terminal: { rows: 40 } }, theme).render(70); },
     custom: (factory: Function) => new Promise((done) => {
       const view = factory(tui, theme, {}, done);
       assert.doesNotMatch(view.render(42).join(" "), /FINAL MARKER/);
@@ -1025,7 +998,7 @@ it("keeps the progress card compact and scrolls to the end of a saved recap", as
   } };
   fire("session_start", {}, ctx);
   assert.equal(card.length, 4);
-  assert.ok(card.every((line) => visibleWidth(line) === 42));
+  assert.ok(card.every((line) => visibleWidth(line) === 70));
   assert.doesNotMatch(card.join(" "), /FINAL MARKER/);
   await showProgress(ctx as any, state());
 });

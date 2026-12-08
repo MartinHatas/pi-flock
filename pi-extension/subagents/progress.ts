@@ -9,17 +9,15 @@ import { humanIds } from "./display.ts";
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
 export type ProgressState = {
   title: string;
-  color: "accent" | "warning" | "success" | "error" | "dim";
-  /** Child state: overrides `color` with the shared palette so the card matches the lead widget. */
+  /** Theme colour of the lead's progress view, which has no `phase`. */
+  color?: "accent" | "warning" | "success" | "error" | "dim";
+  /** Child state: the card's glyph and colour come from the shared palette, so it matches the lead widget. */
   phase?: StatePhase;
   objective?: string;
   summary?: string;
   details?: string[];
-  /** Leading state glyph; replaced by a spinner frame while `spinning`. */
-  glyph?: string;
+  /** The palette glyph turns into a spinner frame. */
   spinning?: boolean;
-  /** The pane needs the human: render the state inverted so it stands out. */
-  attention?: boolean;
   /** Painted badge and name (`◆5 api`); falls back to `summary`. */
   identity?: string;
   /** Current order id, e.g. `wo-7`; shown as `order 7`. */
@@ -31,8 +29,6 @@ export type ProgressState = {
 };
 
 export type ProgressOptions = {
-  /** "auto": a two-line card in small panes. Default: full card everywhere. */
-  compact?: "auto";
   /** Dim hint on the full card's footer: right-aligned beside a next step, else in its place. */
   hint?: string;
   /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
@@ -48,7 +44,8 @@ export function stateFg(phase: StatePhase, text: string): string {
   return `${PALETTE[phase].ansi}${text}\x1b[39m`;
 }
 
-const stateColor = (theme: any, state: ProgressState, text: string) => (state.phase ? stateFg(state.phase, text) : theme.fg(state.color, text));
+/** Phases where the pane needs the human: the card's state is inverted so it stands out. */
+const ATTENTION_PHASES = new Set<StatePhase>(["question", "approval", "review"]);
 
 /** Small tmux panes get two lines of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {
@@ -99,7 +96,8 @@ export async function readRecapUpdate(file: string, cursor: RecapCursor = { offs
   }
 }
 
-export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionContext) => ProgressState, options: ProgressOptions = {}) {
+/** The child's card: full in roomy panes, two lines in small ones. */
+export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionContext) => ProgressState & { phase: StatePhase }, options: ProgressOptions = {}) {
   let context: ExtensionContext | undefined;
   // One animation timer: the spinner while working, a slow pulse while the pane needs the human.
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -126,7 +124,8 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
     if (!ctx?.hasUI) return stopTimer();
     const recap = latestRecap(ctx);
     const state = stateFor(ctx);
-    const kind = reducedMotion() ? undefined : state.spinning ? "spin" : state.attention ? "pulse" : undefined;
+    const attention = ATTENTION_PHASES.has(state.phase);
+    const kind = reducedMotion() ? undefined : state.spinning ? "spin" : attention ? "pulse" : undefined;
     if (kind !== timerKind) {
       stopTimer();
       if (kind) {
@@ -140,31 +139,31 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
       render(width: number) {
         liveTui = tui;
         if (width <= 0) return [];
-        const glyph = state.spinning && timerKind === "spin" ? SPINNER_FRAMES[frame] : state.glyph;
+        const glyph = state.spinning && timerKind === "spin" ? SPINNER_FRAMES[frame] : PALETTE[state.phase].glyph;
         const paint = (text: string) => {
-          const styled = theme.bold(stateColor(theme, state, text));
-          return state.attention && pulseOn ? theme.inverse(styled) : styled;
+          const styled = theme.bold(stateFg(state.phase, text));
+          return attention && pulseOn ? theme.inverse(styled) : styled;
         };
         const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
         const order = state.order ? theme.fg("muted", humanIds(state.order)) : "";
-        if (options.compact === "auto" && isCompactPane(tui?.terminal?.rows, width)) {
+        if (isCompactPane(tui?.terminal?.rows, width)) {
           // Top and bottom edge only; the next step beats the goal, the goal beats the hint.
-          const head = [[glyph ? paint(glyph) : "", name || paint(state.title)].filter(Boolean).join(" "), order].filter(Boolean).join(" · ");
-          const tail = state.next ? stateColor(theme, state, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
+          const head = [[paint(glyph), name || paint(state.title)].filter(Boolean).join(" "), order].filter(Boolean).join(" · ");
+          const tail = state.next ? stateFg(state.phase, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
           return frameBox({ title: head, body: [], hint: tail }, width);
         }
-        const title = [name, paint(glyph ? `${glyph} ${state.title}` : state.title), order].filter(Boolean).join(" · ");
+        const title = [name, paint(`${glyph} ${state.title}`), order].filter(Boolean).join(" · ");
         // The checkout goes only when the whole title still fits beside it.
         const location = state.location ? theme.fg("muted", clean(state.location)) : "";
         const right = location && visibleWidth(title) + visibleWidth(location) + 6 <= width ? location : "";
         const body = [
           ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
           ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /recap")}`,
-          ...(state.next ? [stateColor(theme, state, ` ↪ ${state.next.full}`)] : []),
+          ...(state.next ? [stateFg(state.phase, ` ↪ ${state.next.full}`)] : []),
         ];
         // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
         const optionsHint = options.hint ? theme.fg("dim", options.hint) : "";
-        const hint = state.next ? theme.bold(stateColor(theme, state, state.next.short)) : optionsHint || theme.fg("dim", "/flock");
+        const hint = state.next ? theme.bold(stateFg(state.phase, state.next.short)) : optionsHint || theme.fg("dim", "/flock");
         return frameBox({ title, right, body, hint, hintRight: state.next ? optionsHint : "" }, width);
       },
     }), { placement: "aboveEditor" });
@@ -183,7 +182,8 @@ export async function showProgress(ctx: ExtensionContext, state: ProgressState):
   const recap = latestRecap(ctx);
   const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /recap to write one."]
     .filter((line): line is string => typeof line === "string").map(clean);
-  await showScrollView(ctx, (theme) => theme.bold(stateColor(theme, state, `Progress · ${state.title}`)), content);
+  const title = `Progress · ${state.title}`;
+  await showScrollView(ctx, (theme) => theme.bold(state.phase ? stateFg(state.phase, title) : theme.fg(state.color, title)), content);
 }
 
 /** Scrollable full-screen view shared by Progress and Legend: a title, wrapped lines, Esc to close. */

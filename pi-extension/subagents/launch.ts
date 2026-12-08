@@ -4,7 +4,7 @@ import { displayPath } from "./display.ts";
 import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { workOrderGoal } from "./subagent-done.ts";
+import { workOrderGoal } from "./child-report.ts";
 import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
 import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";

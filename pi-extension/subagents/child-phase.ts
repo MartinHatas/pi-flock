@@ -91,18 +91,8 @@ export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string;
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
   return PHASE_NEXT_STEPS[phase];
 }
-/** Card badge per phase: the palette word, upper-cased. */
-const badge = (phase: ChildPhase) => ({ glyph: PALETTE[phase].glyph, label: PALETTE[phase].word.toUpperCase() });
-export const goalBadges = {
-  ready: { ...badge("ready"), color: "dim" },
-  working: { ...badge("working"), color: "accent" },
-  question: { ...badge("question"), color: "warning", attention: true },
-  approval: { ...badge("approval"), color: "warning", attention: true },
-  review: { ...badge("review"), color: "accent", attention: true },
-  done: { ...badge("done"), color: "success" },
-  interrupted: { ...badge("interrupted"), color: "warning" },
-  failed: { ...badge("failed"), color: "error" },
-} as const;
+/** Card title per phase: the palette word, upper-cased. */
+export const cardTitle = (phase: ChildPhase) => PALETTE[phase].word.toUpperCase();
 /** A2-21: `done` in a flock worktree whose branch isn't merged yet; the lead's row says the same (`done · not merged`). */
-export const UNMERGED_BADGE = { label: "DONE · NOT MERGED" };
+export const UNMERGED_TITLE = "DONE · NOT MERGED";
 export const UNMERGED_NEXT_STEP = { full: "Not merged · merge this worktree's branch, then /quit closes this pane", short: "merge the branch, then /quit" };

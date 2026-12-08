@@ -6,9 +6,9 @@ import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { firstQuestion, mostUrgent, urgency, type Attention, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, syncLeadAttention } from "./tmux.ts";
-import { humanIds } from "./display.ts";
+import { humanIds, oneLine } from "./display.ts";
 import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
-import { oneLine, REPORT_BADGES } from "./renderers.ts";
+import { REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
 import type { ClosedChild } from "./session.ts";
@@ -404,7 +404,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         order: accepted.at(-1),
         accepted,
         queued,
-        orderTexts: Object.fromEntries([...accepted, ...queued].flatMap((id) => agent.orderTexts?.has(id) ? [[id, agent.orderTexts.get(id)!]] : [])),
+        orderTexts: Object.fromEntries([...accepted, ...queued].flatMap((id) => { const text = agent.orders?.get(id)?.text; return text ? [[id, text]] : []; })),
         snippet: agent.activity?.lastText,
         goal: currentOrderGoal(agent),
         recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },

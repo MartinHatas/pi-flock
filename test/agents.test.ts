@@ -1,6 +1,5 @@
 // agents.ts discovery and the tools and commands index.ts registers.
 import {
-  testApi,
   withTempDir,
   restoreEnvVar,
   writeAgentFile,
@@ -13,6 +12,8 @@ import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import subagentDoneExtension from "../pi-extension/subagents/subagent-done.ts";
+import { loadAgentDefaults, resolveEffectiveInteractive, buildSubagentToolAllowlist, discoverAgentDefinitions, getToolExtensionPath } from "../pi-extension/subagents/agents.ts";
+import { applySandboxToParts, buildPiPromptArgs, resolveResumeLaunchBehavior } from "../pi-extension/subagents/launch.ts";
 
 describe("subagent discovery", () => {
 
@@ -37,10 +38,10 @@ describe("subagent discovery", () => {
         ].join("\n"),
       );
 
-      const loadedTrue = testApi.loadAgentDefaults("interactive-true-test-agent");
+      const loadedTrue = loadAgentDefaults("interactive-true-test-agent");
       assert.equal(loadedTrue?.interactive, true);
 
-      const loadedFalse = testApi.loadAgentDefaults("interactive-false-test-agent");
+      const loadedFalse = loadAgentDefaults("interactive-false-test-agent");
       assert.equal(loadedFalse?.interactive, false);
     });
   });
@@ -56,7 +57,7 @@ describe("subagent discovery", () => {
         ].join("\n"),
       );
 
-      const loaded = testApi.loadAgentDefaults("interactive-unset-test-agent");
+      const loaded = loadAgentDefaults("interactive-unset-test-agent");
       assert.equal(loaded?.interactive, undefined);
     });
   });
@@ -64,21 +65,21 @@ describe("subagent discovery", () => {
   it("resolveEffectiveInteractive defaults to the inverse of auto-exit", () => {
     // Autonomous agents (auto-exit: true) are NOT interactive — parent gets stall pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ autoExit: true }),
+      resolveEffectiveInteractive({ autoExit: true }),
       false,
     );
     // Agents without auto-exit ARE interactive — parent does not receive status transition pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ autoExit: false }),
+      resolveEffectiveInteractive({ autoExit: false }),
       true,
     );
     assert.equal(
-      testApi.resolveEffectiveInteractive({}),
+      resolveEffectiveInteractive({}),
       true,
     );
     // Bare spawn with no agent defs is interactive by default.
     assert.equal(
-      testApi.resolveEffectiveInteractive(null),
+      resolveEffectiveInteractive(null),
       true,
     );
   });
@@ -86,22 +87,22 @@ describe("subagent discovery", () => {
   it("resolveEffectiveInteractive honors explicit frontmatter over the auto-exit default", () => {
     // Autonomous agent that still wants to be treated as interactive.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ autoExit: true, interactive: true }),
+      resolveEffectiveInteractive({ autoExit: true, interactive: true }),
       true,
     );
     // Non-auto-exit agent that opts back into stall pings.
     assert.equal(
-      testApi.resolveEffectiveInteractive({ interactive: false }),
+      resolveEffectiveInteractive({ interactive: false }),
       false,
     );
   });
 
   it("bundled helper profiles all resolve as non-interactive (auto-exit)", () => {
     for (const name of ["delegate", "evidence-auditor", "oracle", "researcher", "reviewer", "scout", "worker"]) {
-      const defs = testApi.loadAgentDefaults(name);
+      const defs = loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(
-        testApi.resolveEffectiveInteractive(defs),
+        resolveEffectiveInteractive(defs),
         false,
         `${name} should resolve as non-interactive (autonomous, auto-exit)`,
       );
@@ -109,11 +110,11 @@ describe("subagent discovery", () => {
   });
 
   it("worker is granted the spawning toolset restricted to scout and researcher", () => {
-    const worker = testApi.loadAgentDefaults("worker");
+    const worker = loadAgentDefaults("worker");
     assert.ok(worker, "expected bundled worker to be discoverable");
     assert.deepEqual(worker.subagentAgents, ["scout", "researcher"]);
 
-    const allowlist = testApi.buildSubagentToolAllowlist(worker.tools, { grantSpawning: true });
+    const allowlist = buildSubagentToolAllowlist(worker.tools, { grantSpawning: true });
     assert.ok(allowlist, "expected an allowlist");
     const tools = new Set(allowlist!.split(","));
     for (const t of ["subagent", "subagent_message", "subagents_list"]) {
@@ -124,7 +125,7 @@ describe("subagent discovery", () => {
 
   it("bundled profiles other than worker are not granted spawning tools", () => {
     for (const name of ["delegate", "evidence-auditor", "ops", "oracle", "repo", "researcher", "reviewer", "scout"]) {
-      const defs = testApi.loadAgentDefaults(name);
+      const defs = loadAgentDefaults(name);
       assert.ok(defs, `expected bundled agent ${name} to be discoverable`);
       assert.equal(defs.subagentAgents, undefined, `${name} should not declare subagent_agents`);
     }
@@ -146,7 +147,7 @@ describe("subagent discovery", () => {
       oracle: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, safe_bash", autoExit: true },
     };
     await withIsolatedAgentEnv(() => {
-      const listed = testApi.discoverAgentDefinitions();
+      const listed = discoverAgentDefinitions();
       assert.deepEqual(listed.map((a: any) => a.name).sort(), Object.keys(expected).sort());
       assert.equal(listed.length, 9);
       for (const agent of listed) {
@@ -175,18 +176,18 @@ describe("subagent discovery", () => {
   });
 
   it("getToolExtensionPath maps custom tools and skips built-ins", async () => {
-    assert.equal(testApi.getToolExtensionPath("read"), undefined);
-    assert.equal(testApi.getToolExtensionPath("bash"), undefined);
+    assert.equal(getToolExtensionPath("read"), undefined);
+    assert.equal(getToolExtensionPath("bash"), undefined);
     await withIsolatedAgentEnv(({ globalDir }) => {
-      assert.equal(testApi.getToolExtensionPath("web_search"), undefined);
+      assert.equal(getToolExtensionPath("web_search"), undefined);
       const webSearch = join(globalDir, "extensions", "web-search", "index.ts");
       mkdirSync(join(globalDir, "extensions", "web-search"), { recursive: true });
       writeFileSync(webSearch, "");
-      assert.equal(testApi.getToolExtensionPath("web_search"), webSearch);
+      assert.equal(getToolExtensionPath("web_search"), webSearch);
     });
-    assert.ok(testApi.getToolExtensionPath("safe_bash")?.endsWith("tools/safe-bash.ts"));
+    assert.ok(getToolExtensionPath("safe_bash")?.endsWith("tools/safe-bash.ts"));
     // Spawning tools are registered by this extension itself.
-    assert.ok(testApi.getToolExtensionPath("subagent")?.endsWith("index.ts"));
+    assert.ok(getToolExtensionPath("subagent")?.endsWith("index.ts"));
   });
 
   it("ignores the removed session-mode field", async () => {
@@ -201,7 +202,7 @@ describe("subagent discovery", () => {
         ].join("\n"),
       );
 
-      const loaded = testApi.loadAgentDefaults("invalid-mode-test-agent");
+      const loaded = loadAgentDefaults("invalid-mode-test-agent");
       assert.ok(loaded, "expected agent to load");
       assert.equal(loaded.sessionMode, undefined);
     });
@@ -210,7 +211,7 @@ describe("subagent discovery", () => {
   it("loads a profile that still sets the removed cli field, ignoring it", async () => {
     await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
       writeAgentFile(projectAgentsDir, "legacy-cli-agent", ["name: legacy-cli-agent", "cli: claude"].join("\n"));
-      const loaded = testApi.loadAgentDefaults("legacy-cli-agent");
+      const loaded = loadAgentDefaults("legacy-cli-agent");
       assert.ok(loaded, "expected agent to load");
       assert.equal(loaded.cli, undefined);
     });
@@ -218,20 +219,20 @@ describe("subagent discovery", () => {
 
   it("buildSubagentToolAllowlist preserves requested tools and adds child control tools", () => {
     assert.equal(
-      testApi.buildSubagentToolAllowlist("read,bash,web_search"),
+      buildSubagentToolAllowlist("read,bash,web_search"),
       "read,bash,web_search,ask_question",
     );
   });
 
   it("buildSubagentToolAllowlist returns null without an explicit tool restriction", () => {
-    assert.equal(testApi.buildSubagentToolAllowlist(undefined), null);
-    assert.equal(testApi.buildSubagentToolAllowlist(""), null);
+    assert.equal(buildSubagentToolAllowlist(undefined), null);
+    assert.equal(buildSubagentToolAllowlist(""), null);
   });
 
   it("applySandboxToParts replays model, identity, and default-deny tool restriction", () => {
     withTempDir((d) => {
       const parts: string[] = [];
-      testApi.applySandboxToParts(
+      applySandboxToParts(
         parts,
         {
           agent: "worker",
@@ -268,7 +269,7 @@ describe("subagent discovery", () => {
   it("applySandboxToParts omits restriction flags when the loadout was unrestricted", () => {
     withTempDir((d) => {
       const parts: string[] = [];
-      testApi.applySandboxToParts(
+      applySandboxToParts(
         parts,
         {
           agent: null,
@@ -290,14 +291,14 @@ describe("subagent discovery", () => {
 
   it("buildPiPromptArgs inserts separator before skills", () => {
     assert.deepEqual(
-      testApi.buildPiPromptArgs({ effectiveSkills: "review,lint", taskArg: "@artifact.md" }),
+      buildPiPromptArgs({ effectiveSkills: "review,lint", taskArg: "@artifact.md" }),
       ["", "/skill:review", "/skill:lint", "@artifact.md"],
     );
   });
 
   it("buildPiPromptArgs omits separator without skills", () => {
     assert.deepEqual(
-      testApi.buildPiPromptArgs({ effectiveSkills: undefined, taskArg: "@artifact.md" }),
+      buildPiPromptArgs({ effectiveSkills: undefined, taskArg: "@artifact.md" }),
       ["@artifact.md"],
     );
   });
@@ -354,7 +355,7 @@ describe("subagent discovery", () => {
       assert.equal(agents.some((agent: any) => agent.name === "hidden-discovery-test-agent"), false);
       assert.doesNotMatch(result.content[0].text, /hidden-discovery-test-agent/);
 
-      const loaded = testApi.loadAgentDefaults("hidden-discovery-test-agent");
+      const loaded = loadAgentDefaults("hidden-discovery-test-agent");
       assert.ok(loaded, "expected hidden agent to remain directly loadable");
       assert.equal(loaded.model, "anthropic/test-hidden");
       assert.equal(loaded.body, "You are the hidden agent.");
@@ -398,7 +399,7 @@ describe("subagent discovery", () => {
       assert.equal(agents.some((agent: any) => agent.name === "shadowed-discovery-test-agent"), false);
       assert.doesNotMatch(result.content[0].text, /shadowed-discovery-test-agent/);
 
-      const loaded = testApi.loadAgentDefaults("shadowed-discovery-test-agent");
+      const loaded = loadAgentDefaults("shadowed-discovery-test-agent");
       assert.ok(loaded, "expected project override to remain directly loadable");
       assert.equal(loaded.model, "anthropic/test-project");
       assert.equal(loaded.body, "You are the project hidden agent.");
@@ -449,7 +450,7 @@ describe("commands", () => {
 describe("tool registration", () => {
   it("always resumes subagents as autonomous (auto-exit, non-interactive tracking)", () => {
 
-    assert.deepEqual(testApi.resolveResumeLaunchBehavior(), {
+    assert.deepEqual(resolveResumeLaunchBehavior(), {
       autoExit: true,
       interactive: false,
     });

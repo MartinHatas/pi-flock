@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { Editor, matchesKey, wrapTextWithAnsi, type EditorTheme } from "@earendil-works/pi-tui";
-import { frameBox, type FrameLine } from "./frame.ts";
+import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
 import { humanIds } from "./display.ts";
 
@@ -125,7 +125,7 @@ export class QuestionDialog {
     if (width < 4) return [];
     const inner = width - 4;
     const wrap = (text: string, indent = "") => wrapTextWithAnsi(text, Math.max(1, inner - indent.length)).map((line) => ` ${indent}${line}`);
-    const body: FrameLine[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ""];
+    const body: string[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ""];
     // The lines that must stay in view: the selected option and its description, or the answer editor.
     let focus = [0, 0];
     this.items.forEach((item, i) => {

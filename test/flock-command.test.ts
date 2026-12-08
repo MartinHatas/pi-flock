@@ -1,5 +1,5 @@
 // flock-command.ts and flock-dashboard.ts.
-import { testApi, createMockExtensionApi } from "./helpers.ts";
+import { createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
+import { legendLines } from "../pi-extension/subagents/panel.ts";
 
 describe("/flock command (flock-command.ts)", async () => {
   const { childMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
@@ -598,7 +599,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(h.calls, ["legend"]);
 
     const { PALETTE } = paletteModule;
-    const lines: string[] = testApi.legendLines();
+    const lines: string[] = legendLines();
     for (const [phase, swatch] of Object.entries(PALETTE)) {
       assert.ok(lines.some((line) => line.startsWith(swatch.ansi) && line.includes(swatch.word) && line.includes(swatch.meaning)), phase);
     }

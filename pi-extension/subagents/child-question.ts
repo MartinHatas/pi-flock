@@ -2,11 +2,7 @@
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { readFileSync, writeFileSync } from "node:fs";
-import { stripVTControlCharacters } from "node:util";
 import type { QuestionAudience, QueuedQuestion } from "./reports.ts";
-
-/** Text on one line, control sequences removed (bell and tmux messages, lead notes). */
-export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
 /** Next `q-N` for this session; the counter lives in `${sessionFile}.questions.json` so a restarted child continues it. */
 export function nextQuestionId(sessionFile: string): string {
