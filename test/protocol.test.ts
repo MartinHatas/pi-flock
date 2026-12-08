@@ -586,6 +586,18 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       openQuestions: "Should v1 stay?\n  Who owns the topic?",
     });
     assert.deepEqual(parseReportFields("**Status: blocked**\nBranch/commit: commit abc1234 on main\nOpen questions: **None**"), { status: "blocked", branch: "main", commit: "abc1234" });
+    for (const [value, ref] of [
+      ["commit abc1234 on main", { branch: "main", commit: "abc1234" }],
+      ["feature/x @ abc1234", { branch: "feature/x", commit: "abc1234" }],
+      ["abc1234 on main (uncommitted)", { branch: "main", commit: "abc1234" }],
+      ["main, uncommitted", { branch: "main" }],
+      ["pi-intent/foo-1234abcd, rebased on main 4d289e4, head df59bfd", { branch: "pi-intent/foo-1234abcd", commit: "df59bfd" }],
+      ["HEAD 844c5f8, no new commits", { commit: "844c5f8" }],
+      ["uncommitted (nothing changed)", {}],
+      ["uncommitted", {}],
+    ] as const) {
+      assert.deepEqual(parseReportFields(`Status: done\nBranch/commit: ${value}`), { status: "done", ...ref }, value);
+    }
     assert.deepEqual(parseReportFields("```\nStatus: done | blocked | partial\nContract changes: none\n```"), { status: "done" });
     assert.deepEqual(parseReportFields("All good, nothing to add."), { status: "unknown" });
     assert.deepEqual(parseReportFields("Status: done-ish"), { status: "unknown" });

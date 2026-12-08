@@ -108,8 +108,8 @@ export function workOrderGoal(text: string): string {
 // Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
 const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
 const NONE_VALUES = new Set(["none", "n/a", "na"]);
-// Words around a branch/commit value that are neither.
-const REF_FILLER = new Set(["branch", "commit", "sha", "on", "at", "head", "uncommitted", "not", "committed", "yet", "none", "n/a", "na", "read-only"]);
+// First words of a branch/commit value that are not a branch (`uncommitted`, `HEAD, …`).
+const NOT_BRANCH = new Set(["uncommitted", "unchanged", "head", "none"]);
 
 /** Value without markdown wrapping; undefined for empty, "none" or "n/a". */
 function fieldValue(raw: string | undefined): string | undefined {
@@ -120,11 +120,24 @@ function fieldValue(raw: string | undefined): string | undefined {
   return value && !NONE_VALUES.has(bare) && !lead ? value : undefined;
 }
 
-/** Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`. */
+/**
+ * Split a `Branch/commit:` value like `feature/x @ abc1234` or `abc1234 on main (uncommitted)`.
+ * The branch is taken by position: the first word when it looks like a ref (has a `/` or is
+ * followed by `,`, `@` or the end), else the word before `@`, else the word after `on`/`branch`.
+ * The commit is the sha after `head`, else the first sha.
+ */
 function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "commit"> {
-  const tokens = (value ?? "").split(/[\s,;@()`*]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
-  const commit = tokens.find((token) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token));
-  const branch = tokens.find((token) => token !== commit && !REF_FILLER.has(token.toLowerCase()) && /^[\w./-]+$/.test(token));
+  const text = (value ?? "").replace(/[`*]/g, "");
+  const isSha = (token: string) => /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i.test(token);
+  const tokens = text.split(/[\s,;@()]+/).map((token) => token.replace(/[:.]+$/, "")).filter(Boolean);
+  const head = tokens.findIndex((token, i) => token.toLowerCase() === "head" && isSha(tokens[i + 1] ?? ""));
+  const commit = head >= 0 ? tokens[head + 1] : tokens.find(isSha);
+  const branch = [
+    text.match(/^\s*([\w.-]*\/[\w./-]*|[\w./-]+(?=\s*(?:[,;@]|$)))/)?.[1],
+    text.match(/([\w./-]+)\s*@/)?.[1],
+    text.match(/\b(?:on|branch)\s+(?:branch\s+)?([\w./-]+)/i)?.[1],
+  ].map((candidate) => candidate?.replace(/[.]+$/, ""))
+    .find((candidate) => candidate && !isSha(candidate) && !NOT_BRANCH.has(candidate.toLowerCase()));
   return { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
 }
 
