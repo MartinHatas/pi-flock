@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 /** Who should answer a child's question: the orchestrator itself, or the user (in the child's pane; via the orchestrator when headless). */
 export type QuestionAudience = "orchestrator" | "user";
@@ -117,20 +118,38 @@ export function formatReportChip(fields: ReportFields): string {
     .join(" · ");
 }
 
-/** A child's repo: a flock worktree (`<repo>/.worktrees/<intent>`) counts as its repo. */
-const repoOf = (cwd: string) => cwd.replace(/[\\/]\.worktrees[\\/].*$/, "").replace(/[\\/]+$/, "");
+/**
+ * A child's repo: its git common dir, shared by every worktree and subfolder of one repo.
+ * Outside git, the path with a flock worktree (`<repo>/.worktrees/<intent>`) cut.
+ */
+function repoOf(cwd: string): string {
+  try {
+    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+    return realpathSync(resolve(cwd, common));
+  } catch {
+    return cwd.replace(/[\\/]\.worktrees[\\/].*$/, "").replace(/[\\/]+$/, "");
+  }
+}
 
 export type ConsumerCandidate = { name: string; cwd?: string; closed?: boolean };
 
-/** Who may consume a provider's contract change: the session's other children outside the provider's repo. */
+/** Who may consume a provider's contract change: the session's other children whose cwd exists, outside the provider's repo. */
 export function contractConsumers(provider: { name: string; cwd?: string }, children: ConsumerCandidate[]): ConsumerCandidate[] {
-  const repo = provider.cwd ? repoOf(provider.cwd) : undefined;
-  return children.filter((child) => child.name !== provider.name && !(repo && child.cwd && repoOf(child.cwd) === repo));
+  const candidates = children.filter((child) => child.name !== provider.name && child.cwd && existsSync(child.cwd));
+  const repo = candidates.length && provider.cwd ? repoOf(provider.cwd) : undefined;
+  return candidates.filter((child) => !repo || repoOf(child.cwd!) !== repo);
 }
 
-/** The lead model's note under a report with contract changes: at most 3 lines. */
+/** A `Contract changes:` value that says nothing crosses the repo (`none outside …`, `internal …`, `no change crosses …`). */
+export const isInternalContract = (text: string) => /^(none outside|internal|no change crosses)/i.test(text.trim());
+
+const MAX_LISTED_CONSUMERS = 5;
+
+/** The lead model's note under a report with contract changes: at most 3 lines, at most 5 candidates named. */
 export function contractRelayNote(consumers: ConsumerCandidate[]): string {
-  const list = consumers.map(({ name, cwd, closed }) => `${name} (${closed ? "closed" : "live"}${cwd ? `, ${cwd}` : ""})`).join(", ");
+  const listed = consumers.slice(0, MAX_LISTED_CONSUMERS).map(({ name, cwd, closed }) => `${name} (${closed ? "closed" : "live"}${cwd ? `, ${cwd}` : ""})`);
+  const more = consumers.length - listed.length;
+  const list = [...listed, ...(more ? [`+${more} more`] : [])].join(", ");
   return [
     "Contract changes reported: pass them verbatim into each consumer's work order.",
     list ? `Candidate consumers (other repos, this session): ${list}.` : "Candidate consumers: none in this session yet; spawn one per consumer repo.",

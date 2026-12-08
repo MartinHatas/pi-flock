@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSy
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
@@ -568,7 +568,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
   const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
   const chip = fields ? ` [${formatReportChip(fields)}]` : "";
   const lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" as const : "unknown" as const), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
-  const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
+  const consumers = fields?.contractChanges && !isInternalContract(fields.contractChanges) ? relayCandidates(running) : undefined;
   return {
     message: {
       customType: "subagent_report",
