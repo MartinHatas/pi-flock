@@ -1,5 +1,5 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { ExtensionEditorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
@@ -58,14 +58,21 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: 
         total = lines.length;
         const height = Math.max(3, Math.min(20, tui.terminal.rows - 6));
         page = Math.max(1, height - 2);
+        // The scroll keys take a body row of their own so the footer keeps all three decision keys (UX2-09).
+        const scrolls = total > page;
+        if (scrolls) page = Math.max(1, page - 1);
         offset = Math.max(0, Math.min(offset, total - page));
         const title = `${BOLD}${AMBER}◆ APPROVE · ${displayText(title_)}${RESET}`;
-        const position = total > page ? `${DIM}${offset + 1}–${Math.min(offset + page, total)} of ${total}${RESET}` : "";
-        const scroll = total > page ? "↑↓ PgUp/Dn · " : "";
-        const hint = batch
-          ? `${BOLD}${AMBER}Enter approve all${RESET}${DIM} · R one by one · ${scroll}Esc cancel all${RESET}`
-          : `${BOLD}${AMBER}Enter approve${RESET}${DIM} · E edit · ${scroll}Esc cancel${RESET}`;
-        return frameBox({ title, right: position, body: lines.slice(offset, offset + page).map((line) => ` ${line}`), hint }, width, AMBER);
+        const position = scrolls ? `${DIM}${offset + 1}–${Math.min(offset + page, total)} of ${total}${RESET}` : "";
+        const hints = batch
+          ? [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]]
+          : [["Enter approve", "E edit", "Esc cancel"]];
+        // The widest wording that fits the bottom edge (`╰ hint ╯`).
+        const [first, ...rest] = hints.find((keys) => visibleWidth(keys.join(" · ")) + 4 <= width) ?? hints.at(-1)!;
+        const hint = `${BOLD}${AMBER}${first}${RESET}${DIM} · ${rest.join(" · ")}${RESET}`;
+        const rows = lines.slice(offset, offset + page).map((line) => ` ${line}`);
+        if (scrolls) rows.push(`${DIM} ↑↓ PgUp/Dn scroll${RESET}`);
+        return frameBox({ title, right: position, body: rows, hint }, width, AMBER);
       },
       handleInput(data: string) {
         if (matchesKey(data, "escape")) return finish("cancel");
@@ -85,6 +92,20 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: 
   }, { blocked: { kind: "permission", message: title_ } });
 }
 
+/**
+ * Pi's editor dialog in `ctx.ui.custom`: `ctx.ui.editor` takes no signal (Pi 1.8), so an aborted launch
+ * left it open and the approval queue stuck behind it (A1-12). Here the abort closes it.
+ */
+function editTask(ctx: ApprovalContext, signal: AbortSignal | undefined, task: string) {
+  return ctx.ui.custom<string | undefined>((tui, _theme, keybindings, done) => {
+    const cancel = () => done(undefined);
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    const editor = new ExtensionEditorComponent(tui, keybindings, "Edit work order", task, done, cancel);
+    return Object.assign(editor, { dispose: () => signal?.removeEventListener("abort", cancel) });
+  }, { blocked: { kind: "question", message: "Edit work order" } });
+}
+
 /** UX-1 in the lead (border `● NEEDS YOU`); in a child, its card and bell via APPROVAL_DIALOG. */
 function attention(events: Events | undefined, open: boolean, reason: string) {
   setLeadAttention(open, reason);
@@ -101,7 +122,7 @@ async function approveOne(ctx: ApprovalContext, events: Events | undefined, { si
       const action = await preview(ctx, signal, title, (inner) => requestLines(details, task, inner));
       if (signal?.aborted || action === "cancel" || !action) return;
       if (action === "approve") return task.trim() ? task : undefined;
-      const edited = await ctx.ui.editor("Edit work order", task);
+      const edited = await editTask(ctx, signal, task);
       if (edited?.trim()) task = edited;
     }
   } finally {

@@ -1,7 +1,8 @@
 // approval.ts and the lead attention mark (UX-1).
 import { settle, createMockExtensionApi, tmuxIdle, fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
+import { ExtensionEditorComponent, initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
@@ -12,6 +13,10 @@ import { live } from "../pi-extension/subagents/state.ts";
 
 /** Past the batch window: the dialog for the approvals requested so far is open. */
 const batchWindow = () => new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
+/** The work order editor renders with Pi's theme. */
+before(() => initTheme());
+/** What the editor dialog shows, without colours. */
+const editorText = (editor: ExtensionEditorComponent) => editor.render(80).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
 
 it("scrolls long launch previews and requires approval again after editing", async () => {
   const task = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join("\n");
@@ -19,13 +24,19 @@ it("scrolls long launch previews and requires approval again after editing", asy
   const ctx = { hasUI: true, ui: {
     custom: (factory: Function) => new Promise((done) => {
       const component = factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done);
+      if (component instanceof ExtensionEditorComponent) {
+        assert.match(editorText(component), /Edit work order[\s\S]*Line 60/);
+        done("Edited work order");
+        return component.dispose();
+      }
       previews++;
       const first = component.render(64);
       // Same rounded frame as the flock panel, in amber because it waits for the user.
       const bare = first.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
       // Position and scroll keys only when the work order needs scrolling (first preview, not the edited one).
       assert.match(bare[0], previews === 1 ? /^╭ ◆ APPROVE · Launch child ─+ 1–\d+ of \d+ ╮$/ : /^╭ ◆ APPROVE · Launch child ─+╮$/);
-      assert.match(bare.at(-1), previews === 1 ? /^╰ Enter approve · E edit · ↑↓ PgUp\/Dn · Esc cancel ─+╯$/ : /^╰ Enter approve · E edit · Esc cancel ─+╯$/);
+      assert.match(bare.at(-1), /^╰ Enter approve · E edit · Esc cancel ─+╯$/);
+      assert.equal(bare.at(-2).includes("↑↓ PgUp/Dn scroll"), previews === 1);
       assert.ok(bare.slice(1, -1).every((line: string) => line.startsWith("│") && line.endsWith("│")));
       assert.ok(first[0].includes(paletteModule.PALETTE.question.ansi));
       assert.ok(first.length <= 18);
@@ -43,10 +54,6 @@ it("scrolls long launch previews and requires approval again after editing", asy
       }
       component.dispose();
     }),
-    editor: async (_title: string, initial: string) => {
-      assert.equal(initial, task);
-      return "Edited work order";
-    },
   } } as Parameters<typeof approvePane>[0];
   assert.equal(await approvePane(ctx, undefined, "Launch child", [], task), "Edited work order");
   assert.equal(previews, 2);
@@ -77,6 +84,34 @@ it("serializes pane approval and refuses cancelled or headless launches", async 
   assert.equal(shown, 1);
 });
 
+// A1-12: `ctx.ui.editor` can't be aborted, so an aborted edit kept its launch and every later approval waiting.
+it("closes the work order editor when its launch is aborted and opens the next approval", async () => {
+  const shown: any[] = [];
+  const ctx = { hasUI: true, ui: {
+    custom: (factory: Function) => new Promise((done) => {
+      const component = factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, (result: unknown) => {
+        component.dispose();
+        done(result);
+      });
+      shown.push(component);
+      if (!(component instanceof ExtensionEditorComponent)) component.handleInput(shown.length === 1 ? "e" : "\r");
+    }),
+    // What main used: an editor that only the user can close.
+    editor: () => new Promise(() => {}),
+  } } as Parameters<typeof approvePane>[0];
+  const controller = new AbortController();
+  const edited = approvePane(ctx, controller.signal, "Launch api", [], "task");
+  await batchWindow();
+  const next = approvePane(ctx, undefined, "Launch web", [], "next task");
+  await batchWindow();
+  controller.abort();
+  const timeout = new Promise((resolve) => setTimeout(resolve, 500, "still waiting"));
+  assert.equal(await Promise.race([edited, timeout]), undefined);
+  assert.equal(await Promise.race([next, timeout]), "next task");
+  assert.equal(shown.length, 3);
+  assert.ok(shown[1] instanceof ExtensionEditorComponent);
+});
+
 describe("batch approval (P1-8)", () => {
   /** A fake UI that records each dialog's frame and answers it with `keys`, one per dialog. */
   function fakeUi(keys: string[]) {
@@ -84,11 +119,14 @@ describe("batch approval (P1-8)", () => {
     const ctx = { hasUI: true, ui: {
       custom: (factory: Function) => new Promise((done) => {
         const component = factory({ terminal: { rows: 60 }, requestRender() {} }, {}, {}, done);
+        if (component instanceof ExtensionEditorComponent) {
+          done(`${editorText(component).match(/Goal: task \d/)} (edited)`);
+          return component.dispose();
+        }
         dialogs.push(component.render(80).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")));
         component.handleInput(keys.shift() ?? "\x1b");
         component.dispose();
       }),
-      editor: async (_title: string, task: string) => `${task} (edited)`,
     } } as Parameters<typeof approvePane>[0];
     const launch = (n: number) => approvePane(ctx, undefined, `Launch c${n}`, [`Profile: scout`], `Goal: task ${n}`);
     return { ctx, dialogs, launch };
@@ -103,6 +141,24 @@ describe("batch approval (P1-8)", () => {
     assert.match(frame.at(-1)!, /^╰ Enter approve all · R one by one · Esc cancel all ─+╯$/);
     const body = frame.join("\n");
     for (const n of [1, 2, 3]) assert.match(body, new RegExp(`${n}\\. Launch c${n}[\\s\\S]*Profile: scout[\\s\\S]*Goal: task ${n}`));
+  });
+
+  // UX2-09: the one-line footer cut `Esc cancel all` at ordinary split widths.
+  it("keeps all three decision keys in a narrow, scrollable batch and scrolls on a line of its own", async () => {
+    const frames: string[][] = [];
+    const ctx = { hasUI: true, ui: { custom: (factory: Function) => new Promise((done) => {
+      const component = factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done);
+      for (const width of [50, 40]) frames.push(component.render(width).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")));
+      component.handleInput("\x1b");
+    }) } } as Parameters<typeof approvePane>[0];
+    const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join("\n");
+    await Promise.all([1, 2, 3].map((n) => approvePane(ctx, undefined, `Launch c${n}`, [], long)));
+    const [at50, at40] = frames;
+    assert.match(at50[0], /^╭ ◆ APPROVE · 3 launches ─* 1–\d+ of \d+ ╮$/);
+    assert.match(at50.at(-1)!, /^╰ Enter approve all · R each · Esc cancel all ─*╯$/);
+    assert.match(at50.at(-2)!, /^│ ↑↓ PgUp\/Dn scroll +│$/);
+    assert.match(at40.at(-1)!, /^╰ Enter all · R each · Esc cancel all ─*╯$/);
+    assert.ok(at50.every((line) => visibleWidth(line) === 50) && at40.every((line) => visibleWidth(line) === 40));
   });
 
   it("Esc cancels the whole batch", async () => {

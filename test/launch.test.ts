@@ -1444,7 +1444,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const approve = launcher(["\r"]);
       assert.deepEqual(await Promise.all(["a", "b", "c"].map(approve.launch)), ["launched", "launched", "launched"]);
       assert.equal(approve.dialogs.length, 1);
-      assert.match(approve.dialogs[0], /^╭ ◆ APPROVE · 3 launches ─+ 1–18 of \d+ ╮$/);
+      assert.match(approve.dialogs[0], /^╭ ◆ APPROVE · 3 launches ─+ 1–17 of \d+ ╮$/); // 18 rows less the scroll-key row
       assert.equal(splits(), 3);
       const cancel = launcher(["\x1b"]);
       assert.deepEqual(await Promise.all(["d", "e", "f"].map(cancel.launch)), ["approval required", "approval required", "approval required"]);
