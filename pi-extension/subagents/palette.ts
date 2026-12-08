@@ -28,7 +28,7 @@ export const PALETTE: Record<StatePhase, Swatch> = {
   review: { tmux: "colour170", ansi: fg(170), glyph: "●", word: "reported", meaning: "sent its report; read it, then reply or close" },
   done: { tmux: "colour42", ansi: fg(42), glyph: "✓", word: "ready to close", meaning: "finished its order; close it" },
   interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", word: "interrupted", meaning: "stopped mid-order; type in its pane to continue" },
-  failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "failed", meaning: "failed, or stalled (no activity for a while)" },
+  failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "failed", meaning: "failed, or stalled (no readable activity file for 60 s)" },
   ready: { tmux: "colour244", ansi: fg(244), glyph: "○", word: "idle", meaning: "no order running; waits for the next one" },
 };
 

@@ -90,6 +90,7 @@ import {
   setOrderState,
   dropHandoffs,
   reconcileEndedChildren,
+  restoreUserQuestions,
   settleHandoffs,
   steerSubagent,
   userClosedNote,
@@ -363,6 +364,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const sessionDir = ctx.sessionManager.getSessionDir?.();
     const registryDir = sessionDir ? getArtifactDir(sessionDir, owner) : undefined;
     try {
+      const branch = ctx.sessionManager.getBranch();
       for (const { surface, metadata } of readChildPanes()) {
         const state = JSON.parse(metadata);
         if (state.owner !== owner || runningSubagents.has(state.id)) continue;
@@ -371,6 +373,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           registryDir,
           statusState: createStatusState({ startTimeMs: state.startTime }),
         };
+        restoreUserQuestions(running, branch);
         runningSubagents.set(running.id, running);
         labelChild(running, owner);
         reportWhenDone(running);

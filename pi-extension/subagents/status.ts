@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** `stalled`: no readable activity file (missing, invalid, wrong id) or stuck at start for this long. A valid but old file is not stalled. */
 export const SNAPSHOT_STALLED_AFTER_MS = 60_000;
+/** A tool call with no activity (no output) for this long gets a `silent` hint. Not stalled: long quiet tools are legitimate. */
+const TOOL_SILENT_AFTER_MS = 5 * 60_000;
 export const DEFAULT_STATUS_LINE_LIMIT = 4;
 export const MAX_STATUS_NAME_LENGTH = 72;
 export const MAX_STATUS_LINE_LENGTH = 120;
@@ -380,6 +383,13 @@ export function classifyStatus(state: SubagentStatusState, now: number): StatusS
     snapshotProblemText,
     statusLabel,
   };
+}
+
+/** How long the running tool call has been without activity, once that reaches TOOL_SILENT_AFTER_MS; else null. */
+export function silentToolMs(state: SubagentStatusState, now: number): number | null {
+  if (!state.activeNow || state.activeScope !== "tool" || state.lastActivityAtMs == null) return null;
+  const silentMs = now - state.lastActivityAtMs;
+  return silentMs >= TOOL_SILENT_AFTER_MS ? silentMs : null;
 }
 
 export function advanceStatusState(

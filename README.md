@@ -211,14 +211,14 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 
 | Glyph | State | Meaning |
 | --- | --- | --- |
-| braille spinner `⠋` (blue) | working | Working; the label shows the running tool and its duration when known |
+| braille spinner `⠋` (blue) | working | Working; the label shows the running tool and its duration when known. A tool with no output for 5 min reads `working · bash 6m silent · /flock → p`: it may be hung or just slow, so `p` shows its screen; it is never marked failed or stalled for time alone |
 | `?` (pulsing amber) | asking | Waiting for an answer; label shows how long |
 | `◆` (pulsing amber) | needs approval | A launch of its own waits for your approval in its pane |
 | `●` (pulsing magenta) | reported | Reported; needs your review |
 | `○` (grey) | idle | No order running |
 | `◌` (grey) | starting | Launching |
 | `Ⅱ` (orange) | interrupted | Turn aborted |
-| `✗` (red) | stalled / failed | No progress for 60 s, or the turn failed |
+| `✗` (red) | stalled / failed | Stalled: no readable activity file for 60 s (the child never got past start, or its file went missing or unreadable); an old but valid file is not a stall. Failed: the turn failed |
 | `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged |
 
 Each state has one word, from `palette.ts`, on every surface: panel, dashboard, Legend, child card (upper-cased) and pane border. Orders and questions show as `order 7` and `question 2`; the protocol ids (`wo-7`, `q-2`) stay in what the models read, and message ids (`m-3`) never show on screen.
@@ -260,7 +260,7 @@ What to do when a child…
 | `●` reported | `Enter`, read the report in its pane; `m` sends the next order |
 | `✓` ready to close | `c` closes it |
 | `✗` failed or stalled | `p` peeks at what broke; `Enter` focuses its pane |
-| `◉` working | Nothing; `p` peeks, `x` cancels the order |
+| `◉` working | Nothing; `p` peeks, `x` cancels the order. `bash 6m silent`: `p` shows whether the tool hangs |
 
 After each dialog the dashboard comes back on the same child. Messages, answers and cancels go through the same path as the lead's `subagent_message` (same ids, orders and question tracking). The lead gets a note such as `You sent order wo-9 to "api": <first line>` (`You reopened "api" with order wo-9: <first line>` for a closed child), without a turn, so it knows on its next turn. On screen the note is dim and in plain words: `You sent order 9 to api: <first line>`, `You answered question 2 from api: …`, `You sent info to api: …`, `You reopened api with order 9: …`.
 

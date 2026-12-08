@@ -264,6 +264,24 @@ describe("subagents widget rendering", () => {
     }
   });
 
+  it("UX2-07: a tool silent for 5 min says so and points to p, and stays working, not stalled", () => {
+    const now = 1_200_000;
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const quiet = (silentMs: number, i: number) => child(i, now, { ...activeTool(now), updatedAt: now - silentMs, activeSince: now - silentMs });
+      const phases = new Map([["s1", "working"], ["s2", "working"]]);
+      const lines = testApi.renderFlockPanelLines([quiet(6 * 60_000, 1), quiet(5 * 60_000 - 1000, 2)], 100, phases)
+        .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+      assert.match(lines[1], /^│ ⠋ 00:30  child-number-1 \(worker\) +working · bash 6m silent · \/flock → p │$/, lines.join("\n"));
+      assert.match(lines[2], /child-number-2 \(worker\) +working · bash 4m │$/);
+      assert.match(lines[0], /2 working/, "not counted as stalled or failed");
+      assert.match(lines.at(-1)!, /\/flock to open the dashboard/);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
   it("shows the latest assistant text inline when it fits, else as the detail line, unless a tool runs", () => {
     const now = 1_200_000;
     const originalNow = Date.now;

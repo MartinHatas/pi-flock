@@ -403,6 +403,45 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
     }));
 
+    it("UX2-06: /reload restores a reconnected child's open in-pane question from the lead's notes", async () => {
+      const { writeFileSync } = await import("node:fs");
+      const { mostUrgent } = await import("../pi-extension/subagents/flock-dashboard.ts");
+      const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/pi-flock-no-socket,0,0" });
+      const panes = join(tmux.dir, "panes.txt");
+      const state = (name: string) => JSON.stringify({ owner: "lead", id: name, name, agent: "repo", startTime: Date.now(), sessionFile: join(tmux.dir, `${name}.jsonl`), persistent: true, interactive: true });
+      writeFileSync(panes, `%5 ${state("web")}\n%6 ${state("api")}\n`);
+      tmux.write((LOG_ARGS) => `${LOG_ARGS}\ncase "$*" in *"list-panes -t"*) cat '${panes}';; esac`);
+      const note = (name: string, id: string, state: string, extra: object = {}) =>
+        ({ type: "custom_message", customType: "subagent_user_question", details: { name, agent: "repo", id, state, question: `${id}?`, ...extra } });
+      const branch = [
+        note("api", "q-2", "asked-user"),
+        note("api", "q-2", "user-answered", { status: "cancelled" }),
+        note("api", "q-3", "asked-user", { re: "wo-7", question: "Ship v1 or v2?" }),
+        note("web", "q-1", "asked-user"),
+        { type: "custom_message", customType: "subagent_result", details: { name: "web", closed: true } },
+      ];
+      const { api, fire, lead } = createMockExtensionApi();
+      (subagentsModule as any).default(api);
+      runningMap.clear();
+      try {
+        fire("session_start", {}, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getBranch: () => branch } });
+        const child = runningMap.get("api");
+        assert.ok(child, "api reconnected");
+        assert.deepEqual([...(child.questions ?? [])], [["q-3", { re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]]);
+        assert.equal(runningMap.get("web").questions?.size ?? 0, 0, "a close settles the child's questions");
+        const phases = new Map([["%5", "review"], ["%6", "question"]]);
+        const lines = strip(testApi.renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoApprove: false }));
+        assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
+        assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
+        const view = testApi.dashboardView([...runningMap.values()], { flockOn: true, autoApprove: false }, phases);
+        assert.equal(mostUrgent(view.children)?.name, "api", "the dashboard opens on the question, not web's report");
+      } finally {
+        fire("session_shutdown", { reason: "reload" });
+        runningMap.clear();
+        tmux.restore();
+      }
+    });
+
     it("orchestrator questions still steer the lead model, and so does a headless child's user question", withLead(async ({ dir, sentMessages, notes }) => {
       const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
       const child: any = makeChild(dir);

@@ -450,14 +450,33 @@ function inboxNoteMessage(running: RunningSubagent, payload: InboxNote): ParentM
   };
 }
 
+/** An in-pane question opens on `asked-user` and settles on `user-answered` (answered or cancelled). */
+function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { state?: unknown; id: string; re?: string; question?: string }): void {
+  if (note.state === "asked-user") (running.questions ??= new Map()).set(note.id, { re: note.re, audience: "user", question: note.question, inPane: true });
+  else running.questions?.delete(note.id);
+}
+
+/**
+ * UX2-06: a reconnected child's in-pane questions, from the lead's own notes (its session branch): an
+ * `asked-user` note with no later `user-answered` note is still open. A later close message for the
+ * child settles all of them (a reopened child with the same name asks anew).
+ */
+export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "questions">, branch: readonly unknown[]): void {
+  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any }>) {
+    const details = entry?.type === "custom_message" ? entry.details : undefined;
+    if (details?.name !== running.name) continue;
+    if (entry.customType === "subagent_result" || entry.customType === "subagent_undelivered") running.questions?.clear();
+    else if (entry.customType === "subagent_user_question" && typeof details.id === "string") trackUserQuestion(running, details);
+  }
+}
+
 /**
  * U-8: the child asks the user in its own pane. Track it for the panel and dashboard
  * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
  * display-only record of the question and, later, whether it was answered or cancelled (never the answer, A2-2).
  */
 function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestionNote): ParentMessage {
-  if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
-  else running.questions?.delete(payload.id);
+  trackUserQuestion(running, payload);
   updateWidget();
   return {
     message: {

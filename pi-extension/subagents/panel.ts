@@ -9,7 +9,7 @@ import { firstQuestion, mostUrgent, type Attention, type DashboardView } from ".
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, syncLeadAttention } from "./tmux.ts";
 import { humanIds } from "./display.ts";
-import { classifyStatus, formatElapsedDuration, type StatusSnapshot } from "./status.ts";
+import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { oneLine, REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
@@ -226,6 +226,9 @@ function questionTag(agent: Pick<RunningSubagent, "questions">): string {
 
 /** Status text of a child: the state, its running tool or wait time, and open question ids. */
 function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: StatusSnapshot, now: number): string {
+  // A tool quiet for minutes may be hung or just slow: say how long, and that `p` shows its screen. Never failed.
+  const silent = state === "active" && statusConfig.enabled ? silentToolMs(agent.statusState, now) : null;
+  if (silent != null) return `${widgetRowLabel(state, { ...snapshot, activeDurationText: `${formatElapsedDuration(silent)} silent` }).trimEnd()} · /flock → p `;
   // A running tool shows its own elapsed time rather than the whole active phase.
   const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
   const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking" || state === "approval"
