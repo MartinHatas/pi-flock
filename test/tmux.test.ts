@@ -290,6 +290,10 @@ describe("tmux pane chrome", () => {
       assert.equal(plain(out).trim(), `[⤢] ${label} [⧉ float] [✕ close]`, phase);
       assert.ok(out.includes(`#[fg=${PALETTE[phase as keyof typeof PALETTE].tmux}]`), phase);
     }
+    // A2-22: a done child whose worktree branch isn't merged reads like its card, still green.
+    const unmerged = renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-unmerged": "1", mouse: "" });
+    assert.equal(plain(unmerged).trim(), "◆5 api · ✓ DONE · NOT MERGED");
+    assert.ok(unmerged.includes(`#[fg=${PALETTE.done.tmux}]`));
     // No spinner yet: no stray space before the word.
     assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", mouse: "" })).trim(), "◆5 api · working");
     // Phase-less children are no longer supported: the old attention flag does nothing.
@@ -331,6 +335,8 @@ describe("tmux pane chrome", () => {
       `#{?@pi-child-label,#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}#[fg=#{@pi-child-color}]#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold]#{?@pi-lead-attention,#[fg=colour214]#[reverse] ● NEEDS YOU #[noreverse],} 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
       // Before the lead's NEEDS YOU (UX-1).
       childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
+      // Before A2-22's `✓ DONE · NOT MERGED`.
+      childBorderFormat(user).replace(/#\{\?@pi-child-unmerged,[^,]*,(✓ READY TO CLOSE)\}/, "$1"),
       childBorderFormat(user),
     ];
     assert.notEqual(earlier.at(-2), earlier.at(-1));

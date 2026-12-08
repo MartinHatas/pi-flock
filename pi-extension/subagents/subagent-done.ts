@@ -35,7 +35,7 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
@@ -74,12 +74,15 @@ export default function (pi: ExtensionAPI) {
   let publishedPhase = "";
   // Lets the parent's layout and widget see at a glance which panes need the human or can close.
   // The pane border line takes the state colour too (pane-border-style is per pane since tmux 3.x).
+  // A2-22: `@pi-child-unmerged` turns the done border into `✓ DONE · NOT MERGED`, as on the card; the phase stays `done` for the lead.
   const publishPhase = () => {
     const pane = process.env.TMUX_PANE;
-    if (!pane || publishedPhase === goalState) return;
-    publishedPhase = goalState;
+    const unmerged = isUnmerged();
+    const published = unmerged ? "done:unmerged" : goalState;
+    if (!pane || publishedPhase === published) return;
+    publishedPhase = published;
     try {
-      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState, ";", "set-option", "-p", "-t", pane, "pane-border-style", `fg=${PALETTE[goalState].tmux}`], { stdio: "ignore", timeout: 2000 });
+      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState, ";", "set-option", "-p", "-t", pane, "pane-border-style", `fg=${PALETTE[goalState].tmux}`, ";", "set-option", "-p", ...(unmerged ? ["-t", pane, "@pi-child-unmerged", "1"] : ["-u", "-t", pane, "@pi-child-unmerged"])], { stdio: "ignore", timeout: 2000 });
     } catch {
       // Best effort: the pane may be gone or tmux unavailable.
     }
@@ -131,13 +134,17 @@ export default function (pi: ExtensionAPI) {
       // A turn started since (agent_start reset the check): this answer is stale.
       if (at !== mergedCheckedAt || now === merged) return;
       merged = now;
+      publishPhase();
       refreshProgress();
     });
   };
+  function isUnmerged() {
+    return goalState === "done" && !!worktree && !merged;
+  }
   // Every child gets the full card in roomy panes and a two-line card in small ones.
   const progressState = (): ProgressState & { phase: ChildPhase } => {
     checkMerged();
-    const unmerged = goalState === "done" && !!worktree && !merged;
+    const unmerged = isUnmerged();
     return {
       title: unmerged ? UNMERGED_TITLE : cardTitle(goalState),
       phase: goalState,
@@ -532,6 +539,9 @@ export default function (pi: ExtensionAPI) {
     box.addChild(new Markdown(infoBody(typeof message.content === "string" ? message.content : ""), 0, 0, getMarkdownTheme(), { color: (text: string) => theme.fg("customMessageText", text) }));
     return box;
   });
+
+  // A2-22: orders and answers arrive as user messages; the pane shows their header as a heading too. Older Pi lacks the hook.
+  pi.registerMarkdownTransformer?.(leadHeadings, { messageTypes: ["user"] });
 
   pi.on("session_shutdown", (event) => {
     if ((event as any)?.reason === "reload") {

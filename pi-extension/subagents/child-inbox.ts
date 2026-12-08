@@ -11,6 +11,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { humanIds } from "./display.ts";
 import { enqueue, parseInbox, parseInboxLine, queuedFiles, type InboxMessage, type InboxNote } from "./reports.ts";
 
 /** Prefix of every orchestrator message the child submits (`[orchestrator order wo-7]`, `[orchestrator answer]`, …). */
@@ -25,6 +26,16 @@ export function formatInboxMessage(message: InboxMessage): string {
 
 /** An info message's text without its `[orchestrator info …]` header: what the pane shows under its own heading. */
 export const infoBody = (content: string) => content.replace(/^\[orchestrator info[^\]\n]*\]\n?/, "");
+
+/**
+ * A2-22: the pane shows an order's or answer's `[orchestrator …]` header as a plain heading
+ * (`Order from the lead · order 7`, `Answer from the lead · question 2`). Display only: the model keeps the envelope.
+ */
+export const leadHeadings = (markdown: string) =>
+  markdown.replace(/^\[orchestrator (order|answer)(?: re)?(?: ([\w-]+))?\]$/gm, (_, kind: string, id?: string) => {
+    const ref = id ? humanIds(id).trim() : "";
+    return `**${kind === "order" ? "Order" : "Answer"} from the lead${ref ? ` · ${ref}` : ""}**\n`;
+  });
 
 /** True for a submitted work order (`[orchestrator order …]`). */
 export function isOrderText(text: string): boolean {

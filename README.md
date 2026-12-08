@@ -182,8 +182,8 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 
 | Kind | Id | The child sees | Report |
 | --- | --- | --- | --- |
-| `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn | Exactly one, `Sub-agent "api" reports on wo-7` |
-| `answer` (with `re: "q-3"`) | `m-N` | `[orchestrator answer re q-3]`; continues the current order | None |
+| `order` (default) | `wo-N`; the spawn task is `wo-1`, a reopen message takes the next id | `[orchestrator order wo-7]` and a new turn; its pane shows it as `Order from the lead · order 7` | Exactly one, `Sub-agent "api" reports on wo-7` |
+| `answer` (with `re: "q-3"`) | `m-N` | `[orchestrator answer re q-3]`; continues the current order; its pane shows it as `Answer from the lead · question 3` | None |
 | `info` | `m-N` | `[orchestrator info m-3]` on its next turn, without starting one; its pane shows it as `Info from the lead` | None |
 | `cancel` (needs `re: "wo-7"`) | `m-N` | Nothing; the order stops, or leaves the queue if it hasn't started | One, status `cancelled` (or `unknown-order`) |
 
@@ -328,11 +328,13 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 | `needs approval` | orange |
 | `reported` | purple |
 | `✓ READY TO CLOSE` | green |
+| `✓ DONE · NOT MERGED` | green |
 | `interrupted` | dark orange |
 | `failed` | red |
 | `idle` | grey |
 
 - The border line of a child pane takes the same colour while the pane is not focused.
+- A done child in a flock worktree whose branch isn't merged reads `✓ DONE · NOT MERGED`, like its card, until its merge check (at most every 10 s) finds the branch merged. It publishes this as `@pi-child-unmerged`; `@pi-child-phase` stays `done`.
 - A child asking a question or waiting for review also gets a reversed ` ● ` before its label.
 - The lead pane reads `🦆 lead · <session name or directory>`. Other panes in the window keep their usual tmux label.
 - Set `PI_FLOCK_REDUCED_MOTION=1` to stop the spinner.
@@ -481,7 +483,7 @@ Copy [`config.json.example`](config.json.example) to `config.json` in the instal
 | lead | `<session>.orders.json` | Order states (`queued`, `accepted`, `reported`, `cancelled`); survives reload |
 | child → lead | `<session>.ask.d/` | `ask_question` for the lead (and for you, from a child without a UI) |
 | child → lead | Session file on exit | Auto-exit result |
-| child → lead | `@pi-child-phase` tmux option, activity file | Display only: phase, current tool, latest text |
+| child → lead | `@pi-child-phase` and `@pi-child-unmerged` tmux options, activity file | Display only: phase, current tool, latest text |
 
 Every report, question to the lead and result starts a turn in the lead; acks and display-only notes don't. When a child closes, the lead gets exactly one message. A clean close of a persistent child posts a quiet note that doesn't start a turn. [`PROTOCOL.md`](PROTOCOL.md) has the full rules and known problems; [`BACKLOG.md`](BACKLOG.md) tracks the protocol work not built yet.
 

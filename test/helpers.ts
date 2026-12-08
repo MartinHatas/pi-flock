@@ -215,6 +215,7 @@ export function createMockExtensionApi() {
   const registeredCommands: Array<any> = [];
   const registeredShortcuts = new Map<string, any>();
   const registeredMessageRenderers: Array<any> = [];
+  const markdownTransformers: Array<{ transformer: (markdown: string) => string; options?: { messageTypes?: string[] } }> = [];
   const sentUserMessages: string[] = [];
   const sentMessages: Array<any> = [];
   // pi's shared event bus between extensions.
@@ -238,6 +239,7 @@ export function createMockExtensionApi() {
     registeredCommands,
     registeredShortcuts,
     registeredMessageRenderers,
+    markdownTransformers,
     sentUserMessages,
     sentMessages,
     api: {
@@ -253,6 +255,9 @@ export function createMockExtensionApi() {
       },
       registerMessageRenderer(name: string, renderer: any) {
         registeredMessageRenderers.push({ name, renderer });
+      },
+      registerMarkdownTransformer(transformer: any, options?: any) {
+        markdownTransformers.push({ transformer, options });
       },
       registerShortcut(key: string, shortcut: any) {
         registeredShortcuts.set(key, shortcut);

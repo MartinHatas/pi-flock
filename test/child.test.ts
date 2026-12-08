@@ -651,7 +651,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("session_shutdown");
   });
 
-  it("says DONE · NOT MERGED in a flock worktree until its branch is merged, as the lead does (A2-21)", async () => {
+  it("says DONE · NOT MERGED in a flock worktree until its branch is merged, on its card and border, as the lead does (A2-21, A2-22)", async () => {
     const { createIntentWorktree } = await import("../pi-extension/subagents/worktree.ts");
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { stdio: "ignore" });
@@ -668,11 +668,11 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       git(made.path, "commit", "-qm", name);
       return made;
     };
-    const cardIn = async (cwd: string) => {
+    const cardIn = async (cwd: string, pane?: string) => {
       const saved = process.cwd();
       process.chdir(cwd);
       try {
-        const child = await bootChild("repo");
+        const child = await bootChild("repo", { pane });
         child.fire("session_start");
         child.turn("[orchestrator order] Goal: x", "Status: done", "extension");
         return child;
@@ -684,17 +684,29 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
     };
 
-    const open = await cardIn(worktree("open").path);
-    assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/);
-    assert.ok(open.progressLines().some((line) => line.includes("merge this worktree's branch, then /quit closes this pane")));
-    await until(() => !process.getActiveResourcesInfo().includes("ProcessWrap"));
-    assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/, "the merge check says not merged");
+    // The merge check answers outside any handler: its border update reads the global TMUX_PANE.
+    const tmux = fakeTmux({ pane: "%46" });
+    const unmergedFlags = () => readFileSync(tmux.log, "utf8").split("\n").filter((line) => line.includes("@pi-child-phase done")).map((line) => line.split(" ; ").at(-1));
+    try {
+      const open = await cardIn(worktree("open").path, "%45");
+      assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/);
+      assert.ok(open.progressLines().some((line) => line.includes("merge this worktree's branch, then /quit closes this pane")));
+      await until(() => !process.getActiveResourcesInfo().includes("ProcessWrap"));
+      assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/, "the merge check says not merged");
+      // The border says the same; the phase stays `done` for the lead, which checks the merge itself.
+      assert.deepEqual(unmergedFlags(), ["set-option -p -t %45 @pi-child-unmerged 1"]);
 
-    const merged = worktree("merged");
-    git(repo, "merge", "-q", "--ff-only", merged.branch);
-    const closable = await cardIn(merged.path);
-    await until(() => /READY TO CLOSE/.test(closable.progressLines()[0]));
-    assert.match(closable.progressLines()[0], /✓ READY TO CLOSE/);
+      writeFileSync(tmux.log, "");
+      const merged = worktree("merged");
+      git(repo, "merge", "-q", "--ff-only", merged.branch);
+      const closable = await cardIn(merged.path, "%46");
+      await until(() => /READY TO CLOSE/.test(closable.progressLines()[0]));
+      assert.match(closable.progressLines()[0], /✓ READY TO CLOSE/);
+      assert.deepEqual(unmergedFlags(), ["set-option -p -t %46 @pi-child-unmerged 1", "set-option -p -u -t %46 @pi-child-unmerged"]);
+      closable.fire("session_shutdown");
+    } finally {
+      tmux.restore();
+    }
 
     // The main checkout itself is no worktree: done is ready to close at once.
     assert.match((await cardIn(repo)).progressLines()[0], /✓ READY TO CLOSE/);
@@ -771,8 +783,8 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
         ["ready", "working", "done", "working", "review", "working", "review"], "turns without a new order keep the last report's phase (UX-4)");
       // Phase and border line colour in one tmux call.
-      assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready ; set-option -p -t %42 pane-border-style fg=colour244$/m);
-      assert.match(readFileSync(log, "utf8"), /@pi-child-phase done ; set-option -p -t %42 pane-border-style fg=colour42$/m);
+      assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready ; set-option -p -t %42 pane-border-style fg=colour244 ; set-option -p -u -t %42 @pi-child-unmerged$/m);
+      assert.match(readFileSync(log, "utf8"), /@pi-child-phase done ; set-option -p -t %42 pane-border-style fg=colour42 ; set-option -p -u -t %42 @pi-child-unmerged$/m);
 
       // A resumed pane keeps its published outcome until a new turn runs.
       tmux.write((LOG_ARGS) => `case "$1" in show-options) echo done ;; *) ${LOG_ARGS} ;; esac`);
