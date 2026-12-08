@@ -553,11 +553,12 @@ export function deliverPendingReport(running: RunningSubagent): void {
 /** A terminal report for the lead; `apply` closes its order and records it as the latest report. */
 function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
-  const { aborted, re, status, fields } = payload;
+  const { aborted, re, status, fields, followUp } = payload;
   // One report per order: an order already closed (by a close note or an earlier report) is final, so a
   // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
+  // A2-25: a follow-up the human's turn produced after a non-done report replaces that report.
   const current = re ? childOrders(running).get(re)?.state : undefined;
-  const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
+  const late = !followUp && status !== "unknown-order" && (current === "reported" || current === "cancelled");
   if (late) {
     return {
       message: {
@@ -570,7 +571,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
     };
   }
   // With fields the chip already carries the status.
-  const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
+  const flags = [followUp ? "follow-up typed in its pane" : "", aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
   const chip = fields ? ` [${formatReportChip(fields)}]` : "";
   const lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" as const : "unknown" as const), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
   const consumers = fields?.contractChanges && !isInternalContract(fields.contractChanges) ? relayCandidates(running) : undefined;
@@ -580,7 +581,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
         (consumers ? `\n\n${contractRelayNote(consumers)}` : ""),
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
     ...(re && status !== "unknown-order" ? { re } : {}),

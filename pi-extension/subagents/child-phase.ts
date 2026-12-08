@@ -81,7 +81,7 @@ export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "ans
 /** UX-2, UX-3: what the human does next in this pane once the child reported, failed or was interrupted. */
 export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
   approval: { full: "approve or cancel the launch below", short: "approve the launch below" },
-  review: { full: "Reported · read it above, then /flock → Back to lead to reply", short: "read the report · /flock → lead" },
+  review: { full: "Reported · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   done: { full: "Ready to close · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },

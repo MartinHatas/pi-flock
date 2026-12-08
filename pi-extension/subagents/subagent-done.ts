@@ -53,6 +53,7 @@ type ReloadState = {
   cancelRequested: string | undefined;
   awaitingAnswer: boolean;
   lastReportStatus: ReportStatus | undefined;
+  reportedOrder: string | undefined;
   scopedGoal: string;
   goalState: ChildPhase;
   pendingQuestions: string[];
@@ -67,6 +68,8 @@ export default function (pi: ExtensionAPI) {
   let goalState: ChildPhase = "ready";
   // UX-4: status of the last report; local turns keep showing it until the next order arrives.
   let lastReportStatus: ReportStatus | undefined;
+  // A2-25: order the last report answered; a typed follow-up report after a non-done one goes on it.
+  let reportedOrder: string | undefined;
   const borderSpinner = createBorderSpinner();
   let publishedPhase = "";
   // Lets the parent's layout and widget see at a glance which panes need the human or can close.
@@ -216,7 +219,7 @@ export default function (pi: ExtensionAPI) {
     const reloaded = (globalThis as any)[RELOAD_STATE] as ReloadState | undefined;
     delete (globalThis as any)[RELOAD_STATE];
     if ((event as any)?.reason === "reload" && reloaded) {
-      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState } = reloaded);
+      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState } = reloaded);
       pendingQuestions = new Set(reloaded.pendingQuestions);
       for (const id of reloaded.takenOver) takenOver.add(id);
     }
@@ -446,8 +449,19 @@ export default function (pi: ExtensionAPI) {
         else if (errorInfo && fields.status === "unknown") fields.status = "failed";
         queueReport(reportFile, { v: 2, ...(re ? { re } : {}), state: "report", ...(cancelled ? { status: "cancelled" as const } : {}), report: text, aborted, fields });
         reportStatus = lastReportStatus = fields.status;
+        reportedOrder = re;
       } catch {
         // Best effort — the human can still relay the result manually.
+      }
+    } else if (!autoExit && !reportPending && !awaitingAnswer && !aborted && !errorInfo && lastReportStatus && lastReportStatus !== "done" && reportFile) {
+      // A2-25: a turn typed after a blocked/partial/… report that ends in a Status line goes to the lead on that order.
+      const text = lastAssistantText(messages);
+      const fields = parseReportFields(text);
+      if (fields.status !== "unknown") {
+        try {
+          queueReport(reportFile, { v: 2, ...(reportedOrder ? { re: reportedOrder } : {}), state: "report", report: text, aborted, fields, followUp: true });
+          reportStatus = lastReportStatus = fields.status;
+        } catch {}
       }
     }
     goalState = childPhase({
@@ -521,7 +535,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (event) => {
     if ((event as any)?.reason === "reload") {
-      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
+      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
       (globalThis as any)[RELOAD_STATE] = state;
     }
     if (inboxTimer) clearInterval(inboxTimer);

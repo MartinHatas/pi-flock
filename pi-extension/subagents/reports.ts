@@ -50,6 +50,8 @@ export type OrderReport = {
   aborted: boolean;
   /** Structured fields of the terminal report; missing from cancel/unknown-order closes. */
   fields?: ReportFields;
+  /** A2-25: a report the human's own turn produced after a non-done report on `re`; it replaces that report. */
+  followUp?: true;
 };
 /** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
