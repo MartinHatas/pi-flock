@@ -113,6 +113,7 @@ export function startStatusRefresh(pi: ExtensionAPI) {
       );
     }
   }, 1000);
+  statusInterval.unref?.(); // Pi's TUI keeps the process alive; a script or test that never stops it still exits.
 
   (globalThis as any)[STATUS_INTERVAL_KEY] = statusInterval;
 }
