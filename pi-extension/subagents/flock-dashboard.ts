@@ -4,6 +4,8 @@ import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
+// Cyclic with flock-command.ts: TOGGLE_SHORTCUTS is read only at render time, never at module load.
+import { TOGGLE_SHORTCUTS } from "./flock-command.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -396,6 +398,9 @@ function emptyLines(view: DashboardView): string[] {
   ];
 }
 
+/** `ctrl+alt+d` → `Ctrl+Alt+D`. */
+const shortcutLabel = (key: string) => key.replace(/\b\w/g, (c) => c.toUpperCase());
+
 function helpLines(): string[] {
   return [
     `${BOLD}What to do when a child…${RESET}`,
@@ -406,7 +411,10 @@ function helpLines(): string[] {
     "",
     `${ACCENT}↑ ↓${RESET}      select a child`,
     `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help`,
-    ...DASHBOARD_KEYS.map(({ label, text }) => `${ACCENT}${label.padEnd(8)}${RESET} ${text}`),
+    ...DASHBOARD_KEYS.map(({ label, action, text }) => {
+      const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
+      return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;
+    }),
     `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`,
   ];
 }

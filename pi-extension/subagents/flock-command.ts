@@ -10,6 +10,13 @@ import { contractConsumers } from "./reports.ts";
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
 export const FLOCK_SHORTCUT = "ctrl+alt+f";
+/** Lead-only one-key toggles; each runs the same path as its dashboard key (o, u, d). */
+export const TOGGLE_SHORTCUTS = {
+  flock: { key: "ctrl+alt+d", description: "Toggle delegate (flock mode)" },
+  autospawn: { key: "ctrl+alt+s", description: "Toggle autospawn" },
+  autoclose: { key: "ctrl+alt+c", description: "Toggle autoclose" },
+} as const;
+export type FlockToggle = keyof typeof TOGGLE_SHORTCUTS;
 
 export type FlockChild = { name: string; label: string };
 export type FlockProfile = { name: string; description?: string };
@@ -203,7 +210,6 @@ async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> 
 }
 
 async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action, name = "" }: DashboardPick): Promise<void> {
-  const state = host.state(ctx);
   const children = host.dashboard(ctx).children;
   const child = children.find((item) => item.name === name);
   switch (action) {
@@ -213,11 +219,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "spawn": return void (await spawnFlow(ctx, host));
     case "legend": return host.legend(ctx);
     case "worktrees": return worktreesFlow(ctx, host);
-    case "flock":
-      if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
-      return host.setFlock(ctx, !state.flockOn);
-    case "autospawn": return host.setAutoSpawn(ctx, !state.autoSpawn);
-    case "autoclose": return host.setAutoClose(ctx, !state.autoClose);
+    case "flock": case "autospawn": case "autoclose": return toggleFlock(ctx, host, action);
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];
@@ -262,6 +264,15 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
       return;
     }
   }
+}
+
+/** Dashboard o/u/d and their shortcuts: flip one switch; delegate off asks first like `o`. */
+export async function toggleFlock(ctx: ExtensionContext, host: FlockHost, toggle: FlockToggle): Promise<void> {
+  const state = host.state(ctx);
+  if (toggle === "autospawn") return host.setAutoSpawn(ctx, !state.autoSpawn);
+  if (toggle === "autoclose") return host.setAutoClose(ctx, !state.autoClose);
+  if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
+  host.setFlock(ctx, !state.flockOn);
 }
 
 /** `o` turning flock off: asks first when children are open or autospawn is on, and says what keeps running. */

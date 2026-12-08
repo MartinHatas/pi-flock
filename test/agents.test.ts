@@ -429,10 +429,12 @@ describe("commands", () => {
   });
 
   it("registers only /flock: no /iterate, /plan, /orchestrate, /subagent, /goal or /progress", () => {
-    const { api, registeredCommands } = createMockExtensionApi();
+    const { api, registeredCommands, registeredShortcuts } = createMockExtensionApi();
     api.on = () => {};
     (subagentsModule as any).default(api);
     assert.deepEqual(registeredCommands.map((c) => c.name), ["flock"]);
+    // The lead gets the dashboard key and the three toggles; children only their own two keys.
+    assert.deepEqual([...registeredShortcuts.keys()], ["ctrl+alt+f", "ctrl+alt+d", "ctrl+alt+s", "ctrl+alt+c"]);
     const child = createMockExtensionApi();
     const saved = process.env.PI_SUBAGENT_SESSION;
     process.env.PI_SUBAGENT_SESSION = "/tmp/child.jsonl";
@@ -441,6 +443,7 @@ describe("commands", () => {
       assert.deepEqual(child.registeredCommands.map((c) => c.name), []);
       subagentDoneExtension({ ...child.api, events: { on() {}, emit() {} } } as any);
       assert.deepEqual(child.registeredCommands.map((c) => c.name), ["flock"]);
+      assert.deepEqual([...child.registeredShortcuts.keys()].sort(), ["ctrl+alt+f", "ctrl+alt+o"]);
     } finally {
       restoreEnvVar("PI_SUBAGENT_SESSION", saved);
     }
