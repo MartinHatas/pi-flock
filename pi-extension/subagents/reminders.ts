@@ -29,10 +29,10 @@ export function dueReminders(...args: Parameters<typeof dueReminderItems>): stri
   return dueReminderItems(...args).map(({ line }) => line);
 }
 
-/** Like `dueReminders`, plus the `q-N` a question reminder is about. */
+/** Like `dueReminders`, plus the `q-N` a question reminder is about. `pending`: a question not yet in the lead's session. */
 export function dueReminderItems(
   clocks: ReminderClocks,
-  child: { name: string; phase?: string; order?: string; questions?: Array<{ id: string; re?: string }> },
+  child: { name: string; phase?: string; order?: string; questions?: Array<{ id: string; re?: string; inPane?: boolean; pending?: boolean }> },
   now: number,
   config: ReminderConfig,
 ): Array<{ line: string; question?: string }> {
@@ -40,11 +40,17 @@ export function dueReminderItems(
   const active = new Map<string, { after: number; question?: string; line: (waitedMs: number) => string }>();
   // v2 children: one reminder per unanswered `q-N`; v1 children: one per order.
   if (phase === "question" && questions.length) {
-    for (const { id, re } of questions) {
+    for (const { id, re, inPane, pending } of questions) {
+      // A2-26: not in the lead's session yet (the lead is busy): its clock starts once it is.
+      if (pending) continue;
+      const ids = `${id}${re ? ` (re ${re})` : ""}`;
       active.set(`question:${id}`, {
         after: config.questionMs,
         question: id,
-        line: (waited) => `Reminder: "${name}" has waited ${Math.floor(waited / 60_000)}m for an answer to ${id}${re ? ` (re ${re})` : ""}.`,
+        // The lead's model already has the question: the line says so (A2-26).
+        line: (waited) => inPane
+          ? `Reminder: "${name}" has waited ${Math.floor(waited / 60_000)}m for an answer to ${ids}.`
+          : `Reminder: "${name}" still waits for your answer to ${ids}, delivered to you ${Math.floor(waited / 60_000)}m ago. Reply with subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" }).`,
       });
     }
   } else if (phase === "question") {

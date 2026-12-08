@@ -1496,6 +1496,9 @@ describe("protocol nudges (P-9, P-10)", () => {
     sessionFile: join(dir, "api.jsonl"), statusState: createStatusState({ startTimeMs: 0 }),
   });
 
+  const delivered = (id: string, min: number) =>
+    `Reminder: "api" still waits for your answer to ${id} (re wo-7), delivered to you ${min}m ago. Reply with subagent_message({ name: "api", kind: "answer", re: "${id}", message: "…" }).`;
+
   it("reads reminder thresholds from env with 10/15 min defaults", async () => {
     const { loadReminderConfig } = await import("../pi-extension/subagents/reminders.ts");
     assert.deepEqual(loadReminderConfig({}), config);
@@ -1523,8 +1526,8 @@ describe("protocol nudges (P-9, P-10)", () => {
     dueReminders(clocks, asking, 0, config);
     const both = { ...asking, questions: [...asking.questions, { id: "q-2", re: "wo-7" }] };
     assert.deepEqual(dueReminders(clocks, both, 5 * MIN, config), []);
-    assert.deepEqual(dueReminders(clocks, both, 10 * MIN, config), ['Reminder: "api" has waited 10m for an answer to q-1 (re wo-7).']);
-    assert.deepEqual(dueReminders(clocks, both, 15 * MIN, config), ['Reminder: "api" has waited 10m for an answer to q-2 (re wo-7).']);
+    assert.deepEqual(dueReminders(clocks, both, 10 * MIN, config), [delivered("q-1", 10)]);
+    assert.deepEqual(dueReminders(clocks, both, 15 * MIN, config), [delivered("q-2", 10)]);
     assert.deepEqual(dueReminders(clocks, { ...asking, questions: [{ id: "q-2", re: "wo-7" }] }, 16 * MIN, config), []);
     assert.deepEqual([...clocks.keys()], ["question:q-2"], "the answered question's clock is dropped");
   });
@@ -1551,7 +1554,7 @@ describe("protocol nudges (P-9, P-10)", () => {
       const phases = new Map([["%pi-test-nudge-q", "question"]]);
       sendDueReminders(api, 0, phases, config);
       sendDueReminders(api, 10 * MIN, phases, config);
-      assert.deepEqual(sentMessages.map(({ message }) => message.content), ['Reminder: "api" has waited 10m for an answer to q-2 (re wo-7).']);
+      assert.deepEqual(sentMessages.map(({ message }) => message.content), [delivered("q-2", 10)]);
       handleSubagentSteer({ name: "api", message: "all", kind: "answer" });
       assert.equal(child.questions.size, 0, "an answer without re settles every question");
     } finally {

@@ -11,7 +11,7 @@ import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
-import { deliverPendingReport, sendDueReminders, deliverPendingQuestion } from "../pi-extension/subagents/orders.ts";
+import { deliverPendingReport, sendDueReminders, deliverPendingQuestion, handleSubagentSteer } from "../pi-extension/subagents/orders.ts";
 import { renderFlockPanelLines, dashboardView } from "../pi-extension/subagents/panel.ts";
 
 describe("user questions in the child's own pane (U-8)", () => {
@@ -342,7 +342,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       statusState: createStatusState({ startTimeMs: 0 }),
     });
 
-    function withLead(run: (env: { dir: string; api: any; sentMessages: any[]; renderers: any[]; notes: string[]; tmuxLog: () => string; bells: () => number }) => Promise<void>) {
+    function withLead(run: (env: { dir: string; api: any; lead: any; sentMessages: any[]; renderers: any[]; notes: string[]; tmuxLog: () => string; bells: () => number }) => Promise<void>) {
       return async () => {
         const tmux = fakeTmux({ pane: "%98" });
         const { dir } = tmux;
@@ -357,7 +357,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         fire("session_start", {}, { ...lead.ctx, hasUI: true, ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
         runningMap.clear();
         try {
-          await run({ dir, api, sentMessages, renderers: registeredMessageRenderers, notes, tmuxLog: tmux.text, bells: () => bells });
+          await run({ dir, api, lead, sentMessages, renderers: registeredMessageRenderers, notes, tmuxLog: tmux.text, bells: () => bells });
         } finally {
           runningMap.clear();
           process.stdout.write = prev.write;
@@ -493,6 +493,53 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.match(sentMessages[1].message.content, /ask the user \(ask_user_question\)/);
       assert.deepEqual(notes, ["warning: api asks you: Ship? — /flock then a, or answer in its pane"]);
       assert.ok([...child.questions.values()].every((q: any) => !q.inPane), "routed questions are answered with a");
+    }));
+
+    it("A2-26: a busy lead's question reaches the human at once; one answered meanwhile never reaches the model as a question, and reminders wait for delivery", withLead(async ({ api, lead, dir, sentMessages, notes, tmuxLog, bells, renderers }) => {
+      const { queueQuestion, queuedFiles } = await import("../pi-extension/subagents/reports.ts");
+      const MIN = 60_000;
+      const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
+      // Own id: an earlier test's reconnected "api" watcher may still remove its id from the running map.
+      const child: any = { ...makeChild(dir), id: "api-a2-26", registryDir: undefined };
+      runningMap.set(child.id, child);
+      lead.start(); // a long tool call, e.g. a codemode script waiting on launch approvals
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-7", audience: "orchestrator", name: "api", agent: "repo", question: "Which\nport?" });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-7", audience: "orchestrator", name: "api", agent: "repo", question: "Which host?" });
+      deliverPendingQuestion(child);
+      deliverPendingQuestion(child); // the next watcher tick: no second toast
+      assert.deepEqual(sentMessages, [], "nothing that starts a turn goes to a busy lead");
+      const busy = "the lead is busy and gets it when its run ends; to answer now: /flock then a";
+      assert.deepEqual(notes, [`warning: api asks the lead question 1: Which port? — ${busy}`, `warning: api asks the lead question 2: Which host? — ${busy}`]);
+      assert.equal(bells(), 2);
+      await tmuxIdle();
+      assert.match(tmuxLog(), /display-message -t %98 api asks the lead: Which port\?/);
+
+      const phases = new Map([[child.surface, "question"]]);
+      sendDueReminders(api, 0, phases, config);
+      sendDueReminders(api, 11 * MIN, phases, config);
+      assert.deepEqual(sentMessages, [], "no reminder for a question the lead's model has not got");
+
+      handleSubagentSteer({ name: "api", kind: "answer", re: "q-1", message: "8080" }); // dashboard `a` while the lead is busy
+      lead.settle();
+      deliverPendingQuestion(child);
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.details.id, !!message.details.settled, options.triggerTurn]), [["q-1", true, false], ["q-2", false, true]]);
+      assert.equal(sentMessages[0].message.content, 'Sub-agent "api" asked q-1 (re wo-7), settled before it reached you (answered, or the child moved on); no reply needed:\n\nWhich\nport?');
+      assert.equal(queuedFiles(`${child.sessionFile}.ask.d`).length, 0);
+      lead.settle();
+      deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 2, "never sent again");
+
+      sendDueReminders(api, 12 * MIN, phases, config);
+      sendDueReminders(api, 22 * MIN, phases, config);
+      assert.deepEqual(sentMessages.slice(2).map(({ message }) => message.content), [
+        'Reminder: "api" still waits for your answer to q-2 (re wo-7), delivered to you 10m ago. Reply with subagent_message({ name: "api", kind: "answer", re: "q-2", message: "…" }).',
+      ]);
+
+      const { renderer } = renderers.find((entry: any) => entry.name === "subagent_question");
+      const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
+      const box = strip(renderer(sentMessages[0].message, { expanded: true }, theme).render(120)).join("\n");
+      assert.match(box, /api \(repo\) — asked question 1 on order 7 · settled, no reply needed/);
+      assert.doesNotMatch(box, /Reply:/);
     }));
   });
 
