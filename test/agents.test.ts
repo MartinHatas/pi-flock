@@ -9,7 +9,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import subagentDoneExtension from "../pi-extension/subagents/subagent-done.ts";
@@ -561,5 +561,17 @@ describe("tool registration", () => {
     const names = registeredTools.map((tool) => tool.name);
     assert.equal(names.includes("subagent_interrupt"), false);
     assert.equal(names.includes("subagent_resume"), false);
+  });
+});
+
+describe("README quick start (UX2-10)", () => {
+  it("asks for the first child on a model the user has, and names the bundled profile's own model beside it", () => {
+    const root = new URL("..", import.meta.url);
+    const readme = readFileSync(new URL("README.md", root), "utf8");
+    const quickStart = readme.slice(readme.indexOf("## Quick start"), readme.indexOf("## Daily workflow"));
+    const prompt = quickStart.split("\n").find((line) => line.startsWith("> Start a `repo` agent"));
+    assert.match(prompt ?? "", /with model `<provider>\/<model>`/);
+    const pinned = readFileSync(new URL("agents/repo.md", root), "utf8").match(/^model: (.+)$/m)?.[1];
+    assert.ok(pinned && quickStart.includes(`the \`repo\` profile runs its own model, \`${pinned}\``), "the note matches agents/repo.md");
   });
 });

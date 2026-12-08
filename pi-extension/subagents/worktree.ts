@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -63,6 +64,31 @@ const gitOut = (cwd: string, ...args: string[]) =>
 const gitOk = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { stdio: "ignore" }).status === 0;
 const inside = (dir: string, path: string) => dir === path || dir.startsWith(`${path}/`);
 
+const execFileAsync = promisify(execFile);
+type GitRunner = (cwd: string, args: string[]) => Promise<string>;
+export const runGit: GitRunner = async (cwd, args) => (await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout;
+
+/**
+ * True when the worktree's branch has commits, all of them are in the source
+ * checkout's HEAD, and nothing is left uncommitted except an untracked
+ * `node_modules` symlink. Any git error means "not merged". The lead's row and
+ * the child's own card both use it, so they agree on `done · not merged`.
+ */
+export async function isWorktreeMerged(cwd: string, sourceCwd: string, git: GitRunner = runGit): Promise<boolean> {
+  try {
+    const dirty = (await git(cwd, ["status", "--porcelain"])).split("\n").filter((line) => line && line !== "?? node_modules");
+    if (dirty.length) return false;
+    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    // The oldest HEAD reflog entry is the commit the worktree was created at; no new commits → nothing merged.
+    const base = (await git(cwd, ["reflog", "show", "--format=%H", "HEAD"])).trim().split("\n").at(-1);
+    if (!base || base === head) return false;
+    await git(sourceCwd, ["merge-base", "--is-ancestor", head, "HEAD"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The repo's worktrees from `git worktree list`; the main checkout comes first. */
 function worktreeEntries(cwd: string): Array<{ path: string; branch?: string }> {
   return gitOut(cwd, "worktree", "list", "--porcelain", "-z").split("\0\0").filter((record) => record.replace(/\0/g, "")).map((record) => {
@@ -104,6 +130,9 @@ function inspectWorktree(root: string, target: string, path: string, branch: str
   return { path, branch, root, target, merged, dirty, live };
 }
 
+/** A flock-made worktree: `<main checkout>/.worktrees/<id>` on a `pi-intent/*` branch. */
+const isFlockEntry = (root: string, { path, branch }: { path: string; branch?: string }) => !!branch?.startsWith("pi-intent/") && dirname(path) === join(root, ".worktrees");
+
 /** Flock-made worktrees of the repos containing `cwds`, once each (only the one holding `within`, if given); repos git can't read are skipped. */
 export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string[] = [], within?: string): FlockWorktree[] {
   const found = new Map<string, FlockWorktree>();
@@ -118,10 +147,21 @@ export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string
     try { target = gitOut(root, "branch", "--show-current") || "HEAD"; } catch { target = "HEAD"; }
     for (const { path, branch } of entries.slice(1)) {
       if (within && !inside(within, path)) continue;
-      if (branch?.startsWith("pi-intent/") && dirname(path) === join(root, ".worktrees")) found.set(path, inspectWorktree(root, target, path, branch, liveCwds));
+      if (isFlockEntry(root, { path, branch })) found.set(path, inspectWorktree(root, target, path, branch!, liveCwds));
     }
   }
   return [...found.values()];
+}
+
+/** Main checkout of the flock-made worktree `cwd` lies in; undefined outside one or when git can't read it. One `git worktree list`. */
+export function flockWorktreeRoot(cwd: string): string | undefined {
+  try {
+    const [main, ...others] = worktreeEntries(cwd);
+    const dir = canonicalDir(cwd);
+    return main && others.some((entry) => isFlockEntry(main.path, entry) && inside(dir, entry.path)) ? main.path : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The flock-made worktree `cwd` lies in, if any. */

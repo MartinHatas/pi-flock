@@ -15,8 +15,8 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
  * (auto-exit is suppressed for that turn via `awaitingAnswer`), and the parent
  * replies with subagent_message — which lands as the subagent's next turn.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Text } from "@earendil-works/pi-tui";
+import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { execFile, execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import {
@@ -35,11 +35,12 @@ import { PALETTE, reducedMotion } from "./palette.ts";
 import { displayPath } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
-import { drainInbox, formatInboxMessage, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
+import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
-import { childPhase, createBorderSpinner, goalBadges, nextStep, type ChildPhase } from "./child-phase.ts";
+import { childPhase, createBorderSpinner, goalBadges, nextStep, UNMERGED_BADGE, UNMERGED_NEXT_STEP, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
+import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
 
 // Importers (tests, orders.ts, launch.ts) keep using this module for the child helpers.
 export * from "./child-inbox.ts";
@@ -120,9 +121,27 @@ export default function (pi: ExtensionAPI) {
     const name = subagentName || subagentAgent;
     return `\x1b[1m${badge ? `${badge.ansi}${badge.label}\x1b[39m${name ? " " : ""}` : ""}${name}\x1b[22m`;
   };
+  // A2-21: in a flock worktree, `done` reads `done · not merged` (as in the lead) until the branch is in the main checkout.
+  // Same check as the lead's row, at most every 10s, off the render path; false until the first check answers.
+  let worktree: { cwd: string; root: string } | undefined;
+  let mergeTimer: ReturnType<typeof setInterval> | undefined;
+  let merged = false;
+  let mergedCheckedAt = 0;
+  const checkMerged = () => {
+    if (!worktree || goalState !== "done" || Date.now() - mergedCheckedAt < 10_000) return;
+    const at = (mergedCheckedAt = Date.now());
+    void isWorktreeMerged(worktree.cwd, worktree.root).then((now) => {
+      // A turn started since (agent_start reset the check): this answer is stale.
+      if (at !== mergedCheckedAt || now === merged) return;
+      merged = now;
+      refreshProgress();
+    });
+  };
   // Every child gets the full card in roomy panes and a two-line card in small ones.
   const progressState = (): ProgressState => {
-    const badge = goalBadges[goalState];
+    checkMerged();
+    const unmerged = goalState === "done" && !!worktree && !merged;
+    const badge = unmerged ? { ...goalBadges.done, ...UNMERGED_BADGE } : goalBadges[goalState];
     return {
       title: badge.label,
       glyph: badge.glyph,
@@ -136,7 +155,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      next: nextStep(goalState, dialogsOpen > 0),
+      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0),
     };
   };
   const refreshProgress = registerProgress(pi, progressState, { compact: "auto", hint: "/flock → Tools list", focused: paneFocused });
@@ -210,6 +229,12 @@ export default function (pi: ExtensionAPI) {
       ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState } = reloaded);
       pendingQuestions = new Set(reloaded.pendingQuestions);
       for (const id of reloaded.takenOver) takenOver.add(id);
+    }
+    const root = flockWorktreeRoot(process.cwd());
+    worktree = root ? { cwd: process.cwd(), root } : undefined;
+    if (worktree && !mergeTimer) {
+      mergeTimer = setInterval(checkMerged, 10_000);
+      mergeTimer.unref?.();
     }
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
@@ -375,6 +400,9 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", (_event, ctx) => {
     goalState = "working";
+    // A new turn may add commits: the next `done` checks the merge again.
+    merged = false;
+    mergedCheckedAt = 0;
     publishPhase();
     if (ctx?.hasUI) renderWidget(ctx, null);
     inboxStartingAt = 0;
@@ -492,6 +520,15 @@ export default function (pi: ExtensionAPI) {
 
   forwardActivityEvents(pi, recorder);
 
+  // UX2-11: the model reads `[orchestrator info m-N]`; the pane shows a plain heading and the text unchanged.
+  pi.registerMessageRenderer("orchestrator_info", (message, options, theme) => {
+    const box = new Box(options.outputPad, 1, (text: string) => theme.bg("customMessageBg", text));
+    box.addChild(new Text(theme.fg("customMessageLabel", theme.bold("Info from the lead")), 0, 0));
+    box.addChild(new Spacer(1));
+    box.addChild(new Markdown(infoBody(typeof message.content === "string" ? message.content : ""), 0, 0, getMarkdownTheme(), { color: (text: string) => theme.fg("customMessageText", text) }));
+    return box;
+  });
+
   pi.on("session_shutdown", (event) => {
     if ((event as any)?.reason === "reload") {
       const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
@@ -499,6 +536,8 @@ export default function (pi: ExtensionAPI) {
     }
     if (inboxTimer) clearInterval(inboxTimer);
     inboxTimer = null;
+    if (mergeTimer) clearInterval(mergeTimer);
+    mergeTimer = undefined;
     borderSpinner.stop();
     recorder.sessionShutdown((event as any).reason);
   });

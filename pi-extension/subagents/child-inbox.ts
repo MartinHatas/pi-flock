@@ -23,6 +23,9 @@ export function formatInboxMessage(message: InboxMessage): string {
   return `[orchestrator order${message.id ? ` ${message.id}` : ""}]\n${message.text}`;
 }
 
+/** An info message's text without its `[orchestrator info …]` header: what the pane shows under its own heading. */
+export const infoBody = (content: string) => content.replace(/^\[orchestrator info[^\]\n]*\]\n?/, "");
+
 /** True for a submitted work order (`[orchestrator order …]`). */
 export function isOrderText(text: string): boolean {
   return text.startsWith("[orchestrator order");

@@ -11,7 +11,8 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { classifyStatus, createStatusState } from "../pi-extension/subagents/status.ts";
@@ -626,6 +627,55 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.match(child.progressLines()[0], /● REPORTED/);
     assert.deepEqual(child.takeReports().map(({ report }) => report), ["Status: partial"]);
     child.fire("session_shutdown");
+  });
+
+  it("says DONE · NOT MERGED in a flock worktree until its branch is merged, as the lead does (A2-21)", async () => {
+    const { createIntentWorktree } = await import("../pi-extension/subagents/worktree.ts");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { stdio: "ignore" });
+    const repo = join(createTestDir("pi-card-merge-"), "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "seed\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "seed");
+    const worktree = (name: string) => {
+      const made = createIntentWorktree(repo, name);
+      writeFileSync(join(made.path, "x.txt"), name);
+      git(made.path, "add", ".");
+      git(made.path, "commit", "-qm", name);
+      return made;
+    };
+    const cardIn = async (cwd: string) => {
+      const saved = process.cwd();
+      process.chdir(cwd);
+      try {
+        const child = await bootChild("repo");
+        child.fire("session_start");
+        child.turn("[orchestrator order] Goal: x", "Status: done", "extension");
+        return child;
+      } finally {
+        process.chdir(saved);
+      }
+    };
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    const open = await cardIn(worktree("open").path);
+    assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/);
+    assert.ok(open.progressLines().some((line) => line.includes("merge this worktree's branch, then /quit closes this pane")));
+    await until(() => !process.getActiveResourcesInfo().includes("ProcessWrap"));
+    assert.match(open.progressLines()[0], /✓ DONE · NOT MERGED/, "the merge check says not merged");
+
+    const merged = worktree("merged");
+    git(repo, "merge", "-q", "--ff-only", merged.branch);
+    const closable = await cardIn(merged.path);
+    await until(() => /READY TO CLOSE/.test(closable.progressLines()[0]));
+    assert.match(closable.progressLines()[0], /✓ READY TO CLOSE/);
+
+    // The main checkout itself is no worktree: done is ready to close at once.
+    assert.match((await cardIn(repo)).progressLines()[0], /✓ READY TO CLOSE/);
   });
 
   it("goes back to the lead from the child's /flock (UX-2)", async () => {
