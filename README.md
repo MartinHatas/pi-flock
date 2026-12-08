@@ -159,7 +159,7 @@ After updating pi-flock, `/reload` the lead, then restart or reopen its children
 
 ### Launch approval
 
-Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll (a long preview shows `↑↓ PgUp/Dn scroll` on its last line), `E` to edit the work order, Enter to approve, Esc to cancel. If the launch is aborted while its editor is open (Esc in the lead), the editor closes too.
+Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, the model the child will run (`Model: github-copilot/claude-opus-5.5 · thinking high`, or `Model: <provider>/<model> (your default)` for a profile without one), any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll (a long preview shows `↑↓ PgUp/Dn scroll` on its last line), `E` to edit the work order, Enter to approve, Esc to cancel. If the launch is aborted while its editor is open (Esc in the lead), the editor closes too.
 
 `/flock autospawn on` skips the preview for new launches, including worktree creation, and for reopening a closed child (by `subagent_message` or the dashboard's `m`). Reloading, switching sessions or turning orchestrator mode off turns autospawn off. Follow-ups to an open child never ask.
 
@@ -239,7 +239,7 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 
 `/flock` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live while open.
 
-- **Top:** the goal with `2/5 checks`, its numbered acceptance checks (`✓` accepted, `•` open), what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
+- **Top:** the goal with `2/5 checks`, its numbered acceptance checks (`✓` accepted, `•` open; a long check wraps under its text, up to 3 rows, and keeps its own line breaks), what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
 - **Left:** the children; move with ↑/↓. Children closed in this lead session follow the live ones, dimmed (`○ api`), as long as their session can still be reopened.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a failed or stalled child, a child to close; else the first child.
 - **Right:** an open question comes first in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, its open orders one per line (`orders   7 · working · <first line>`, then `8 · queued · <first line>`; an earlier order the child accepted but never reported is listed first as `6 · accepted · <first line>`, and `x` can't cancel it; the first line is stored with each order in `orders.json`, so orders sent before that show the number and state only), its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their first line (`question 2 on order 7  <first line>`), the last report's status chip (status, `branch <name>@<commit>`) and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.` When its checkout is gone (a pruned worktree), it says `checkout removed; spawn a fresh child` instead and `m` is dim; a `subagent_message` to it fails with `Cannot reopen "api": its checkout <path> was removed. Spawn a fresh child instead.`
@@ -404,7 +404,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock goal check <n>` / `uncheck <n>` | Accept check number `n`, or undo it. `/flock goal show` lists the numbers. |
 | `/flock goal lead-may <list>` | What the lead may also do itself, comma-separated, or `none` (see [Lead role](#lead-role)). |
 | `/flock goal notes <path>` | Attach a lead notes file; its path goes under `Read these first:` in every new work order. |
-| `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
+| `/flock goal show\|pause\|resume` | Show the goal (long checks wrap under their text and keep their line breaks), leave it out of prompts, or put it back. |
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. Needs flock mode on. |
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. `Ctrl+Alt+D` toggles it, like dashboard `o`. |

@@ -108,6 +108,22 @@ describe("orchestrator workflow", () => {
     // An old session's goal has no accepted states: 0/total.
     const old = ctxOn([{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "o", criteria: ["a", "b"], status: "active" } }]);
     assert.equal(goalChecks(readGoal(old)!), "0/2 checks");
+
+    // UX-11: a long check wraps to the terminal under its text; its own line breaks stay, indented the same.
+    const long = "provider and consumer contract tests pass on main\nand on the release branch";
+    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    Object.defineProperty(process.stdout, "columns", { value: 32, configurable: true });
+    try {
+      await runGoal(api, ctxOn([{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "ship it", criteria: ["provider tests", long], status: "active", accepted: [true] } }]), "show");
+    } finally {
+      if (columns) Object.defineProperty(process.stdout, "columns", columns);
+      else delete (process.stdout as any).columns;
+    }
+    assert.equal(notes.at(-1), [
+      "Goal (active) · 1/2 checks: ship it", "✓ 1. provider tests", "• 2. provider and consumer", "     contract tests pass on", "     main", "     and on the release branch",
+    ].join("\n"));
+    const { checkLines } = await import("../pi-extension/subagents/goal.ts");
+    assert.deepEqual(checkLines({ criteria: ["a\n\n b \x1b[2J\n"], accepted: [] }), ["• 1. a", "     b"], "no width: one line per line break, control sequences dropped");
   });
 });
 

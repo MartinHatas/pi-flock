@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
-import { displayPath, humanIds, oneLine } from "./display.ts";
+import { displayPath, hangingWrap, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
 // Cyclic with flock-command.ts: TOGGLE_SHORTCUTS is read only at render time, never at module load.
@@ -281,7 +281,11 @@ export class FlockDashboard {
   private goalLines(view: DashboardView, inner: number): string[] {
     const lines = view.goal
       ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · ${goalChecks(view.goal)}`)}`,
-        ...view.goal.criteria.slice(0, 4).map((criterion, i) => `   ${view.goal?.accepted?.[i] ? `${PALETTE.done.ansi}✓${RESET}` : "•"} ${i + 1}. ${oneLine(criterion)}`),
+        ...view.goal.criteria.slice(0, 4).flatMap((criterion, i) => {
+          // At most 3 rows a check, so the goal never squeezes out the child list.
+          const rows = hangingWrap(`   ${view.goal?.accepted?.[i] ? `${PALETTE.done.ansi}✓${RESET}` : "•"} ${i + 1}. `, criterion, inner);
+          return rows.length > 3 ? [...rows.slice(0, 2), `${rows[2]}…`] : rows;
+        }),
         ...(view.goal.criteria.length > 4 ? [dim(`   … +${view.goal.criteria.length - 4} more`)] : []),
         ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];

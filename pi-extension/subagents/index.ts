@@ -107,6 +107,7 @@ import {
   labelChild,
   launchingDirectories,
   launchingIntents,
+  launchModelLine,
   launchSubagent,
   notesText,
   reservedNames,
@@ -512,7 +513,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const approvedTask = await approvePane(ctx, _signal, `Launch ${params.name}`, launchPreviewLines({
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
-            intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst, modelNotes: launchModel.notes,
+            intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
+            model: launchModelLine(launchModel, ctx.model), modelNotes: launchModel.notes,
           }), params.task, launchAutoSpawn(), pi.events);
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
