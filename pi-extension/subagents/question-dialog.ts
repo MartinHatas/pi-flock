@@ -5,14 +5,19 @@ import { PALETTE, RESET } from "./palette.ts";
 import { humanIds } from "./display.ts";
 
 /**
- * U-8: the dialog a child opens in its own pane for an `audience: "user"` question.
+ * U-8: the dialog a child opens in its own pane for an `audience: "user"` question,
+ * and the lead's `ask_user_question` (lead-question.ts).
  * Ported from the user's ask-user-question extension: free text, single choice,
  * multi choice with checkboxes, "Other…" typed answer; Esc cancels. Drawn in the
  * flock frame in question amber so it matches the child card above it.
  */
 
 export type QuestionOption = { label: string; description?: string };
-export type DialogQuestion = { id: string; question: string; options?: QuestionOption[]; multiSelect?: boolean };
+/** `details`: extra context shown dim under the question. */
+export type DialogQuestion = { id: string; question: string; details?: string; options?: QuestionOption[]; multiSelect?: boolean };
+/** How the answer was given: `picked` option indices (0-based, blank labels skipped), `typed` free text. */
+export type DialogChoice = { picked: number[]; typed?: string };
+type Done = (answer: string | undefined, choice?: DialogChoice) => void;
 
 type Tui = { requestRender(): void; terminal: { rows: number } };
 type Item = { label: string; description?: string; kind: "option" | "other" | "submit" };
@@ -30,7 +35,7 @@ const editorTheme: EditorTheme = {
   selectList: { selectedPrefix: amber, selectedText: amber, description: dim, scrollInfo: dim, noMatch: amber },
 };
 
-/** Dialog component: `done(answer)` with the answer text, or `done(undefined)` on Esc. */
+/** Dialog component: `done(answer, choice)` with the answer text, or `done(undefined)` on Esc. */
 export class QuestionDialog {
   private readonly items: Item[];
   private readonly multi: boolean;
@@ -47,9 +52,9 @@ export class QuestionDialog {
   private other = "";
   private readonly tui: Tui;
   private readonly q: DialogQuestion;
-  private readonly done: (answer: string | undefined) => void;
+  private readonly done: Done;
 
-  constructor(tui: Tui, q: DialogQuestion, done: (answer: string | undefined) => void) {
+  constructor(tui: Tui, q: DialogQuestion, done: Done) {
     this.tui = tui;
     this.q = q;
     this.done = done;
@@ -71,7 +76,7 @@ export class QuestionDialog {
 
   private submitText(text: string) {
     if (!text) return;
-    if (!this.multi) return this.done(text);
+    if (!this.multi) return this.done(text, { picked: [], typed: text });
     this.other = text;
     this.editing = false;
     this.tui.requestRender();
@@ -114,9 +119,12 @@ export class QuestionDialog {
         this.editor.setText(this.other);
       }
     } else if (item.kind === "submit") {
-      if (enter && (this.picked.size || this.other)) return this.done(this.multiAnswer());
+      if (enter && (this.picked.size || this.other)) {
+        const picked = [...this.picked].sort((a, b) => a - b);
+        return this.done(this.multiAnswer(), { picked, ...(this.other ? { typed: this.other } : {}) });
+      }
     } else if (!this.multi) {
-      return this.done(item.label);
+      return this.done(item.label, { picked: [this.cursor] });
     } else if (!this.picked.delete(this.cursor)) this.picked.add(this.cursor);
     this.tui.requestRender();
   }
@@ -125,7 +133,8 @@ export class QuestionDialog {
     if (width < 4) return [];
     const inner = width - 4;
     const wrap = (text: string, indent = "") => wrapTextWithAnsi(text, Math.max(1, inner - indent.length)).map((line) => ` ${indent}${line}`);
-    const body: string[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ""];
+    const details = clean(this.q.details ?? "").trim();
+    const body: string[] = [...wrap(`${BOLD}${clean(this.q.question).trim()}${RESET}`), ...(details ? ["", ...wrap(dim(details))] : []), ""];
     // The lines that must stay in view: the selected option and its description, or the answer editor.
     let focus = [0, 0];
     this.items.forEach((item, i) => {
@@ -173,13 +182,22 @@ let lock: Promise<unknown> = Promise.resolve();
 
 type DialogUI = { custom<T>(factory: (tui: any, theme: any, keys: any, done: (result: T) => void) => any): Promise<T> };
 
-/** Show the dialog in this pane; resolves with the answer, or undefined when cancelled (Esc or `signal`). */
-export function askInPane(ui: DialogUI, q: DialogQuestion, signal?: AbortSignal): Promise<string | undefined> {
-  const run = () => signal?.aborted ? Promise.resolve(undefined) : ui.custom<string | undefined>((tui, _theme, _keys, done) => {
+export type DialogAnswer = DialogChoice & { text: string };
+
+/** The dialog in this pane, one at a time; resolves with `answer(text, choice)`, or undefined when cancelled (Esc or `signal`). */
+function inPane<T>(ui: DialogUI, q: DialogQuestion, signal: AbortSignal | undefined, answer: (text: string, choice: DialogChoice) => T): Promise<T | undefined> {
+  const run = () => signal?.aborted ? Promise.resolve(undefined) : ui.custom<T | undefined>((tui, _theme, _keys, done) => {
     signal?.addEventListener("abort", () => done(undefined), { once: true });
-    return new QuestionDialog(tui, q, done);
+    return new QuestionDialog(tui, q, (text, choice) => done(text === undefined ? undefined : answer(text, choice ?? { picked: [] })));
   });
   const result = lock.then(run, run);
   lock = result.catch(() => {});
   return result;
 }
+
+/** Show the dialog in this pane; resolves with the answer text, or undefined when cancelled (Esc or `signal`). */
+export const askInPane = (ui: DialogUI, q: DialogQuestion, signal?: AbortSignal) => inPane(ui, q, signal, (text) => text);
+
+/** As askInPane, with which options were picked and what was typed. */
+export const askInPaneChoice = (ui: DialogUI, q: DialogQuestion, signal?: AbortSignal) =>
+  inPane(ui, q, signal, (text, choice): DialogAnswer => ({ ...choice, text }));

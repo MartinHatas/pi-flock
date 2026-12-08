@@ -117,6 +117,12 @@ A child calls `ask_question` when it needs a decision. Each question gets an id 
 
 The work order's report still goes back to the lead.
 
+### The lead asks you
+
+The lead's model has `ask_user_question` in every top-level session, flock mode on or off. It opens the same dialog as a child's question, in the lead pane, titled `? QUESTION FOR YOU`: optional `details` show dim under the question, options (with a `value` the model gets back when it differs from the label), checkboxes for `multiSelect`, `Other…` to type your own answer, Esc to cancel, Page Up/Page Down in a short pane. The model reads `User selected: 2. Postgres` (`(value: pg)` when it differs), a `User selected:` list for several picks, `User answered: …` for a typed answer, or `User cancelled the question.` While it waits, the lead's border reads `● NEEDS YOU` and the bell rings once. Without a terminal UI (print, JSON or RPC mode) the call fails with an error instead of waiting.
+
+It replaces a standalone `ask_user_question` extension: remove that one, so only one extension registers the tool name.
+
 ### Review in the child pane
 
 Focus the child (`/flock focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
@@ -376,6 +382,7 @@ The spawning tools are active only in orchestrator mode.
 | `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel` to a child, or reopen a closed one. See [Message delivery](#message-delivery). |
 | `subagents_list()` | lead | List the profiles this session can spawn. |
 | `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask for a decision. `audience: "orchestrator"` (default) asks the lead, returns the question id `q-N` and waits for an `answer re q-N`. `"user"`, when only you can decide, opens a dialog in the child's pane and returns your answer (`User answered: …` or `User cancelled the question.`). The answer stays in the child's transcript and never reaches the lead, but it is still recorded there: don't type secrets into it; put them in a file or env var yourself. A child without a UI routes it to the lead. Optional `options` (max 6, `{ label, description? }`) offer choices; `multiSelect` answers join them with `, `. |
+| `ask_user_question({ question, details?, options?, multiSelect? })` | lead | Ask you one question in a dialog in the lead pane. `options` are `{ label, description?, value? }`; see [The lead asks you](#the-lead-asks-you). |
 | `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). The bundled `scout`, `reviewer` and `oracle` use it. |
 
 ### Commands
