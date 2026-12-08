@@ -124,12 +124,13 @@ export const EMPTY_REPO_ORDER =
   "This repository has no commits yet. Commit on a branch, push it and open a Draft MR/PR. " +
   "If `main` doesn't exist yet, ask the user with ask_question (audience: \"user\") before pushing the first commit to `main`.";
 
-/** Detail lines of the launch preview. */
+/** Detail lines of the launch preview. `model`: the launch's `Model:` line. */
 export function launchPreviewLines(p: {
-  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; readFirst: readonly string[]; modelNotes?: readonly string[];
+  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; readFirst: readonly string[]; model: string; modelNotes?: readonly string[];
 }): string[] {
   return [
     `Profile: ${p.agent}`,
+    p.model,
     ...(p.modelNotes ?? []),
     ...(p.clone && p.clonePath ? [`Clone: ${p.clone} → ${displayPath(p.clonePath)}`] : []),
     `Directory: ${displayPath(p.directory)}`,

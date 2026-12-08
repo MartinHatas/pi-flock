@@ -264,6 +264,12 @@ export function resolveLaunchModel(
   return { model: name, thinking, notes };
 }
 
+/** The launch preview's model line (UX-11). No model: Pi starts the child on the user's default, the lead's model. */
+export function launchModelLine(launch: LaunchModel, fallback: { provider: string; id: string } | undefined | null): string {
+  if (!launch.model) return `Model: ${fallback ? `${fallback.provider}/${fallback.id} (your default)` : "your default"}`;
+  return `Model: ${launch.model}${launch.thinking ? ` · thinking ${launch.thinking}` : ""}`;
+}
+
 /** Model notes appended to a launch's tool result, one per line. */
 export const notesText = (notes: readonly string[]) => notes.map((note) => `\n${note}`).join("");
 
@@ -626,6 +632,7 @@ export async function resumeSubagent(
   try {
     const approvedTask = await approvePane(ctx, _signal, `Reopen ${name}`, [
       `Directory: ${displayPath(loadout.cwd ?? ctx.cwd)}`,
+      launchModelLine(launchModel, ctx.model),
       ...launchModel.notes,
     ], message, !!params.autoSpawn, pi.events);
     if (approvedTask === undefined) {

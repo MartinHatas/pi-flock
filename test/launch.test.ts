@@ -1111,23 +1111,24 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", repo: url, worktree: true });
     assert.equal(result.details.error, "approval required");
     const lines = previews[0].split("\n");
-    assert.deepEqual(lines.slice(0, 4), ["Profile: repo", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
+    assert.deepEqual(lines.slice(0, 5), ["Profile: repo", "Model: github-copilot/claude-opus-5.5 · thinking high", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
     assert.equal(existsSync(join(root, "workspace", "brand-new")), false, "nothing is cloned before approval");
   });
 
   it("builds the preview lines with a home-relative clone path, worktree note and read-first list", async () => {
     const { launchPreviewLines, EMPTY_REPO_PREVIEW } = await checkout();
     const clonePath = join(homedir(), "workspace", "svc");
-    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: clonePath, clone: "git@example.com:g/svc.git", clonePath, empty: true, isolate: false, readFirst: ["/notes/handoff.md", "/notes/handoff.md"] }), [
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: clonePath, clone: "git@example.com:g/svc.git", clonePath, empty: true, isolate: false, readFirst: ["/notes/handoff.md", "/notes/handoff.md"], model: "Model: m" }), [
       "Profile: repo",
+      "Model: m",
       "Clone: git@example.com:g/svc.git → ~/workspace/svc",
       "Directory: ~/workspace/svc",
       EMPTY_REPO_PREVIEW,
       "Read first:",
       "  /notes/handoff.md",
     ]);
-    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: "/r", intent: "api", empty: false, isolate: true, readFirst: [] }), [
-      "Profile: repo", "Directory: /r", "Intent: api", "Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD.",
+    assert.deepEqual(launchPreviewLines({ agent: "repo", directory: "/r", intent: "api", empty: false, isolate: true, readFirst: [], model: "Model: m", modelNotes: ["note"] }), [
+      "Profile: repo", "Model: m", "note", "Directory: /r", "Intent: api", "Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD.",
     ]);
   });
 
@@ -1295,7 +1296,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         const repo = join(root, "svc");
         mkdirSync(repo);
         const spawn = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: repo }, { approve: true, modelRegistry: unavailable });
-        assert.deepEqual(spawn.previews[0].split("\n").slice(0, 2), ["Profile: repo", fallbackNote]);
+        assert.deepEqual(spawn.previews[0].split("\n").slice(0, 3), ["Profile: repo", "Model: openai/gpt-default · thinking high", fallbackNote]);
         assert.ok(spawn.result.content[0].text.endsWith(`\n${fallbackNote}`), spawn.result.content[0].text);
         assert.deepEqual(spawn.result.details.modelNotes, [fallbackNote]);
         assert.match(readFileSync(spawn.result.details.launchScriptFile, "utf8"), / --model 'openai\/gpt-default:high' /);
@@ -1306,17 +1307,36 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         // Reopen: the same rule, checked again.
         writeFileSync(spawn.result.details.sessionFile, JSON.stringify({ type: "session", id: "svc-session" }) + "\n");
         const reopen = await runTool("subagent_message", { name: "svc", message: "Goal: more" }, { approve: true, modelRegistry: unavailable });
-        assert.deepEqual(reopen.previews[0].split("\n").slice(0, 2), [`Directory: ${repo}`, fallbackNote]);
+        assert.deepEqual(reopen.previews[0].split("\n").slice(0, 3), [`Directory: ${repo}`, "Model: openai/gpt-default · thinking high", fallbackNote]);
         assert.ok(reopen.result.content[0].text.endsWith(`\n${fallbackNote}`), reopen.result.content[0].text);
         assert.match(readFileSync(reopen.result.details.launchScriptFile, "utf8"), / --model 'openai\/gpt-default:high' /);
         await stop();
         // Once the provider is set up, the reopen runs the pin again, with no note.
         const pinned = await runTool("subagent_message", { name: "svc", message: "Goal: again" }, { approve: true });
         assert.ok(!pinned.previews[0].includes("unavailable"), pinned.previews[0]);
+        assert.deepEqual(pinned.previews[0].split("\n").slice(0, 2), [`Directory: ${repo}`, `Model: ${pin} · thinking high`]);
         assert.match(readFileSync(pinned.result.details.launchScriptFile, "utf8"), new RegExp(` --model '${pin}:high' `));
       } finally {
         await stop();
         restoreEnv();
+        tmux.restore();
+      }
+    });
+
+    it("names the launch model in the preview: profile pin, explicit model, or the user's default (UX-11)", async () => {
+      const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\nexit 0` });
+      try {
+        const model = async (params: object) => {
+          const { result, previews } = await runTool("subagent", { name: "svc", task: "Goal: x", cwd: root, ...params });
+          assert.equal(result.details.error, "approval required");
+          return previews[0].split("\n").slice(0, 2);
+        };
+        assert.deepEqual(await model({ agent: "repo" }), ["Profile: repo", `Model: ${pin} · thinking high`]);
+        assert.deepEqual(await model({ agent: "repo", model: "openai/gpt-explicit" }), ["Profile: repo", "Model: openai/gpt-explicit · thinking high"]);
+        assert.deepEqual(await model({ agent: "delegate" }), ["Profile: delegate", "Model: openai/gpt-default (your default)"]);
+        const { launchModelLine } = await import("../pi-extension/subagents/launch.ts");
+        assert.equal(launchModelLine({ model: null, thinking: null, notes: [] }, null), "Model: your default");
+      } finally {
         tmux.restore();
       }
     });

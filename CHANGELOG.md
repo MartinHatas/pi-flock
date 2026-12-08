@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Changed: the launch and reopen previews (and the batch approval dialog) always name the model the child will run, after any fallback: `Model: github-copilot/claude-opus-5.5 · thinking high` for a profile pin or an explicit `model`, `Model: openai/gpt-5 (your default)` for a profile without one. A fallback still adds its `model … unavailable → using your default …` note under it.
+
 ## [0.3.0] - 2026-12-08
 
 - Fixed: a done child in a flock worktree whose branch isn't merged had a `✓ READY TO CLOSE` border while its card said `✓ DONE · NOT MERGED`. The border now says `✓ DONE · NOT MERGED` too, from the card's own merge check; the child publishes it as `@pi-child-unmerged` and `@pi-child-phase` stays `done`, so the lead's `done · not merged` row is unchanged. Border formats from earlier versions are upgraded in place.

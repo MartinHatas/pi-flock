@@ -157,7 +157,7 @@ After updating pi-flock, `/reload` the lead, then restart or reopen its children
 
 ### Launch approval
 
-Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll (a long preview shows `↑↓ PgUp/Dn scroll` on its last line), `E` to edit the work order, Enter to approve, Esc to cancel. If the launch is aborted while its editor is open (Esc in the lead), the editor closes too.
+Before Pi opens or reopens a pane, it shows a scrollable preview in the same amber flock frame as a question (`╭ ◆ APPROVE · Launch api ╮`) with the directory, the model the child will run (`Model: github-copilot/claude-opus-5.5 · thinking high`, or `Model: <provider>/<model> (your default)` for a profile without one), any worktree details and the work order. Use ↑/↓ or Page Up/Page Down to scroll (a long preview shows `↑↓ PgUp/Dn scroll` on its last line), `E` to edit the work order, Enter to approve, Esc to cancel. If the launch is aborted while its editor is open (Esc in the lead), the editor closes too.
 
 `/flock autospawn on` skips the preview for new launches, including worktree creation, and for reopening a closed child (by `subagent_message` or the dashboard's `m`). Reloading, switching sessions or turning orchestrator mode off turns autospawn off. Follow-ups to an open child never ask.
 
