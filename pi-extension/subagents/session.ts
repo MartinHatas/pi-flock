@@ -233,18 +233,19 @@ export function recordLastReport(artifactDir: string, name: string, lastReport: 
   if (entry) registerName(artifactDir, name, { ...entry, lastReport });
 }
 
-export type ClosedChild = { name: string; agent?: string; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"] };
+/** `checkoutRemoved`: its saved cwd is gone (a pruned worktree), so it can't be reopened. */
+export type ClosedChild = { name: string; agent?: string; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"]; checkoutRemoved?: boolean };
 
 /**
- * Children of this spawner session that are not running and can be reopened:
- * registered, with their session file and loadout still on disk. Registry order (spawn order).
+ * Children of this spawner session that are not running: registered, with
+ * their session file and loadout still on disk. Registry order (spawn order).
  */
 export function closedChildren(artifactDir: string, running: ReadonlySet<string>): ClosedChild[] {
   return Object.entries(readNameRegistry(artifactDir)).flatMap(([name, entry]) => {
     if (running.has(name) || typeof entry?.sessionFile !== "string" || !existsSync(entry.sessionFile)) return [];
     const loadout = readSubagentLoadout(entry.sessionFile);
     if (!loadout) return [];
-    return [{ name, agent: loadout.agent ?? undefined, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport }];
+    return [{ name, agent: loadout.agent ?? undefined, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport, ...(loadout.cwd && !existsSync(loadout.cwd) ? { checkoutRemoved: true } : {}) }];
   });
 }
 

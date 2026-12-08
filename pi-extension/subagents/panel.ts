@@ -32,19 +32,21 @@ const BOLD_INVERSE = "\x1b[1;7m";
 /**
  * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
  * pane option ("asking", "approval" of its own launch, "review", "ready" to close, "interrupted", "failed") or a merged worktree.
+ * `unmerged`: a worktree child finished its order, but its branch isn't merged yet.
  */
-type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "review" | "ready" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "ready"];
+type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "review" | "ready" | "unmerged" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
 /** Palette colour of each widget state; the child card and tmux border use the same phases. */
 export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
   active: "working", working: "working", asking: "question", approval: "approval", review: "review",
-  waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done",
+  waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
 };
-/** The word a row shows for each widget state: its phase's palette word; only stalled and starting have their own. */
+/** The word a row shows for each widget state: its phase's palette word; only stalled, starting and unmerged (done, not ready to close) have their own. */
 export const WIDGET_STATE_NAMES = {
   ...Object.fromEntries(Object.entries(WIDGET_PHASE).map(([state, phase]) => [state, PALETTE[phase].word])),
   stalled: "stalled",
   starting: "starting",
+  unmerged: "done",
 } as Record<WidgetState, string>;
 /** Rows that need the human: listed first when the widget overflows. */
 const ATTENTION_STATES = new Set<WidgetState>(["asking", "approval", "review", "stalled", "failed"]);
@@ -59,13 +61,17 @@ const DUCK_FRAMES = ["🦆  ", "🦆· ", "🦆··"];
 const DUCK_FRAME_MS = 400;
 const MAX_WIDGET_ROWS = 12;
 
+/** `merged`: undefined outside a flock worktree; for a worktree child, whether its branch is merged (false until checked). */
 export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
-  // A merged worktree is only closable once the child has stopped working.
-  if (phase === "done" || (merged && phase !== "working")) return "ready";
+  // Live attention first: a merged child that asks, waits for approval, reports or fails needs the user, not a close.
   if (phase === "question") return "asking";
   if (phase === "approval") return "approval";
   if (phase === "review") return "review";
   if (phase === "interrupted" || phase === "failed") return phase;
+  // A done order closes cleanly only outside a worktree or once its branch is merged.
+  if (phase === "done") return merged === false ? "unmerged" : "ready";
+  // A merged worktree is only closable once the child has stopped working.
+  if (merged && phase !== "working") return "ready";
   if (phase === "ready") return "idle";
   // A published `working` phase wins; the activity file only refines it (tool label) or flags a stall.
   if (phase === "working") return snapshot.kind === "active" || snapshot.kind === "stalled" ? snapshot.kind : "working";
@@ -76,6 +82,7 @@ export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: b
 export function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, merged?: boolean): string {
   const word = WIDGET_STATE_NAMES[state];
   if (state === "ready") return ` ${word}${merged ? " · merged" : ""} `;
+  if (state === "unmerged") return ` ${word} · not merged `;
   if (state === "review" || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
   if (state === "asking") return ` ${word}${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
@@ -136,6 +143,7 @@ export function legendLines(): string[] {
     `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
     "⏰                a reminder went out: unanswered question or idle order",
     `${paint("working", "order 7")}           the open order, in the row's state colour`,
+    `${paint("done", `${PALETTE.done.glyph} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
   ];
 }
 
@@ -231,7 +239,7 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
   if (silent != null) return `${widgetRowLabel(state, { ...snapshot, activeDurationText: `${formatElapsedDuration(silent)} silent` }).trimEnd()} · /flock → p `;
   // A running tool shows its own elapsed time rather than the whole active phase.
   const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-  const label = statusConfig.enabled || state === "ready" || state === "review" || state === "asking" || state === "approval"
+  const label = statusConfig.enabled || state === "ready" || state === "unmerged" || state === "review" || state === "asking" || state === "approval"
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
     : " starting… ";
   const questions = state === "asking" ? questionTag(agent) : "";
@@ -271,10 +279,16 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>):
   return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;
 }
 
-function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
+/** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
+const worktreeMerged = (agent: Pick<RunningSubagent, "cwd" | "sourceCwd" | "merged">) =>
+  agent.merged ?? (agent.cwd && agent.sourceCwd && agent.cwd !== agent.sourceCwd ? false : undefined);
+
+/** One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label and every open order. */
+export function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
-    return { agent, snapshot, state: widgetState(snapshot, phases.get(agent.surface), agent.merged) };
+    const state = widgetState(snapshot, phases.get(agent.surface), worktreeMerged(agent));
+    return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent) };
   });
 }
 
@@ -301,7 +315,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   const hidden = overflow ? ordered.slice(MAX_WIDGET_ROWS - 1) : [];
   const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
 
-  for (const { agent, snapshot, state } of shown) {
+  for (const { agent, state, label } of shown) {
     const elapsed = formatElapsedMMSS(agent.startTime);
     // The checkout lives on the child's own card; the row stays one line.
     // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
@@ -310,7 +324,6 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     const orders = humanIds(openOrdersLabel(agent));
     const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
     const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-    const label = childStatusLabel(agent, state, snapshot, now);
     const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
 
     // A question or approval always gets its guide line; a report's only while rows have room for two lines.
@@ -352,20 +365,21 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     flockOn: panel.flockOn,
     autoApprove: panel.autoApprove,
     autoClose: !!panel.autoClose,
-    children: [...rows.map(({ agent, snapshot, state }) => {
-      const { accepted, queued } = openOrders(agent);
+    children: [...rows.map(({ agent, state, label, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
       return {
         name: agent.name,
         glyph: widgetIcon(state, now),
         identity: childIdentity(agent),
-        status: paintState(state, childStatusLabel(agent, state, snapshot, now).trim(), now),
+        status: paintState(state, label.trim(), now),
         cwd: agent.cwd,
         branch: agent.branch,
         intent: agent.intent,
         agent: agent.agent,
+        // The child runs the latest accepted order; earlier ones stay listed, but only it and the queued ones can be cancelled.
         order: accepted.at(-1),
+        accepted,
         queued,
         orderTexts: Object.fromEntries([...accepted, ...queued].flatMap((id) => agent.orderTexts?.has(id) ? [[id, agent.orderTexts.get(id)!]] : [])),
         snippet: agent.activity?.lastText,
@@ -376,10 +390,10 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         reminded: hasActiveReminder(agent.reminders),
         attention: ROW_ATTENTION[state],
       };
-    }), ...closed.map(({ name, agent, cwd, intent, lastReport }) => {
+    }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
       return {
-        name, closed: true, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false,
+        name, closed: true, checkoutRemoved, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false,
         report: lastReport && badge ? { re: lastReport.re, chip: paint(badge.phase, `${badge.glyph} ${lastReport.chip}`), text: "" } : undefined,
       };
     })],
@@ -500,7 +514,7 @@ export function closeFinishedChildren(agents: Iterable<RunningSubagent> = runnin
 }
 
 export function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
-  return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), agent.merged);
+  return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), worktreeMerged(agent));
 }
 
 function widgetTick() {
