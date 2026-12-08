@@ -4,11 +4,10 @@ import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
-import { frameRow } from "./frame.ts";
 import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
-import { createIntentWorktree, flockWorktreeAt, flockWorktrees, isWorktreeMerged, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
+import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -42,13 +41,10 @@ import {
   createStatusState,
 } from "./status.ts";
 import {
-  buildSubagentToolAllowlist,
   canonicalDir,
   discoverAgentDefinitions,
-  getToolExtensionPath,
   loadAgentDefaults,
   registerToolExtension,
-  resolveEffectiveInteractive,
   resolveSubagentPaths,
   SPAWNING_TOOLS,
   SUBAGENT_ALLOWLIST,
@@ -65,25 +61,14 @@ import {
 } from "./state.ts";
 
 import {
-  formatTokens,
-  contextWindowFor,
-  formatContextUsage,
-  formatUsageSegments,
   registerMessageRenderers,
 } from "./renderers.ts";
 
 import {
-  childOrders,
-  closeNote,
-  deliverPendingQuestion,
-  deliverPendingReport,
   handleOccupiedSpawn,
   handleSubagentSteer,
   messageKindError,
   openOrdersLabel,
-  resolveRunningByName,
-  sendDueReminders,
-  sendFinal,
   noteUserMessage,
   sendUserMessage,
   setOrderState,
@@ -91,15 +76,10 @@ import {
   reconcileEndedChildren,
   restoreUserQuestions,
   settleHandoffs,
-  steerSubagent,
-  userClosedNote,
 } from "./orders.ts";
 
 import {
-  completionMessage,
   reportWhenDone,
-  resolveResultPresentation,
-  shouldCloseAfterWatchError,
   startStatusRefresh,
   stopStatusRefresh,
 } from "./watch.ts";
@@ -107,52 +87,30 @@ import {
 import {
   childRows,
   childWidgetState,
-  closeFinishedChildren,
   dashboardView,
   formatStateCounts,
   legendLines,
-  panelHeader,
   panelStateAt,
-  refreshRecaps,
-  renderFlockPanelLines,
   setAutoCloser,
   setPanelStateReader,
   SLOW_WIDGET_TICK_MS,
-  sortWidgetRows,
   startWidgetRefresh,
   stopWidgetRefresh,
   updateWidget,
-  WIDGET_PHASE,
   WIDGET_STATE_NAMES,
-  widgetGlyph,
-  widgetIcon,
-  widgetRowLabel,
-  widgetState,
-  widgetTickMs,
 } from "./panel.ts";
 
 import {
-  applySandboxToParts,
-  buildChildCommand,
-  buildPiPromptArgs,
-  childPaneLabel,
-  closeOrphanOnThrow,
   FIRST_ORDER,
   getArtifactDir,
-  getShellReadyDelayMs,
-  goalEnvParts,
   labelChild,
   launchingDirectories,
   launchingIntents,
   launchSubagent,
   notesText,
-  occupiedReopenError,
   reservedNames,
   resolveLaunchModel,
-  resolveResumeLaunchBehavior,
   resumeSubagent,
-  slug,
-  stamp,
   takenNameError,
   uniqueRunningName,
 } from "./launch.ts";
@@ -200,70 +158,8 @@ function liveChildCwds(): string[] {
   return [...[...runningSubagents.values()].flatMap((child) => (child.cwd ? [child.cwd] : [])), ...allChildPaneCwds()];
 }
 
-export const __test__ = {
-  liveChildCwds,
-  goalEnvParts,
-  buildChildCommand,
-  completionMessage,
-  sendFinal,
-  slug,
-  stamp,
-  borderLine: frameRow,
-  refreshRecaps,
-  childOrders,
-  setOrderState,
-  getShellReadyDelayMs,
-  renderFlockPanelLines,
-  dashboardView,
-  childPaneLabel,
-  sendUserMessage,
-  loadAgentDefaults,
-  discoverAgentDefinitions,
-  resolveEffectiveInteractive,
-  buildSubagentToolAllowlist,
-  applySandboxToParts,
-  buildPiPromptArgs,
-  getToolExtensionPath,
-  resolveRunningByName,
-  canonicalDir,
-  shouldCloseAfterWatchError,
-  CLOSE_ON_SHUTDOWN,
-  uniqueRunningName,
-  takenNameError,
-  reservedNames,
-  steerSubagent,
-  handleSubagentSteer,
-  handleOccupiedSpawn,
-  occupiedReopenError,
-  resolveResultPresentation,
-  userClosedNote,
-  closeNote,
-  deliverPendingReport,
-  sendDueReminders,
-  deliverPendingQuestion,
-  childOrders,
-  setOrderState,
-  openOrdersLabel,
-  closeOrphanOnThrow,
-  resolveResumeLaunchBehavior,
-  runningSubagents,
-  formatTokens,
-  formatContextUsage,
-  contextWindowFor,
-  formatUsageSegments,
-  widgetIcon,
-  widgetState,
-  widgetTickMs,
-  formatStateCounts,
-  sortWidgetRows,
-  panelHeader,
-  widgetRowLabel,
-  isWorktreeMerged,
-  legendLines,
-  widgetGlyph,
-  WIDGET_PHASE,
-  closeFinishedChildren,
-};
+/** Entrypoint seam for tests; every other helper is imported from its own module. */
+export const __test__ = { liveChildCwds };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
 function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {

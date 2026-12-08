@@ -1,5 +1,5 @@
 // User questions in the child's own pane (U-8): question-dialog.ts, child-question.ts.
-import { testApi, setEnv, settle, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
+import { setEnv, settle, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -10,9 +10,12 @@ import { createStatusState } from "../pi-extension/subagents/status.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
+import { runningSubagents } from "../pi-extension/subagents/state.ts";
+import { deliverPendingReport, sendDueReminders, deliverPendingQuestion } from "../pi-extension/subagents/orders.ts";
+import { renderFlockPanelLines, dashboardView } from "../pi-extension/subagents/panel.ts";
 
 describe("user questions in the child's own pane (U-8)", () => {
-  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const runningMap = runningSubagents as Map<string, any>;
   const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
   const UP = "\x1b[A";
   const DOWN = "\x1b[B";
@@ -370,7 +373,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       const child: any = makeChild(dir);
       runningMap.set(child.id, child);
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "asked-user", id: "q-3", question: "Ship v1 or v2?", report: "asks YOU in its pane q-3 (re wo-7): Ship v1 or v2?" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
         ["subagent_user_question", 'Sub-agent "api": asks YOU in its pane q-3 (re wo-7): Ship v1 or v2?', { triggerTurn: false }],
       ]);
@@ -378,16 +381,16 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(renderer(sentMessages[0].message, {}, {}).render(100).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": asks YOU in its pane question 3`), "dim");
 
       const phases = new Map([[child.surface, "question"]]);
-      const lines = strip(testApi.renderFlockPanelLines([child], 120, phases, { flockOn: true, autoApprove: false }));
+      const lines = strip(renderFlockPanelLines([child], 120, phases, { flockOn: true, autoApprove: false }));
       assert.ok(lines.some((line) => /asking · question 3 → YOU │$/.test(line)));
       assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
       assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
-      const [row] = testApi.dashboardView([child], { flockOn: true, autoApprove: false }, phases).children;
+      const [row] = dashboardView([child], { flockOn: true, autoApprove: false }, phases).children;
       assert.deepEqual(row.questions, [{ id: "q-3", re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]);
 
       sentMessages.length = 0;
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", question: "Ship v1 or v2?", status: "answered", report: "answered q-3 (re wo-7): Ship v1 or v2?" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, (({ envelope, ...details }) => details)(message.details), options]), [
         ["subagent_user_question", 'Sub-agent "api": answered q-3 (re wo-7): Ship v1 or v2?', { name: "api", agent: "repo", id: "q-3", state: "user-answered", re: "wo-7", question: "Ship v1 or v2?", status: "answered" }, { triggerTurn: false }],
       ]);
@@ -404,7 +407,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", question: "Token?", answer: SECRET, report: `answered q-3: ${SECRET}` } as any);
       queueReport(child.sessionFile, { v: 2, state: "asked-user", id: "q-4", question: "Other?", report: "asks YOU in its pane q-4: Other?" });
       queueReport(child.sessionFile, { v: 2, state: "user-answered", id: "q-4", question: "Other?", status: "cancelled", report: "cancelled q-4: Other?" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message }) => message.content), [
         'Sub-agent "api": asks YOU in its pane q-3 (re wo-7): Token?',
         'Sub-agent "api": answered q-3 (re wo-7): Token?',
@@ -415,9 +418,9 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(!JSON.stringify(sentMessages).includes(SECRET), "no answer in lead messages or details");
       const { renderer } = renderers.find((entry: any) => entry.name === "subagent_user_question");
       assert.ok(sentMessages.every(({ message }) => !renderer(message, {}, {}).render(200).join("").includes(SECRET)));
-      const lines = strip(testApi.renderFlockPanelLines([child], 120, new Map([[child.surface, "working"]]), { flockOn: true, autoApprove: false }));
+      const lines = strip(renderFlockPanelLines([child], 120, new Map([[child.surface, "working"]]), { flockOn: true, autoApprove: false }));
       assert.ok(!lines.join("\n").includes(SECRET));
-      assert.ok(!JSON.stringify(testApi.dashboardView([child], { flockOn: true, autoApprove: false }, new Map()).children).includes(SECRET));
+      assert.ok(!JSON.stringify(dashboardView([child], { flockOn: true, autoApprove: false }, new Map()).children).includes(SECRET));
     }));
 
     it("a question still open in the pane gets a toast and a bell in the lead, never a model steer", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {
@@ -427,12 +430,12 @@ describe("user questions in the child's own pane (U-8)", () => {
       const child: any = makeChild(dir);
       runningMap.set(child.id, child);
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "asked-user", id: "q-1", question: "Ship?", report: "asks YOU in its pane q-1 (re wo-7): Ship?" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       sentMessages.length = 0;
       const phases = new Map([[child.surface, "question"]]);
-      testApi.sendDueReminders(api, 0, phases, config);
-      testApi.sendDueReminders(api, 10 * MIN, phases, config);
-      testApi.sendDueReminders(api, 30 * MIN, phases, config);
+      sendDueReminders(api, 0, phases, config);
+      sendDueReminders(api, 10 * MIN, phases, config);
+      sendDueReminders(api, 30 * MIN, phases, config);
       assert.deepEqual(sentMessages, [], "no steer to the model");
       assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /flock → Enter.']);
       assert.equal(bells(), 1, "one bell");
@@ -467,10 +470,10 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.deepEqual([...(child.questions ?? [])], [["q-3", { re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]]);
         assert.equal(runningMap.get("web").questions?.size ?? 0, 0, "a close settles the child's questions");
         const phases = new Map([["%5", "review"], ["%6", "question"]]);
-        const lines = strip(testApi.renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoApprove: false }));
+        const lines = strip(renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoApprove: false }));
         assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
         assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
-        const view = testApi.dashboardView([...runningMap.values()], { flockOn: true, autoApprove: false }, phases);
+        const view = dashboardView([...runningMap.values()], { flockOn: true, autoApprove: false }, phases);
         assert.equal(mostUrgent(view.children)?.name, "api", "the dashboard opens on the question, not web's report");
       } finally {
         fire("session_shutdown", { reason: "reload" });
@@ -485,7 +488,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       runningMap.set(child.id, child);
       queueQuestion(child.sessionFile, { v: 2, id: "q-1", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
       queueQuestion(child.sessionFile, { v: 2, id: "q-2", audience: "user", name: "api", agent: "repo", question: "Ship?" });
-      testApi.deliverPendingQuestion(child);
+      deliverPendingQuestion(child);
       assert.deepEqual(sentMessages.map(({ options }) => options), [{ triggerTurn: true, deliverAs: "steer" }, { triggerTurn: true, deliverAs: "steer" }]);
       assert.match(sentMessages[1].message.content, /ask the user \(ask_user_question\)/);
       assert.deepEqual(notes, ["warning: api asks you: Ship? — /flock then a, or answer in its pane"]);

@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
+import { runningSubagents } from "../pi-extension/subagents/state.ts";
+import { completionMessage } from "../pi-extension/subagents/watch.ts";
 
 describe("flock worktrees (UX-9, item 19)", async () => {
   const { createIntentWorktree, flockWorktrees, flockWorktreeAt, pruneFlockWorktree } = await import("../pi-extension/subagents/worktree.ts");
@@ -103,7 +105,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     const free = createIntentWorktree(repo, "free");
     const pane = JSON.stringify({ owner: "another-lead", name: "api", cwd: join(elsewhere.path, "sub") });
     const tmux = fakeTmux({ script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = list-panes ] && printf '%s\\n' '' 'not json' '${pane}'\nexit 0` });
-    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const runningMap = runningSubagents as Map<string, any>;
     runningMap.set("own-child", { id: "own-child", name: "own", cwd: own.cwd });
     try {
       const live = testApi.liveChildCwds();
@@ -133,7 +135,7 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     const made = worktree("closing", false);
     const sessionFile = join(dir, "closing.jsonl");
     const result = { name: "api", task: "", summary: "", sessionFile, exitCode: 0, elapsed: 90 };
-    const final = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd }, result);
+    const final = completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd }, result);
     const cleanUp = "Clean up: /flock worktrees (dashboard w) prunes it once the branch is merged and the worktree is clean.";
     assert.equal(final.message.content, [
       'Sub-agent "api" closed by the user',
@@ -155,14 +157,14 @@ describe("flock worktrees (UX-9, item 19)", async () => {
     assert.ok(card.includes(cleanUp));
 
     // `/flock autoclose` keeps the same left-behind lines under its own first line.
-    const auto = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd, autoClosed: true }, result);
+    const auto = completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: made.cwd, autoClosed: true }, result);
     assert.equal(auto.message.content, ['Auto-closed "api": reported done.', "", ...final.message.details.leftBehind].join("\n"));
     const autoCard = renderer(auto.message, { expanded: false }, theme).render(1000).join("\n");
     assert.match(autoCard, /api \(repo\) — auto-closed: reported done · 1m 30s/);
     assert.ok(autoCard.includes(cleanUp));
 
     // A child outside a flock worktree gets no lines.
-    const plain = testApi.completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: repo }, result);
+    const plain = completionMessage({ name: "api", agent: "repo", task: "", sessionFile, persistent: true, cwd: repo }, result);
     assert.equal(plain.message.content, 'Sub-agent "api" closed by the user');
 
     // The close confirmation lists the same lines.

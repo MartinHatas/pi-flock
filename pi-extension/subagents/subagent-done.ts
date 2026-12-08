@@ -42,12 +42,6 @@ import { askQuestionTool, buildQuestion, oneLine, remainingQuestions } from "./c
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
 
-// Importers (tests, orders.ts, launch.ts) keep using this module for the child helpers.
-export * from "./child-inbox.ts";
-export * from "./child-report.ts";
-export * from "./child-phase.ts";
-export * from "./child-question.ts";
-
 /** Turn state a child hands to its next instance across `/reload` (A2-7). */
 const RELOAD_STATE = Symbol.for("pi-flock/child-reload-state");
 type ReloadState = {

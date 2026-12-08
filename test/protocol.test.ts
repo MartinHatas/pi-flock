@@ -1,5 +1,5 @@
 // Protocol v2: envelope, child inbox, order tracking, nudges, questions and reports (orders.ts, child-inbox.ts, reports.ts).
-import { testApi, createTestDir, setEnv, createMockExtensionApi, loadChildExtension, fakeTmux, queuedInbox } from "./helpers.ts";
+import { createTestDir, setEnv, createMockExtensionApi, loadChildExtension, fakeTmux, queuedInbox } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, afterEach, mock } from "node:test";
 import fs from "node:fs";
@@ -14,6 +14,12 @@ import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { drainInbox, openInbox, pickInbox, queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
 import { queuedFiles } from "../pi-extension/subagents/reports.ts";
+import { steerSubagent, closeNote, handleSubagentSteer, childOrders, setOrderState, deliverPendingReport, openOrdersLabel, deliverPendingQuestion, userClosedNote, sendFinal, sendDueReminders } from "../pi-extension/subagents/orders.ts";
+import { runningSubagents } from "../pi-extension/subagents/state.ts";
+import { renderFlockPanelLines } from "../pi-extension/subagents/panel.ts";
+import { completionMessage } from "../pi-extension/subagents/watch.ts";
+import { nextQuestionId, remainingQuestions } from "../pi-extension/subagents/child-question.ts";
+import { parseReportFields } from "../pi-extension/subagents/child-report.ts";
 
 /** Make `fs[name]` throw `code` for paths matching `match`, `times` times; returns how often it did. */
 function failFs(name: "renameSync" | "readFileSync" | "unlinkSync", match: (path: string) => boolean, code: string, times = 1) {
@@ -268,7 +274,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     await child.ask("v1 or v2?");
     child.end("Asked.");
     const running = { name: "svc", surface: "%none", sessionFile: child.sessionFile } as any;
-    assert.deepEqual(testApi.steerSubagent(running, "fyi", undefined, { id: "m-1", kind: "info" }), { ok: true });
+    assert.deepEqual(steerSubagent(running, "fyi", undefined, { id: "m-1", kind: "info" }), { ok: true });
     // The parent's send opens its file, the child takes the inbox, then the send writes and returns success.
     const real = { appendFileSync: fs.appendFileSync, writeFileSync: fs.writeFileSync };
     let raced = false;
@@ -283,7 +289,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     Object.assign(fs, { appendFileSync: racing("appendFileSync"), writeFileSync: racing("writeFileSync") });
     syncBuiltinESMExports();
     try {
-      assert.deepEqual(testApi.steerSubagent(running, "v2", undefined, { id: "m-2", kind: "answer", re: "wo-1" }), { ok: true });
+      assert.deepEqual(steerSubagent(running, "v2", undefined, { id: "m-2", kind: "answer", re: "wo-1" }), { ok: true });
     } finally {
       Object.assign(fs, real);
       syncBuiltinESMExports();
@@ -487,7 +493,6 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
 
   it("numbers questions q-N per session, links them to the open order, and continues the counter after a restart (P-6)", async () => {
     const { deliverQuestions } = await import("../pi-extension/subagents/reports.ts");
-    const { nextQuestionId } = await import("../pi-extension/subagents/subagent-done.ts");
     const child = await bootV2Child();
     child.start("task");
     const out = await child.ask("v1 or v2?");
@@ -533,7 +538,6 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
   });
 
   it("clears pending questions by id, or all of them for an untagged answer or other input (P-6)", async () => {
-    const { remainingQuestions } = await import("../pi-extension/subagents/subagent-done.ts");
     const pending = new Set(["q-1", "q-2", "q-3"]);
     assert.deepEqual([...remainingQuestions("[orchestrator answer re q-2]\nx", true, pending)], ["q-1", "q-3"]);
     assert.deepEqual([...remainingQuestions("[orchestrator answer re q-1]\nx\n\n[orchestrator answer re q-3]\ny", true, pending)], ["q-2"]);
@@ -544,7 +548,6 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
   });
 
   it("parses report fields from the repo format (P-7)", async () => {
-    const { parseReportFields } = await import("../pi-extension/subagents/subagent-done.ts");
     assert.deepEqual(parseReportFields([
       "Status: done",
       "Changes: x.ts",
@@ -739,13 +742,13 @@ describe("protocol v2 inbox claim order and pre-upgrade notes (A2-3b)", () => {
       read = eio();
       let note;
       try {
-        note = testApi.closeNote(running, quiet, 1);
+        note = closeNote(running, quiet, 1);
       } finally {
         read.restore();
       }
       assert.match(note.message.content, /Part of its inbox could not be read: \S*legacy-\d+: EIO\./);
       assert.doesNotMatch(note.message.content, /Pre-upgrade messages/);
-      note = testApi.closeNote(running, quiet, 2);
+      note = closeNote(running, quiet, 2);
       assert.match(note.message.content, /Pre-upgrade messages, not run \(archived\):\n- \S*legacy-\d+\.listed: 1 message\(s\) \(wo-9\)/);
       // Not .listed yet at the failed close: startup notes it too.
       rmSync(`${sessionFile}.inbox.d`, { recursive: true });
@@ -802,7 +805,7 @@ describe("protocol v2 inbox under concurrent writers (A1-03)", () => {
 });
 
 describe("protocol v2 parent order tracking (P-1, P-2)", () => {
-  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const runningMap = runningSubagents as Map<string, any>;
   const makeChild = (dir: string, overrides: Record<string, unknown> = {}) => ({
     id: "c1", name: "api", task: "", surface: "pane-7", startTime: 0, interactive: true, persistent: true,
     sessionFile: join(dir, "api.jsonl"), registryDir: join(dir, "artifacts"),
@@ -818,11 +821,11 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null, lastOrder: 1 });
       runningMap.clear();
       runningMap.set("c1", child);
-      const order = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      const order = handleSubagentSteer({ name: "api", message: "Goal: x" });
       assert.match(order.content[0].text, /^Order wo-2 queued for "api"\./);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "fyi", kind: "info" }).content[0].text, /^Info m-1 queued for "api"\./);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "v2", kind: "answer", re: "wo-2" }).content[0].text, /^Answer m-2 re wo-2 queued/);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "", kind: "cancel" }).content[0].text, /`re` is required/);
+      assert.match(handleSubagentSteer({ name: "api", message: "fyi", kind: "info" }).content[0].text, /^Info m-1 queued for "api"\./);
+      assert.match(handleSubagentSteer({ name: "api", message: "v2", kind: "answer", re: "wo-2" }).content[0].text, /^Answer m-2 re wo-2 queued/);
+      assert.match(handleSubagentSteer({ name: "api", message: "", kind: "cancel" }).content[0].text, /`re` is required/);
       const lines = queuedInbox(child.sessionFile);
       assert.deepEqual(lines, [
         { v: 2, id: "wo-2", kind: "order", text: "Goal: x" },
@@ -834,9 +837,9 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       runningMap.clear();
       const reloaded = makeChild(dir);
       runningMap.set("c1", reloaded);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "again" }).content[0].text, /^Order wo-3 /);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "x", kind: "cancel", re: "wo-3" }).content[0].text, /^Cancel m-3 for wo-3 /);
-      assert.deepEqual([...testApi.childOrders(makeChild(dir))], [["wo-2", "queued"], ["wo-3", "queued"]]);
+      assert.match(handleSubagentSteer({ name: "api", message: "again" }).content[0].text, /^Order wo-3 /);
+      assert.match(handleSubagentSteer({ name: "api", message: "x", kind: "cancel", re: "wo-3" }).content[0].text, /^Cancel m-3 for wo-3 /);
+      assert.deepEqual([...childOrders(makeChild(dir))], [["wo-2", "queued"], ["wo-3", "queued"]]);
     } finally {
       runningMap.clear();
       rmSync(dir, { recursive: true, force: true });
@@ -853,17 +856,17 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const fail = failFs("renameSync", (path) => path.includes("subagent-registry.json.tmp"), "ENOSPC");
       let failed: any;
       try {
-        failed = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+        failed = handleSubagentSteer({ name: "api", message: "Goal: x" });
       } finally {
         fail.restore();
       }
       assert.equal(fail.failures(), 1);
       assert.match(failed.details.error, /^Message not sent to "api": could not save its id in .* \(ENOSPC\)\. Retry\.$/);
       assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
-      assert.deepEqual([...testApi.childOrders(child)], [], "no order tracked");
+      assert.deepEqual([...childOrders(child)], [], "no order tracked");
       assert.deepEqual(readdirSync(child.registryDir).filter((name) => name.includes(".tmp")), [], "no temp file left");
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: x" }).content[0].text, /^Order wo-2 queued/);
-      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: y" }).content[0].text, /^Order wo-3 queued/);
+      assert.match(handleSubagentSteer({ name: "api", message: "Goal: x" }).content[0].text, /^Order wo-2 queued/);
+      assert.match(handleSubagentSteer({ name: "api", message: "Goal: y" }).content[0].text, /^Order wo-3 queued/);
     } finally {
       runningMap.clear();
       rmSync(dir, { recursive: true, force: true });
@@ -877,7 +880,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       registerName(child.registryDir, "other", { sessionFile: join(dir, "other.jsonl"), sessionId: null });
       runningMap.clear();
       runningMap.set("c1", child);
-      const result = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      const result = handleSubagentSteer({ name: "api", message: "Goal: x" });
       assert.match(result.details.error, /^Message not sent to "api": .*no entry for "api" in the name registry/);
       assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
     } finally {
@@ -894,18 +897,18 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-1", "queued");
-      testApi.setOrderState(child, "wo-2", "queued");
-      testApi.setOrderState(child, "wo-3", "queued");
+      setOrderState(child, "wo-1", "queued");
+      setOrderState(child, "wo-2", "queued");
+      setOrderState(child, "wo-3", "queued");
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "accepted" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages, [], "acks never message the orchestrator");
-      assert.equal(testApi.openOrdersLabel(child), "wo-1 +2 queued");
+      assert.equal(openOrdersLabel(child), "wo-1 +2 queued");
 
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
       queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Cancelled.", aborted: false });
       queueReport(child.sessionFile, { v: 2, state: "report", report: "no order", aborted: false });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message }) => message.content), [
         `Sub-agent "api" reports on wo-1:\n\nStatus: done`,
         `Sub-agent "api" reports on wo-2 (cancelled):\n\nCancelled.`,
@@ -915,9 +918,9 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
         ["subagent_report", "wo-1", undefined], ["subagent_report", "wo-2", "cancelled"], ["subagent_report", undefined, undefined],
       ]);
       assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
-      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "cancelled", "wo-3": "queued" });
-      assert.equal(testApi.openOrdersLabel(child), "+1 queued");
-      assert.match(testApi.renderFlockPanelLines([child], 120).join("\n"), /api.*\+1 queued/);
+      assert.deepEqual(Object.fromEntries(childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "cancelled", "wo-3": "queued" });
+      assert.equal(openOrdersLabel(child), "+1 queued");
+      assert.match(renderFlockPanelLines([child], 120).join("\n"), /api.*\+1 queued/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -932,43 +935,43 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     const inSession = () => lead.entries.map((entry) => entry.customType);
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-1", "accepted");
+      setOrderState(child, "wo-1", "accepted");
       lead.start();
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
       queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
-      testApi.deliverPendingReport(child);
-      testApi.deliverPendingQuestion(child);
-      testApi.deliverPendingReport(child);
-      testApi.deliverPendingQuestion(child);
+      deliverPendingReport(child);
+      deliverPendingQuestion(child);
+      deliverPendingReport(child);
+      deliverPendingQuestion(child);
       assert.equal(sentMessages.length, 0, "nothing that starts a turn goes to a busy lead");
-      assert.equal(testApi.openOrdersLabel(child), "wo-1", "not closed before the lead has it");
+      assert.equal(openOrdersLabel(child), "wo-1", "not closed before the lead has it");
       assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 2, "files kept");
       // Meanwhile a close note does not call wo-1 unreported: its report is on the way.
-      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      assert.equal(testApi.closeNote(child, quiet, 7), quiet);
+      const quiet = userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      assert.equal(closeNote(child, quiet, 7), quiet);
 
       lead.abort(); // Esc in the lead: Pi clears its queue, then the run settles and the lead is idle.
       assert.equal(sentMessages.length, 1, "one turn at a time");
       assert.deepEqual(inSession(), ["subagent_report"]);
-      testApi.deliverPendingReport(child); // the next watcher tick
-      testApi.deliverPendingQuestion(child);
+      deliverPendingReport(child); // the next watcher tick
+      deliverPendingQuestion(child);
       assert.equal(sentMessages.length, 2);
       assert.deepEqual(inSession(), ["subagent_report", "subagent_question"]);
-      testApi.deliverPendingReport(child);
-      testApi.deliverPendingQuestion(child);
+      deliverPendingReport(child);
+      deliverPendingQuestion(child);
       assert.equal(sentMessages.length, 2);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-1"), "reported");
       assert.equal(child.lastReport.re, "wo-1");
       assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 0);
 
       // A lead that stopped after Pi had the report, before the file went: it takes effect, not sent twice.
-      testApi.setOrderState(child, "wo-3", "accepted");
+      setOrderState(child, "wo-3", "accepted");
       queueReport(child.sessionFile, { v: 2, re: "wo-3", state: "report", report: "Status: done", aborted: false });
       const [file] = queuedFiles(`${child.sessionFile}.reports`);
       lead.entries.push({ type: "custom_message", customType: "subagent_report", details: { re: "wo-3", envelope: file.split("/").at(-1) } });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.equal(sentMessages.length, 2);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-3"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-3"), "reported");
       assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -983,16 +986,16 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-1", "accepted");
+      setOrderState(child, "wo-1", "accepted");
       lead.start();
       lead.escape(); // Esc cleared the queue; the run is still ending.
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       lead.settle(true); // A steer sent now would stay queued for the lead's next run.
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.details.re]), [["subagent_report", "wo-1"]], "once");
       assert.equal(sentMessages.length, 1);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-1"), "reported");
       assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1009,20 +1012,20 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const scout = makeChild(dir, { name: "scout", agent: "scout", persistent: false });
       const exit = { name: "scout", task: "", summary: "Found 3 call sites", exitCode: 0, elapsed: 9, sessionFile: scout.sessionFile };
       lead.start();
-      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, exit));
+      sendFinal(scout.sessionFile, completionMessage(scout, exit));
       assert.equal(queuedFiles(`${scout.sessionFile}.reports`).length, 1, "saved before it is sent");
       lead.abort(); // Esc, then the run settles: the card goes now.
-      testApi.deliverPendingReport(scout);
+      deliverPendingReport(scout);
       assert.equal(cards().length, 1);
       assert.match(cards()[0], /Found 3 call sites/);
       assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), [], "gone once the lead has it");
 
       // Lost, then the lead restarts: the saved card is delivered from the child's queue.
       lead.failRuns(Infinity);
-      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, { ...exit, summary: "Second run" }));
+      sendFinal(scout.sessionFile, completionMessage(scout, { ...exit, summary: "Second run" }));
       lead.failRuns(0);
       startSession();
-      testApi.deliverPendingReport(scout);
+      deliverPendingReport(scout);
       assert.deepEqual(cards().map((card) => /Second run/.test(card)), [false, true]);
       assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), []);
     } finally {
@@ -1038,15 +1041,15 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-1", "accepted");
+      setOrderState(child, "wo-1", "accepted");
       lead.start();
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       const finish = lead.settleAsync(); // our handler sends it; Pi holds it until every handler is done
-      testApi.deliverPendingReport(child); // watcher ticks while the lead looks idle
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child); // watcher ticks while the lead looks idle
+      deliverPendingReport(child);
       finish();
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(lead.entries.map((entry) => entry.details.re), ["wo-1"], "once");
       assert.equal(sentMessages.length, 1);
       assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
@@ -1063,15 +1066,15 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const old = makeChild(dir);
-      testApi.setOrderState(old, "wo-2", "accepted");
+      setOrderState(old, "wo-2", "accepted");
       lead.start();
       queueReport(old.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
-      testApi.deliverPendingReport(old); // waits for the busy lead
+      deliverPendingReport(old); // waits for the busy lead
       const reopened = makeChild(dir);
-      testApi.setOrderState(reopened, "wo-3", "queued", "Goal: next");
+      setOrderState(reopened, "wo-3", "queued", "Goal: next");
       lead.settle();
-      testApi.deliverPendingReport(old); // confirmed: the old launch's record closes wo-2
-      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-2": "reported", "wo-3": "queued" });
+      deliverPendingReport(old); // confirmed: the old launch's record closes wo-2
+      assert.deepEqual(Object.fromEntries(childOrders(makeChild(dir))), { "wo-2": "reported", "wo-3": "queued" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1092,25 +1095,25 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     const later = () => { clock += 30_000; };
     try {
       const child = makeChild(dir);
-      for (const id of ["wo-1", "wo-2", "wo-3"]) testApi.setOrderState(child, id, "accepted");
+      for (const id of ["wo-1", "wo-2", "wo-3"]) setOrderState(child, id, "accepted");
       lead.failRuns(1);
       queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual([sentMessages.length, inSession()], [1, []], "its run failed to start");
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.equal(sentMessages.length, 1, "not yet: it may still be taken up");
       later();
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual([sentMessages.length, inSession()], [2, ["wo-1"]]);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-1"), "reported");
 
       // The run a report starts keeps the lead busy: the question waits for it to settle.
       lead.holdRuns();
       queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
       queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-3", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
-      testApi.deliverPendingReport(child);
-      testApi.deliverPendingQuestion(child);
-      testApi.deliverPendingQuestion(child);
+      deliverPendingReport(child);
+      deliverPendingQuestion(child);
+      deliverPendingQuestion(child);
       assert.deepEqual([sentMessages.length, inSession()], [3, ["wo-1", "wo-2"]]);
       lead.settle();
       assert.deepEqual([sentMessages.length, inSession()], [4, ["wo-1", "wo-2", "q-1"]]);
@@ -1120,14 +1123,14 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       lead.failRuns(Infinity);
       queueReport(child.sessionFile, { v: 2, re: "wo-3", state: "report", report: "Status: done", aborted: false });
       for (let tick = 0; tick < 5; tick++) {
-        testApi.deliverPendingReport(child);
+        deliverPendingReport(child);
         later();
       }
       assert.equal(sentMessages.length, 7);
       assert.equal(notes.length, 1);
       assert.match(notes[0], /not in this session after 3 sends; it stays in .*\.reports\/.*\.json and is sent again after \/reload\.$/);
       assert.equal(queuedFiles(`${child.sessionFile}.reports`).length, 1);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-3"), "accepted");
+      assert.equal(childOrders(makeChild(dir)).get("wo-3"), "accepted");
     } finally {
       now.mock.restore();
       rmSync(dir, { recursive: true, force: true });
@@ -1156,8 +1159,8 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     try {
       const ended = register("api");
       const web = register("web");
-      for (const id of ["wo-2", "wo-3"]) testApi.setOrderState(ended, id, "accepted");
-      testApi.setOrderState(ended, "wo-4", "queued");
+      for (const id of ["wo-2", "wo-3"]) setOrderState(ended, id, "accepted");
+      setOrderState(ended, "wo-4", "queued");
       queueInboxMessage(ended.sessionFile, { v: 2, id: "wo-4", kind: "order", text: "Goal: later" });
       queueQuestion(ended.sessionFile, { v: 2, id: "q-1", re: "wo-3", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
       queueReport(ended.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
@@ -1172,7 +1175,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       assert.match(note.message.content, /Orders accepted but never reported:\n- wo-3 \(accepted\)/);
       assert.match(note.message.content, /1 undelivered message\(s\):\n\n1\. \[orchestrator order wo-4\] Goal: later/);
       assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
-      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir, { sessionFile: ended.sessionFile }))), { "wo-2": "reported", "wo-3": "reported", "wo-4": "reported" });
+      assert.deepEqual(Object.fromEntries(childOrders(makeChild(dir, { sessionFile: ended.sessionFile }))), { "wo-2": "reported", "wo-3": "reported", "wo-4": "reported" });
       assert.deepEqual(queuedFiles(`${ended.sessionFile}.reports`), []);
       assert.equal(queuedFiles(`${web.sessionFile}.reports`).length, 1, "a live child's queue is its watcher's");
 
@@ -1198,7 +1201,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
       registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4, ...(tmuxSocket ? { tmuxSocket } : {}) });
       const child = makeChild(dir, { name, sessionFile });
-      testApi.setOrderState(child, "wo-2", "accepted");
+      setOrderState(child, "wo-2", "accepted");
       queueInboxMessage(sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
       return child;
     };
@@ -1219,10 +1222,10 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       lead.start(); // The lead is busy when it starts (e.g. resumed mid-run).
       start();
       lead.abort(); // Esc, then the run settles: the note goes now.
-      testApi.deliverPendingReport(api); // a later drain confirms it
+      deliverPendingReport(api); // a later drain confirms it
       assert.deepEqual(notes(lead), ["api"]);
       assert.deepEqual(queuedFiles(`${api.sessionFile}.reports`), [], "its envelope goes once the lead has it");
-      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: api.sessionFile })).get("wo-2"), "reported");
+      assert.equal(childOrders(makeChild(dir, { sessionFile: api.sessionFile })).get("wo-2"), "reported");
 
       // A lead that stops before the note lands: the next start sends the saved note, and only that one.
       const web = register("web", "/tmp/flock-test.sock");
@@ -1244,7 +1247,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       fs.chmodSync(`${db.sessionFile}.reports`, 0o700);
       assert.ok(notes(lead).includes("db"));
       assert.equal(queuedInbox(db.sessionFile).length, 0);
-      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "reported");
+      assert.equal(childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "reported");
     } finally {
       runningMap.clear();
       tmux.restore();
@@ -1270,7 +1273,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       assert.deepEqual(notes(lead), ["ended"]);
       for (const child of children.slice(0, 3)) {
         assert.equal(queuedInbox(child.sessionFile).length, 1, `${child.name}: inbox kept`);
-        assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: child.sessionFile })).get("wo-2"), "accepted", `${child.name}: order open`);
+        assert.equal(childOrders(makeChild(dir, { sessionFile: child.sessionFile })).get("wo-2"), "accepted", `${child.name}: order open`);
       }
     } finally {
       runningMap.clear();
@@ -1283,25 +1286,25 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     const dir = createTestDir("pi-v2-close-resume-");
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-2", "accepted");
+      setOrderState(child, "wo-2", "accepted");
       queueInboxMessage(child.sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
       const blocked = `${child.sessionFile}.inbox.undelivered-7`;
       mkdirSync(blocked); // the inbox move fails
-      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      const first = testApi.closeNote(child, quiet, 7);
+      const quiet = userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const first = closeNote(child, quiet, 7);
       assert.equal(first.message.customType, "subagent_undelivered");
       assert.equal(queuedInbox(child.sessionFile).length, 1, "not moved");
 
       // The lead restarts with the note saved but not yet delivered: closing again lists nothing twice.
-      assert.equal(testApi.closeNote(makeChild(dir), quiet, 8), quiet);
+      assert.equal(closeNote(makeChild(dir), quiet, 8), quiet);
       assert.equal(queuedInbox(child.sessionFile).length, 1, "still blocked");
       // Unblocked: the saved plan finishes the move, under its own name.
       rmSync(blocked, { recursive: true });
-      assert.equal(testApi.closeNote(makeChild(dir), quiet, 9), quiet);
+      assert.equal(closeNote(makeChild(dir), quiet, 9), quiet);
       assert.equal(queuedInbox(child.sessionFile).length, 0);
       assert.match(readFileSync(blocked, "utf8"), /Goal: later/);
       assert.equal(existsSync(`${child.sessionFile}.inbox.undelivered-9`), false);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-2"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-2"), "reported");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1314,20 +1317,20 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       const child = makeChild(dir);
       registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null });
       runningMap.set("c1", child);
-      testApi.setOrderState(child, "wo-1", "reported");
-      testApi.setOrderState(child, "wo-2", "accepted");
-      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1: the registry entry has no counter yet
-      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      const note = testApi.closeNote(child, quiet, 7);
+      setOrderState(child, "wo-1", "reported");
+      setOrderState(child, "wo-2", "accepted");
+      handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1: the registry entry has no counter yet
+      const quiet = userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const note = closeNote(child, quiet, 7);
       assert.equal(note.message.customType, "subagent_undelivered");
       assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
       assert.match(note.message.content, /^Sub-agent "api" closed by the user with open work\./);
       assert.match(note.message.content, /Orders accepted but never reported:\n- wo-2 \(accepted\)/);
       assert.match(note.message.content, /1 undelivered message\(s\):\n\n1\. \[orchestrator order wo-1\] Goal: three/);
       assert.deepEqual(note.message.details.openOrders, ["wo-2 (accepted)"]);
-      assert.equal(testApi.openOrdersLabel(child), "", "the close message is every open order's terminal reply");
+      assert.equal(openOrdersLabel(child), "", "the close message is every open order's terminal reply");
       // Nothing left: a second close is the quiet note again.
-      assert.equal(testApi.closeNote(child, quiet), quiet);
+      assert.equal(closeNote(child, quiet), quiet);
     } finally {
       runningMap.clear();
       rmSync(dir, { recursive: true, force: true });
@@ -1342,18 +1345,18 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-1", "accepted");
-      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      const note = testApi.closeNote(child, quiet, 7);
+      setOrderState(child, "wo-1", "accepted");
+      const quiet = userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const note = closeNote(child, quiet, 7);
       assert.deepEqual(note.message.details.openOrders, ["wo-1 (accepted)"]);
       rmSync(note.envelope); // The close note reached the lead.
 
       // Reopened: the aborted wo-1 report queued as the pane died arrives, then wo-2 reports normally.
       const reopened = makeChild(dir);
-      testApi.setOrderState(reopened, "wo-2", "accepted");
+      setOrderState(reopened, "wo-2", "accepted");
       queueReport(reopened.sessionFile, { v: 2, re: "wo-1", state: "report", report: "half done", aborted: true });
       queueReport(reopened.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
-      testApi.deliverPendingReport(reopened);
+      deliverPendingReport(reopened);
       assert.deepEqual(sentMessages.map(({ message, options }) => [message.details.re, message.details.late, options.triggerTurn]), [
         ["wo-1", true, false], ["wo-2", undefined, true],
       ]);
@@ -1368,13 +1371,13 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     const dir = createTestDir("pi-v2-auto-");
     try {
       const child = makeChild(dir, { persistent: false });
-      testApi.setOrderState(child, "wo-1", "accepted");
-      testApi.setOrderState(child, "wo-2", "accepted");
+      setOrderState(child, "wo-1", "accepted");
+      setOrderState(child, "wo-2", "accepted");
       const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
-      const final = testApi.closeNote(child, result);
+      const final = closeNote(child, result);
       assert.deepEqual([final.message, final.options], [result.message, result.options]);
       assert.ok(existsSync(final.envelope), "saved before its orders close");
-      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
+      assert.deepEqual(Object.fromEntries(childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1387,19 +1390,19 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     startSession();
     try {
       const child = makeChild(dir, { persistent: false });
-      testApi.setOrderState(child, "wo-1", "accepted");
+      setOrderState(child, "wo-1", "accepted");
       mkdirSync(`${child.sessionFile}.reports`);
       fs.chmodSync(`${child.sessionFile}.reports`, 0o500);
       const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
-      const final = testApi.closeNote(child, result);
+      const final = closeNote(child, result);
       assert.equal(final.envelope, undefined);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "accepted", "open until the lead has its reply");
+      assert.equal(childOrders(makeChild(dir)).get("wo-1"), "accepted", "open until the lead has its reply");
       lead.start();
-      testApi.sendFinal(child.sessionFile, final);
+      sendFinal(child.sessionFile, final);
       lead.abort(); // Esc in the busy lead, then the run settles: the result goes now.
       lead.settle(); // the run it started settles: confirmed
       assert.deepEqual(lead.entries.map((entry) => entry.content), ["done"]);
-      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(childOrders(makeChild(dir)).get("wo-1"), "reported");
     } finally {
       fs.chmodSync(`${dir}/api.jsonl.reports`, 0o700);
       rmSync(dir, { recursive: true, force: true });
@@ -1408,7 +1411,7 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
 });
 
 describe("protocol nudges (P-9, P-10)", () => {
-  const runningMap = testApi.runningSubagents as Map<string, any>;
+  const runningMap = runningSubagents as Map<string, any>;
   const MIN = 60_000;
   const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
   const makeChild = (dir: string) => ({
@@ -1463,16 +1466,16 @@ describe("protocol nudges (P-9, P-10)", () => {
       runningMap.set("c1", child);
       queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "a?" });
       queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "b?" });
-      testApi.deliverPendingQuestion(child);
+      deliverPendingQuestion(child);
       assert.deepEqual([...child.questions.keys()], ["q-1", "q-2"]);
-      testApi.handleSubagentSteer({ name: "api", message: "a", kind: "answer", re: "q-1" });
+      handleSubagentSteer({ name: "api", message: "a", kind: "answer", re: "q-1" });
       assert.deepEqual([...child.questions.keys()], ["q-2"]);
       sentMessages.length = 0;
       const phases = new Map([["%pi-test-nudge-q", "question"]]);
-      testApi.sendDueReminders(api, 0, phases, config);
-      testApi.sendDueReminders(api, 10 * MIN, phases, config);
+      sendDueReminders(api, 0, phases, config);
+      sendDueReminders(api, 10 * MIN, phases, config);
       assert.deepEqual(sentMessages.map(({ message }) => message.content), ['Reminder: "api" has waited 10m for an answer to q-2 (re wo-7).']);
-      testApi.handleSubagentSteer({ name: "api", message: "all", kind: "answer" });
+      handleSubagentSteer({ name: "api", message: "all", kind: "answer" });
       assert.equal(child.questions.size, 0, "an answer without re settles every question");
     } finally {
       runningMap.clear();
@@ -1501,21 +1504,21 @@ describe("protocol nudges (P-9, P-10)", () => {
     const { api, sentMessages } = createMockExtensionApi();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-7", "accepted");
+      setOrderState(child, "wo-7", "accepted");
       runningMap.clear();
       runningMap.set("c1", child);
       const phases = new Map([["%7", "question"]]);
-      testApi.sendDueReminders(api, 0, phases, config);
-      testApi.sendDueReminders(api, 12 * MIN, phases, config);
-      testApi.sendDueReminders(api, 13 * MIN, phases, config);
+      sendDueReminders(api, 0, phases, config);
+      sendDueReminders(api, 12 * MIN, phases, config);
+      sendDueReminders(api, 13 * MIN, phases, config);
       assert.equal(sentMessages.length, 1);
       assert.equal(sentMessages[0].message.customType, "subagent_status");
       assert.equal(sentMessages[0].message.content, 'Reminder: "api" has waited 12m for an answer (re wo-7).');
       assert.deepEqual(sentMessages[0].options, { triggerTurn: true, deliverAs: "steer" });
-      assert.match(testApi.renderFlockPanelLines([child], 120, phases).join("\n"), /api\x1b\[0m ⏰/);
-      testApi.setOrderState(child, "wo-7", "reported");
-      testApi.sendDueReminders(api, 14 * MIN, new Map([["%7", "done"]]), config);
-      assert.doesNotMatch(testApi.renderFlockPanelLines([child], 120).join("\n"), /⏰/);
+      assert.match(renderFlockPanelLines([child], 120, phases).join("\n"), /api\x1b\[0m ⏰/);
+      setOrderState(child, "wo-7", "reported");
+      sendDueReminders(api, 14 * MIN, new Map([["%7", "done"]]), config);
+      assert.doesNotMatch(renderFlockPanelLines([child], 120).join("\n"), /⏰/);
     } finally {
       runningMap.clear();
       rmSync(dir, { recursive: true, force: true });
@@ -1530,14 +1533,14 @@ describe("protocol nudges (P-9, P-10)", () => {
     startSession();
     try {
       const child = makeChild(dir);
-      testApi.setOrderState(child, "wo-7", "accepted");
+      setOrderState(child, "wo-7", "accepted");
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "takeover", report: "User took over during wo-7" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.equal(sentMessages.length, 1);
       assert.equal(sentMessages[0].message.customType, "subagent_takeover");
       assert.equal(sentMessages[0].message.content, 'Sub-agent "api": User took over during wo-7');
       assert.deepEqual(sentMessages[0].options, { triggerTurn: false });
-      assert.equal(testApi.openOrdersLabel(child), "wo-7");
+      assert.equal(openOrdersLabel(child), "wo-7");
       const renderer = registeredMessageRenderers.find(({ name }) => name === "subagent_takeover").renderer;
       const theme = { fg: (color: string, text: string) => `<${color}>${text}` };
       assert.ok(renderer(sentMessages[0].message, {}, theme).render(80).join("").startsWith(`${paletteModule.PALETTE.ready.ansi}  ↪ Sub-agent "api": User took over during order 7`));
@@ -1556,15 +1559,15 @@ describe("protocol v2 inbox notes at the parent (A2-3)", () => {
     startSession();
     try {
       const child = { id: "c1", name: "api", agent: "repo", surface: "%7", sessionFile: join(dir, "api.jsonl"), startTime: 0, statusState: createStatusState({ startTimeMs: 0 }) } as any;
-      testApi.setOrderState(child, "wo-2", "accepted");
+      setOrderState(child, "wo-2", "accepted");
       queueReport(child.sessionFile, { v: 2, state: "maybe-delivered", ids: ["wo-2"], report: "1 message(s) were taken before a restart …" });
       queueReport(child.sessionFile, { v: 2, state: "pre-upgrade", ids: ["wo-1"], report: "Found 1 message(s) from before the pi-flock upgrade …" });
-      testApi.deliverPendingReport(child);
+      deliverPendingReport(child);
       assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, message.details.state, options]), [
         ["subagent_inbox_note", 'Sub-agent "api": 1 message(s) were taken before a restart …', "maybe-delivered", { triggerTurn: true, deliverAs: "steer" }],
         ["subagent_inbox_note", 'Sub-agent "api": Found 1 message(s) from before the pi-flock upgrade …', "pre-upgrade", { triggerTurn: true, deliverAs: "steer" }],
       ]);
-      assert.equal(testApi.openOrdersLabel(child), "wo-2");
+      assert.equal(openOrdersLabel(child), "wo-2");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1606,11 +1609,11 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       const child = makeChild(dir);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
       queueQuestion(child.sessionFile, { v: 2, id: "q-4", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
-      testApi.deliverPendingQuestion(child);
+      deliverPendingQuestion(child);
       // The user hears about their question once, with where to answer it; lead questions stay with the lead.
       assert.deepEqual(notes, ["warning: api asks you: Ship on Friday? — /flock then a, or answer in its pane"]);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
-      testApi.deliverPendingQuestion(child);
+      deliverPendingQuestion(child);
       assert.equal(notes.length, 1, "a re-delivered q-3 does not notify again");
       sentMessages.splice(2);
       const [user, orch] = sentMessages.map(({ message }) => message);
@@ -1644,7 +1647,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done\nContract changes: GET /x", aborted: false, fields });
     queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", status: "cancelled", report: "Stopped", aborted: true, fields: { status: "cancelled" } });
     queueReport(child.sessionFile, { v: 2, state: "report", report: "plain prose", aborted: false });
-    testApi.deliverPendingReport(child);
+    deliverPendingReport(child);
     const [withFields, cancelled, plainReport] = sentMessages.map(({ message }) => message);
     assert.equal(withFields.content, `Sub-agent "api" reports on wo-1 [done · contract changes · branch feat/x@abc1234]:\n\nStatus: done\nContract changes: GET /x\n\n` +
       "Contract changes reported: pass them verbatim into each consumer's work order.\nCandidate consumers: none in this session yet; spawn one per consumer repo.");
@@ -1677,7 +1680,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
     const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
-    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const runningMap = runningSubagents as Map<string, any>;
     const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     startSession();
@@ -1717,7 +1720,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       const contract = "GET /v2/odds now returns `price` as a string\nPOST /v2/bets requires `idempotencyKey`";
       const real = `Status: done\nChanges: api routes\nContract changes: ${contract}\nVerification: npm test`;
       queueReport(provider.sessionFile, { v: 2, re: "wo-2", state: "report", report: real, aborted: false, fields: parseReportFields(real) });
-      testApi.deliverPendingReport(provider);
+      deliverPendingReport(provider);
       const [quiet, relayed] = sentMessages.map(({ message }) => message);
 
       assert.equal(quiet.content, `Sub-agent "api" [${apiRepo}] reports on wo-1 [done]:\n\n${none}`, "Contract changes: none adds nothing");
@@ -1744,7 +1747,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
   it("adds no relay note when the contract change says it stays internal", withFakeTmux(async (dir) => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
-    const runningMap = testApi.runningSubagents as Map<string, any>;
+    const runningMap = runningSubagents as Map<string, any>;
     const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     startSession();
@@ -1755,7 +1758,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     try {
       const internal = "Status: done\nContract changes: Internal only: the parser type changed, no API or schema change\nVerification: npm test";
       queueReport(provider.sessionFile, { v: 2, re: "wo-1", state: "report", report: internal, aborted: false, fields: parseReportFields(internal) });
-      testApi.deliverPendingReport(provider);
+      deliverPendingReport(provider);
       const [message] = sentMessages.map(({ message }) => message);
       assert.equal(message.content, `Sub-agent "api" [${provider.cwd}] reports on wo-1 [done · contract changes]:\n\n${internal}`);
       assert.equal(message.details.consumers, undefined);

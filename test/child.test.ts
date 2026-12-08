@@ -1,6 +1,5 @@
 // The child extension (subagent-done.ts, child-*.ts) and its progress card (progress.ts).
 import {
-  testApi,
   createTestDir,
   restoreEnvVar,
   setEnv,
@@ -16,13 +15,11 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { classifyStatus, createStatusState } from "../pi-extension/subagents/status.ts";
-import {
-  shouldAutoExitOnAgentEnd,
-  findLatestAssistantError,
-  runningChildrenCount,
-} from "../pi-extension/subagents/subagent-done.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
-import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
+import { queueInboxMessage, formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } from "../pi-extension/subagents/child-inbox.ts";
+import { widgetState, WIDGET_PHASE, widgetGlyph } from "../pi-extension/subagents/panel.ts";
+import { childPhase, createBorderSpinner } from "../pi-extension/subagents/child-phase.ts";
+import { reportSaysDone, workOrderGoal, shouldAutoExitOnAgentEnd, findLatestAssistantError, runningChildrenCount } from "../pi-extension/subagents/child-report.ts";
 
 describe("subagent-done.ts", () => {
   describe("shouldAutoExitOnAgentEnd", () => {
@@ -273,7 +270,6 @@ describe("subagent-done.ts", () => {
 
 describe("persistent child reporting (subagent-done.ts)", () => {
   it("renders each inbox kind with an [orchestrator … header", async () => {
-    const { formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } = await import("../pi-extension/subagents/subagent-done.ts");
     const order = formatInboxMessage({ v: 2, id: "wo-7", kind: "order", text: "do x" });
     const answer = formatInboxMessage({ v: 2, id: "m-2", kind: "answer", re: "wo-7", text: "v2" });
     const info = formatInboxMessage({ v: 2, id: "m-3", kind: "info", text: "fyi" });
@@ -713,7 +709,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
   });
 
   it("derives the pane phase from the turn outcome and the report's Status line", async () => {
-    const { childPhase, reportSaysDone } = await import("../pi-extension/subagents/subagent-done.ts");
     for (const text of ["Status: done", "status: DONE", "**Status:** done", "**Status**: Done", "- Status: done\nChanges: x", "Intro\n> Status: done"]) {
       assert.equal(reportSaysDone(text), true, text);
     }
@@ -777,7 +772,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
   });
 
   it("spins the pane border one tmux call at a time and clears it after work (mock timers)", async () => {
-    const { createBorderSpinner } = await import("../pi-extension/subagents/subagent-done.ts");
     mock.timers.enable({ apis: ["setInterval"] });
     try {
       // Each fake tmux call stays in flight until the test finishes it.
@@ -897,7 +891,6 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 });
 
 it("extracts the scoped child goal from plain and markdown work orders", async () => {
-  const { workOrderGoal } = await import("../pi-extension/subagents/subagent-done.ts");
   assert.equal(workOrderGoal("Intent: provider\n\nGoal: Verify the contract\nContext: scratch"), "Verify the contract");
   assert.equal(workOrderGoal("**Goal:** Check the API\nScope: read only"), "Check the API");
   assert.equal(workOrderGoal("No work order header"), "");
@@ -970,9 +963,9 @@ it("paints the child card in the same palette colour as the lead widget for ever
     assert.ok(widget.render(80)[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} ${PALETTE[phase].ansi}•`), phase);
     fire("session_shutdown", {}, {});
     // Whenever a phase is published, the lead widget row shows the same colour and glyph as the card.
-    const row = testApi.widgetState(snapshot, phase);
-    assert.equal(testApi.WIDGET_PHASE[row], phase, phase);
-    assert.equal(testApi.widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
+    const row = widgetState(snapshot, phase);
+    assert.equal(WIDGET_PHASE[row], phase, phase);
+    assert.equal(widgetGlyph(row, 0, true), PALETTE[phase].glyph, `${phase} glyph`);
   }
 });
 
