@@ -66,7 +66,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | UX-8 | One word per state everywhere; card `READY` → `idle`; human ids ("order #7"), hide `m-N`; label `mode` as flock/lead | done (a4f2235) | S–M |
 | UX-9 | Close confirm/note shows worktree + branch left behind with cleanup command (then 19) | done (fdb9089) | S |
 | UX-10 | Closed children in dashboard with reopen (= U-3c) | done (f34420d) | M |
-| UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | todo | S each |
+| UX-11 | Smaller: dashboard `s` spawn asks dir + unique lowercase name (2.3); multi-line goal checks (2.4); question box amber + `/flock → a` (3.4); lead keeps min ~35–40% width (7.1); panel cap ~8 lines (7.2); `o` confirm before flock off (8.2); preview shows model/lifecycle/branch (6.2) | done | S each |
 
 ## Simplification audit (simplify, 2026-12-06)
 
@@ -175,9 +175,11 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-28 | P3 | `parseRef` is still a heuristic after A2-23: `based on review` reads as branch `review`. Consider asking children for a strict `Branch/commit: <branch>@<sha>` form instead | done | S |
 | A2-29 | P3 | "maybe delivered" note in the child pane still lists raw `[orchestrator order …]` lines inside its `Info from the lead` box (A2-22 leftover); render them with `leadHeadings` | done | S |
 | A2-30 | P3 | Naming clash: bundled profile `delegate` vs header switch `delegate` (flock mode). Decide: rename the profile, or leave | done | S |
+| A2-31 | P2 | UX-1 approval-border test (test/approval.test.ts) flaked again in one full run during ux11-rest (A2-19 fixed it once); passes alone. Find the remaining timing dependency | todo | S |
 
 ## Log
 
+- UX-11 closed (d496dd7): scout found 2.3, 3.4, 7.2, 8.2 already done; 7.1 lead-width floor won't do (user); 6.2 preview always shows `Model:` (pin/explicit/fallback/default); 2.4 goal checks wrap in dashboard (≤3 rows each) and `goal show`. Merge needed a test fix: new test used the `delegate` profile renamed to `helper` by A2-30. 432/432 ×3.
 - A2-26 merged (b3bd33d): root cause (reproduced in test, not proven from live logs): questions are turn-starting handoffs that wait for an idle lead, but the reminder clock started at queue time and steered the busy lead first, and an answer while queued left the handoff to go out later. Now: handoffs re-check `settled()` before send (settled → display-only, no turn), reminders count from delivery, busy lead gets a toast + bell at once. Not covered: no `● NEEDS YOU` border for these; no toast when only queued behind another handoff. 430/430.
 - A2-28/29/30 merged (bbb464d): repo/ops reports ask for strict `Branch/commit: <branch>@<sha>` or `none`, parser tries strict first then A2-23 rules; child pane shows lead headings for order/answer/info in the maybe-delivered note too; bundled profile `delegate` → `helper` (user decision, no alias). Autoclose closed small-batch after wo-1 before wo-2 was sent; wo-2 reopened it, nothing lost. 429/429.
 - A2-22 closed (d96ec07): fallback shipped earlier (fea23f6); border reads `✓ DONE · NOT MERGED` via new pane option `@pi-child-unmerged` (phase stays `done`); child pane shows `Order from the lead · order 7` / `Answer from the lead · question 2` (display-only transformer, model text unchanged). Not live-tested in tmux. Leftover: "maybe delivered" note still lists raw `[orchestrator order …]` lines. 428/428.
