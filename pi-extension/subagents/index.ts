@@ -101,6 +101,7 @@ import {
   WIDGET_STATE_NAMES,
 } from "./panel.ts";
 
+import { registerFooter } from "./footer.ts";
 import {
   FIRST_ORDER,
   getArtifactDir,
@@ -316,6 +317,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // The lead asks the user in flock's question dialog, flock mode on or off; children have ask_question.
   if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool(askUserQuestionTool);
+  // The panel shows what Pi's footer did; a child's card does (subagent-done.ts registers its footer).
+  if (!process.env.PI_SUBAGENT_SESSION) registerFooter(pi);
 
   // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
   const askingUser = new Set<string>();

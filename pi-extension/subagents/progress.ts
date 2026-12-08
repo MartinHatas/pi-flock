@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
-import { frameBox } from "./frame.ts";
+import { edgeBits, frameBox } from "./frame.ts";
 import { humanIds } from "./display.ts";
 
 export const PROGRESS_CHANGED = "pi-workflow:progress-changed";
@@ -33,6 +33,8 @@ export type ProgressOptions = {
   hint?: string;
   /** Cheap, cached focus check; a focused pane keeps its attention state steady instead of pulsing. */
   focused?: () => boolean;
+  /** Painted bits for the bottom edge's right side, in drop order (footer.ts); read on every render. */
+  stats?: (ctx: ExtensionContext) => string[];
 };
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -146,11 +148,12 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         };
         const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
         const order = state.order ? theme.fg("muted", humanIds(state.order)) : "";
+        const stats = options.stats?.(ctx) ?? [];
         if (isCompactPane(tui?.terminal?.rows, width)) {
           // Top and bottom edge only; the next step beats the goal, the goal beats the hint.
           const head = [[paint(glyph), name || paint(state.title)].filter(Boolean).join(" "), order].filter(Boolean).join(" · ");
           const tail = state.next ? stateFg(state.phase, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
-          return frameBox({ title: head, body: [], hint: tail }, width);
+          return frameBox({ title: head, body: [], hint: tail, hintRight: edgeBits(tail, stats, width) }, width);
         }
         const title = [name, paint(`${glyph} ${state.title}`), order].filter(Boolean).join(" · ");
         // The checkout goes only when the whole title still fits beside it.
@@ -164,7 +167,9 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
         const optionsHint = options.hint ? theme.fg("dim", options.hint) : "";
         const hint = state.next ? theme.bold(stateFg(state.phase, state.next.short)) : optionsHint || theme.fg("dim", "/flock");
-        return frameBox({ title, right, body, hint, hintRight: state.next ? optionsHint : "" }, width);
+        // The options hint beside a next step drops before any stat.
+        const hintRight = edgeBits(hint, state.next && optionsHint ? [optionsHint, ...stats] : stats, width);
+        return frameBox({ title, right, body, hint, hintRight }, width);
       },
     }), { placement: "aboveEditor" });
   };

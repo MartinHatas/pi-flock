@@ -1,6 +1,7 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
-import { frameEdge, frameRow } from "./frame.ts";
+import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
+import { footerBits } from "./footer.ts";
 import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { firstQuestion, mostUrgent, urgency, type Attention, type DashboardView } from "./flock-dashboard.ts";
@@ -334,13 +335,16 @@ function panelRowLines({ agent, state, label }: PanelRow, width: number, now: nu
   return [frameRow(left, right, width), ...(snippet ? [frameRow(`   ↳ ${snippet} `, "", width)] : [])];
 }
 
-/** The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint. */
-export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number): string[] {
+/**
+ * The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint.
+ * `stats`: the bits of Pi's footer (footer.ts), right-aligned on the bottom edge or the one-line panel.
+ */
+export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
   if (width <= 0) return [];
-  if (!panel.flockOn) return [truncateToWidth(`${ICON_DIM}🦆 flock off · /flock${RST}`, width, "…")];
+  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 flock off · /flock${RST}`, stats, width)];
   const now = Date.now();
   if (!agents.length && !panel.goal) {
-    return [truncateToWidth(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, width, "…")];
+    return [lineWithBits(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, stats, width)];
   }
   const rows = childRows(agents, phases, now);
   const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
@@ -372,7 +376,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     if (hidden.length) lines.push(frameRow(` +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state), undefined, RST)} · ${ICON_DIM}/flock${RST} `, "", width));
   }
 
-  lines.push(frameEdge(panelHint(ordered), "", width, "╰╯"));
+  lines.push(frameEdgeBits(panelHint(ordered), stats, width, "╰╯"));
   return lines;
 }
 
@@ -451,7 +455,9 @@ export function updateWidget() {
     return {
       invalidate() {},
       render(width: number) {
-        return renderFlockPanelLines([...runningSubagents.values()], width, live.childPhases, panel, tui?.terminal?.rows);
+        // A child running children of its own shows these on its card.
+        const stats = process.env.PI_SUBAGENT_SESSION ? [] : footerBits(live.ctx, { branch: true });
+        return renderFlockPanelLines([...runningSubagents.values()], width, live.childPhases, panel, tui?.terminal?.rows, stats);
       },
     };
   }, { placement: "aboveEditor" });
