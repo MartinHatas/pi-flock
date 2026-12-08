@@ -311,10 +311,10 @@ describe("user questions in the child's own pane (U-8)", () => {
         // Count the bell without writing it into the test runner's output.
         Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
         process.stdout.write = ((chunk: any, ...rest: any[]) => (chunk === "\x07" ? (bells++, true) : prev.write.call(process.stdout, chunk, ...rest))) as any;
-        const { api, sentMessages, registeredMessageRenderers, fire } = createMockExtensionApi();
+        const { api, sentMessages, registeredMessageRenderers, fire, lead } = createMockExtensionApi();
         (subagentsModule as any).default(api);
         const notes: string[] = [];
-        fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] }, ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
+        fire("session_start", {}, { ...lead.ctx, hasUI: true, ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
         runningMap.clear();
         try {
           await run({ dir, api, sentMessages, renderers: registeredMessageRenderers, notes, tmuxLog: tmux.text, bells: () => bells });
@@ -351,7 +351,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       sentMessages.length = 0;
       queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "user-answered", id: "q-3", question: "Ship v1 or v2?", status: "answered", report: "answered q-3 (re wo-7): Ship v1 or v2?" });
       testApi.deliverPendingReport(child);
-      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, message.details, options]), [
+      assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, (({ envelope, ...details }) => details)(message.details), options]), [
         ["subagent_user_question", 'Sub-agent "api": answered q-3 (re wo-7): Ship v1 or v2?', { name: "api", agent: "repo", id: "q-3", state: "user-answered", re: "wo-7", question: "Ship v1 or v2?", status: "answered" }, { triggerTurn: false }],
       ]);
       assert.equal(child.questions.size, 0);

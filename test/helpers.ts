@@ -108,8 +108,106 @@ export async function withIsolatedAgentEnv(
 }
 
 /**
+ * The lead's session as far as Pi 1.8 hands extension messages to it
+ * (agent-session.js sendCustomMessage, _startRun, clearQueue, _emitAgentSettled).
+ * Idle: a display-only message is in the session at once. A turn-starting one
+ * starts a run, which first takes any steer still queued (Pi keeps the queue
+ * across runs; only Esc clears it), then the message. The run ends at once
+ * (no agent_settled) unless `holdRuns()`: then it stays busy until `settle()`.
+ * `failRuns(n)`: the next n runs fail to start (the message is lost and no
+ * agent_settled comes), as a run-start error does.
+ * Busy (`start()`): a steer waits in the agent queue until `turn()`, a turn
+ * boundary, takes it in; a no-turn message waits until the run ends.
+ * `escape()` is Esc in the lead: the queue is cleared, and the run is still
+ * ending (busy) until `settle(true)`; a steer sent in between stays queued for
+ * the next run. `abort()` is both at once. `settle()` fires agent_settled; a
+ * turn-starting message sent while its handlers run is sent after them, as Pi
+ * defers it. `settleAsync()` is a settle whose handlers include a slow async one:
+ * until the returned function runs, the lead looks idle, but a turn-starting
+ * message sent meanwhile is still held.
+ */
+function fakeLeadSession(fire: (event: string, payload: any, ctx: any) => unknown) {
+  const entries: any[] = [];
+  const steers: any[] = [];
+  const noTurn: any[] = [];
+  const deferred: Array<[any, any]> = [];
+  let busy = false;
+  let settling = false;
+  let hold = false;
+  let failing = 0;
+  const append = (message: any) => entries.push({ type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details });
+  const run = (message: any) => {
+    if (failing > 0) {
+      failing--;
+      return;
+    }
+    steers.splice(0).forEach(append);
+    append(message);
+    busy = hold;
+  };
+  const send = (message: any, options: any = {}) => {
+    if (busy && options.triggerTurn !== false) steers.push(message);
+    else if (busy) noTurn.push(message);
+    else if (settling && options.triggerTurn) deferred.push([message, options]);
+    else if (options.triggerTurn) run(message);
+    else append(message);
+  };
+  const ctx = {
+    hasUI: false,
+    cwd: process.cwd(),
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+    isIdle: () => !busy,
+    hasPendingMessages: () => steers.length > 0,
+    sessionManager: { getEntries: () => [...entries], getBranch: () => [...entries], getSessionId: () => undefined, getSessionDir: () => undefined },
+  };
+  /** agent_settled; the returned function ends it (another extension's async handler still running until then). */
+  const settleAsync = (aborted = false) => {
+    busy = false;
+    noTurn.splice(0).forEach(append);
+    settling = true;
+    fire("agent_settled", { type: "agent_settled", aborted }, ctx);
+    return () => {
+      settling = false;
+      for (const [message, options] of deferred.splice(0)) send(message, options);
+    };
+  };
+  const settle = (aborted = false) => settleAsync(aborted)();
+  return {
+    entries,
+    steers,
+    ctx,
+    send,
+    start() { busy = true; },
+    turn() { steers.splice(0).forEach(append); },
+    escape() { steers.length = 0; },
+    settleAsync,
+    abort() { steers.length = 0; settle(true); },
+    holdRuns() { hold = true; },
+    failRuns(n: number) { failing = n; },
+    settle,
+  };
+}
+
+/**
+ * One agent run as Pi 1.8 emits it (agent-session.js _startRun, _handlePostAgentRun):
+ * each attempt is agent_start … agent_end, and a retryable error or queued
+ * message makes Pi continue with another attempt after agent_end. agent_settled
+ * comes once, after the last. `afterAttempt(i)` runs after attempt i's agent_end.
+ */
+export function piRun(fire: (event: string, payload?: any) => unknown, attempts: any[][], opts: { aborted?: boolean; afterAttempt?: (i: number) => void } = {}) {
+  attempts.forEach((messages, i) => {
+    fire("agent_start");
+    fire("agent_end", { messages });
+    opts.afterAttempt?.(i);
+  });
+  fire("agent_settled", { aborted: !!opts.aborted });
+}
+
+/**
  * A fake pi ExtensionAPI that records what an extension registers and sends.
  * `handlers` keeps every `on()` handler per event; `fire` runs them all, as pi does.
+ * `lead` is the session sent messages land in (fakeLeadSession); `startSession()`
+ * fires session_start with its context.
  */
 export function createMockExtensionApi() {
   const handlers = new Map<string, Function[]>();
@@ -129,9 +227,13 @@ export function createMockExtensionApi() {
       for (const handler of listeners.get(channel) ?? []) handler(data);
     },
   };
+  const fire = (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx));
+  const lead = fakeLeadSession(fire);
   return {
     handlers,
-    fire: (event: string, payload: any = {}, ctx: any = {}) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
+    fire,
+    lead,
+    startSession: () => fire("session_start", { type: "session_start", reason: "startup" }, lead.ctx),
     registeredTools,
     registeredCommands,
     registeredShortcuts,
@@ -160,6 +262,7 @@ export function createMockExtensionApi() {
       },
       sendMessage(message: any, options?: any) {
         sentMessages.push({ message, options });
+        lead.send(message, options);
       },
       getAllTools() {
         return [];

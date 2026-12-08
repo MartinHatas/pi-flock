@@ -3,9 +3,9 @@ import { approvePane } from "./approval.ts";
 import { displayPath } from "./display.ts";
 import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./subagent-done.ts";
-import { closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape } from "./tmux.ts";
+import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
 import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";
 import { getSubagentActivityFile } from "./activity.ts";
@@ -230,7 +230,7 @@ export function goalEnvParts(persistent: boolean, text: string): string[] {
 export function launchSubagent(
   params: typeof SubagentParams.static,
   ctx: LaunchContext,
-  options?: { surface?: string; sourceCwd?: string },
+  options?: LaunchOptions,
 ): Promise<RunningSubagent> {
   return closeOrphanOnThrow((track) => launchInPane(params, ctx, track, options));
 }
@@ -250,6 +250,8 @@ export async function closeOrphanOnThrow<T>(
 }
 
 type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
+/** `register`: called with the child's session file before its pane opens; a throw fails the launch. */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -298,6 +300,16 @@ export function buildChildCommand(c: {
   const agentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR;
   // P1-7: the top lead's pane, passed down every level; nested launches follow its auto-approval mode.
   const leadPane = process.env.PI_SUBAGENT_LEAD_PANE ?? process.env.TMUX_PANE;
+  const scriptPath = join(
+    artifactDir,
+    "subagent-scripts",
+    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
+  );
+  // A2-9: exit state is per launch: Pi's exit code (written by the script once Pi returned) and the child's error sidecar.
+  // Nothing in the pane counts as an exit. A reused script path starts without the last run's files.
+  const exitFile = `${scriptPath}.exit-code`;
+  const errorFile = `${scriptPath}.error.json`;
+  for (const stale of [exitFile, `${exitFile}.tmp`, errorFile]) rmSync(stale, { force: true });
   const env = [
     ...(agentDir ? [`PI_CODING_AGENT_DIR=${shellEscape(agentDir)}`] : []),
     ...(loadout.spawnable?.length ? [`PI_SUBAGENT_ALLOWED=${shellEscape(loadout.spawnable.join(","))}`] : []),
@@ -309,16 +321,14 @@ export function buildChildCommand(c: {
     `PI_SUBAGENT_SESSION=${shellEscape(sessionFile)}`,
     `PI_SUBAGENT_ID=${shellEscape(id)}`,
     `PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`,
+    `PI_SUBAGENT_ERROR_FILE=${shellEscape(errorFile)}`,
     `PI_SUBAGENT_SURFACE=${shellEscape(surface)}`,
     ...(leadPane ? [`PI_SUBAGENT_LEAD_PANE=${shellEscape(leadPane)}`] : []),
   ];
   const cd = loadout.cwd ? `cd ${shellEscape(loadout.cwd)} && ` : "";
-  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; echo '__SUBAGENT_DONE_'$?'__'`;
-  const scriptPath = join(
-    artifactDir,
-    "subagent-scripts",
-    c.resume ? `${slug(name, "resume")}-resume-${Date.now()}-${id}.sh` : `${slug(name, "subagent")}-${id}.sh`,
-  );
+  // A write that fails (disk full, directory gone) leaves the code in a pane option instead, so the exit is still seen.
+  const writeExit = `{ echo "$code" > ${shellEscape(`${exitFile}.tmp`)} && mv ${shellEscape(`${exitFile}.tmp`)} ${shellEscape(exitFile)}; } 2>/dev/null`;
+  const command = `${cd}${env.join(" ")} ${parts.join(" ")}; code=$?; ${writeExit} || tmux set-option -p -t ${shellEscape(surface)} ${CHILD_EXIT_OPTION} "$code"`;
   const scriptPreamble = [
     `# Subagent ${c.resume ? "resume" : "launch"} script for ${name}`,
     `# Generated: ${new Date().toISOString()}`,
@@ -336,6 +346,8 @@ export function buildChildCommand(c: {
     startTime: c.startTime,
     sessionFile,
     launchScriptFile: scriptPath,
+    exitFile,
+    errorFile,
     activityFile,
     interactive: c.interactive,
     persistent: !c.autoExit,
@@ -351,7 +363,7 @@ async function launchInPane(
   params: typeof SubagentParams.static,
   ctx: LaunchContext,
   track: (surface: string) => string,
-  options?: { surface?: string; sourceCwd?: string },
+  options?: LaunchOptions,
 ): Promise<RunningSubagent> {
   const startTime = Date.now();
   const id = Math.random().toString(16).slice(2, 10);
@@ -387,6 +399,8 @@ async function launchInPane(
   // Use pre-created surface (parallel mode) or create a new one.
   // For new surfaces, pause briefly so the shell is ready before sending the command.
   const surfacePreCreated = !!options?.surface;
+  // Before any pane: a child that can't be registered doesn't run (A2-8).
+  options?.register?.(subagentSessionFile);
   const surface = options?.surface ?? track(createSurface(params.name, targetCwdForSession));
   if (!surfacePreCreated) {
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
@@ -462,9 +476,9 @@ export function childPaneLabel({ name, persistent, intent }: RunningSubagent): s
 }
 
 export function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent, interactive } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent, interactive } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, persistent: !!persistent, interactive }), childPaneLabel(running));
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive }), childPaneLabel(running));
   } catch {
     live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }
@@ -551,9 +565,16 @@ export async function resumeSubagent(
       return { content: [{ type: "text", text: "Child reopen not approved. No pane created." }], details: { error: "approval required" } };
     }
     message = approvedTask;
-    surface = createSurface(name, loadout.cwd ?? ctx.cwd);
     // The reopen message is the child's next order (an answer to a closed child reopens it as one).
-    orderId = allocateMessageId(parentArtifactDir, name, "order") ?? FIRST_ORDER;
+    // Allocated before the pane: an id that can't be saved fails the reopen (A2-8). Its pane opens on this tmux
+    // server, saved in the same write: only this server can tell it ended (A2-6).
+    try {
+      orderId = allocateMessageId(parentArtifactDir, name, "order", { tmuxSocket: tmuxSocket() });
+    } catch (error: any) {
+      const err = `Cannot reopen "${name}": could not save its order id in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). Retry.`;
+      return { content: [{ type: "text", text: err }], details: { error: err } };
+    }
+    surface = createSurface(name, loadout.cwd ?? ctx.cwd);
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   } finally {
     if (resumeCwd) launchingDirectories.delete(resumeCwd);

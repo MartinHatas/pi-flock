@@ -568,12 +568,17 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   const strip = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
   const on = { flockOn: true, autoApprove: false };
   const goal = { objective: "Ship odds-api v2 contract", criteria: ["provider tests", "consumer tests"], status: "active" };
-  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => ({
-    id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
-    sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
-    statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
-    ...extra,
-  });
+  /** A spawned child, registered in its lead's name registry as spawn does. */
+  const makeChild = (dir: string, name: string, surface: string, extra: any = {}) => {
+    const child = {
+      id: name, name, agent: "repo", task: "", surface, startTime: 1_000_000 - 30_000, interactive: true, persistent: true,
+      sessionFile: join(dir, `${name}.jsonl`), registryDir: join(dir, "artifacts"),
+      statusState: createStatusState({ startTimeMs: 1_000_000 - 1000 }),
+      ...extra,
+    };
+    if (child.registryDir && !readNameRegistry(child.registryDir)[name]) registerName(child.registryDir, name, { sessionFile: child.sessionFile, sessionId: null });
+    return child;
+  };
 
   /** Fake tmux, no TMUX_PANE and a fixed clock, so nothing touches real panes. */
   function withLead(run: (dir: string) => Promise<void> | void) {
@@ -797,9 +802,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
 
   it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
     const { queueQuestion, queueReport } = await import("../pi-extension/subagents/reports.ts");
-    const { api, sentMessages, registeredCommands, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredCommands, registeredMessageRenderers, startSession } = createMockExtensionApi();
     api.getActiveTools = () => ["subagent"];
     (subagentsModule as any).default(api);
+    startSession();
     const child = makeChild(dir, "api", "%5", { cwd: "/r/api" });
     runningMap.set(child.id, child);
     queueQuestion(child.sessionFile, { v: 2, id: "q-4", re: "wo-1", audience: "user", name: "api", agent: "repo", question: "Ship Friday?" });
@@ -872,9 +878,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const gone = async () => { for (let i = 0; runningMap.size && i < 500; i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
     try {
       const { queueReport } = await import("../pi-extension/subagents/reports.ts");
-      const { api, sentMessages, registeredCommands } = createMockExtensionApi();
+      const { api, sentMessages, registeredCommands, startSession } = createMockExtensionApi();
       api.getActiveTools = () => ["subagent"];
       (subagentsModule as any).default(api);
+      startSession();
       const sessionDir = join(dir, "sessions");
       const leadDir = join(sessionDir, "artifacts", "lead");
       const sessionFile = registerChild(dir, sessionDir, "lead", "svc");
@@ -922,6 +929,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       assert.equal(reopened.cwd, realpathSync(dir));
       assert.equal(reopened.surface, "%9");
       assert.equal(readNameRegistry(leadDir).svc.lastOrder, 2);
+      assert.equal(readNameRegistry(leadDir).svc.tmuxSocket, "/tmp/fake", "its server, for reconciliation (A2-6)");
       assert.match(tmux.text(), /split-window -d -c \S+ -h/);
       assert.match(screens[2], /│ › \S+ ◆9 svc/);
       assert.doesNotMatch(screens[2], /closed/);

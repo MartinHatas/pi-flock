@@ -6,6 +6,7 @@ import {
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -113,6 +114,8 @@ export interface NameRegistryEntry {
   lastMessage?: number;
   /** Latest report's status chip, so the dashboard still shows it once the child is closed. */
   lastReport?: { re?: string; status: ReportStatus; chip: string };
+  /** tmux server socket its latest pane was opened on (A2-6): only that server can tell it ended. */
+  tmuxSocket?: string;
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;
@@ -122,17 +125,28 @@ export function nameRegistryPath(artifactDir: string): string {
   return join(artifactDir, "subagent-registry.json");
 }
 
-/** Read a spawner session's name registry, or {} if absent/corrupt. */
+/** Read a spawner session's name registry, or {} if absent/corrupt. For display; writes use readRegistryForWrite. */
 export function readNameRegistry(artifactDir: string): NameRegistry {
   try {
-    const p = nameRegistryPath(artifactDir);
-    if (!existsSync(p)) return {};
-    const parsed = JSON.parse(readFileSync(p, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as NameRegistry;
+    return readRegistryForWrite(artifactDir);
   } catch {
     return {};
   }
+}
+
+/** The registry a write starts from: {} only when the file doesn't exist; a read or parse error throws, so no write replaces it (A2-8). */
+function readRegistryForWrite(artifactDir: string): NameRegistry {
+  const p = nameRegistryPath(artifactDir);
+  let raw: string;
+  try {
+    raw = readFileSync(p, "utf8");
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return {};
+    throw error;
+  }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${p} is not a name registry`);
+  return parsed as NameRegistry;
 }
 
 /**
@@ -146,31 +160,61 @@ export function registerName(
   entry: NameRegistryEntry,
 ): void {
   try {
-    mkdirSync(artifactDir, { recursive: true });
-    const registry = readNameRegistry(artifactDir);
-    registry[name] = entry;
-    const p = nameRegistryPath(artifactDir);
-    const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-    writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
-    renameSync(tmp, p);
+    writeRegistryEntry(artifactDir, readRegistryForWrite(artifactDir), name, entry);
   } catch {
     // Best-effort: a failed registration only means resume-by-name won't find
     // this subagent later; it never breaks the spawn itself.
   }
 }
 
+/** Register `name` as registerName does, but throw when it can't be saved: a spawn must not run without its entry (A2-8). */
+export function registerNameOrThrow(artifactDir: string, name: string, entry: NameRegistryEntry): void {
+  writeRegistryEntry(artifactDir, readRegistryForWrite(artifactDir), name, entry);
+}
+
+/** Drop `name` from the registry (a launch that failed after registering it); best effort. */
+export function unregisterName(artifactDir: string, name: string): void {
+  try {
+    const registry = readRegistryForWrite(artifactDir);
+    if (!(name in registry)) return;
+    delete registry[name];
+    writeRegistry(artifactDir, registry);
+  } catch {}
+}
+
+/** Write `registry` with `name` set to `entry`; throws when it can't be saved. */
+function writeRegistryEntry(artifactDir: string, registry: NameRegistry, name: string, entry: NameRegistryEntry): void {
+  registry[name] = entry;
+  writeRegistry(artifactDir, registry);
+}
+
+function writeRegistry(artifactDir: string, registry: NameRegistry): void {
+  mkdirSync(artifactDir, { recursive: true });
+  const p = nameRegistryPath(artifactDir);
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
+    renameSync(tmp, p);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
 /**
  * Next protocol v2 id for child `name`: `wo-N` for orders, `m-N` for
  * answer/info/cancel. The counter lives in the registry entry so ids keep
- * increasing across reload and reopen. Null when `name` is not registered.
+ * increasing across reload and reopen. Throws when `name` has no entry, or
+ * the registry can't be read or the new counter can't be saved: an id handed
+ * out without it would be handed out again (A2-8). `update`: other fields saved in the same write.
  */
-export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message"): string | null {
-  const registry = readNameRegistry(artifactDir);
+export function allocateMessageId(artifactDir: string, name: string, kind: "order" | "message", update: Partial<NameRegistryEntry> = {}): string {
+  const registry = readRegistryForWrite(artifactDir);
   const entry = registry[name];
-  if (!entry || typeof entry.sessionFile !== "string") return null;
+  if (!entry || typeof entry.sessionFile !== "string") throw new Error(`no entry for "${name}" in the name registry`);
   const key = kind === "order" ? "lastOrder" : "lastMessage";
   const next = (Number(entry[key]) || 0) + 1;
-  registerName(artifactDir, name, { ...entry, [key]: next });
+  writeRegistryEntry(artifactDir, registry, name, { ...entry, ...update, [key]: next });
   return `${kind === "order" ? "wo" : "m"}-${next}`;
 }
 

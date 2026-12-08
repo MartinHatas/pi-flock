@@ -25,16 +25,18 @@ import {
   paneBadge,
   readChildPanes,
   allChildPaneCwds,
+  allChildPaneStates,
+  tmuxSocket,
   peekSurface,
   capturePane,
 } from "./tmux.ts";
 
 import {
   closedChildren,
-  getSessionId,
   readNameRegistry,
   readSubagentLoadout,
-  registerName,
+  registerNameOrThrow,
+  unregisterName,
 } from "./session.ts";
 import {
   classifyStatus,
@@ -83,8 +85,12 @@ import {
   openOrdersLabel,
   resolveRunningByName,
   sendDueReminders,
+  sendFinal,
   sendUserMessage,
   setOrderState,
+  dropHandoffs,
+  reconcileEndedChildren,
+  settleHandoffs,
   steerSubagent,
   userClosedNote,
 } from "./orders.ts";
@@ -192,6 +198,7 @@ export const __test__ = {
   goalEnvParts,
   buildChildCommand,
   completionMessage,
+  sendFinal,
   slug,
   stamp,
   borderLine: frameRow,
@@ -327,6 +334,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Capture the UI context for widget updates
   pi.on("session_start", (_event, ctx) => {
     live.ctx = ctx;
+    // Handoffs belong to the session that sent them; their files are read again for this one.
+    dropHandoffs();
     autoApprove = false;
     autoClose = false;
     // Restore flock mode persisted in this session branch.
@@ -373,7 +382,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     } catch {
       ctx.ui.notify("Could not reconnect to all tmux child panes", "warning");
     }
+    // A2-6: children that ended while this lead was away: what they queued, and their open work.
+    if (!registryDir) return;
+    try {
+      reconcileEndedChildren(registryDir, owner, allChildPaneStates, new Set([...runningSubagents.values()].map((child) => child.name)));
+    } catch {
+      ctx.ui.notify("Could not check closed children for queued reports", "warning");
+    }
   });
+
+  // A2-4: child output a busy lead dropped (Esc, dequeue) is sent again once its run settles.
+  pi.on("agent_settled", () => settleHandoffs());
 
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
@@ -387,6 +406,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       agent.abortController?.abort(reason);
     }
     runningSubagents.clear();
+    dropHandoffs();
   });
 
   // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
@@ -601,7 +621,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             launchCwd = canonicalDir(worktree.cwd);
           }
           if (launchCwd) launchingDirectories.add(launchCwd);
-          running = await launchSubagent(params, ctx, { sourceCwd: cwd });
+          // Persist name → session so subagent_message({ name }) can resume this subagent after it finishes
+          // (and after a pi restart): before its pane opens, and a spawn whose entry can't be saved doesn't run (A2-8).
+          let unregistered: string | undefined;
+          const register = (sessionFile: string) => {
+            try {
+              registerNameOrThrow(parentArtifactDir, params.name!, { sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: tmuxSocket() });
+            } catch (error: any) {
+              unregistered = `Cannot launch "${params.name}": could not update the name registry in ${parentArtifactDir} (${error?.code ?? error?.message ?? error}). No pane created.`;
+              throw error;
+            }
+          };
+          try {
+            running = await launchSubagent(params, ctx, { sourceCwd: cwd, register });
+          } catch (error) {
+            if (unregistered) return fail(unregistered, "registry");
+            unregisterName(parentArtifactDir, params.name!); // a failed launch leaves no name behind
+            throw error;
+          }
           labelChild(running, ctx.sessionManager.getSessionId());
         } finally {
           if (launchCwd && (!isolate || worktree)) launchingDirectories.delete(launchCwd);
@@ -609,14 +646,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           if (reservedName) reservedNames.delete(reservedName);
         }
 
-        // Persist name → session so subagent_message({ name }) can resume this
-        // subagent after it finishes (and after a pi restart). Done at launch,
-        // not completion, so the handle exists even if the parent dies mid-run.
-        registerName(parentArtifactDir, running.name, {
-          sessionFile: running.sessionFile,
-          sessionId: getSessionId(running.sessionFile),
-          lastOrder: 1,
-        });
         running.registryDir = parentArtifactDir;
         setOrderState(running, FIRST_ORDER, "queued", running.task);
 

@@ -1,11 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { formatInboxMessage, queueInboxMessage, scanInbox, workOrderGoal } from "./subagent-done.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, formatReportChip, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, type InboxMessage, type InboxNote, type MessageKind, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { ringBell, sendCommand } from "./tmux.ts";
-import { allocateMessageId, closedChildren, getSessionId, recordLastReport } from "./session.ts";
-import { forceStatusAfterInterrupt } from "./status.ts";
+import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
+import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed, oneLine } from "./renderers.ts";
 import { humanIds } from "./display.ts";
 import {
@@ -49,8 +51,13 @@ export function orderFirstLine(text: string): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
-/** Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard. */
+/**
+ * Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard.
+ * Read-modify-write of the ledger on disk: another record of the same child (an earlier launch's late report,
+ * confirmed after a reopen) must not write back its stale copy (A2-4).
+ */
 export function setOrderState(running: OrderTracking, id: string, state: OrderState, text?: string): void {
+  running.orders = undefined;
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
   const current = orders.get(id);
@@ -92,11 +99,10 @@ export function openOrdersLabel(running: Pick<RunningSubagent, "sessionFile" | "
   return [accepted.at(-1), queued.length ? `+${queued.length} queued` : ""].filter(Boolean).join(" ");
 }
 
-/** Next `wo-N` / `m-N` id for a child: from its registry entry, else an in-memory counter. */
+/** Next `wo-N` / `m-N` id for a child: from its registry entry, else (no registry) an in-memory counter. Throws when a registry-backed child has no entry or its counter can't be saved. */
 function nextMessageId(running: Pick<RunningSubagent, "name" | "registryDir" | "idSeq">, kind: MessageKind): string {
   const counter = kind === "order" ? "order" : "message";
-  const persisted = running.registryDir ? allocateMessageId(running.registryDir, running.name, counter) : null;
-  if (persisted) return persisted;
+  if (running.registryDir) return allocateMessageId(running.registryDir, running.name, counter);
   running.idSeq ??= { order: 0, message: 0 };
   return `${counter === "order" ? "wo" : "m"}-${++running.idSeq[counter]}`;
 }
@@ -195,7 +201,14 @@ export function handleSubagentSteer(
   const now = Date.now();
   observeRunningSubagent(running, now);
 
-  const messageId = nextMessageId(running, kind);
+  let messageId: string;
+  try {
+    messageId = nextMessageId(running, kind);
+  } catch (error: any) {
+    // A2-8: an id that wasn't saved would be handed out again; nothing is sent.
+    const text = `Message not sent to "${running.name}": could not save its id in ${running.registryDir} (${error?.code ?? error?.message ?? error}). Retry.`;
+    return { content: [{ type: "text" as const, text }], details: { error: text, id: running.id, name: running.name } };
+  }
   const steer = steerSubagent(running, message, send, { id: messageId, kind, re });
   if ("error" in steer) {
     return {
@@ -291,24 +304,150 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
   updateWidget();
 }
 
+/**
+ * A2-4: what a child queued for the lead (report, question, note, close note)
+ * takes effect, and its file goes, only once its envelope (the file name, in
+ * `details.envelope`) is in the lead's session. One drain sends them. A
+ * message that starts a turn goes only while the lead is idle, one at a time:
+ * Pi keeps a steer sent to a busy lead in memory, where Esc drops it or a later
+ * run takes it, so it could be neither confirmed nor resent safely. A
+ * display-only one goes any time (Pi appends it when the turn ends). A sent
+ * message is lost once a lead run settled after it without it in the session
+ * (Esc came before it was appended), or no run took it up in time (its run
+ * failed to start); see inFlight. Then it is sent again, up to
+ * HANDOFF_SENDS times in all. After a lead restart the files are read again:
+ * one already in the session takes effect without a resend.
+ */
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
+const handoffs = new Map<string, Handoff>();
+const HANDOFF_SENDS = 3;
+const HANDOFF_RETRY_MS = 1000;
+/** A send no lead run took up (its run failed to start) counts as lost after this long. */
+const ATTEMPT_TIMEOUT_MS = 30_000;
+let drainTimer: ReturnType<typeof setTimeout> | undefined;
+/** agent_settled count of this lead session: a send is lost once a run that followed it settled without it. */
+let settles = 0;
+
+function inLeadSession(envelope: string): boolean {
+  const entries = (live.ctx?.sessionManager.getEntries() ?? []) as Array<{ type: string; details?: { envelope?: unknown } }>;
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].type === "custom_message" && entries[i].details?.envelope === envelope) return true;
+  return false;
+}
+
+function confirmHandoff(envelope: string, handoff: Handoff): boolean {
+  if (!inLeadSession(envelope)) return false;
+  handoffs.delete(envelope);
+  handoff.apply();
+  try {
+    unlinkSync(handoff.file);
+  } catch {} // Gone already; a leftover file is read again and confirmed without a resend.
+  updateWidget();
+  return true;
+}
+
+/**
+ * The last send of `handoff` may still land: Pi reports idle while agent_settled handlers run but holds a
+ * turn-starting send until they finish, so looking idle proves nothing. It is lost once a run settled after
+ * it (the run it started, or the one that took it up) without it being in the session, or once no run took it
+ * up within ATTEMPT_TIMEOUT_MS while the lead was idle.
+ */
+function inFlight(handoff: Handoff, idle: boolean): boolean {
+  const { attempt } = handoff;
+  return !!attempt && settles === attempt.settles && !(idle && Date.now() - attempt.at >= ATTEMPT_TIMEOUT_MS);
+}
+
+/** Confirm what reached the lead session; send what is due (see Handoff). */
+function drainHandoffs(): void {
+  const idle = !live.ctx || live.ctx.isIdle();
+  const turn = (handoff: Handoff) => handoff.options.triggerTurn !== false;
+  let waiting = false;
+  for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
+  let turnBusy = !idle || [...handoffs.values()].some((handoff) => turn(handoff) && inFlight(handoff, idle));
+  for (const [envelope, handoff] of handoffs) {
+    if (inFlight(handoff, idle)) {
+      waiting = true;
+      continue;
+    }
+    if (handoff.sends >= HANDOFF_SENDS) {
+      if (!handoff.gaveUp) live.ctx?.ui.notify(`${handoff.message.content.split("\n")[0]} — not in this session after ${HANDOFF_SENDS} sends; it stays in ${handoff.file} and is sent again after /reload.`, "warning");
+      handoff.gaveUp = true;
+      continue;
+    }
+    waiting = true;
+    if (turn(handoff) && turnBusy) continue;
+    if (turn(handoff)) turnBusy = true;
+    handoff.sends++;
+    handoff.attempt = { settles, at: Date.now() };
+    live.pi?.sendMessage(handoff.message, handoff.options);
+    confirmHandoff(envelope, handoff);
+  }
+  // Watcher ticks drain too, but a child that ended while the lead was away has none.
+  if (waiting && !drainTimer) {
+    drainTimer = setTimeout(() => {
+      drainTimer = undefined;
+      drainHandoffs();
+    }, HANDOFF_RETRY_MS);
+    drainTimer.unref?.();
+  }
+}
+
+/**
+ * Send what `build` makes of queued `file` to the lead; it takes effect (`apply`) when confirmed.
+ * `re`: the order a terminal report closes, so a close note doesn't list it as unreported meanwhile.
+ * Returns false: the file stays until then.
+ */
+function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string }): false {
+  const envelope = basename(file);
+  if (!handoffs.has(envelope)) {
+    const { message, options, apply = () => {}, re } = build();
+    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, sends: 0 });
+  }
+  drainHandoffs();
+  return false;
+}
+
+/** The lead's run settled: a send it didn't take up is lost; confirm what reached its session, send what is due. */
+export function settleHandoffs(): void {
+  settles++;
+  drainHandoffs();
+}
+
+/** Session shutdown: what is still in flight stays on disk for the next lead session that watches the child. */
+export function dropHandoffs(): void {
+  handoffs.clear();
+  clearTimeout(drainTimer);
+  drainTimer = undefined;
+}
+
+/** Orders of a child whose terminal report is on its way to the lead. */
+function reportsInFlight(sessionFile: string): Set<string> {
+  return new Set([...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])));
+}
+
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */
-function deliverTakeover(running: RunningSubagent, payload: OrderTakeover): void {
-  live.pi?.sendMessage({
-    customType: "subagent_takeover",
-    content: `Sub-agent "${running.name}": ${payload.report}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, re: payload.re },
-  }, { triggerTurn: false });
+function takeoverMessage(running: RunningSubagent, payload: OrderTakeover): ParentMessage {
+  return {
+    message: {
+      customType: "subagent_takeover",
+      content: `Sub-agent "${running.name}": ${payload.report}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, re: payload.re },
+    },
+    options: { triggerTurn: false },
+  };
 }
 
 /** A starting child will not run some inbox messages (maybe delivered, or pre-upgrade); the lead decides. */
-function deliverInboxNote(running: RunningSubagent, payload: InboxNote): void {
-  live.pi?.sendMessage({
-    customType: "subagent_inbox_note",
-    content: `Sub-agent "${running.name}": ${payload.report}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, state: payload.state, ids: payload.ids },
-  }, { triggerTurn: true, deliverAs: "steer" });
+function inboxNoteMessage(running: RunningSubagent, payload: InboxNote): ParentMessage {
+  return {
+    message: {
+      customType: "subagent_inbox_note",
+      content: `Sub-agent "${running.name}": ${payload.report}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, state: payload.state, ids: payload.ids },
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+  };
 }
 
 /**
@@ -316,16 +455,19 @@ function deliverInboxNote(running: RunningSubagent, payload: InboxNote): void {
  * (`inPane`: Enter focuses the pane, `a` doesn't apply) and leave the lead model a
  * display-only record of the question and, later, whether it was answered or cancelled (never the answer, A2-2).
  */
-function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestionNote): void {
+function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestionNote): ParentMessage {
   if (payload.state === "asked-user") (running.questions ??= new Map()).set(payload.id, { re: payload.re, audience: "user", question: payload.question, inPane: true });
   else running.questions?.delete(payload.id);
-  live.pi?.sendMessage({
-    customType: "subagent_user_question",
-    content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
-    display: true,
-    details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
-  }, { triggerTurn: false });
   updateWidget();
+  return {
+    message: {
+      customType: "subagent_user_question",
+      content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
+      display: true,
+      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
+    },
+    options: { triggerTurn: false },
+  };
 }
 
 /**
@@ -336,7 +478,7 @@ function deliverUserQuestionNote(running: RunningSubagent, payload: UserQuestion
  * message so each keeps its own reply hint and details.
  */
 export function deliverPendingQuestion(running: RunningSubagent): void {
-  deliverQuestions(running.sessionFile, (payload) => {
+  deliverQuestions(running.sessionFile, (payload, file) => handOff(file, running.sessionFile, () => {
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
@@ -355,8 +497,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       : "";
     const choices = options?.length ? `\n\nOptions${multiSelect ? " (pick any)" : ""}: ${options.map((o) => o.label).join(" · ")}` : "";
 
-    live.pi?.sendMessage(
-      {
+    return {
+      message: {
         customType: "subagent_question",
         content: `Sub-agent "${name}" asks ${id}${re ? ` (re ${re})` : ""} (${formatElapsed(elapsed)}):\n\n${payload.question}${choices}${userHint}${replyHint}`,
         display: true,
@@ -370,9 +512,9 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
           ...(sessionId ? { sessionId } : {}),
         },
       },
-      { triggerTurn: true, deliverAs: "steer" },
-    );
-  });
+      options: { triggerTurn: true, deliverAs: "steer" },
+    };
+  }));
 }
 
 /** Candidate consumers of a provider's contract change: the session's live and closed children in other repos. */
@@ -388,47 +530,61 @@ function relayCandidates(provider: RunningSubagent) {
  */
 export function deliverPendingReport(running: RunningSubagent): void {
   if (!live.pi) return;
-  deliverReports(running.sessionFile, (payload) => {
+  deliverReports(running.sessionFile, (payload, file) => {
     // Acks only move the order to accepted: no message, no turn.
     if (isOrderAck(payload)) {
       setOrderState(running, payload.re, "accepted");
       updateWidget();
-      return;
+      return true;
     }
-    if (isTakeover(payload)) return deliverTakeover(running, payload);
-    if (isInboxNote(payload)) return deliverInboxNote(running, payload);
-    if (isUserQuestionNote(payload)) return deliverUserQuestionNote(running, payload);
-    const { name, agent, cwd, intent } = running;
-    const { aborted, re, status, fields } = payload;
-    // One report per order: an order already closed (by a close note or an earlier report) is final, so a
-    // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
-    const current = re ? childOrders(running).get(re) : undefined;
-    const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
-    if (late) {
-      live.pi!.sendMessage({
+    if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
+    if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
+    if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
+    return handOff(file, running.sessionFile, () => reportMessage(running, payload));
+  });
+}
+
+/** A terminal report for the lead; `apply` closes its order and records it as the latest report. */
+function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMessage & { apply?: () => void; re?: string } {
+  const { name, agent, cwd, intent } = running;
+  const { aborted, re, status, fields } = payload;
+  // One report per order: an order already closed (by a close note or an earlier report) is final, so a
+  // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
+  const current = re ? childOrders(running).get(re) : undefined;
+  const late = status !== "unknown-order" && (current === "reported" || current === "cancelled");
+  if (late) {
+    return {
+      message: {
         customType: "subagent_report",
         content: `Sub-agent "${name}": late report on ${re}${aborted ? " (aborted)" : ""}, ignored: ${re} is already closed.\n\n${payload.report}`,
         display: true,
         details: { name, agent, cwd, intent, aborted, re, late: true, ...(status ? { status } : {}), ...(fields ? { fields } : {}) },
-      }, { triggerTurn: false });
-      return;
-    }
-    if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
-    // With fields the chip already carries the status.
-    const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
-    const chip = fields ? ` [${formatReportChip(fields)}]` : "";
-    running.lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
-    if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: running.lastReport.status, chip: running.lastReport.chip });
-    const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
-    live.pi!.sendMessage({
+      },
+      options: { triggerTurn: false },
+    };
+  }
+  // With fields the chip already carries the status.
+  const flags = [aborted ? "aborted" : "", fields ? "" : status ?? ""].filter(Boolean).join(", ");
+  const chip = fields ? ` [${formatReportChip(fields)}]` : "";
+  const lastReport = { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" as const : "unknown" as const), chip: fields ? formatReportChip(fields) : status ?? "reported", text: payload.report };
+  const consumers = fields?.contractChanges ? relayCandidates(running) : undefined;
+  return {
+    message: {
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
         (consumers ? `\n\n${contractRelayNote(consumers)}` : ""),
       display: true,
       details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
-    }, { triggerTurn: true, deliverAs: "steer" });
-    updateWidget();
-  });
+    },
+    options: { triggerTurn: true, deliverAs: "steer" },
+    ...(re && status !== "unknown-order" ? { re } : {}),
+    apply: () => {
+      if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
+      running.lastReport = lastReport;
+      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip });
+    },
+  };
 }
 
 /**
@@ -463,34 +619,74 @@ export type ParentMessage = { message: { customType: string; content: string; di
 
 /**
  * Inbox messages still queued (`lines`) or taken but not deleted (`maybe`) for a
- * closed child; their raw lines move to `${inbox}.undelivered-<ts>`. `errors`
- * names each file that could not be read; the others are still listed.
+ * closed child, read without touching them, except what `skip` names. `errors`
+ * names each file that could not be read; the others are still listed. `plan`
+ * moves their raw lines to `${inbox}.undelivered-<ts>` and marks pre-upgrade
+ * archives listed (its `orders` are filled in by the caller).
  */
-function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[] } {
-  const scan = scanInbox(sessionFile);
+function readUndelivered(sessionFile: string, now: number, skip: ReadonlySet<string>): { lines: InboxMessage[]; maybe: InboxMessage[]; archives: string[]; file?: string; errors: string[]; plan: ClosePlan } {
+  const scan = scanInbox(sessionFile, skip);
   // Pre-upgrade archives stay on disk; renamed `.listed` so the next close doesn't list them again.
   const archives = scan.archives.map(({ dir, messages }) => {
-    try {
-      renameSync(dir, `${dir}.listed`);
-      dir = `${dir}.listed`;
-    } catch {}
     const ids = messages.map((message) => message.id).filter(Boolean);
-    return `${dir}: ${messages.length} message(s)${ids.length ? ` (${ids.join(", ")})` : ""}`;
+    return `${dir}.listed: ${messages.length} message(s)${ids.length ? ` (${ids.join(", ")})` : ""}`;
   });
   const parse = (line: string) => parseInboxLine(line) ?? { kind: "order" as const, text: line };
   const raw = [...scan.undelivered, ...scan.maybeDelivered];
-  if (raw.length === 0) return { lines: [], maybe: [], archives, errors: scan.errors };
-  const file = `${sessionFile}.inbox.undelivered-${now}`;
-  try {
-    appendFileSync(file, raw.join("\n") + "\n");
-    for (const taken of scan.files) {
-      try {
-        unlinkSync(taken);
-      } catch {}
-    }
-  } catch {} // The note still carries every message; a failed move only leaves the files in place.
-  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors };
+  const file = raw.length ? `${sessionFile}.inbox.undelivered-${now}` : undefined;
+  const plan: ClosePlan = { ...(file ? { undelivered: file } : {}), lines: raw, files: file ? scan.files : [], archives: scan.archives.map(({ dir }) => dir), orders: [] };
+  return { lines: scan.undelivered.map(parse), maybe: scan.maybeDelivered.map(parse), archives, file, errors: scan.errors, plan };
 }
+
+/** Carry out a close's plan; safe to repeat. A step that fails leaves its files for the saved note's next run. */
+function runClosePlan(plan: ClosePlan, orders: OrderTracking): void {
+  for (const dir of plan.archives) {
+    if (!existsSync(dir)) continue;
+    try {
+      renameSync(dir, `${dir}.listed`);
+    } catch {}
+  }
+  if (plan.undelivered && plan.files.length) {
+    try {
+      if (!statSync(plan.undelivered, { throwIfNoEntry: false })?.isFile()) writeAtomic(plan.undelivered, plan.lines.join("\n") + "\n");
+      for (const taken of plan.files) {
+        try {
+          unlinkSync(taken);
+        } catch {}
+      }
+    } catch {} // Not moved: the inbox files stay until the lines are kept.
+  }
+  for (const id of plan.orders) setOrderState(orders, id, "reported");
+}
+
+/** Finish the plans of this child's saved, not yet delivered closes; what they name is not listed again. */
+function resumeSavedCloses(running: OrderTracking): { paths: Set<string>; orders: Set<string> } {
+  const covered = { paths: new Set<string>(), orders: new Set<string>() };
+  let files: string[] = [];
+  try {
+    files = queuedFiles(`${running.sessionFile}.reports`);
+  } catch {}
+  for (const file of files) {
+    let payload: any;
+    try {
+      payload = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const plan = isCloseEnvelope(payload) ? payload.cleanup : undefined;
+    if (!plan) continue;
+    runClosePlan(plan, running);
+    for (const path of [...plan.files, ...plan.archives]) covered.paths.add(path);
+    for (const id of plan.orders) covered.orders.add(id);
+  }
+  return covered;
+}
+
+/**
+ * A terminal message; `envelope`: its file in the child's `.reports/` when it was saved there to be retried (sendFinal).
+ * `onConfirm`: the close to run once the lead has it, when it couldn't be saved.
+ */
+export type FinalMessage = ParentMessage & { envelope?: string; onConfirm?: () => void };
 
 /**
  * The ONE terminal message for a closed child. `result` is what the close
@@ -498,22 +694,44 @@ function takeUndelivered(sessionFile: string, now: number): { lines: InboxMessag
  * lines the child never took and orders it accepted but never reported are
  * listed in a single `subagent_undelivered` steer instead. Every open order is
  * closed here: this message (or an auto-exit child's final result) is its reply.
+ * `finish` completes the message (e.g. worktree lines). A2-6: the message is saved
+ * in the child's `.reports/` (`envelope`) before the inbox is moved and the
+ * orders closed; if it can't be saved, both wait until the lead has it (`onConfirm`).
  */
 export function closeNote(
   running: Pick<RunningSubagent, "name" | "agent" | "sessionFile" | "persistent" | "orders">,
   result: ParentMessage,
   now = Date.now(),
-): ParentMessage {
-  const undelivered = takeUndelivered(running.sessionFile, now);
-  const { accepted, queued } = openOrders(running);
+  finish: (note: ParentMessage) => ParentMessage = (note) => note,
+): FinalMessage {
+  const covered = resumeSavedCloses(running);
+  const undelivered = readUndelivered(running.sessionFile, now, covered.paths);
+  // An order whose report is on its way to the lead is not open: the report closes it. Nor is one a saved close closes.
+  const inFlight = new Set([...reportsInFlight(running.sessionFile), ...covered.orders]);
+  const open = openOrders(running);
+  const accepted = open.accepted.filter((id) => !inFlight.has(id));
+  const queued = open.queued.filter((id) => !inFlight.has(id));
   const listed = new Set([...undelivered.lines, ...undelivered.maybe].map((line) => line.id).filter(Boolean));
   // An auto-exit child's final result answers every order it took.
   const unreported = running.persistent
     ? [...accepted.map((id) => `${id} (accepted)`), ...queued.filter((id) => !listed.has(id)).map((id) => `${id} (queued, never picked up)`)]
     : [];
-  for (const id of [...accepted, ...queued]) setOrderState(running, id, "reported");
+  const closeOrders = [...accepted, ...queued];
+  // Saved before anything is closed; unsaved, it is sent from memory and the close runs once the lead has it.
+  const saveThenClose = (final: ParentMessage, plan: ClosePlan): FinalMessage => {
+    let envelope: string;
+    try {
+      envelope = saveFinal(running.sessionFile, final, plan);
+    } catch {
+      return { ...final, onConfirm: () => runClosePlan(plan, running) };
+    }
+    runClosePlan(plan, running);
+    return { ...final, envelope };
+  };
   const error = undelivered.errors.join("; ");
-  if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) return result;
+  if (!error && !undelivered.lines.length && !undelivered.maybe.length && !undelivered.archives.length && !unreported.length) {
+    return closeOrders.length ? saveThenClose(finish(result), { lines: [], files: [], archives: [], orders: closeOrders }) : finish(result);
+  }
 
   const show = (line: InboxMessage) => {
     const text = line.text.length > 500 ? `${line.text.slice(0, 500)}…` : line.text;
@@ -531,7 +749,7 @@ export function closeNote(
     ...(error ? [`Part of its inbox could not be read: ${error}. Verify before assuming queued messages ran.`] : []),
     `Resend with subagent_message({ name: "${running.name}", message: "…" }); it reopens the session.`,
   ];
-  return {
+  const note = finish({
     message: {
       customType: "subagent_undelivered",
       content: sections.join("\n\n"),
@@ -549,5 +767,81 @@ export function closeNote(
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
+  });
+  return saveThenClose(note, { ...undelivered.plan, orders: closeOrders });
+}
+
+/** Save a terminal message in the child's `.reports/` (CloseEnvelope), with its close's plan; returns its file. Throws when it can't. */
+function saveFinal(sessionFile: string, final: ParentMessage, cleanup?: ClosePlan): string {
+  const { customType, content, details = {} } = final.message;
+  if (customType !== "subagent_undelivered" && customType !== "subagent_result") throw new Error(`not a terminal message: ${customType}`);
+  return enqueue(`${sessionFile}.reports`, { v: 2, state: "closed", customType, triggerTurn: !!final.options.triggerTurn, report: content, details, ...(cleanup ? { cleanup } : {}) } satisfies CloseEnvelope);
+}
+
+/** The message a saved terminal message (CloseEnvelope) stands for. */
+function closeEnvelopeMessage(payload: CloseEnvelope): ParentMessage {
+  return {
+    message: { customType: payload.customType, content: payload.report, display: true, details: payload.details },
+    options: payload.triggerTurn ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false },
   };
+}
+
+/**
+ * Send a child's terminal message (close note or result card): saved in its `.reports/` first (closeNote
+ * already did when it closed something) and delivered like a report (A2-4), so Esc or a lead restart doesn't
+ * lose it. One that can't be saved is retried from memory for this lead session.
+ */
+export function sendFinal(sessionFile: string, final: FinalMessage): void {
+  const { envelope, onConfirm, ...message } = final;
+  let file = envelope;
+  if (!file && !onConfirm) {
+    try {
+      file = saveFinal(sessionFile, message);
+    } catch {}
+  }
+  // Unsaved: kept in memory and retried like a saved one for this lead session.
+  handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, () => ({ ...message, apply: onConfirm }));
+}
+
+/**
+ * A2-6: lead start. A child of this lead (`registryDir`, `owner`) with no pane
+ * on the tmux server it was launched on (`listPanes(socket)`: every flock child
+ * pane's state there) ended while the lead was away, and no watcher will read
+ * what it left: deliver its queued questions and reports, then one close note
+ * for its open orders and inbox (none when nothing is open). `running`: names
+ * already watched. A child whose server isn't recorded (launched before it was)
+ * or can't be listed is left alone: it may still run there.
+ */
+export function reconcileEndedChildren(registryDir: string, owner: string, listPanes: (socket: string) => Array<{ owner?: unknown; name?: unknown; sessionFile?: unknown }>, running: ReadonlySet<string>): void {
+  const servers = new Map<string, ReturnType<typeof listPanes> | null>();
+  const panesOn = (socket: string) => {
+    if (!servers.has(socket)) {
+      try {
+        servers.set(socket, listPanes(socket));
+      } catch {
+        servers.set(socket, null);
+      }
+    }
+    return servers.get(socket)!;
+  };
+  for (const [name, entry] of Object.entries(readNameRegistry(registryDir))) {
+    const sessionFile = entry?.sessionFile;
+    if (typeof sessionFile !== "string" || running.has(name) || typeof entry.tmuxSocket !== "string") continue;
+    const panes = panesOn(entry.tmuxSocket);
+    if (!panes || panes.some((pane) => pane.sessionFile === sessionFile || (pane.owner === owner && pane.name === name))) continue;
+    const loadout = readSubagentLoadout(sessionFile);
+    const child: RunningSubagent = {
+      id: `ended-${name}`, name, task: "", surface: "", startTime: Date.now(), sessionFile, registryDir,
+      agent: loadout?.agent ?? undefined, cwd: loadout?.cwd ?? undefined, intent: loadout?.intent,
+      persistent: true, interactive: true, statusState: createStatusState({ startTimeMs: Date.now() }),
+    };
+    deliverPendingQuestion(child);
+    deliverPendingReport(child);
+    const quiet: ParentMessage = {
+      message: { customType: "subagent_result", content: `Sub-agent "${name}" ended while the lead was away.`, display: true, details: { name, agent: child.agent } },
+      options: { triggerTurn: false },
+    };
+    const note = closeNote(child, quiet);
+    if (note !== quiet) sendFinal(sessionFile, note);
+  }
 }

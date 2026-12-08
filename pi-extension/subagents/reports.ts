@@ -72,7 +72,17 @@ export function userQuestionLine(note: UserQuestionNote): string {
  * reached the model), or left by a pre-upgrade version (`pre-upgrade`: archived).
  */
 export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: string[]; report: string };
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote;
+/**
+ * A closed child's terminal message (close note or result card), written by the lead before the close consumes
+ * its inbox and orders, or before it is first sent (A2-6), so it outlives a lost send. Only these two types load back.
+ */
+export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result"; triggerTurn: boolean; report: string; details: Record<string, unknown>; cleanup?: ClosePlan };
+/**
+ * What a close does once its message is saved (A2-6): move the inbox `files` (their raw `lines`) to
+ * `undelivered`, mark `archives` listed, close `orders`. Every step can run again; a later close skips what it names.
+ */
+export type ClosePlan = { undelivered?: string; lines: string[]; files: string[]; archives: string[]; orders: string[] };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -131,12 +141,14 @@ export function contractRelayNote(consumers: ConsumerCandidate[]): string {
 let sequence = 0;
 let lastTs = 0;
 
-/** Atomically add one JSON payload to a queue dir; files sort in write order. */
-export function enqueue(dir: string, payload: unknown): void {
+/** Atomically add one JSON payload to a queue dir; files sort in write order. Returns the file. */
+export function enqueue(dir: string, payload: unknown): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A clock step back must not sort a later write first.
   lastTs = Math.max(Date.now(), lastTs);
-  writeAtomic(join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`), JSON.stringify(payload));
+  const file = join(dir, `${lastTs}-${String(sequence++).padStart(12, "0")}-${randomUUID()}.json`);
+  writeAtomic(file, JSON.stringify(payload));
+  return file;
 }
 
 /** Write `file` via `${file}.tmp` and a rename, so readers never see it half written; a failed write leaves no temp file. */
@@ -183,7 +195,17 @@ export function isUserQuestionNote(payload: ReportPayload): payload is UserQuest
   return (state === "asked-user" || state === "user-answered") && typeof id === "string" && !!id;
 }
 
-export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload) => void): void {
+export function isCloseEnvelope(payload: ReportPayload): payload is CloseEnvelope {
+  const { state, details, customType } = payload as CloseEnvelope;
+  return state === "closed" && (customType === "subagent_undelivered" || customType === "subagent_result") && !!details && typeof details === "object";
+}
+
+/**
+ * Hand each queued report to `deliver`, oldest first. Its file is deleted
+ * afterwards unless `deliver` returns false: then the caller deletes it once
+ * the payload took effect (see orders.ts handOff).
+ */
+export function deliverReports(sessionFile: string, deliver: (payload: ReportPayload, file: string) => boolean | unknown): void {
   for (const file of queuedFiles(`${sessionFile}.reports`)) {
     let payload: any;
     try {
@@ -195,8 +217,7 @@ export function deliverReports(sessionFile: string, deliver: (payload: ReportPay
       try { renameSync(file, `${file}.rejected`); } catch {}
       continue;
     }
-    deliver(payload);
-    unlinkSync(file);
+    if (deliver(payload, file) !== false) unlinkSync(file);
   }
 }
 
@@ -206,9 +227,10 @@ export function queueQuestion(sessionFile: string, payload: QueuedQuestion): voi
 
 /**
  * Deliver queued `ask_question` payloads in order. Malformed, non-v2, id-less or
- * question-less files are dropped so they never block the queue.
+ * question-less files are dropped so they never block the queue. A delivered
+ * file is deleted unless `deliver` returns false, as in deliverReports.
  */
-export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion) => void): void {
+export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQuestion, file: string) => boolean | unknown): void {
   for (const file of queuedFiles(`${sessionFile}.ask.d`)) {
     let payload: any;
     try {
@@ -216,9 +238,10 @@ export function deliverQuestions(sessionFile: string, deliver: (payload: QueuedQ
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
     }
+    const valid = payload?.v === 2 && typeof payload.id === "string" && payload.id && typeof payload.question === "string" && payload.question;
+    if (valid && deliver(payload, file) === false) continue;
     try {
       unlinkSync(file);
     } catch {}
-    if (payload?.v === 2 && typeof payload.id === "string" && payload.id && typeof payload.question === "string" && payload.question) deliver(payload);
   }
 }

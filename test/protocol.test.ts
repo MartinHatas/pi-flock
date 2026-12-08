@@ -72,13 +72,15 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
   const cleanup: Array<() => void> = [];
   beforeEach(() => mock.timers.enable({ apis: ["setInterval"] }));
   afterEach(() => {
-    for (const fn of cleanup.splice(0)) fn();
+    // Newest first: each child's env restore puts back what the one before it set.
+    for (const fn of cleanup.splice(0).reverse()) fn();
     mock.timers.reset();
   });
 
-  async function bootV2Child(opts: { autoExit?: boolean; beforeStart?: (sessionFile: string) => void } = {}) {
-    const dir = createTestDir("pi-v2-");
-    const sessionFile = join(dir, "child.jsonl");
+  /** `sessionFile` and `reason` (session_start's): a reloaded child, the same session in a new extension instance. */
+  async function bootV2Child(opts: { autoExit?: boolean; beforeStart?: (sessionFile: string) => void; sessionFile?: string; reason?: string } = {}) {
+    const sessionFile = opts.sessionFile ?? join(createTestDir("pi-v2-"), "child.jsonl");
+    const dir = dirname(sessionFile);
     opts.beforeStart?.(sessionFile);
     const restoreEnv = setEnv({
       ...Object.fromEntries(ENV.map((key) => [key, undefined])),
@@ -98,7 +100,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       api.sendUserMessage = (text: string, options?: any) => userMessages.push({ text, deliverAs: options?.deliverAs });
     });
     const fire = (event: string, payload: any = {}) => { fireAll(event, payload, ctx); };
-    fire("session_start");
+    fire("session_start", opts.reason ? { reason: opts.reason } : {});
     cleanup.push(() => {
       fire("session_shutdown");
       restoreEnv();
@@ -113,6 +115,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     const end = (reply: string, stopReason = "stop") => {
       running = false;
       fire("agent_end", { messages: [{ role: "assistant", stopReason, content: [{ type: "text", text: reply }] }] });
+      fire("agent_settled", { aborted: false });
     };
     return {
       sessionFile, userMessages, infos, start, end, tools,
@@ -160,6 +163,27 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       { v: 2, re: "wo-3", state: "accepted" },
       { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false, fields: { status: "done" } },
     ]);
+  });
+
+  it("A2-7: after /reload an idle child still takes orders, and a turn typed in its pane reports nothing", async () => {
+    const child = await bootV2Child();
+    child.start("task");
+    child.end("Status: done (task)");
+    assert.deepEqual(child.reports().map((report: any) => [report.re, report.state]), [["wo-1", "accepted"], ["wo-1", "report"]]);
+    child.fire("session_shutdown", { reason: "reload" });
+
+    const reloaded = await bootV2Child({ sessionFile: child.sessionFile, reason: "reload" });
+    reloaded.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    reloaded.tick();
+    assert.deepEqual(reloaded.userMessages.map((message) => message.text), ["[orchestrator order wo-2]\nGoal: two"], "the inbox is open");
+    reloaded.run("Status: done (two)");
+    assert.deepEqual(reloaded.reports().map((report: any) => [report.re, report.state, report.report]), [["wo-2", "accepted", undefined], ["wo-2", "report", "Status: done (two)"]]);
+    reloaded.fire("session_shutdown", { reason: "reload" });
+
+    const again = await bootV2Child({ sessionFile: child.sessionFile, reason: "reload" });
+    again.start("what changed?");
+    again.end("Nothing.");
+    assert.deepEqual(again.reports(), [], "the human's turn is not a report on the launch order");
   });
 
   it("delivers info as a nextTurn message with no turn and no report, even mid-run", async () => {
@@ -807,11 +831,55 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-8: a message whose id can't be saved is not sent, and the id is not handed out twice", () => {
+    const dir = createTestDir("pi-v2-idsave-");
+    try {
+      const child = makeChild(dir);
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null, lastOrder: 1 });
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const fail = failFs("renameSync", (path) => path.includes("subagent-registry.json.tmp"), "ENOSPC");
+      let failed: any;
+      try {
+        failed = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      } finally {
+        fail.restore();
+      }
+      assert.equal(fail.failures(), 1);
+      assert.match(failed.details.error, /^Message not sent to "api": could not save its id in .* \(ENOSPC\)\. Retry\.$/);
+      assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
+      assert.deepEqual([...testApi.childOrders(child)], [], "no order tracked");
+      assert.deepEqual(readdirSync(child.registryDir).filter((name) => name.includes(".tmp")), [], "no temp file left");
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: x" }).content[0].text, /^Order wo-2 queued/);
+      assert.match(testApi.handleSubagentSteer({ name: "api", message: "Goal: y" }).content[0].text, /^Order wo-3 queued/);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-8 review: a registry-backed child without an entry gets no id (no second wo-1)", () => {
+    const dir = createTestDir("pi-v2-noentry-");
+    try {
+      const child = makeChild(dir);
+      registerName(child.registryDir, "other", { sessionFile: join(dir, "other.jsonl"), sessionId: null });
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const result = testApi.handleSubagentSteer({ name: "api", message: "Goal: x" });
+      assert.match(result.details.error, /^Message not sent to "api": .*no entry for "api" in the name registry/);
+      assert.deepEqual(queuedInbox(child.sessionFile), [], "nothing sent");
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("applies acks silently and sends terminal reports tagged with their order", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-acks-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-1", "queued");
@@ -843,15 +911,400 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("A2-4: a busy lead gets a report or question once it is idle, one turn at a time; the order closes and the file goes only once it is in the lead session", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-handoff-");
+    const { api, sentMessages, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const inSession = () => lead.entries.map((entry) => entry.customType);
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-2", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 0, "nothing that starts a turn goes to a busy lead");
+      assert.equal(testApi.openOrdersLabel(child), "wo-1", "not closed before the lead has it");
+      assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 2, "files kept");
+      // Meanwhile a close note does not call wo-1 unreported: its report is on the way.
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      assert.equal(testApi.closeNote(child, quiet, 7), quiet);
+
+      lead.abort(); // Esc in the lead: Pi clears its queue, then the run settles and the lead is idle.
+      assert.equal(sentMessages.length, 1, "one turn at a time");
+      assert.deepEqual(inSession(), ["subagent_report"]);
+      testApi.deliverPendingReport(child); // the next watcher tick
+      testApi.deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 2);
+      assert.deepEqual(inSession(), ["subagent_report", "subagent_question"]);
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      assert.equal(sentMessages.length, 2);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.equal(child.lastReport.re, "wo-1");
+      assert.equal(queuedFiles(`${child.sessionFile}.reports`).length + queuedFiles(`${child.sessionFile}.ask.d`).length, 0);
+
+      // A lead that stopped after Pi had the report, before the file went: it takes effect, not sent twice.
+      testApi.setOrderState(child, "wo-3", "accepted");
+      queueReport(child.sessionFile, { v: 2, re: "wo-3", state: "report", report: "Status: done", aborted: false });
+      const [file] = queuedFiles(`${child.sessionFile}.reports`);
+      lead.entries.push({ type: "custom_message", customType: "subagent_report", details: { re: "wo-3", envelope: file.split("/").at(-1) } });
+      testApi.deliverPendingReport(child);
+      assert.equal(sentMessages.length, 2);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-3"), "reported");
+      assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-4 review: a report queued between Esc and the settle reaches the lead once", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-esc-window-");
+    const { api, sentMessages, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      lead.escape(); // Esc cleared the queue; the run is still ending.
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(child);
+      lead.settle(true); // A steer sent now would stay queued for the lead's next run.
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.details.re]), [["subagent_report", "wo-1"]], "once");
+      assert.equal(sentMessages.length, 1);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+      assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review 2: an auto-exit child's result card survives Esc in a busy lead and a lead restart", async () => {
+    const dir = createTestDir("pi-v2-result-card-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const cards = () => lead.entries.filter((entry) => entry.customType === "subagent_result").map((entry) => entry.content);
+    try {
+      const scout = makeChild(dir, { name: "scout", agent: "scout", persistent: false });
+      const exit = { name: "scout", task: "", summary: "Found 3 call sites", exitCode: 0, elapsed: 9, sessionFile: scout.sessionFile };
+      lead.start();
+      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, exit));
+      assert.equal(queuedFiles(`${scout.sessionFile}.reports`).length, 1, "saved before it is sent");
+      lead.abort(); // Esc, then the run settles: the card goes now.
+      testApi.deliverPendingReport(scout);
+      assert.equal(cards().length, 1);
+      assert.match(cards()[0], /Found 3 call sites/);
+      assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), [], "gone once the lead has it");
+
+      // Lost, then the lead restarts: the saved card is delivered from the child's queue.
+      lead.failRuns(Infinity);
+      testApi.sendFinal(scout.sessionFile, testApi.completionMessage(scout, { ...exit, summary: "Second run" }));
+      lead.failRuns(0);
+      startSession();
+      testApi.deliverPendingReport(scout);
+      assert.deepEqual(cards().map((card) => /Second run/.test(card)), [false, true]);
+      assert.deepEqual(queuedFiles(`${scout.sessionFile}.reports`), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-4 review 3: a poll while another extension's settle handler runs doesn't send the held report again", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-async-settle-");
+    const { api, sentMessages, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(child);
+      const finish = lead.settleAsync(); // our handler sends it; Pi holds it until every handler is done
+      testApi.deliverPendingReport(child); // watcher ticks while the lead looks idle
+      testApi.deliverPendingReport(child);
+      finish();
+      testApi.deliverPendingReport(child);
+      assert.deepEqual(lead.entries.map((entry) => entry.details.re), ["wo-1"], "once");
+      assert.equal(sentMessages.length, 1);
+      assert.deepEqual(queuedFiles(`${child.sessionFile}.reports`), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-4 review 2: a late report of an earlier launch keeps the orders a reopen added", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-late-ledger-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const old = makeChild(dir);
+      testApi.setOrderState(old, "wo-2", "accepted");
+      lead.start();
+      queueReport(old.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(old); // waits for the busy lead
+      const reopened = makeChild(dir);
+      testApi.setOrderState(reopened, "wo-3", "queued", "Goal: next");
+      lead.settle();
+      testApi.deliverPendingReport(old); // confirmed: the old launch's record closes wo-2
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-2": "reported", "wo-3": "queued" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-4 review: an idle send whose run fails to start is sent again, one turn at a time, at most 3 times", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-retry-");
+    const { api, sentMessages, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const notes: string[] = [];
+    lead.ctx.ui.notify = (text: string) => { notes.push(text); };
+    const inSession = () => lead.entries.map((entry) => entry.details.id ?? entry.details.re);
+    // A send no run takes up is lost after 30 s with the lead idle.
+    let clock = Date.now();
+    const now = mock.method(Date, "now", () => clock);
+    const later = () => { clock += 30_000; };
+    try {
+      const child = makeChild(dir);
+      for (const id of ["wo-1", "wo-2", "wo-3"]) testApi.setOrderState(child, id, "accepted");
+      lead.failRuns(1);
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+      testApi.deliverPendingReport(child);
+      assert.deepEqual([sentMessages.length, inSession()], [1, []], "its run failed to start");
+      testApi.deliverPendingReport(child);
+      assert.equal(sentMessages.length, 1, "not yet: it may still be taken up");
+      later();
+      testApi.deliverPendingReport(child);
+      assert.deepEqual([sentMessages.length, inSession()], [2, ["wo-1"]]);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+
+      // The run a report starts keeps the lead busy: the question waits for it to settle.
+      lead.holdRuns();
+      queueReport(child.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-3", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      testApi.deliverPendingReport(child);
+      testApi.deliverPendingQuestion(child);
+      testApi.deliverPendingQuestion(child);
+      assert.deepEqual([sentMessages.length, inSession()], [3, ["wo-1", "wo-2"]]);
+      lead.settle();
+      assert.deepEqual([sentMessages.length, inSession()], [4, ["wo-1", "wo-2", "q-1"]]);
+      lead.settle();
+
+      // Lost every time: three sends, one warning, and the file stays for the next lead session.
+      lead.failRuns(Infinity);
+      queueReport(child.sessionFile, { v: 2, re: "wo-3", state: "report", report: "Status: done", aborted: false });
+      for (let tick = 0; tick < 5; tick++) {
+        testApi.deliverPendingReport(child);
+        later();
+      }
+      assert.equal(sentMessages.length, 7);
+      assert.equal(notes.length, 1);
+      assert.match(notes[0], /not in this session after 3 sends; it stays in .*\.reports\/.*\.json and is sent again after \/reload\.$/);
+      assert.equal(queuedFiles(`${child.sessionFile}.reports`).length, 1);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-3"), "accepted");
+    } finally {
+      now.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6: lead start delivers what a child that ended while the lead was away queued, and closes its open work", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const dir = createTestDir("pi-v2-ended-");
+    const sessionDir = join(dir, "sessions");
+    const registryDir = join(sessionDir, "artifacts", "lead");
+    const register = (name: string) => {
+      const sessionFile = join(dir, `${name}.jsonl`);
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
+      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4, tmuxSocket: "/tmp/flock-test.sock" });
+      return makeChild(dir, { name, sessionFile });
+    };
+    // web still has a pane in another window: not this lead's to reconcile.
+    writeFileSync(join(dir, "panes"), JSON.stringify({ owner: "lead", id: "w1", name: "web", sessionFile: join(dir, "web.jsonl") }) + "\n");
+    const tmux = fakeTmux({ pane: null, script: () => `[ "$1 $2 $3" = "-S /tmp/flock-test.sock list-panes" ] && cat '${join(dir, "panes")}'\nexit 0` });
+    const { api, sentMessages, fire, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    runningMap.clear();
+    try {
+      const ended = register("api");
+      const web = register("web");
+      for (const id of ["wo-2", "wo-3"]) testApi.setOrderState(ended, id, "accepted");
+      testApi.setOrderState(ended, "wo-4", "queued");
+      queueInboxMessage(ended.sessionFile, { v: 2, id: "wo-4", kind: "order", text: "Goal: later" });
+      queueQuestion(ended.sessionFile, { v: 2, id: "q-1", re: "wo-3", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      queueReport(ended.sessionFile, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false });
+      queueReport(web.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: done", aborted: false });
+
+      fire("session_start", { reason: "resume" }, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+      assert.deepEqual(sentMessages.map(({ message }) => [message.customType, message.details.name, message.details.re ?? message.details.id]), [
+        ["subagent_question", "api", "wo-3"], ["subagent_report", "api", "wo-2"], ["subagent_undelivered", "api", undefined],
+      ]);
+      const note = sentMessages[2];
+      assert.match(note.message.content, /^Sub-agent "api" ended while the lead was away\./);
+      assert.match(note.message.content, /Orders accepted but never reported:\n- wo-3 \(accepted\)/);
+      assert.match(note.message.content, /1 undelivered message\(s\):\n\n1\. \[orchestrator order wo-4\] Goal: later/);
+      assert.deepEqual(note.options, { triggerTurn: true, deliverAs: "steer" });
+      assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir, { sessionFile: ended.sessionFile }))), { "wo-2": "reported", "wo-3": "reported", "wo-4": "reported" });
+      assert.deepEqual(queuedFiles(`${ended.sessionFile}.reports`), []);
+      assert.equal(queuedFiles(`${web.sessionFile}.reports`).length, 1, "a live child's queue is its watcher's");
+
+      // The next start finds nothing left to say.
+      sentMessages.length = 0;
+      fire("session_start", { reason: "resume" }, { ...lead.ctx, sessionManager: { ...lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+      assert.deepEqual(sentMessages, []);
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Children registered by lead `lead` in `dir`, a fake tmux running `script`, and `start()`: the lead starting (session_start). */
+  async function endedChildren(dir: string, script: string) {
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const sessionDir = join(dir, "sessions");
+    const registryDir = join(sessionDir, "artifacts", "lead");
+    const register = (name: string, tmuxSocket?: string) => {
+      const sessionFile = join(dir, `${name}.jsonl`);
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: join(dir, name), agentDir: null });
+      registerName(registryDir, name, { sessionFile, sessionId: `${name}-session`, lastOrder: 4, ...(tmuxSocket ? { tmuxSocket } : {}) });
+      const child = makeChild(dir, { name, sessionFile });
+      testApi.setOrderState(child, "wo-2", "accepted");
+      queueInboxMessage(sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
+      return child;
+    };
+    const tmux = fakeTmux({ pane: null, script: () => script });
+    const mock = createMockExtensionApi();
+    (subagentsModule as any).default(mock.api);
+    runningMap.clear();
+    const start = () => mock.fire("session_start", { reason: "resume" }, { ...mock.lead.ctx, sessionManager: { ...mock.lead.ctx.sessionManager, getSessionId: () => "lead", getSessionDir: () => sessionDir } });
+    return { ...mock, register, start, tmux };
+  }
+  const notes = (lead: any) => lead.entries.filter((entry: any) => entry.customType === "subagent_undelivered").map((entry: any) => entry.details.name);
+
+  it("A2-6 review: a close note Esc drops is sent again, and one that can't be saved consumes nothing", async () => {
+    const dir = createTestDir("pi-v2-ended-esc-");
+    const { register, start, tmux, lead } = await endedChildren(dir, "exit 0");
+    try {
+      const api = register("api", "/tmp/flock-test.sock");
+      lead.start(); // The lead is busy when it starts (e.g. resumed mid-run).
+      start();
+      lead.abort(); // Esc, then the run settles: the note goes now.
+      testApi.deliverPendingReport(api); // a later drain confirms it
+      assert.deepEqual(notes(lead), ["api"]);
+      assert.deepEqual(queuedFiles(`${api.sessionFile}.reports`), [], "its envelope goes once the lead has it");
+      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: api.sessionFile })).get("wo-2"), "reported");
+
+      // A lead that stops before the note lands: the next start sends the saved note, and only that one.
+      const web = register("web", "/tmp/flock-test.sock");
+      lead.failRuns(Infinity);
+      start();
+      assert.equal(queuedFiles(`${web.sessionFile}.reports`).length, 1, "saved");
+      assert.equal(queuedInbox(web.sessionFile).length, 0, "then the inbox moved");
+      assert.deepEqual(notes(lead), ["api"], "lost");
+      lead.failRuns(0);
+      start(); // the restarted lead
+      assert.deepEqual(notes(lead), ["api", "web"]);
+      assert.deepEqual(queuedFiles(`${web.sessionFile}.reports`), []);
+
+      // Can't be saved: the note goes from memory, and the inbox and orders are closed once the lead has it.
+      const db = register("db", "/tmp/flock-test.sock");
+      mkdirSync(`${db.sessionFile}.reports`);
+      fs.chmodSync(`${db.sessionFile}.reports`, 0o500);
+      start();
+      fs.chmodSync(`${db.sessionFile}.reports`, 0o700);
+      assert.ok(notes(lead).includes("db"));
+      assert.equal(queuedInbox(db.sessionFile).length, 0);
+      assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: db.sessionFile })).get("wo-2"), "reported");
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review: a child is closed only when the tmux server it was launched on says its pane is gone", async () => {
+    const dir = createTestDir("pi-v2-ended-servers-");
+    writeFileSync(join(dir, "panes"), JSON.stringify({ owner: "lead", id: "w1", name: "live", sessionFile: join(dir, "live.jsonl") }) + "\n");
+    const script = [
+      `[ "$1" = -S ] || exit 0`,
+      `case "$2" in`,
+      `  /sock/a) cat '${join(dir, "panes")}';;`,
+      `  /sock/denied) echo "error connecting to /sock/denied (Permission denied)" >&2; exit 1;;`,
+      `  /sock/gone) echo "error connecting to /sock/gone (No such file or directory)" >&2; exit 1;;`,
+      `esac`,
+    ].join("\n");
+    const { register, start, tmux, lead } = await endedChildren(dir, script);
+    try {
+      const children = [register("live", "/sock/a"), register("denied", "/sock/denied"), register("old"), register("ended", "/sock/gone")];
+      start();
+      assert.deepEqual(notes(lead), ["ended"]);
+      for (const child of children.slice(0, 3)) {
+        assert.equal(queuedInbox(child.sessionFile).length, 1, `${child.name}: inbox kept`);
+        assert.equal(testApi.childOrders(makeChild(dir, { sessionFile: child.sessionFile })).get("wo-2"), "accepted", `${child.name}: order open`);
+      }
+    } finally {
+      runningMap.clear();
+      tmux.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review 3: a saved close whose inbox move failed finishes it later and never gives a second note", () => {
+    const dir = createTestDir("pi-v2-close-resume-");
+    try {
+      const child = makeChild(dir);
+      testApi.setOrderState(child, "wo-2", "accepted");
+      queueInboxMessage(child.sessionFile, { v: 2, id: "wo-3", kind: "order", text: "Goal: later" });
+      const blocked = `${child.sessionFile}.inbox.undelivered-7`;
+      mkdirSync(blocked); // the inbox move fails
+      const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
+      const first = testApi.closeNote(child, quiet, 7);
+      assert.equal(first.message.customType, "subagent_undelivered");
+      assert.equal(queuedInbox(child.sessionFile).length, 1, "not moved");
+
+      // The lead restarts with the note saved but not yet delivered: closing again lists nothing twice.
+      assert.equal(testApi.closeNote(makeChild(dir), quiet, 8), quiet);
+      assert.equal(queuedInbox(child.sessionFile).length, 1, "still blocked");
+      // Unblocked: the saved plan finishes the move, under its own name.
+      rmSync(blocked, { recursive: true });
+      assert.equal(testApi.closeNote(makeChild(dir), quiet, 9), quiet);
+      assert.equal(queuedInbox(child.sessionFile).length, 0);
+      assert.match(readFileSync(blocked, "utf8"), /Goal: later/);
+      assert.equal(existsSync(`${child.sessionFile}.inbox.undelivered-9`), false);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-2"), "reported");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("closes with ONE message listing unreported orders and undelivered inbox lines", () => {
     const dir = createTestDir("pi-v2-close-");
     runningMap.clear();
     try {
       const child = makeChild(dir);
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null });
       runningMap.set("c1", child);
       testApi.setOrderState(child, "wo-1", "reported");
       testApi.setOrderState(child, "wo-2", "accepted");
-      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1 by in-memory counter (no registry entry)
+      testApi.handleSubagentSteer({ name: "api", message: "Goal: three" }); // wo-1: the registry entry has no counter yet
       const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
       const note = testApi.closeNote(child, quiet, 7);
       assert.equal(note.message.customType, "subagent_undelivered");
@@ -872,13 +1325,16 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
   it("shows a late report on an order a close note already closed without waking the lead (B11)", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-late-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-1", "accepted");
       const quiet = testApi.userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 5 });
-      assert.deepEqual(testApi.closeNote(child, quiet, 7).message.details.openOrders, ["wo-1 (accepted)"]);
+      const note = testApi.closeNote(child, quiet, 7);
+      assert.deepEqual(note.message.details.openOrders, ["wo-1 (accepted)"]);
+      rmSync(note.envelope); // The close note reached the lead.
 
       // Reopened: the aborted wo-1 report queued as the pane died arrives, then wo-2 reports normally.
       const reopened = makeChild(dir);
@@ -903,9 +1359,37 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
       testApi.setOrderState(child, "wo-1", "accepted");
       testApi.setOrderState(child, "wo-2", "accepted");
       const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
-      assert.equal(testApi.closeNote(child, result), result);
+      const final = testApi.closeNote(child, result);
+      assert.deepEqual([final.message, final.options], [result.message, result.options]);
+      assert.ok(existsSync(final.envelope), "saved before its orders close");
       assert.deepEqual(Object.fromEntries(testApi.childOrders(makeChild(dir))), { "wo-1": "reported", "wo-2": "reported" });
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("A2-6 review 3: an auto-exit result that can't be saved closes its orders only once the lead has it, and Esc doesn't lose it", async () => {
+    const dir = createTestDir("pi-v2-auto-unsaved-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir, { persistent: false });
+      testApi.setOrderState(child, "wo-1", "accepted");
+      mkdirSync(`${child.sessionFile}.reports`);
+      fs.chmodSync(`${child.sessionFile}.reports`, 0o500);
+      const result = { message: { customType: "subagent_result", content: "done", display: true }, options: { triggerTurn: true, deliverAs: "steer" } };
+      const final = testApi.closeNote(child, result);
+      assert.equal(final.envelope, undefined);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "accepted", "open until the lead has its reply");
+      lead.start();
+      testApi.sendFinal(child.sessionFile, final);
+      lead.abort(); // Esc in the busy lead, then the run settles: the result goes now.
+      lead.settle(); // the run it started settles: confirmed
+      assert.deepEqual(lead.entries.map((entry) => entry.content), ["done"]);
+      assert.equal(testApi.childOrders(makeChild(dir)).get("wo-1"), "reported");
+    } finally {
+      fs.chmodSync(`${dir}/api.jsonl.reports`, 0o700);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -957,10 +1441,12 @@ describe("protocol nudges (P-9, P-10)", () => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-nudge-q-");
     const tmux = fakeTmux({ pane: null, script: () => "exit 0" });
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = { ...makeChild(dir), surface: "%pi-test-nudge-q", registryDir: join(dir, "artifacts") };
+      registerName(child.registryDir, "api", { sessionFile: child.sessionFile, sessionId: null });
       runningMap.clear();
       runningMap.set("c1", child);
       queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-7", audience: "orchestrator", name: "api", agent: "", question: "a?" });
@@ -1027,8 +1513,9 @@ describe("protocol nudges (P-9, P-10)", () => {
   it("shows a takeover as a dim display-only message that keeps the order open", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-takeover-");
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = makeChild(dir);
       testApi.setOrderState(child, "wo-7", "accepted");
@@ -1052,8 +1539,9 @@ describe("protocol v2 inbox notes at the parent (A2-3)", () => {
   it("steers the lead with the messages a starting child will not run and keeps the order open", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-maybe-");
-    const { api, sentMessages } = createMockExtensionApi();
+    const { api, sentMessages, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     try {
       const child = { id: "c1", name: "api", agent: "repo", surface: "%7", sessionFile: join(dir, "api.jsonl"), startTime: 0, statusState: createStatusState({ startTimeMs: 0 }) } as any;
       testApi.setOrderState(child, "wo-2", "accepted");
@@ -1098,10 +1586,10 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { queueQuestion } = await import("../pi-extension/subagents/reports.ts");
     // A headless child routes the user's question here, so the lead model asks the user.
     {
-      const { api, sentMessages, registeredMessageRenderers, fire } = createMockExtensionApi();
+      const { api, sentMessages, registeredMessageRenderers, fire, lead } = createMockExtensionApi();
       (subagentsModule as any).default(api);
       const notes: string[] = [];
-      fire("session_start", {}, { hasUI: true, sessionManager: { getBranch: () => [] },
+      fire("session_start", {}, { ...lead.ctx, hasUI: true,
         ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}: ${text}`) } });
       const child = makeChild(dir);
       queueQuestion(child.sessionFile, { v: 2, id: "q-3", re: "wo-7", audience: "user", name: "api", agent: "repo", question: "Ship on\nFriday?" });
@@ -1134,8 +1622,9 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
 
   it("puts report fields into details and a header chip; reports without fields have no chip", withFakeTmux(async (dir) => {
     const { queueReport, formatReportChip } = await import("../pi-extension/subagents/reports.ts");
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     const child = makeChild(dir);
     const fields = { status: "done" as const, contractChanges: "GET /x", branch: "feat/x", commit: "abc1234def" };
     assert.equal(formatReportChip(fields), "done · contract changes · branch feat/x@abc1234");
@@ -1177,8 +1666,9 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
     const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
     const runningMap = testApi.runningSubagents as Map<string, any>;
-    const { api, sentMessages, registeredMessageRenderers } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
+    startSession();
     const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
     const provider = { ...makeChild(dir), cwd: "/r/api" };
     // Live: the provider, a sibling worktree of its repo, and a consumer; closed: one consumer in the registry.

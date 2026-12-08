@@ -13,11 +13,12 @@ import {
 import assert from "node:assert/strict";
 import { describe, it, after, beforeEach, afterEach, mock } from "node:test";
 import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import {
   getSessionId,
+  readNameRegistry,
   readSubagentLoadout,
   registerName,
   writeSubagentLoadout,
@@ -429,7 +430,11 @@ describe("child exit reporting", () => {
     assert.match(note.message.content, /Part of its inbox could not be read: \S*0-bad\.json: EISDIR\./);
     assert.match(note.message.content, /Pre-upgrade messages, not run \(archived\):\n- \S*legacy-123\.listed: 1 message\(s\) \(wo-9\)\n/);
     assert.match(note.message.content, /subagent_message/);
-    assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.d", "repo.jsonl.inbox.undelivered-42"]);
+    assert.deepEqual(readdirSync(dir), ["repo.jsonl.inbox.d", "repo.jsonl.inbox.undelivered-42", "repo.jsonl.reports"]);
+    // A2-6: saved before the inbox moved, to be sent until the lead has it.
+    const saved = JSON.parse(readFileSync(note.envelope, "utf8"));
+    assert.deepEqual(saved, { v: 2, state: "closed", customType: "subagent_undelivered", triggerTurn: true, report: note.message.content, details: note.message.details, cleanup: saved.cleanup });
+    assert.deepEqual([saved.cleanup.undelivered, saved.cleanup.lines.length, saved.cleanup.files.length, saved.cleanup.archives], [join(dir, "repo.jsonl.inbox.undelivered-42"), 4, 4, [join(inbox, "legacy-123")]]);
     assert.deepEqual(readdirSync(inbox), ["0-bad.json", "legacy-123.listed"]);
     assert.equal(readFileSync(join(dir, "repo.jsonl.inbox.undelivered-42"), "utf8").split("\n").filter(Boolean).length, 4);
 
@@ -743,8 +748,11 @@ describe("multi-repo orchestration", () => {
         assert.match(spawn.command, /context\/svc-[\d-T]+-s1\.md/);
         assert.match(resume.command, /subagent-resume\/svc-[\d-T]+-r1\.md/);
         assert.match(resume.script.scriptPreamble, /# Resume message file: /);
-        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, ...record } = spawn.running;
-        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, ...resumed } = resume.running;
+        const { statusState: _a, id: _b, launchScriptFile: _c, activityFile: _d, exitFile: _i, errorFile: _k, ...record } = spawn.running;
+        const { statusState: _e, id: _f, launchScriptFile: _g, activityFile: _h, exitFile: _j, errorFile: _l, ...resumed } = resume.running;
+        assert.equal(spawn.running.errorFile, `${spawn.script.scriptPath}.error.json`);
+        assert.equal(spawn.running.exitFile, `${spawn.script.scriptPath}.exit-code`);
+        assert.equal(resume.running.exitFile, `${resume.script.scriptPath}.exit-code`);
         assert.deepEqual(resumed, record);
         assert.deepEqual(record, {
           name: "svc", task: "Goal: Ship it", agent: "repo", surface: "%7", startTime: 0, sessionFile: join(dir, "child.jsonl"),
@@ -772,6 +780,57 @@ describe("multi-repo orchestration", () => {
           // The first child's command still reads the first child's order and identity.
           assert.deepEqual(files(first).map((file) => readFileSync(file, "utf8")).sort(), ["identity of API", "order for API"]);
         }
+      });
+    });
+
+    it("writes Pi's exit code to the launch's exit-code file and prints no done line (A2-9)", () => {
+      withTempDir((dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+        const built = buildChildCommand({
+          id: "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout: { ...loadout, cwd: dir },
+          order: "wo-1", task: "Goal: Ship it", autoExit: false, interactive: true, cwd: dir, startTime: 0,
+        });
+        const exitFile = built.running.exitFile!;
+        assert.ok(exitFile);
+        mkdirSync(dirname(exitFile), { recursive: true }); // sendLongCommand makes it when it writes the script.
+        const run = spawnSync("bash", ["-c", built.command], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(readFileSync(exitFile, "utf8").trim(), "3");
+        assert.ok(!existsSync(`${exitFile}.tmp`));
+        assert.ok(!`${built.command}${run.stdout}`.includes(["SUBAGENT", "DONE"].join("_")));
+      });
+    });
+
+    it("A2-9 review: a script that can't write the exit-code file sets the pane's exit option instead", () => {
+      withTempDir((dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+        writeFileSync(join(bin, "tmux"), `#!/bin/sh\necho "$*" >> '${join(dir, "tmux.log")}'\n`, { mode: 0o755 });
+        const built = buildChildCommand({
+          id: "s1", name: "svc", surface: "%7", sessionFile: join(dir, "child.jsonl"), artifactDir: dir, loadout: { ...loadout, cwd: dir },
+          order: "wo-1", task: "Goal: Ship it", autoExit: false, interactive: true, cwd: dir, startTime: 0,
+        });
+        // No scripts directory: the exit-code write fails.
+        const run = spawnSync("bash", ["-c", built.command], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stderr, "");
+        assert.ok(!existsSync(built.running.exitFile!));
+        assert.equal(readFileSync(join(dir, "tmux.log"), "utf8"), "set-option -p -t %7 @pi-child-exit 3\n");
+      });
+    });
+
+    it("A2-9 review: a launch starts without a reused script's exit state and gives the child its own error sidecar", () => {
+      withTempDir((dir) => {
+        const stale = [join(dir, "subagent-scripts", "svc-s1.sh.exit-code"), join(dir, "subagent-scripts", "svc-s1.sh.error.json")];
+        mkdirSync(join(dir, "subagent-scripts"));
+        for (const file of stale) writeFileSync(file, "0\n");
+        const built = build(dir, false);
+        assert.deepEqual([built.running.exitFile, built.running.errorFile], stale);
+        for (const file of stale) assert.ok(!existsSync(file), file);
+        assert.ok(built.command.includes(`PI_SUBAGENT_ERROR_FILE=${shellEscape(stale[1])}`));
       });
     });
   });
@@ -1136,8 +1195,8 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
         }
       };
     }
-    /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys`. */
-    function launcher(keys: string[] = []) {
+    /** The `subagent` tool on one shared UI that answers each dialog with the next of `keys` (a function runs while the dialog is open and returns the key). */
+    function launcher(keys: Array<string | (() => string)> = []) {
       const { api, registeredTools, registeredCommands } = createMockExtensionApi();
       api.getActiveTools = () => ["subagent"];
       (subagentsModule as any).default(api);
@@ -1154,7 +1213,8 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
           custom: (factory: Function) => new Promise((done) => {
             const component = factory({ terminal: { rows: 400 }, requestRender() {} }, {}, {}, done);
             dialogs.push(strip(component.render(120)[0]).replace(/─+╮$/, "╮"));
-            component.handleInput(keys.shift() ?? "\x1b");
+            const key = keys.shift() ?? "\x1b";
+            component.handleInput(typeof key === "function" ? key() : key);
             component.dispose();
           }),
         },
@@ -1214,6 +1274,123 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.equal(await lead.reopen("svc"), "launched");
       assert.equal(lead.dialogs.length, 1, "no second dialog");
       assert.equal(splits(), 1);
+    }));
+
+    it("A2-8: a reopen whose order id can't be saved opens no pane", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      const sessionFile = join(root, "svc-save.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-save" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(join(lead.sessionDir, "artifacts", "s"), "svc-save", { sessionFile, sessionId: "svc-save", lastOrder: 1 });
+      await lead.flock("auto on");
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.match(await lead.reopen("svc-save"), /^Cannot reopen "svc-save": could not save its order id in .* \(EROFS\)\. Retry\.$/);
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+      }
+      assert.equal(splits(), 0, "no pane");
+    }));
+
+    it("A2-6 review 3: a reopen saves its new tmux server in the same registry write as its order id", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const registryDir = join(lead.sessionDir, "artifacts", "s");
+      const sessionFile = join(root, "svc-moved.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-moved" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(registryDir, "svc-moved", { sessionFile, sessionId: "svc-moved", lastOrder: 1, tmuxSocket: "/tmp/old-server" });
+      const restore = setEnv({ TMUX: "/tmp/new-server,1,0" });
+      // Every registry write after the first fails.
+      let writes = 0;
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp") && writes++ > 0) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await lead.reopen("svc-moved"), "launched");
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+        restore();
+      }
+      assert.equal(splits(), 1);
+      assert.deepEqual([readNameRegistry(registryDir)["svc-moved"].lastOrder, readNameRegistry(registryDir)["svc-moved"].tmuxSocket], [2, "/tmp/new-server"]);
+    }));
+
+    it("A2-8 review 3: a registry that can't be read is not overwritten by a spawn", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const registryDir = join(lead.sessionDir, "artifacts", "s");
+      const registryFile = join(registryDir, "subagent-registry.json");
+      registerName(registryDir, "kept", { sessionFile: join(root, "kept.jsonl"), sessionId: null, lastOrder: 3 });
+      const before = readFileSync(registryFile, "utf8");
+      const read = fs.readFileSync;
+      (fs as any).readFileSync = (path: any, ...rest: any[]) => {
+        if (String(path) === registryFile) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return (read as any)(path, ...rest);
+      };
+      syncBuiltinESMExports();
+      let outcome: string;
+      try {
+        outcome = await lead.launch("fresh");
+      } finally {
+        (fs as any).readFileSync = read;
+        syncBuiltinESMExports();
+      }
+      assert.equal(outcome, "registry");
+      assert.equal(splits(), 0, "no pane");
+      assert.equal(readFileSync(registryFile, "utf8"), before, "the registry is untouched");
+    }));
+
+    it("A2-8 review 2: a spawn whose name can't be registered opens no pane; a launch that fails later leaves no name", withFakeTmux(async ({ splits }) => {
+      const fs = (await import("node:fs")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const lead = launcher();
+      await lead.flock("auto on");
+      const rename = fs.renameSync;
+      (fs as any).renameSync = (from: string, to: string) => {
+        if (String(from).includes("subagent-registry.json.tmp")) throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await lead.launch("unsaved"), "registry");
+      } finally {
+        (fs as any).renameSync = rename;
+        syncBuiltinESMExports();
+      }
+      assert.equal(splits(), 0, "no pane");
+      // Registered, then the pane split fails: the name is free again.
+      assert.equal(await lead.launch("unsaved"), "launched");
+      assert.equal(splits(), 1);
+      assert.equal(readNameRegistry(join(lead.sessionDir, "artifacts", "s")).unsaved, undefined);
+    }));
+
+    it("A2-8 review: a reopen whose registry entry is gone by the time it gets its id opens no pane (no second wo-1)", withFakeTmux(async ({ splits }) => {
+      const registryDir = join(root, "sessions", "artifacts", "s");
+      const sessionFile = join(root, "svc-gone.jsonl");
+      writeFileSync(sessionFile, JSON.stringify({ type: "session", id: "svc-gone" }) + "\n");
+      writeSubagentLoadout(sessionFile, { agent: "repo", toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
+      registerName(registryDir, "svc-gone", { sessionFile, sessionId: "svc-gone", lastOrder: 1 });
+      // The entry goes while the reopen waits for approval.
+      const lead = launcher([() => { writeFileSync(join(registryDir, "subagent-registry.json"), "{}"); return "\r"; }]);
+      assert.match(await lead.reopen("svc-gone"), /^Cannot reopen "svc-gone": .*no entry for "svc-gone" in the name registry/);
+      assert.equal(splits(), 0, "no pane");
     }));
 
     it("3 parallel launches show exactly one dialog: Enter launches all 3, Esc launches none", withFakeTmux(async ({ splits }) => {

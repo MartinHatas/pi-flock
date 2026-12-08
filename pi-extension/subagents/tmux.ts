@@ -338,7 +338,7 @@ export interface PollResult {
  * Interpret an `.exit` sidecar payload (written by the error path in
  * subagent-done.ts). Centralized so both the fast and slow paths in
  * pollForExit decode the payload the same way. Clean completions write no
- * sidecar and are detected via the terminal sentinel instead.
+ * sidecar and are detected via the launch's exit-code file instead.
  *
  * Note: ask_question does NOT write a `.exit` sidecar — it keeps the session
  * open and signals the parent via a separate `.ask.d/` queue (see deliverPendingQuestion).
@@ -356,10 +356,28 @@ function interpretExitSidecar(data: any): PollResult {
 
 export const __pollForExitTest__ = { interpretExitSidecar };
 
+/** Pane option a launch script sets to Pi's exit code when it can't write the exit-code file (A2-9). */
+export const CHILD_EXIT_OPTION = "@pi-child-exit";
+
+/** Pi's exit code from a launch's exit-code file; undefined while Pi runs. Kept on disk so a lead reloaded mid-exit still sees it. */
+function readExitCode(exitFile: string): number | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(exitFile, "utf8");
+  } catch {
+    return undefined;
+  }
+  const code = Number.parseInt(raw.trim(), 10);
+  return Number.isNaN(code) ? 1 : code;
+}
+
 /**
- * Poll until the subagent exits. Checks for a `.exit` sidecar file first
- * (written by the error path), falling back to the terminal sentinel for
- * clean-completion and crash detection.
+ * Poll until the subagent exits. Checks the error sidecar first (written by
+ * the child's error path; per launch with `errorFile`), then the launch's
+ * exit-code file (`exitFile`, written by the launch script once Pi returned,
+ * else the pane option `@pi-child-exit` the script sets instead), and a
+ * vanished pane for a crash. A child launched before exit-code files existed
+ * (no `exitFile`) is matched by the done line its script prints instead.
  */
 export async function pollForExit(
   surface: string,
@@ -367,6 +385,9 @@ export async function pollForExit(
   options: {
     interval: number;
     sessionFile?: string;
+    exitFile?: string;
+    /** This launch's error sidecar (A2-9); without it, `${sessionFile}.exit`, removed once read. */
+    errorFile?: string;
     onTick?: (elapsed: number) => void;
   },
 ): Promise<PollResult> {
@@ -377,31 +398,37 @@ export async function pollForExit(
       throw new Error("Aborted while waiting for subagent to finish");
     }
 
-    // Read the screen first so a pane that died mid-read still gets the sidecar check below.
+    // Probe the pane first so a pane that died mid-probe still gets the sidecar check below. With an exit-code
+    // file the probe is the pane's exit option (set by the script when it couldn't write the file), else its text.
+    // null: the pane is gone (display-message prints an empty pane id for a missing pane instead of failing).
     let screen: string | null = null;
     try {
-      screen = await readScreenAsync(surface, 5);
+      if (options.exitFile) {
+        const { stdout } = await execFileAsync("tmux", ["display-message", "-p", "-t", surface, `#{pane_id} #{${CHILD_EXIT_OPTION}}`]);
+        const [pane, code = ""] = stdout.trim().split(" ");
+        if (pane === surface) screen = code;
+      } else screen = await readScreenAsync(surface, 5);
     } catch {}
 
-    // .exit sidecar (written by the error path) wins over any sentinel.
-    if (options.sessionFile) {
+    // The error sidecar wins over any exit code.
+    const errorFile = options.errorFile ?? (options.sessionFile && `${options.sessionFile}.exit`);
+    if (errorFile) {
       try {
-        const exitFile = `${options.sessionFile}.exit`;
-        if (existsSync(exitFile)) {
-          const data = JSON.parse(readFileSync(exitFile, "utf-8"));
-          rmSync(exitFile, { force: true });
+        if (existsSync(errorFile)) {
+          const data = JSON.parse(readFileSync(errorFile, "utf-8"));
+          // The session-wide sidecar outlives the launch; a per-launch one stays for a lead reloaded mid-exit.
+          if (!options.errorFile) rmSync(errorFile, { force: true });
           return interpretExitSidecar(data);
         }
       } catch {}
     }
 
-    // Terminal sentinel (clean completion) or a vanished pane (crash).
-    if (screen !== null) {
-      const match = screen.match(/__SUBAGENT_DONE_(\d+)__/);
-      if (match) {
-        return { reason: "sentinel", exitCode: parseInt(match[1], 10) };
-      }
-    } else {
+    // Pi returned (exit-code file or pane option; the pane sentinel for older launches), or the pane vanished (crash).
+    const exitCode = options.exitFile ? readExitCode(options.exitFile) ?? (screen?.trim() || undefined) : screen?.match(/__SUBAGENT_DONE_(\d+)__/)?.[1];
+    if (exitCode !== undefined) {
+      return { reason: "sentinel", exitCode: Number(exitCode) };
+    }
+    if (screen === null) {
       const { stdout } = await execFileAsync("tmux", ["list-panes", "-a", "-F", "#{pane_id}"]);
       if (!stdout.split("\n").includes(surface)) {
         return { reason: "error", exitCode: 1, errorMessage: "tmux pane closed" };
@@ -699,21 +726,32 @@ export function readChildPanes(): Array<{ surface: string; metadata: string }> {
 }
 
 /**
- * Cwd of every flock child pane on the tmux server, in any session or window, from its `@pi-child-state`.
- * No tmux binary or no server: none. Any other tmux failure throws, so no caller mistakes a worktree for unused.
+ * The `@pi-child-state` of every flock child pane on a tmux server (this one, or the one at `socket`), in any session or window.
+ * No server there: none. No tmux binary: none for this server, an error for `socket`. Any other tmux failure throws,
+ * so no caller mistakes a child for gone.
  */
-export function allChildPaneCwds(): string[] {
-  const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+export function allChildPaneStates(socket?: string): Array<{ cwd?: unknown; owner?: unknown; name?: unknown; sessionFile?: unknown }> {
+  const result = spawnSync("tmux", [...(socket ? ["-S", socket] : []), "list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" && !socket) return [];
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    if (/no server running|error connecting to/.test(result.stderr)) return [];
+    if (/no server running|error connecting to .* \(No such file or directory\)/i.test(result.stderr)) return [];
     throw new Error(result.stderr.trim() || `tmux list-panes exited with ${result.status}`);
   }
   return result.stdout.split("\n").flatMap((line) => {
     try {
-      const cwd = JSON.parse(line)?.cwd;
-      return typeof cwd === "string" ? [cwd] : [];
+      const state = JSON.parse(line);
+      return state && typeof state === "object" ? [state] : [];
     } catch { return []; }
   });
+}
+
+/** Cwd of every flock child pane on the tmux server (allChildPaneStates). */
+export function allChildPaneCwds(): string[] {
+  return allChildPaneStates().flatMap(({ cwd }) => (typeof cwd === "string" ? [cwd] : []));
+}
+
+/** Socket of the tmux server this process runs in, from `$TMUX`. */
+export function tmuxSocket(): string | undefined {
+  return process.env.TMUX?.split(",")[0] || undefined;
 }

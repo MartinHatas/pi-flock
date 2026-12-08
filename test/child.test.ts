@@ -7,6 +7,7 @@ import {
   createMockExtensionApi,
   loadChildExtension,
   fakeTmux,
+  piRun,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
@@ -218,8 +219,9 @@ describe("subagent-done.ts", () => {
         // Reply arrives MID-RUN as a steer: input fires, no new agent_start.
         emit("input");
         let shutdown = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown = true; } });
-        assert.equal(shutdown, true, "reply consumed mid-run → agent_end should exit, not park");
+        emit("agent_end", { messages: [] });
+        emit("agent_settled", { aborted: false }, { shutdown() { shutdown = true; } });
+        assert.equal(shutdown, true, "reply consumed mid-run → the settled run should exit, not park");
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });
@@ -234,7 +236,8 @@ describe("subagent-done.ts", () => {
         await ask();
         // No input yet — the orchestrator has not replied.
         let shutdown = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown = true; } });
+        emit("agent_end", { messages: [] });
+        emit("agent_settled", { aborted: false }, { shutdown() { shutdown = true; } });
         assert.equal(shutdown, false, "pending question with no reply must park, not exit");
       } finally {
         restore();
@@ -249,14 +252,16 @@ describe("subagent-done.ts", () => {
         emit("agent_start");
         await ask();
         let shutdown1 = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown1 = true; } });
+        emit("agent_end", { messages: [] });
+        emit("agent_settled", { aborted: false }, { shutdown() { shutdown1 = true; } });
         assert.equal(shutdown1, false, "parks while waiting");
         // Reply arrives as a fresh turn after the subagent had parked.
         emit("input");
         emit("agent_start");
         let shutdown2 = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown2 = true; } });
-        assert.equal(shutdown2, true, "after the reply turn, agent_end should exit");
+        emit("agent_end", { messages: [] });
+        emit("agent_settled", { aborted: false }, { shutdown() { shutdown2 = true; } });
+        assert.equal(shutdown2, true, "after the reply turn, the settled run should exit");
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });
@@ -321,6 +326,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       fire("input", { text: input, source });
       fire("agent_start");
       fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: reply }] }] });
+      fire("agent_settled", { aborted: false });
     };
     const { deliverReports } = await import("../pi-extension/subagents/reports.ts");
     const takeReports = () => {
@@ -352,6 +358,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.fire("agent_start");
       await child.ask("which env?");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+      child.fire("agent_settled", { aborted: false });
       child.rawProgressLines(120, { terminal: { rows: 40 }, requestRender: () => renders++ });
       await sleep(PULSE_INTERVAL_MS + 200);
       assert.ok(renders > 0, "the question pulse is running");
@@ -371,6 +378,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("agent_start");
     await child.ask("Which API?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    child.fire("agent_settled", { aborted: false });
     assert.equal(child.takeReport(), null);
 
     child.turn("use v2", "Status: done");
@@ -469,6 +477,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("agent_start");
     await child.ask("dev or nonprod?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    child.fire("agent_settled", { aborted: false });
     const full = child.progressLines(120, { terminal: { rows: 40 } });
     assert.match(full[0], /^svc-a · \? ASKING/);
     assert.equal(full[1], "◎ Smoke test");
@@ -501,6 +510,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("input", { text: "[orchestrator order] Goal: Ship it", source: "extension" });
     child.fire("agent_start");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }] });
+    child.fire("agent_settled", { aborted: false });
     assert.match(card()[0], /^svc-a · ✗ FAILED/);
     assert.equal(card()[3], "↪ Failed · read the error above, retry here, or /flock → Back to lead");
     // The footer key is highlighted: bold in the failed colour, like the other next steps.
@@ -511,6 +521,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("input", { text: "retry", source: "interactive" });
     child.fire("agent_start");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] });
+    child.fire("agent_settled", { aborted: false });
     assert.match(card()[0], /^svc-a · Ⅱ INTERRUPTED/);
     assert.equal(card()[3], "↪ Interrupted · type here to continue, or /flock → Back to lead");
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.interrupted.ansi} ↪ Interrupted`), "orange");
@@ -523,6 +534,58 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(card().at(-1), "/flock → Tools list");
     // Stop the spinner and pulse timers this test started.
     child.fire("session_shutdown");
+  });
+
+  it("A2-5: reports and exits at agent_settled, from the attempt Pi retried, not from the error before it", async () => {
+    const overloaded = [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }];
+    const done = [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }];
+    const repo = await bootChild("repo");
+    repo.fire("session_start");
+    repo.fire("input", { text: "[orchestrator order wo-1]\nGoal: x", source: "extension" });
+    piRun(repo.fire, [overloaded, done], { afterAttempt: (i) => { if (i === 0) assert.deepEqual(repo.takeReports(), [], "no report while Pi may retry"); } });
+    assert.deepEqual(repo.takeReports().map((report: any) => [report.report, report.fields.status]), [["Status: done", "done"]]);
+
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    let shutdowns = 0;
+    scout.ctx.shutdown = () => { shutdowns++; };
+    piRun(scout.fire, [overloaded, done], { afterAttempt: () => assert.equal(shutdowns, 0, "no exit before the run settles") });
+    assert.equal(shutdowns, 1);
+    assert.equal(existsSync(`${scout.sessionFile}.exit`), false, "the retried error is not the result");
+  });
+
+  it("A2-5: Esc while Pi waits to retry an error ends the run as interrupted, not failed", async () => {
+    const overloaded = [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }];
+    const repo = await bootChild("repo");
+    repo.fire("session_start");
+    repo.fire("input", { text: "[orchestrator order wo-1]\nGoal: x", source: "extension" });
+    piRun(repo.fire, [overloaded], { aborted: true });
+    assert.deepEqual(repo.takeReports().map((report: any) => [report.aborted, report.fields.status]), [[true, "unknown"]]);
+    assert.match(repo.progressLines()[0], /Ⅱ INTERRUPTED/);
+    repo.fire("session_shutdown");
+
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    let shutdowns = 0;
+    scout.ctx.shutdown = () => { shutdowns++; };
+    piRun(scout.fire, [overloaded], { aborted: true });
+    assert.equal(shutdowns, 0, "stays open, as after any Esc");
+    assert.equal(existsSync(`${scout.sessionFile}.exit`), false, "no failure sidecar");
+  });
+
+  it("A2-9 review: an auto-exit child writes its error sidecar for this launch, not for the session", async () => {
+    const scout = await bootChild("scout", { autoExit: true });
+    scout.fire("session_start");
+    scout.ctx.shutdown = () => {};
+    const errorFile = `${scout.sessionFile}.launch.error.json`;
+    const restore = setEnv({ PI_SUBAGENT_ERROR_FILE: errorFile });
+    try {
+      piRun(scout.fire, [[{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }]]);
+    } finally {
+      restore();
+    }
+    assert.deepEqual(JSON.parse(readFileSync(errorFile, "utf8")), { type: "error", errorMessage: "overloaded", stopReason: "error" });
+    assert.equal(existsSync(`${scout.sessionFile}.exit`), false);
   });
 
   it("keeps READY TO CLOSE through local turns until the next order arrives (UX-4)", async () => {
@@ -540,6 +603,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("input", { text: "and the tests?", source: "interactive" });
     child.fire("agent_start");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] });
+    child.fire("agent_settled", { aborted: false });
     assert.match(child.progressLines()[0], /Ⅱ INTERRUPTED/);
     child.turn("go on", "all green");
     assert.match(child.progressLines()[0], /✓ READY TO CLOSE/);
@@ -553,6 +617,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("agent_start");
     await child.ask("which env?");
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "asked" }] }] });
+    child.fire("agent_settled", { aborted: false });
     assert.match(child.progressLines()[0], /\? ASKING/);
     // That order's own report decides from now on, through local turns too.
     child.turn("dev", "Status: partial");
@@ -629,7 +694,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.match(child.progressLines()[0], /^◆42 svc-a · ● REPORTED ─/);
       child.turn("[orchestrator order] again", "Status: partial", "extension");
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
+      child.fire("agent_settled", { aborted: false });
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
+      child.fire("agent_settled", { aborted: false });
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
         ["ready", "working", "done", "working", "review", "working", "review"], "turns without a new order keep the last report's phase (UX-4)");
       // Phase and border line colour in one tmux call.
@@ -721,6 +788,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.match(spins()[1], /@pi-child-spin ⠙$/);
 
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
+      child.fire("agent_settled", { aborted: false });
       await waitFor(() => /-u -t %42 @pi-child-spin$/.test(spins().at(-1) ?? ""), "cleared after work");
 
       writeFileSync(log, "");
@@ -754,6 +822,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 
       // READY TO CLOSE is the resting state: no spinner, no pulse.
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }] });
+      child.fire("agent_settled", { aborted: false });
       mock.timers.tick(5000);
       assert.equal(renders, 3);
 

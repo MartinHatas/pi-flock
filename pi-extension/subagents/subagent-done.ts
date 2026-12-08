@@ -7,7 +7,7 @@ import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./fl
  *   questions for the user open a dialog in this pane (U-8)
  *
  * Subagents do NOT self-terminate via a tool. Auto-exit agents shut down
- * automatically when their agent loop ends (see the `agent_end` handler);
+ * automatically when their agent run settles (see the `agent_settled` handler);
  * interactive agents end when the human exits the pane.
  *
  * An orchestrator `ask_question` keeps the session OPEN: it queues a `${sessionFile}.ask.d/`
@@ -46,6 +46,23 @@ export * from "./child-inbox.ts";
 export * from "./child-report.ts";
 export * from "./child-phase.ts";
 export * from "./child-question.ts";
+
+/** Turn state a child hands to its next instance across `/reload` (A2-7). */
+const RELOAD_STATE = Symbol.for("pi-flock/child-reload-state");
+type ReloadState = {
+  agentStarted: boolean;
+  initialTurnEnded: boolean;
+  reportPending: boolean;
+  openOrderId: string | undefined;
+  cardOrder: string | undefined;
+  cancelRequested: string | undefined;
+  awaitingAnswer: boolean;
+  lastReportStatus: ReportStatus | undefined;
+  scopedGoal: string;
+  goalState: ChildPhase;
+  pendingQuestions: string[];
+  takenOver: string[];
+};
 
 export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
@@ -184,8 +201,16 @@ export default function (pi: ExtensionAPI) {
   let inboxStartingAt = 0;
 
   // Show widget + status bar on session start
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     recorder.sessionStart();
+    // A2-7: `/reload` runs this extension again with launch defaults; take the previous instance's turn state instead.
+    const reloaded = (globalThis as any)[RELOAD_STATE] as ReloadState | undefined;
+    delete (globalThis as any)[RELOAD_STATE];
+    if ((event as any)?.reason === "reload" && reloaded) {
+      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState } = reloaded);
+      pendingQuestions = new Set(reloaded.pendingQuestions);
+      for (const id of reloaded.takenOver) takenOver.add(id);
+    }
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
 
@@ -336,7 +361,7 @@ export default function (pi: ExtensionAPI) {
     // here, not only on agent_start, because a reply steered in *mid-run* is
     // absorbed into the current run (pi's `steer` behavior injects it before
     // the next LLM call): no new agent_start fires, so without this the flag
-    // would stay set and agent_end would park the session as `waiting` even
+    // would stay set and agent_settled would park the session as `waiting` even
     // though the answer already arrived and was consumed. (The `input` event
     // fires for mid-run steers because prompt() emits it before queueing.)
     // With several questions pending, answers tagged `re q-N` clear only theirs.
@@ -364,18 +389,30 @@ export default function (pi: ExtensionAPI) {
     recorder.agentStart();
   });
 
-  pi.on("agent_end", (event, ctx) => {
+  // A2-5: Pi may retry or continue after agent_end (provider error, queued
+  // messages, compaction) and emits agent_settled only once the run is over.
+  // agent_end collects each attempt's messages; the report, phase and auto-exit
+  // follow at agent_settled, from the latest attempt.
+  let runMessages: any[] | undefined;
+  pi.on("agent_end", (event) => {
+    runMessages = [...(runMessages ?? []), ...(((event as any).messages as any[] | undefined) ?? [])];
+  });
+
+  pi.on("agent_settled", (event, ctx) => {
+    if (!runMessages) return;
+    const messages = runMessages;
+    runMessages = undefined;
     initialTurnEnded = true;
     agentRunning = false;
-    const messages = (event as any).messages as any[] | undefined;
 
     // Report to the orchestrator without exiting. Skip while an ask_question is
     // pending (the question already went up; the reply re-arms the report).
     const reportFile = process.env.PI_SUBAGENT_SESSION;
-    const aborted = !shouldAutoExitOnAgentEnd(messages);
+    // Esc ends the run as aborted even when the last attempt was an error Pi was about to retry.
+    const aborted = !!(event as any)?.aborted || !shouldAutoExitOnAgentEnd(messages);
     let reportStatus: ReportStatus | undefined;
     const cancelled = !!cancelRequested && cancelRequested === openOrderId;
-    const errorInfo = findLatestAssistantError(messages);
+    const errorInfo = aborted ? null : findLatestAssistantError(messages);
     if (cancelled) {
       awaitingAnswer = false;
       pendingQuestions = new Set();
@@ -416,7 +453,7 @@ export default function (pi: ExtensionAPI) {
       !awaitingAnswer &&
       !hasPendingChildren &&
       autoExit &&
-      shouldAutoExitOnAgentEnd(messages);
+      !aborted;
 
     if (shouldExit) {
       // Surface stopReason: "error" turns (auto-retry exhausted, provider
@@ -424,11 +461,13 @@ export default function (pi: ExtensionAPI) {
       // can report a clear failure with the underlying error message.
       // Without this the parent would only see exit code 0 and a stale
       // assistant message, mistaking the crash for a successful completion.
+      // A2-9: this launch's sidecar; a lead older than that reads `${sessionFile}.exit`.
       const sessionFile = process.env.PI_SUBAGENT_SESSION;
-      if (errorInfo && sessionFile) {
+      const errorFile = process.env.PI_SUBAGENT_ERROR_FILE || (sessionFile && `${sessionFile}.exit`);
+      if (errorInfo && errorFile) {
         try {
           writeFileSync(
-            `${sessionFile}.exit`,
+            errorFile,
             JSON.stringify({
               type: "error",
               errorMessage: errorInfo.errorMessage,
@@ -454,6 +493,10 @@ export default function (pi: ExtensionAPI) {
   forwardActivityEvents(pi, recorder);
 
   pi.on("session_shutdown", (event) => {
+    if ((event as any)?.reason === "reload") {
+      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
+      (globalThis as any)[RELOAD_STATE] = state;
+    }
     if (inboxTimer) clearInterval(inboxTimer);
     inboxTimer = null;
     borderSpinner.stop();
