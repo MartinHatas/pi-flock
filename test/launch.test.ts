@@ -541,6 +541,44 @@ describe("multi-repo orchestration", () => {
     assert.deepEqual(entries.map((e) => e.data.on), [true, false]);
   });
 
+  it("Ctrl+Alt+D/S/C toggle delegate, autospawn and autoclose through the dashboard's host path", async () => {
+    const { api, registeredShortcuts } = createMockExtensionApi();
+    let active = ["read"];
+    api.getActiveTools = () => active;
+    api.setActiveTools = (names: string[]) => { active = names; };
+    api.appendEntry = () => {};
+    (subagentsModule as any).default(api);
+    const notes: string[] = [];
+    const confirms: boolean[] = [];
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
+      notify: (text: string) => notes.push(text),
+      confirm: async (title: string) => { notes.push(`confirm:${title}`); return confirms.shift(); },
+    } };
+    const press = (key: string) => registeredShortcuts.get(key).handler(ctx);
+
+    await press("ctrl+alt+s");
+    await press("ctrl+alt+d");
+    assert.ok(active.includes("subagent"));
+    await press("ctrl+alt+s");
+    await press("ctrl+alt+c");
+    await press("ctrl+alt+c");
+    // Delegate off with autospawn on asks first, as dashboard `o` does.
+    confirms.push(false, true);
+    await press("ctrl+alt+d");
+    await press("ctrl+alt+d");
+    assert.deepEqual(active, ["read"]);
+    assert.deepEqual(notes, [
+      "Autospawn requires flock mode in the parent pane.",
+      "Flock mode on",
+      "Autospawn on: new children and worktrees can launch without asking.",
+      "Autoclose on: a child closes once it reports done.",
+      "Autoclose off: finished children stay open until you close them.",
+      "confirm:Turn flock mode off?",
+      "confirm:Turn flock mode off?",
+      "Flock mode off",
+    ]);
+  });
+
   it("delivers steers to pi children through the session inbox, not the pane", async () => {
     const dir = createTestDir("pi-inbox-");
     const running = {

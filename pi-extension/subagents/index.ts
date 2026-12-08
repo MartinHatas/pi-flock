@@ -7,7 +7,7 @@ import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type Progr
 import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
-import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
+import { FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
 import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
@@ -963,6 +963,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       handler: (args, ctx) => runFlock(args, ctx, flockHost),
     });
     pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the flock dashboard", handler: (ctx) => runFlock("", ctx, flockHost) });
+    for (const [toggle, { key, description }] of Object.entries(TOGGLE_SHORTCUTS)) {
+      pi.registerShortcut(key, { description, handler: (ctx) => toggleFlock(ctx, flockHost, toggle as FlockToggle) });
+    }
   }
 
   registerMessageRenderers(pi);

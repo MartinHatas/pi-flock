@@ -256,8 +256,8 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
-| `d` | Autoclose on or off (see [Close](#close)) |
-| `o` / `u` | Delegate on or off: the `delegate` switch is flock mode (on, the lead hands work to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. |
+| `d` | Autoclose on or off (see [Close](#close)). `Ctrl+Alt+C` in the lead does the same without the dashboard |
+| `o` / `u` | Delegate on or off: the `delegate` switch is flock mode (on, the lead hands work to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. `Ctrl+Alt+D` / `Ctrl+Alt+S` in the lead do the same without the dashboard, with the same confirmation and notes |
 | `?` | What to do in each state, and the key help |
 | `PgUp` / `PgDn` | Scroll the details or the `?` help |
 | `Esc` | Close the dashboard |
@@ -403,11 +403,11 @@ The spawning tools are active only in orchestrator mode.
 | `/flock goal show\|pause\|resume` | Show the goal, leave it out of prompts, or put it back. |
 | `/flock goal complete\|clear` | Mark the goal done, or remove it. Both ask for confirmation. |
 | `/flock spawn <agent> [task]` | Ask the lead to spawn a profile. Without a task, an editor opens. Needs flock mode on. |
-| `/flock on\|off` | Turn orchestrator (flock) mode on or off. |
-| `/flock autospawn on\|off` | Skip or restore launch approval. |
-| `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. |
+| `/flock on\|off` | Turn orchestrator (flock) mode on or off. `Ctrl+Alt+D` toggles it, like dashboard `o`. |
+| `/flock autospawn on\|off` | Skip or restore launch approval. `Ctrl+Alt+S` toggles it, like dashboard `u`. |
+| `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. `Ctrl+Alt+C` toggles it, like dashboard `d`. |
 
-Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`).
+Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`). `Ctrl+Alt+D`, `Ctrl+Alt+S` and `Ctrl+Alt+C` work only in the lead.
 
 ### Profiles
 
@@ -495,7 +495,7 @@ Every report, question to the lead and result starts a turn in the lead; acks an
 | A launch says `model … unavailable → using your default …` | Pi doesn't know the profile's model or has no auth for its provider (`github-copilot` or `openai-codex`). Configure it in Pi to get the profile's model back (a reopen checks again), or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | A launch fails with `Model … is unavailable (…). It was requested explicitly …` | The spawn's `model` param names a model you can't use, so nothing launched. Configure it in Pi or spawn without `model`. |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
-| `Ctrl+Alt+F` / `Ctrl+Alt+O` do nothing (common in Warp) | The terminal sends Option as a character, not Meta, so Pi never sees the shortcut. Use `/flock` instead; in a child pane, `/flock` → **Tools list** replaces `Ctrl+Alt+O`. To get the shortcuts, make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
+| `Ctrl+Alt+F`, `Ctrl+Alt+O` or the lead toggles `Ctrl+Alt+D/S/C` do nothing (common in Warp) | The terminal sends Option as a character, not Meta, so Pi never sees the shortcut. Use `/flock` instead; in a child pane, `/flock` → **Tools list** replaces `Ctrl+Alt+O`. To get the shortcuts, make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
 | Pane border buttons (`[⤢ zoom]`, `[⧉ float]`, `[✕ close]`) don't react to clicks | tmux mouse mode is off. Add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on`. |
 
 ## Development

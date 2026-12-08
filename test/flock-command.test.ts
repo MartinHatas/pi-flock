@@ -546,6 +546,13 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /● reported +Enter → read the report in its pane/);
     assert.match(text, /✓ ready to close +c → close it/);
     assert.match(text, /Keys · unlit keys/);
+    // The toggles' lead shortcuts sit next to o/u/d; a taller terminal shows the whole help.
+    const tall = new FlockDashboard({ terminal: { rows: 80 }, requestRender() {} }, () => dashboardData(), () => {});
+    tall.handleInput("?");
+    const help = tall.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join(" ").replace(/[│\s]+/g, " ");
+    assert.match(help, /o delegate on\/off[^·]*· Ctrl\+Alt\+D/);
+    assert.match(help, /u autospawn on\/off[^·]*· Ctrl\+Alt\+S/);
+    assert.match(help, /d autoclose on\/off[^·]*· Ctrl\+Alt\+C/);
   });
 
   it("scrolls the details and ? help with PgUp/PgDn, apart from the child selection (UX2-08)", async () => {
