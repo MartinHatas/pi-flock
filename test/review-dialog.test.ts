@@ -42,7 +42,7 @@ describe("decision dialog", () => {
 
   it("l: the report goes on with the auto hint and the lead decides it, even outside auto", async () => {
     const t = asking();
-    assert.match(await t.review(), /^subagent_review works only with the review gate on auto; it is ask/, "nothing handed over yet");
+    assert.match(await t.review(), /^The report of "api" waits for the user's review decision in the lead pane; it is not yours to decide\. To review it anyway, ask the user to run \/flock review api\.$/, "held for the user, not handed over yet");
     t.keys.push("l");
     await until(() => t.contents().length === 1, "the report");
     assert.match(t.contents()[0], /\n\nReview gate auto: 2 commits · 2 files \+2 −0 @\w{7}; call subagent_review\(\{name:"api"\}\)/);

@@ -656,55 +656,52 @@ export function leadRunSettled(): void {
 export type LeadReviewResult = { ok: boolean; text: string; details: Record<string, unknown> };
 
 /**
- * subagent_review: the lead's decision on a child's work. Its target is a report the lead has seen (`delivered`) that
- * waits for its decision (leadMay: auto, or handed over with `l`); a report still queued for the lead never is. Several
- * such reports on different commits need `sha`. That commit is reviewed (`note` for the reviewer) or skipped with
- * `reason`. In auto with none waiting, `name`'s last reported commit is reviewed like `/flock review <name>`. One active
- * review per commit, whichever path started it.
+ * subagent_review: the lead's decision on a child's work, and nothing else. Its only target is a report the lead has
+ * received (`delivered`, after confirmHandoffs) that waits for the lead's decision (leadMay: auto, or handed over with
+ * `l`). Several such reports on different commits need `sha`. That commit is reviewed (`note` for the reviewer) or
+ * skipped with `reason`. Anything else (nothing waiting, a report still queued or held for the user, a commit already
+ * decided) is refused and launches nothing: only the user's `/flock review <child>` reviews outside a decision.
  */
 export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string; sha?: string }): Promise<LeadReviewResult> {
-  const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
-  if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
+  const anyway = `To review it anyway, ask the user to run /flock review ${child.name}.`;
+  const refuse = (text: string, override = true) => ({ ok: false, text: override ? `${text} ${anyway}` : text, details: { name: child.name, error: text } });
+  if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`, false);
   // A report already in the lead's session counts as received, even if its handoff wasn't confirmed yet.
   confirmHandoffs();
   const pending = leadPending(child.registryDir, child.name);
   const seen = pending.filter(([, decision]) => decision.delivered);
-  // Its report hasn't reached the lead yet: nothing to decide, and no review of some other commit (HEAD) instead.
-  if (!seen.length && pending.length) return refuse(`The report of "${child.name}" @${short(pending.at(-1)![1].sha)} that waits for a review decision hasn't reached you yet; decide once it arrives.`);
-  if (!seen.length && reviewGate.mode !== "auto") return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
+  if (!seen.length) {
+    if (pending.length) return refuse(`The report of "${child.name}" @${short(pending.at(-1)![1].sha)} that waits for your review decision hasn't reached you yet; decide once it arrives.`, false);
+    if (holdsReport(child.sessionFile)) return refuse(`The report of "${child.name}" waits for the user's review decision in the lead pane; it is not yours to decide.`);
+    if (reviewGate.mode !== "auto") return refuse(`subagent_review decides only reports in review gate auto, or ones the user hands you with the dialog's l; the gate is ${reviewGate.mode} and no report of "${child.name}" waits for your decision.`);
+    return refuse(`No report of "${child.name}" waits for your review decision.`);
+  }
   const wanted = params.sha?.trim();
   const commits = [...new Map(seen.map(([, decision]) => [decision.sha, decision])).values()];
   const matching = wanted ? commits.filter(({ sha }) => sha.startsWith(wanted) || wanted.startsWith(sha)) : commits;
   const list = commits.map(({ sha, re }) => `@${short(sha)}${re ? ` (${re})` : ""}`).join(", ");
-  if (wanted && !matching.length) return refuse(`No report of "${child.name}" @${wanted} waits for your review decision${list ? `; waiting: ${list}` : ""}.`);
-  if (matching.length > 1) return refuse(`Several reports of "${child.name}" wait for your review decision: ${list}. Call subagent_review again with sha set to one of them.`);
+  if (!matching.length) return refuse(`No report of "${child.name}" @${wanted} waits for your review decision; waiting: ${list}.`);
+  if (matching.length > 1) return refuse(`Several reports of "${child.name}" wait for your review decision: ${list}. Call subagent_review again with sha set to one of them.`, false);
   const latest = matching[0];
   // Every report of the same commit shares the decision, a queued one too.
   const decide = (decision: Omit<Decision, "child" | "sha">) => {
-    for (const [, entry] of pending) if (entry.sha === latest!.sha) Object.assign(entry, decision, { at: Date.now() });
+    for (const [, entry] of pending) if (entry.sha === latest.sha) Object.assign(entry, decision, { at: Date.now() });
     save(child.registryDir);
     reviewGate.leadTool();
     updateWidget();
   };
   if (params.skip) {
     const reason = params.reason?.trim();
-    if (!reason) return refuse("A skip needs a reason: subagent_review({name, skip: true, reason: \"…\"}).");
-    if (!latest) return refuse(`No report of "${child.name}" waits for your review decision.`);
+    if (!reason) return refuse("A skip needs a reason: subagent_review({name, skip: true, reason: \"…\"}).", false);
     decide({ lead: "skip", reason });
     return { ok: true, text: `Review of "${child.name}" @${short(latest.sha)} skipped: ${oneLine(reason)}.`, details: { name: child.name, sha: latest.sha, skipped: true, reason } };
   }
-  // The report's own fields, so the reviewer gets its contract changes like a gate-started review.
-  const { fields, re } = latest
-    ? { fields: { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}) }, re: latest.re }
-    : manualTarget(child);
-  const found = target(child, fields, re, true);
-  if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`);
-  // No report waits: the fallback reviews the last reported commit, but not one already settled without a review.
-  const settled = latest ? undefined : Object.values(store(child.registryDir).decisions).find((decision) => decision.child === child.name && decision.sha === found.sha
-    && (decision.lead === "none" || decision.lead === "skip" || decision.skipped === "user" || decision.skipped === "headless"));
-  if (settled) return refuse(`"${child.name}" @${short(found.sha)} was already settled without a review (${skipState(settled)?.text ?? "skipped"}); nothing waits for your decision. The user can still start one with /flock review ${child.name}.`);
+  // The report's own fields, so the reviewer gets its order and contract changes like a gate-started review.
+  const fields = { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}) };
+  const found = target(child, fields, latest.re, true);
+  if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`, false);
   const note = params.note?.trim() || undefined;
-  const { record, shared } = await startOrShare(found, note, latest ? (id) => decide({ lead: "review", review: id }) : undefined);
+  const { record, shared } = await startOrShare(found, note, (id) => decide({ lead: "review", review: id }));
   const details = { name: child.name, id: record.id, re: found.re, sha: found.sha, reviewer: record.reviewer, state: record.state, ...(note ? { note } : {}) };
   if (record.state === "failed") return { ok: false, text: `Review ${record.id} of "${child.name}" could not start: ${record.error}. /flock review ${child.name} retries.`, details: { ...details, error: record.error } };
   return {

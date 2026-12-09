@@ -73,9 +73,9 @@ describe("auto: the lead decides", () => {
     assert.deepEqual(t.launches[0].review, { id: "rv-1", child: "api", re: "wo-1", sha: t.sha });
     assert.ok(t.launches[0].task.includes("Focus from the user: check the cache"));
     assert.equal(reviewStatus(t.api), "reviewing rv-1");
-    // Called again: joins the running review, no second reviewer.
+    // Called again: the report is decided, nothing waits; no second reviewer.
     const again = await t.review({});
-    assert.match(again.text, /^Review rv-1 of "api" wo-1 @\w+ is already running/);
+    assert.equal(again.text, 'No report of "api" waits for your review decision. To review it anyway, ask the user to run /flock review api.');
     assert.equal(t.launches.length, 1);
     // The lead's run settling now records nothing more: the decision is made.
     t.lead.settle();
@@ -142,6 +142,11 @@ describe("auto: the lead decides", () => {
     await t.deliver(fourth, "wo-4");
     await until(() => t.dialogs.length === 1, "round 4 asks the user");
     assert.match(t.dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: BLOCK 1·P1\) · auto paused/);
+    // rv-6: while round 4 waits for the user, the lead can't start a reviewer on it or on the BLOCKed round 3.
+    for (const params of [{}, { skip: true, reason: "x" }]) {
+      assert.equal((await t.review(params)).text, 'The report of "api" waits for the user\'s review decision in the lead pane; it is not yours to decide. To review it anyway, ask the user to run /flock review api.');
+    }
+    assert.equal(t.launches.length, 3, "no reviewer launched");
     t.keys.push("s");
     await until(() => t.contents().length === 4, "report 4");
     assert.match(t.contents()[3], /Review skipped by user\.$/);
@@ -153,7 +158,7 @@ describe("subagent_review outside auto", () => {
     it(`refuses in ${mode}, saying why`, async () => {
       const t = setup(mode);
       const result = await t.review({});
-      assert.match(result.text, new RegExp(`^subagent_review works only with the review gate on auto; it is ${mode}`));
+      assert.match(result.text, new RegExp(`^subagent_review decides only reports in review gate auto, or ones the user hands you with the dialog's l; the gate is ${mode} .* To review it anyway, ask the user to run /flock review api\\.$`));
       assert.equal(t.launches.length, 0);
     });
   }
@@ -173,7 +178,7 @@ describe("subagent_review outside auto", () => {
     const tool = pi.registeredTools.find((item) => item.name === "subagent_review");
     assert.equal(tool.defaultActive, false);
     assert.ok(tool.promptGuidelines.some((line: string) => /docs, typos or formatting/.test(line)));
-    assert.ok(tool.promptGuidelines.some((line: string) => /never spawn a raw `subagent` reviewer/.test(line)));
+    assert.ok(tool.promptGuidelines.some((line: string) => /[Nn]ever spawn a raw `subagent` reviewer/.test(line)));
     assert.equal(active.includes("subagent_review"), false, "ask by default");
     await flock("review auto");
     assert.equal(active.includes("subagent_review"), true);

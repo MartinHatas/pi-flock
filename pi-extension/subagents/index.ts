@@ -883,15 +883,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     defaultActive: false,
     label: "Review Subagent Work",
     description:
-      "Review gate auto: decide whether a child's reported work gets a review. A done report with new commits ends with " +
-      "`Review gate auto: … call subagent_review(…)`. `subagent_review({name})` starts the harness's reviewer on that commit " +
-      "(one review per commit; its verdict arrives as a steer tagged `Review rv-N of <child> …`). " +
-      "`subagent_review({name, skip: true, reason})` records that it needs no review. Without a waiting report, `{name}` reviews " +
-      "the child's last reported commit. Works only while the review gate is auto.",
-    promptSnippet: "Decide a child's review in review gate auto: start the harness reviewer, or skip with a reason.",
+      "Decide whether a child's reported work gets a review, for a report waiting for YOUR decision: one that ends with " +
+      "`Review gate auto: … call subagent_review(…)` (review gate auto, or a report the user handed you with the review dialog's `l`). " +
+      "`subagent_review({name})` starts the harness's reviewer on that report's commit (one review per commit; its verdict arrives " +
+      "as a steer tagged `Review rv-N of <child> …`); `subagent_review({name, skip: true, reason})` records that it needs no review. " +
+      "With several such reports of one child on different commits, pass `sha`. It decides nothing else: with no report waiting for " +
+      "your decision (none, still on its way to you, held for the user's own decision, or already decided) it refuses and launches " +
+      "nothing; only the user can review then, with /flock review <child>.",
+    promptSnippet: "Decide a waiting `Review gate auto` report: start the harness reviewer, or skip with a reason.",
     promptGuidelines: [
       "When a child's report ends with `Review gate auto: …`, decide in the same turn with subagent_review: call subagent_review({name}) when the change touches code logic, contracts, auth/secrets, data or infra effects, or is non-trivial in size; call subagent_review({name, skip: true, reason}) for docs, typos or formatting only.",
-      "While subagent_review is available, never spawn a raw `subagent` reviewer for a child's work: subagent_review starts the harness reviewer, tracks its rounds and tags its verdict.",
+      "subagent_review only decides a report that ends with `Review gate auto: …`; it cannot review anything else. To have other work reviewed, ask the user to run /flock review <child>. Never spawn a raw `subagent` reviewer for a child's work while subagent_review is available.",
       "After subagent_review starts a review, wait for its verdict before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge.",
     ],
     parameters: Type.Object({

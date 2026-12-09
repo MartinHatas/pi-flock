@@ -39,7 +39,7 @@ describe("rv-5 finding 1: a settled commit is not reopened by subagent_review", 
     await until(() => api.lastReport?.re === "wo-2", "wo-2 reaches the lead");
     assert.match(pi.contents()[1], /\(lead: no review\)\.$/);
     assert.equal(reviewStatus(api), "lead: no review");
-    assert.match(await review(), new RegExp(`^"api" @${sha.slice(0, 7)} was already settled without a review \\(lead: no review\\)`));
+    assert.equal(await review(), 'No report of "api" waits for your review decision. To review it anyway, ask the user to run /flock review api.');
     assert.equal(pi.launches.length, 0, "the normal tool call launches nothing");
     // The user's explicit override.
     await pi.registeredCommands.find((command) => command.name === "flock").handler("review api", pi.lead.ctx);

@@ -49,7 +49,7 @@ describe("rv-3 finding 1: a report already in the session is the lead's to decid
     t.lead.start(); // busy: the report waits
     t.deliver();
     commit(t.cwd, "newer.ts");
-    assert.match(await t.review(), /^The report of "api" @\w{7} that waits for a review decision hasn't reached you yet/);
+    assert.match(await t.review(), /^The report of "api" @\w{7} that waits for your review decision hasn't reached you yet/);
     assert.equal(t.launches.length, 0);
   });
 });

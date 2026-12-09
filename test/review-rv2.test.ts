@@ -45,7 +45,7 @@ describe("rv-2 finding 1: the lead decides the report it saw", () => {
     assert.equal(t.launches.length, 1);
     assert.equal(t.launches[0].review.sha, t.sha);
     // A skip now has nothing the lead has seen to skip: B is still queued.
-    assert.match(await t.review({ skip: true, reason: "docs" }), /^The report of "api" @\w{7} that waits for a review decision hasn't reached you yet/);
+    assert.match(await t.review({ skip: true, reason: "docs" }), /^The report of "api" @\w{7} that waits for your review decision hasn't reached you yet/);
     // The run ends; B reaches the lead in the next one and is its to decide.
     t.lead.settle();
     await until(() => t.api.lastReport?.re === "wo-2", "B reaches the lead's session");
@@ -107,7 +107,7 @@ describe("rv-2 finding 4: pending auto work follows the mode", () => {
     assert.equal(reviewStatus(t.api), "lead: no review");
     assert.equal(reviewHoldsClose(t.api), false, "autoclose released");
     await t.flock("review off");
-    assert.match(await t.review(), /^subagent_review works only with the review gate on auto; it is off/);
+    assert.match(await t.review(), /^subagent_review decides only reports in review gate auto, or ones the user hands you with the dialog's l; the gate is off/);
     assert.equal(t.launches.length, 0);
   });
 
