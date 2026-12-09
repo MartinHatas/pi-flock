@@ -98,9 +98,13 @@ export const REPORTED_STEP_CARDS: Partial<Record<ReportedStep, { full: string; s
   waiting: { full: "Waiting for the lead's next step · type here to continue yourself, or /flock → Back to lead", short: "waiting for the lead · type to continue" },
   queued: { full: "Next order queued · it starts here shortly", short: "next order queued", calm: true },
 };
-/** The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog; `step`: the lead's mark on a report. */
-export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedStep): { full: string; short: string; calm?: boolean } | undefined {
+/**
+ * The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog; `step`: the lead's mark on a
+ * report, `text` its text (the first line of the info that parked it).
+ */
+export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedStep, text = ""): { full: string; short: string; calm?: boolean } | undefined {
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
+  if (phase === "reported" && step === "parked") return { full: `Parked by the lead${text ? ` · ${text}` : ""}`, short: "parked by the lead", calm: true };
   return (phase === "reported" && step && REPORTED_STEP_CARDS[step]) || PHASE_NEXT_STEPS[phase];
 }
 /**

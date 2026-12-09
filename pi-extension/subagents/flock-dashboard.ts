@@ -56,6 +56,8 @@ export type DashboardChild = {
   attention?: Attention;
   /** RX-1: it reported and the lead's run ended without a reply: `reported partial on order 3` and the report's gist. */
   waiting?: { head: string; gist?: string };
+  /** RX-1: parked by the lead's info: `↳ parked by lead: "<its first line>"`. */
+  parked?: string;
 };
 /**
  * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
@@ -169,6 +171,7 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; 
   { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, Enter reads its pane, n asks the lead" },
   { phase: "working", glyph: REPORTED_PALETTE.reading.glyph, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
   { phase: "working", glyph: REPORTED_PALETTE.queued.glyph, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },
+  { phase: "ready", glyph: REPORTED_PALETTE.parked.glyph, when: REPORTED_PALETTE.parked.word, todo: "nothing: the lead answered with an info and waits on purpose; m sends an order, c closes it" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
   { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },
@@ -448,6 +451,7 @@ function detailLines(child: DashboardChild, width: number, selectedReview?: stri
   const lines = [
     ...(asked ? [...questionBanner(asked, width), ""] : child.waiting ? [...waitingBanner(child.name, child.waiting, width), ""] : []),
     `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
+    ...(child.parked ? [dim(`${child.parked} · m send order · c close`)] : []),
     "",
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
     ...(child.branch ? [field("branch", child.branch)] : []),

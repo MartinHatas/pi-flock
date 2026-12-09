@@ -36,20 +36,21 @@ const BOLD_INVERSE = "\x1b[1;7m";
  * pane option ("asking", "approval" of its own launch, "reported", "ready" to close, "interrupted", "failed") or a merged worktree.
  * `unmerged`: a worktree child finished its order, but its branch isn't merged yet.
  * RX-1: a reported child splits by who acts next (orders.ts reportedStep): `reported` waits for its next step (nobody acts),
- * `leadReading` (the lead's run has its report), `nextQueued` (a message for it is on its way), `reportedLocal` (the user typed in its pane).
+ * `leadReading` (the lead's run has its report), `nextQueued` (a message for it is on its way), `parked` (the lead sent it an info and
+ * no order), `reportedLocal` (the user typed in its pane).
  */
-type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "reported" | "leadReading" | "nextQueued" | "reportedLocal" | "ready" | "unmerged" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "reported", "leadReading", "nextQueued", "reportedLocal", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
+type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "reported" | "leadReading" | "nextQueued" | "parked" | "reportedLocal" | "ready" | "unmerged" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "reported", "leadReading", "nextQueued", "parked", "reportedLocal", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
 /** Palette phase of each widget state; the child card and tmux border use the same phases. */
 export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", reportedLocal: "reported",
+  active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", parked: "reported", reportedLocal: "reported",
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
 };
 /** The reported steps with a swatch of their own (glyph, colour, word); `reportedLocal` keeps the reported one. */
-const STEP_SWATCHES: Partial<Record<WidgetState, { glyph: string; ansi: string; word: string }>> = { reported: REPORTED_PALETTE.waiting, leadReading: REPORTED_PALETTE.reading, nextQueued: REPORTED_PALETTE.queued };
+const STEP_SWATCHES: Partial<Record<WidgetState, { glyph: string; ansi: string; word: string }>> = { reported: REPORTED_PALETTE.waiting, leadReading: REPORTED_PALETTE.reading, nextQueued: REPORTED_PALETTE.queued, parked: REPORTED_PALETTE.parked };
 /** Glyph and colour of a widget state: its reported step's, else its phase's. */
 const stateSwatch = (state: WidgetState) => STEP_SWATCHES[state] ?? PALETTE[WIDGET_PHASE[state]];
-const REPORTED_STATES = new Set<WidgetState>(["reported", "leadReading", "nextQueued", "reportedLocal"]);
+const REPORTED_STATES = new Set<WidgetState>(["reported", "leadReading", "nextQueued", "parked", "reportedLocal"]);
 /** The word a row shows for each widget state: its swatch's word; only stalled, starting and unmerged (done, not ready to close) have their own. */
 export const WIDGET_STATE_NAMES = {
   ...Object.fromEntries(Object.keys(WIDGET_PHASE).map((state) => [state, (STEP_SWATCHES[state as WidgetState] ?? PALETTE[WIDGET_PHASE[state as WidgetState]]).word])),
@@ -79,7 +80,7 @@ export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: b
   // Live attention first: a merged child that asks, waits for approval, reports or fails needs the user, not a close.
   if (phase === "question") return "asking";
   if (phase === "approval") return "approval";
-  if (phase === "reported") return step === "reading" ? "leadReading" : step === "queued" ? "nextQueued" : step === "local" ? "reportedLocal" : "reported";
+  if (phase === "reported") return step === "reading" ? "leadReading" : step === "queued" ? "nextQueued" : step === "parked" ? "parked" : step === "local" ? "reportedLocal" : "reported";
   if (phase === "interrupted" || phase === "failed") return phase;
   // A done order closes cleanly only outside a worktree or once its branch is merged.
   if (phase === "done") return merged === false ? "unmerged" : "ready";
@@ -154,7 +155,7 @@ export function legendLines(): string[] {
     }),
     "",
     `${BOLD}Reported${RST}  who acts next once a child reported`,
-    ...(["waiting", "reading", "queued"] as const).map((step) => `${REPORTED_PALETTE[step].ansi}${REPORTED_PALETTE[step].glyph} ${REPORTED_PALETTE[step].word.padEnd(21)}${RST} ${REPORTED_PALETTE[step].meaning}`),
+    ...(["waiting", "reading", "queued", "parked"] as const).map((step) => `${REPORTED_PALETTE[step].ansi}${REPORTED_PALETTE[step].glyph} ${REPORTED_PALETTE[step].word.padEnd(21)}${RST} ${REPORTED_PALETTE[step].meaning}`),
     `${paint("reported", `${PALETTE.reported.glyph} ${PALETTE.reported.word.padEnd(21)}`)} you typed a turn in its pane since; it is yours`,
     `${paint("reported", "  · no status line")}     its report has no readable Status: line`,
     "",
@@ -301,6 +302,9 @@ function reportHead(report: RunningSubagent["lastReport"]): string {
 }
 /** RX-1: WAITING_ACTIONS, short for the panel. */
 const WAITING_KEYS = "m order · c close · Enter pane · n ask lead";
+/** RX-1: `↳ parked by lead: "<first line of the info>"`, the info cut to `room`. */
+const parkedLine = (info: string | undefined, room: number) => `↳ parked by lead${info ? `: "${truncateToWidth(info, Math.max(8, room), "…")}"` : ""}`;
+const PARKED_KEYS = "m order · c close";
 
 /** Second row line: what the child wants and where the user acts on it. */
 function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
@@ -312,6 +316,10 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
     const room = width - 2 - visibleWidth(head) - visibleWidth(tail) - 5;
     const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
     return paint("reported", `${head}${text}${tail} `);
+  }
+  if (state === "parked") {
+    const tail = ` · /flock → ${PARKED_KEYS}`;
+    return paint("ready", `   ${parkedLine(agent.parkedInfo, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
   }
   if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
@@ -523,6 +531,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         reminded: hasActiveReminder(agent.reminders),
         attention,
         ...(state === "reported" ? { waiting: { head: reportHead(report), gist: report && reportGist(report.text) } } : {}),
+        ...(state === "parked" ? { parked: parkedLine(agent.parkedInfo, 200) } : {}),
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
@@ -654,8 +663,10 @@ export function markReportedSteps(agents: Iterable<RunningSubagent> = runningSub
   for (const agent of agents) {
     const phase = phases.get(agent.surface);
     // shortcut: a typed turn shorter than one slow tick (1 s) goes unseen and the child reads waiting again; have the child note it if that shows up.
-    if (phase && phase !== "reported" && !agent.autoCloseWait && agent.lastReport && agent.lastReport.status !== "done") agent.autoCloseWait = "local";
-    if (!agent.review && agent.surface) setChildStepMark(agent.surface, phase === "reported" ? reportedStep(agent) : undefined);
+    const idle = !agent.autoCloseWait || agent.autoCloseWait === "parked";
+    if (phase && phase !== "reported" && idle && agent.lastReport && agent.lastReport.status !== "done") agent.autoCloseWait = "local";
+    const step = phase === "reported" ? reportedStep(agent) : undefined;
+    if (!agent.review && agent.surface) setChildStepMark(agent.surface, step, step === "parked" ? agent.parkedInfo : undefined);
   }
 }
 

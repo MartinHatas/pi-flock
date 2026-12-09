@@ -485,12 +485,12 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", reportedLocal: "reported", waiting: "ready",
+        active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", parked: "reported", reportedLocal: "reported", waiting: "ready",
         idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
       };
       assert.deepEqual(WIDGET_PHASE, expected);
       // RX-1: the lead reading a report and a queued next order have colours of their own.
-      const own: Record<string, string> = { leadReading: paletteModule.REPORTED_PALETTE.reading.ansi, nextQueued: paletteModule.REPORTED_PALETTE.queued.ansi };
+      const own: Record<string, string> = { leadReading: paletteModule.REPORTED_PALETTE.reading.ansi, nextQueued: paletteModule.REPORTED_PALETTE.queued.ansi, parked: paletteModule.PALETTE.ready.ansi };
       for (const [state, phase] of Object.entries(expected)) {
         assert.ok(widgetIcon(state, 0, false).startsWith(own[state] ?? paletteModule.PALETTE[phase as keyof typeof paletteModule.PALETTE].ansi), state);
       }

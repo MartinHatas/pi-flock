@@ -147,7 +147,7 @@ export default function (pi: ExtensionAPI) {
   let reviewMark: { phase: ReviewPhase; text: string } | undefined;
   let reviewMarkKey = "";
   let reviewCheckedAt = 0;
-  let stepMark: ReportedStep | undefined;
+  let stepMark: { step: ReportedStep; text: string } | undefined;
   const checkReviewMark = () => {
     const pane = process.env.TMUX_PANE;
     if (!pane || Date.now() - reviewCheckedAt < 2000) return;
@@ -160,9 +160,9 @@ export default function (pi: ExtensionAPI) {
       refreshProgress();
     });
     // RX-1: who acts next on this pane's report, marked by the lead.
-    readChildStepMark(pane, (step) => {
-      if (step === stepMark) return;
-      stepMark = step;
+    readChildStepMark(pane, (mark) => {
+      if (mark?.step === stepMark?.step && mark?.text === stepMark?.text) return;
+      stepMark = mark;
       refreshProgress();
     });
   };
@@ -181,7 +181,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0, stepMark),
+      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0, stepMark?.step, stepMark?.text),
     };
     // Under review, BLOCK or waiting for a review decision: not ready to close yet.
     const review = goalState === "done" ? reviewCard(reviewMark) : undefined;

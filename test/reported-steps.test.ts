@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
-import { askLeadFor, askLeadText, deliverPendingReport, dropHandoffs, handleSubagentSteer, reportedStep, setOrderState } from "../pi-extension/subagents/orders.ts";
+import { askLeadFor, askLeadText, deliverPendingReport, dropHandoffs, handleSubagentSteer, reportedStep, restoreParked, sendUserMessage, setOrderState } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
 import { reportGist, parseReportFields } from "../pi-extension/subagents/child-report.ts";
-import { dashboardView, markReportedSteps, panelLineBudget, renderFlockPanelLines, widgetIcon, widgetState } from "../pi-extension/subagents/panel.ts";
+import { dashboardView, legendLines, markReportedSteps, panelLineBudget, renderFlockPanelLines, widgetIcon, widgetState } from "../pi-extension/subagents/panel.ts";
 import { FlockDashboard } from "../pi-extension/subagents/flock-dashboard.ts";
 import { nextStep, readPhase } from "../pi-extension/subagents/child-phase.ts";
 import { readChildStepMark } from "../pi-extension/subagents/tmux.ts";
@@ -103,7 +103,8 @@ describe("reported steps (RX-1)", () => {
     const api = child();
     report(api, "Status: done\nChanges: all");
     pi.lead.settle();
-    handleSubagentSteer({ name: api.name, kind: "info", message: "FYI: merged" });
+    assert.equal(reportedStep(api), "queued", "a done report reads reported only while its inbox has something");
+    handleSubagentSteer({ name: api.name, kind: "order", message: "one more fix" });
     assert.equal(reportedStep(api), "queued");
     assert.deepEqual(row(api), { status: "next order queued", attention: undefined, waiting: undefined });
   });
@@ -129,14 +130,20 @@ describe("reported steps (RX-1)", () => {
     });
   }
 
-  it("an info starts no turn: once the child read it, the child waits again", () => {
+  it("an info parks it, read or not; an info behind an order on its way leaves it queued", () => {
     const api = child();
     report(api);
     pi.lead.settle();
     handleSubagentSteer({ name: api.name, kind: "info", message: "FYI" });
-    assert.equal(reportedStep(api), "queued");
+    assert.equal(reportedStep(api), "parked");
     rmSync(`${api.sessionFile}.inbox.d`, { recursive: true, force: true });
-    assert.equal(reportedStep(api), "waiting");
+    assert.equal(reportedStep(api), "parked");
+    const web = child();
+    report(web);
+    handleSubagentSteer({ name: web.name, kind: "order", message: "next" });
+    handleSubagentSteer({ name: web.name, kind: "info", message: "FYI" });
+    pi.lead.settle();
+    assert.equal(reportedStep(web), "queued");
   });
 
   it("closing it leaves no row to wait on", () => {
@@ -164,7 +171,12 @@ describe("reported steps (RX-1)", () => {
     assert.equal(widgetIcon(state, 0, false), widgetIcon(state, 700, false), "calm");
     await tmuxIdle();
     const marks = tmux.calls().filter((line) => line.includes("@pi-child-step"));
-    assert.deepEqual(marks, [`set-option -p -t ${api.surface} @pi-child-step waiting`, `set-option -p -u -t ${api.surface} @pi-child-step`, `set-option -p -t ${api.surface} @pi-child-step local`]);
+    const s = api.surface;
+    assert.deepEqual(marks, [
+      `set-option -p -t ${s} @pi-child-step waiting ; set-option -p -t ${s} @pi-child-step-text `,
+      `set-option -p -u -t ${s} @pi-child-step ; set-option -p -u -t ${s} @pi-child-step-text`,
+      `set-option -p -t ${s} @pi-child-step local ; set-option -p -t ${s} @pi-child-step-text `,
+    ]);
     // A new message from the lead takes over again.
     handleSubagentSteer({ name: api.name, kind: "order", message: "next" });
     assert.equal(reportedStep(api), "queued");
@@ -194,6 +206,89 @@ describe("reported steps (RX-1)", () => {
     pi.lead.settle();
     assert.equal(reportedStep(api), "waiting", "the lead didn't reply again: the user can ask again");
     assert.equal(askLeadFor(api, "working"), false, "only a reported child");
+  });
+
+  it("the live kiwi case: a blocked follow-up typed in its pane, the lead answers with an info and settles: parked, not waiting", async () => {
+    const ops = child();
+    report(ops, "Status: partial");
+    pi.lead.settle();
+    // The user types in its pane; the turn ends in a Status line and goes to the lead as a follow-up report.
+    markReportedSteps([ops], new Map([[ops.surface, "working"]]));
+    assert.equal(ops.autoCloseWait, "local");
+    const blocked = "Status: blocked\nChanges: none\nOpen questions: is the 0.0.70 order still wanted?";
+    queueReport(ops.sessionFile, { v: 2, re: "wo-1", state: "report", report: blocked, aborted: false, fields: parseReportFields(blocked), followUp: true } as any);
+    deliverPendingReport(ops);
+    assert.equal(reportedStep(ops), "reading", "a new report resets the step");
+    const info = "Correct call: that 0.0.70 order was stale, don't run it.\nAfter 08:00 you'll get a new order.";
+    handleSubagentSteer({ name: ops.name, kind: "info", message: info });
+    pi.lead.settle();
+    rmSync(`${ops.sessionFile}.inbox.d`, { recursive: true, force: true }); // the child read the info
+    assert.equal(reportedStep(ops), "parked");
+    assert.deepEqual(row(ops), { status: "parked", attention: undefined, waiting: undefined });
+    const state = widgetState(classifyStatus(ops.statusState, 1_000_000), "reported", undefined, "parked");
+    assert.equal(strip(widgetIcon(state, 0, false)), "◌");
+    assert.equal(widgetIcon(state, 0, false), widgetIcon(state, 700, false), "no pulse");
+    const lines = renderFlockPanelLines([ops], 140, reported(ops), on).map(strip);
+    assert.ok(lines.some((line) => /^│   ↳ parked by lead: "Correct call: that 0\.0\.70 order was stale, don't run it\." · \/flock → m order · c close +│$/.test(line)), lines.join("\n"));
+    assert.match(lines.at(-1)!, /^╰ \/flock to open the dashboard ─+╯$/, "nothing for the user");
+    // Dashboard: the same line in its details, no banner, n unlit.
+    const view = dashboardView([ops], on, reported(ops));
+    let pick: any;
+    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (value) => { pick = value; });
+    const text = dash.render(160).map(strip).join("\n");
+    assert.match(text, /↳ parked by lead: "Correct call: that 0\.0\.70 order was stale, don't run it\." · m send order · c close/);
+    assert.doesNotMatch(text, /the lead didn't reply/);
+    dash.handleInput("n");
+    assert.equal(pick, undefined);
+    assert.equal(askLeadFor(ops, "reported"), false);
+    // The card's mark carries the info's first line.
+    markReportedSteps([ops], reported(ops));
+    await tmuxIdle();
+    assert.ok(tmux.calls().includes(`set-option -p -t ${ops.surface} @pi-child-step parked ; set-option -p -t ${ops.surface} @pi-child-step-text Correct call: that 0.0.70 order was stale, don't run it.`), tmux.calls().join("\n"));
+    // Then an order: queued until the child takes it, then a normal working child.
+    handleSubagentSteer({ name: ops.name, kind: "order", message: "Goal: deploy 0.0.71" });
+    assert.equal(reportedStep(ops), "queued");
+    assert.equal(dashboardView([ops], on, new Map([[ops.surface, "working"]])).children[0].attention, undefined);
+    report(ops, PARTIAL, "wo-2");
+    assert.equal(reportedStep(ops), "reading");
+  });
+
+  it("a local turn or an answer leaves parked; a dashboard info parks it too", () => {
+    const api = child();
+    report(api);
+    pi.lead.settle();
+    sendUserMessage({ name: api.name, kind: "info", message: "hold on" });
+    assert.equal(reportedStep(api), "parked");
+    markReportedSteps([api], new Map([[api.surface, "working"]]));
+    assert.equal(reportedStep(api), "local");
+    const web = child();
+    report(web);
+    handleSubagentSteer({ name: web.name, kind: "info", message: "hold on" });
+    handleSubagentSteer({ name: web.name, kind: "answer", message: "v2" });
+    assert.equal(reportedStep(web), "queued");
+  });
+
+  it("parked survives a lead reload from the lead's branch: the info after the last non-done report", () => {
+    const report = (name: string, status: string) => ({ type: "custom_message", customType: "subagent_report", details: { name, fields: { status } } });
+    const call = (id: string, message: string) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent_message", arguments: { name: "api", message, kind: "info" } }] } });
+    const result = (id: string, details: any) => ({ type: "message", message: { role: "toolResult", toolCallId: id, toolName: "subagent_message", details: { name: "api", ...details } } });
+    const restored = (branch: unknown[]) => {
+      const api: any = { name: "api" };
+      restoreParked(api, branch);
+      return [api.autoCloseWait, api.parkedInfo];
+    };
+    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "don't run it" })]), ["parked", "don't run it"]);
+    assert.deepEqual(restored([report("api", "blocked"), call("t1", "older lead: no text in details\nsecond"), result("t1", { kind: "info" })]), ["parked", "older lead: no text in details"]);
+    assert.deepEqual(restored([report("api", "blocked"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", text: "from the dashboard" } }]), ["parked", "from the dashboard"]);
+    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "x" }), result("t2", { kind: "order" })]), [undefined, undefined], "an order since");
+    assert.deepEqual(restored([result("t1", { kind: "info", text: "x" }), report("api", "partial")]), [undefined, undefined], "a report since");
+    assert.deepEqual(restored([report("api", "done"), result("t1", { kind: "info", text: "x" })]), [undefined, undefined], "autoclose unchanged: a done report");
+    assert.deepEqual(restored([report("web", "blocked"), result("t1", { kind: "info", text: "x" })].map((e: any) => e.customType ? e : { ...e, message: { ...e.message, details: { ...e.message.details, name: "web" } } })), [undefined, undefined], "another child");
+  });
+
+  it("the card says `Parked by the lead · <info>`, calm; the legend lists parked", () => {
+    assert.deepEqual(nextStep("reported", false, "parked", "don't run it"), { full: "Parked by the lead · don't run it", short: "parked by the lead", calm: true });
+    assert.ok(legendLines().map(strip).some((line) => /^◌ parked +the lead answered its report with an info and no order/.test(line)));
   });
 
   it("the panel budget is unchanged: one guide line per waiting child, the panel stays in its lines", () => {
@@ -238,10 +333,10 @@ describe("reported steps (RX-1)", () => {
     assert.deepEqual(nextStep("reported", false, "waiting"), { full: "Waiting for the lead's next step · type here to continue yourself, or /flock → Back to lead", short: "waiting for the lead · type to continue" });
     assert.deepEqual(nextStep("reported", false, "reading"), { full: "The lead is reading this report", short: "the lead is reading this report", calm: true });
     assert.equal(nextStep("done", false, "waiting")?.full, "Ready to close · /quit closes this pane, or /flock → Back to lead", "only a reported card");
-    for (const [out, expected] of [["waiting", "waiting"], ["bogus", undefined], ["", undefined]] as const) {
-      tmux.write(() => `echo "${out}"`);
-      const step = await new Promise((resolve) => readChildStepMark("%1", resolve));
-      assert.equal(step, expected, out);
+    for (const [out, expected] of [["waiting\t", { step: "waiting", text: "" }], ["parked\tdon't run it", { step: "parked", text: "don't run it" }], ["bogus\t", undefined], ["", undefined]] as const) {
+      tmux.write(() => `printf '%s\\n' "${out.replace("'", "")}"`);
+      const mark = await new Promise((resolve) => readChildStepMark("%1", resolve));
+      assert.deepEqual(mark, expected && { ...expected, text: expected.text.replace("'", "") }, out);
     }
   });
 

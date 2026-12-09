@@ -203,7 +203,13 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
     };
   }
   if (kind === "order") setOrderState(running, messageId, "queued", message);
-  running.autoCloseWait = "message";
+  // RX-1: an info starts no turn: it parks the child, unless a message that starts one is already on its way.
+  const info = kind === "info" ? orderFirstLine(message) : undefined;
+  if (info === undefined) running.autoCloseWait = "message";
+  else if (running.autoCloseWait !== "message") {
+    running.autoCloseWait = "parked";
+    running.parkedInfo = info;
+  }
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -215,7 +221,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
 
   return {
     content: [{ type: "text" as const, text: queuedMessageText(running.name, messageId, kind, re) }],
-    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}) },
+    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}), ...(info !== undefined ? { text: info } : {}) },
   };
 }
 
@@ -456,11 +462,13 @@ function reportsInFlight(sessionFile: string): Set<string> {
 /**
  * RX-1: who acts next on a child whose pane says `reported`. `reading`: the lead's run that took its report is going
  * (A2-32 `lead-run`), or a report of it is on its way to the lead; `local`: the user typed a turn in its pane since;
- * `queued`: a message for it is queued (a done report shows `reported` only then); else `waiting`: nobody acts.
+ * `parked`: the lead sent it an info since, read or not, and nothing that starts a turn; `queued`: a message for it is
+ * queued (a done report shows `reported` only then); else `waiting`: the lead's run ended and nothing at all was sent.
  */
 export function reportedStep(running: RunningSubagent): ReportedStep {
   if (running.autoCloseWait === "lead-run" || reportsInFlight(running.sessionFile).size) return "reading";
   if (running.autoCloseWait === "local") return "local";
+  if (running.autoCloseWait === "parked") return "parked";
   if (openOrders(running).queued.length || running.lastReport?.status === "done" || inboxPending(running.sessionFile)) return "queued";
   return "waiting";
 }
@@ -532,6 +540,34 @@ export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "qu
     if (entry.customType === "subagent_result" || entry.customType === "subagent_review" || entry.customType === "subagent_undelivered") running.questions?.clear();
     else if (entry.customType === "subagent_user_question" && typeof details.id === "string") trackUserQuestion(running, details);
   }
+}
+
+/**
+ * RX-1: a reconnected child is parked when, in the lead's branch, the last message sent to it after its last report was an
+ * info (a subagent_message result, or the note of a dashboard send) and that report wasn't done. Not recorded there, so
+ * lost on a reload: a turn the user typed in its pane since (it reads parked again) and the lead's settle.
+ */
+export function restoreParked(running: Pick<RunningSubagent, "name" | "autoCloseWait" | "parkedInfo">, branch: readonly unknown[]): void {
+  const args = new Map<string, any>();
+  let parked: string | undefined;
+  let reportDone = false;
+  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any }>) {
+    const message = entry?.type === "message" ? entry.message : undefined;
+    if (message?.role === "assistant") for (const part of message.content ?? []) if (part?.type === "toolCall") args.set(part.id, part.arguments);
+    const details = entry?.type === "custom_message" ? entry.details : message?.role === "toolResult" && message.toolName === "subagent_message" ? message.details : undefined;
+    if (details?.name !== running.name || details.error) continue;
+    if (entry.customType === "subagent_report" && !details.late) {
+      parked = undefined;
+      reportDone = (details.fields?.status ?? details.status) === "done";
+    } else if (entry.customType === "subagent_result") parked = undefined;
+    else if (message || entry.customType === "flock_user_message") {
+      // Older results carry no `text`: the info is the call's `message` argument.
+      parked = details.kind === "info" ? orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")) : undefined;
+    }
+  }
+  if (parked === undefined || reportDone || running.autoCloseWait) return;
+  running.autoCloseWait = "parked";
+  running.parkedInfo = parked;
 }
 
 /**
@@ -708,6 +744,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
       running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
+      running.parkedInfo = undefined;
       // The commit lets a manual review find it after a lead reload (review.ts).
       if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
     },

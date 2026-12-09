@@ -850,7 +850,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     }
   });
 
-  it("RX-1: a reported card follows the lead's step mark: waiting names who acts, reading is calm", async () => {
+  it("RX-1: a reported card follows the lead's step mark: waiting names who acts, reading is calm, parked shows the info", async () => {
     const tmux = fakeTmux();
     const step = join(tmux.dir, "step");
     tmux.write(() => `case "$*" in *@pi-child-step*) cat '${step}' ;; esac`);
@@ -872,6 +872,10 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       renders = 0;
       await new Promise((resolve) => setTimeout(resolve, 1500));
       assert.equal(renders, 0, "calm while the lead reads");
+      writeFileSync(step, "parked\tCorrect call: don't run it\n");
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      child.fire("session_tree");
+      await until(() => line() === "↪ Parked by the lead · Correct call: don't run it", "the parked step");
       child.fire("session_shutdown");
     } finally {
       tmux.restore();

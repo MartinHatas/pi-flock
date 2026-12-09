@@ -533,23 +533,29 @@ export function readChildReviewMark(pane: string, done: (mark: { phase: ReviewPh
   });
 }
 
-const REPORTED_STEPS: readonly ReportedStep[] = ["reading", "waiting", "queued", "local"];
+const REPORTED_STEPS: readonly ReportedStep[] = ["reading", "waiting", "queued", "parked", "local"];
 /** What the lead last wrote as each child pane's reported step. */
 const stepMarks = new Map<string, string>();
 
-/** RX-1: the lead marks a reported child's pane with who acts next (`@pi-child-step`) for its card; undefined clears it. Async, best effort. */
-export function setChildStepMark(surface: string, step: ReportedStep | undefined): void {
-  if (!/^%\d+$/.test(surface) || (stepMarks.get(surface) ?? "") === (step ?? "") || !isTmuxAvailable()) return;
-  stepMarks.set(surface, step ?? "");
-  const args = step ? ["set-option", "-p", "-t", surface, "@pi-child-step", step] : ["set-option", "-p", "-u", "-t", surface, "@pi-child-step"];
+/**
+ * RX-1: the lead marks a reported child's pane with who acts next (`@pi-child-step`) and, when parked, the info's first
+ * line (`@pi-child-step-text`), for its card; undefined clears both. Async, best effort.
+ */
+export function setChildStepMark(surface: string, step: ReportedStep | undefined, text = ""): void {
+  const value = step ? `${step}\t${text}` : "";
+  if (!/^%\d+$/.test(surface) || (stepMarks.get(surface) ?? "") === value || !isTmuxAvailable()) return;
+  stepMarks.set(surface, value);
+  const args = step
+    ? ["set-option", "-p", "-t", surface, "@pi-child-step", step, ";", "set-option", "-p", "-t", surface, "@pi-child-step-text", safeLabel(text)]
+    : ["set-option", "-p", "-u", "-t", surface, "@pi-child-step", ";", "set-option", "-p", "-u", "-t", surface, "@pi-child-step-text"];
   execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) stepMarks.delete(surface); });
 }
 
-/** A child reads its own pane's step mark; undefined when none, unknown or unreadable. */
-export function readChildStepMark(pane: string, done: (step: ReportedStep | undefined) => void): void {
-  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-step}"], { timeout: 2000 }, (error, stdout) => {
-    const step = String(stdout ?? "").trim();
-    done(!error && (REPORTED_STEPS as readonly string[]).includes(step) ? step as ReportedStep : undefined);
+/** A child reads its own pane's step mark and its text; undefined when none, unknown or unreadable. */
+export function readChildStepMark(pane: string, done: (mark: { step: ReportedStep; text: string } | undefined) => void): void {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-step}\t#{@pi-child-step-text}"], { timeout: 2000 }, (error, stdout) => {
+    const [step, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
+    done(!error && (REPORTED_STEPS as readonly string[]).includes(step.trim()) ? { step: step.trim() as ReportedStep, text } : undefined);
   });
 }
 
