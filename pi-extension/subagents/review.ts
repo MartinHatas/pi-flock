@@ -60,8 +60,10 @@ export type ReviewRecord = {
   state: "starting" | "running" | "done" | "failed" | "lost";
   reviewer?: string; error?: string; note?: string;
   verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; p2?: number; findings?: string[];
-  /** When it started (ms); missing in RG-1 records. */
-  at?: number;
+  /** When it started and finished (ms); missing in RG-1 records. */
+  at?: number; doneAt?: number;
+  /** The reviewer's output, cut to REVIEW_TEXT_MAX: the dashboard's full verdict. */
+  text?: string;
 };
 /** A review target's size, for the auto hint. */
 type Stat = { commits: number; files: number; added: number; deleted: number };
@@ -127,6 +129,9 @@ const reviewNumber = (id: string) => Number(id.slice(3)) || 0;
 export function childReviews(registryDir: string | undefined, child: string): ReviewRecord[] {
   return Object.values(store(registryDir).reviews).filter((record) => record.child === child).sort((a, b) => reviewNumber(a.id) - reviewNumber(b.id));
 }
+
+/** The most of a reviewer's output a review keeps (reviews.json). */
+const REVIEW_TEXT_MAX = 12_000;
 
 /** A review that asks for another round: BLOCK, any P0/P1, or still running. Failed and lost ones reviewed nothing. */
 const unresolved = (record: ReviewRecord) => record.state === "starting" || record.state === "running" || record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
@@ -619,9 +624,26 @@ export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registr
   Object.assign(record, failed
     ? { state: "failed", error: "the reviewer failed", verdict: undefined, p0: undefined, p1: undefined, p2: undefined }
     : { state: "done", verdict: parsed.verdict, ...(parsed.raw ? { rawVerdict: parsed.raw } : {}), p0: parsed.p0, p1: parsed.p1, p2: parsed.p2, findings: parsed.findings });
+  Object.assign(record, { doneAt: Date.now(), text: summary.slice(0, REVIEW_TEXT_MAX) });
   save(reviewer.registryDir);
   updateWidget();
   return { line: `Review ${ref.id} of ${ref.child}${ref.re ? ` ${ref.re}` : ""} @${short(ref.sha)}: ${verdictLine(record)}`, record };
+}
+
+/** A review's full verdict for the dashboard: what it reviewed, its chip, then the reviewer's own words. */
+export function verdictLines(registryDir: string | undefined, id: string): { title: string; lines: string[] } | undefined {
+  const record = store(registryDir).reviews[id];
+  if (!record) return;
+  const state = recordState(record);
+  return {
+    title: `Review ${record.id} of ${record.child}${record.re ? ` ${humanIds(record.re)}` : ""} @${short(record.sha)} · round ${record.round} · ${REVIEW_PALETTE[state.phase].glyph} ${state.text}`,
+    lines: [
+      `Range ${short(record.base)}..${short(record.sha)}${record.branch ? ` (${record.branch})` : ""}${record.reviewer ? ` · reviewer ${record.reviewer}` : ""}${record.note ? ` · focus: ${record.note}` : ""}`,
+      ...(record.error ? [`Error: ${record.error}`] : []),
+      "",
+      ...(record.text ? record.text.split("\n") : record.findings?.length ? record.findings : ["(the reviewer's output was not kept)"]),
+    ],
+  };
 }
 
 /** Lead start: a review whose reviewer is not running (it ended while the lead was away) never reports; mark it lost. */

@@ -469,7 +469,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const review = kid("web", "reported");
     const done = kid("docs", "done");
     const failed = kid("ci", "failed");
-    assert.deepEqual([userQ, review, failed, done, leadQ, kid("api")].map(urgency), [4, 3, 2, 1, 0, 0]);
+    assert.deepEqual([userQ, review, failed, done, leadQ, kid("api")].map(urgency), [7, 3, 2, 1, 0, 0]);
     const open = (children: any[], selected?: string) => {
       const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children }), () => {}, selected);
       const raw = view.render(120);

@@ -63,6 +63,12 @@ export function paintReview(phase: ReviewPhase, text: string): string {
   return `${REVIEW_PALETTE[phase].ansi}${text}${RESET}`;
 }
 
+/** The review gate mode in the header switches: off dim, ask amber (you decide), auto blue (the lead), always teal. */
+export function paintReviewMode(mode: string | undefined): string {
+  const swatch = mode === "ask" ? REVIEW_PALETTE.decision : mode === "auto" ? REVIEW_PALETTE.lead : mode === "always" ? REVIEW_PALETTE.reviewing : PALETTE.ready;
+  return `${swatch.ansi}${mode ?? "off"}${RESET}`;
+}
+
 /** Set PI_FLOCK_REDUCED_MOTION=1 to stop spinners, pulses and blinking. */
 export function reducedMotion(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.PI_FLOCK_REDUCED_MOTION === "1";

@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
-import { ACCENT, PALETTE, RESET, type StatePhase } from "./palette.ts";
+import { ACCENT, PALETTE, paintReviewMode, RESET, REVIEW_PALETTE, type StatePhase } from "./palette.ts";
 import { displayPath, hangingWrap, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
@@ -46,13 +46,20 @@ export type DashboardChild = {
   recap?: { text: string; age: string };
   /** Latest report: painted status chip and its prose. */
   report?: { re?: string; chip: string; text: string };
-  /** `review pending`, `reviewing` or `reviewed: <verdict>` (review.ts). */
-  review?: string;
+  /** Painted review chip in its swatch: `◆ review?`, `◉ reviewing rv-2`, `✗ BLOCK 1·P0` (review.ts reviewState). */
+  reviewChip?: string;
+  /** Its reviews, oldest first, one per round. */
+  reviews?: DashboardReview[];
   questions: DashboardQuestion[];
   reminded: boolean;
   /** Set when the child needs the user: asking, reported, failed or stalled, or ready to close. */
   attention?: Attention;
 };
+/**
+ * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
+ * name while its pane is live; `findings`: its P0/P1 headlines.
+ */
+export type DashboardReview = { id: string; line: string; running?: string; findings: string[] };
 export type DashboardView = {
   /** Painted title: duck, goal badge, state counts. */
   title: string;
@@ -68,18 +75,20 @@ export type DashboardView = {
   children: DashboardChild[];
 };
 
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review";
-export type DashboardPick = { action: DashboardAction; name?: string };
+/** `decide`: Enter on a child whose done work waits for your review decision; `verdict`: Enter on a finished review line. */
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide" | "verdict";
+/** `review`: the review line Enter was pressed on. */
+export type DashboardPick = { action: DashboardAction; name?: string; review?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
 export const DASHBOARD_KEYS: Key[] = [
-  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane" },
+  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane; on a review? child, its review decision; on a review line, its reviewer's pane (running) or full verdict (done)" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
   { key: "m", label: "m", action: "message", text: "send an order or info; reopens a closed child" },
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
-  { key: "r", label: "r", action: "reviewNow", text: "review the commit of the child's last report (else its checkout's HEAD) now, in any review mode" },
+  { key: "r", label: "r", action: "reviewNow", text: "review now: a reviewer checks the commit of the child's last report (else its checkout's HEAD), in any review mode" },
   { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
@@ -90,21 +99,30 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always)" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
-const ACTION_WORDS: Record<Key["action"], string> = {
+const ACTION_WORDS: Record<Key["action"] | "decide" | "verdict", string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", reviewNow: "review", worktrees: "worktrees",
   goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", help: "keys",
+  decide: "decide", verdict: "verdict",
 };
 
-/** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
-export type Attention = "question" | "approval" | "reported" | "failed" | "done";
+/**
+ * `approval`: the child's own launch approval dialog waits in its pane (P1-7). `decision`: its done work waits for your
+ * review decision (`review?`). `block`: its latest review is BLOCK or has a P0/P1 and nothing was sent to it since.
+ */
+export type Attention = "question" | "approval" | "decision" | "block" | "reported" | "failed" | "done";
 
 // A question only for the lead asks nothing of the user; a dialog in the child's pane blocks it like a question for the user.
-const ATTENTION_RANK: Record<Attention, number> = { question: 0, approval: 4, reported: 3, failed: 2, done: 1 };
+export const ATTENTION_RANK: Record<Attention, number> = { question: 0, approval: 6, decision: 5, block: 4, reported: 3, failed: 2, done: 1 };
 
-/** How urgently a child needs the user: a question for them, a report to read, a failure or stall, then a close. 0 = nothing to do. */
+/** How urgently a child needs the user: question > approval > review? > BLOCK > reported > failed > done. 0 = nothing to do. */
 export function urgency(child: { attention?: Attention; questions: DashboardQuestion[] }): number {
-  if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 4;
+  if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 7;
   return child.attention ? ATTENTION_RANK[child.attention] : 0;
+}
+
+/** Glyph and colour of an attention: the review ones from the review palette. */
+export function attentionSwatch(attention: Attention): { glyph: string; ansi: string } {
+  return attention === "decision" || attention === "block" ? REVIEW_PALETTE[attention] : PALETTE[attention];
 }
 
 /** The child that most needs the user (first one on ties), if any. */
@@ -129,6 +147,9 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
   // A question in the child's pane is answered there: Enter focuses it.
   if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
   if (child?.attention === "approval") return { action: "focus", phase: "approval" };
+  // Review: Enter opens the decision; BLOCK: m sends the findings back. Amber and red, as in the review palette.
+  if (child?.attention === "decision") return { action: "focus", phase: "question" };
+  if (child?.attention === "block") return { action: "message", phase: "failed" };
   if (child?.attention === "reported") return { action: "focus", phase: "reported" };
   // UX-3: first see what broke.
   if (child?.attention === "failed") return { action: "peek", phase: "failed" };
@@ -136,10 +157,12 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
 }
 
 /** What to do for each state; the dashboard's `?` help and the README table say the same. */
-export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }> = [
+export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; glyph?: string }> = [
   { phase: "question", when: `${PALETTE.question.word} you`, todo: "Enter → answer the dialog in its pane" },
   { phase: "question", when: `${PALETTE.question.word} the lead`, todo: "nothing: the lead answers; a answers it yourself" },
   { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
+  { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "Enter → decide whether a reviewer checks it" },
+  { phase: "failed", glyph: REVIEW_PALETTE.block.glyph, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
   { phase: "reported", when: PALETTE.reported.word, todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
@@ -184,8 +207,13 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
   }
 }
 
+/** A list entry: a child, or one of the selected child's reviews nested under it. */
+type ListItem = { child: DashboardChild; review?: DashboardReview };
+
 export class FlockDashboard {
   private selected: string | undefined;
+  /** A review line of the selected child, picked with ↑↓ below it. */
+  private selectedReview: string | undefined;
   private help = false;
   /** UX2-08: the details/help column scrolls on its own (PgUp/PgDn); a new child or the help starts at the top. */
   private detailOffset = 0;
@@ -214,6 +242,16 @@ export class FlockDashboard {
     return view.children.find((child) => child.name === this.selected) ?? mostUrgent(view.children) ?? view.children[0];
   }
 
+  /** The selected review line of `child`, if one is picked and still there. */
+  private currentReview(child: DashboardChild | undefined): DashboardReview | undefined {
+    return child?.reviews?.find((review) => review.id === this.selectedReview);
+  }
+
+  /** The list: every child, the selected one followed by its reviews. */
+  private items(view: DashboardView, child: DashboardChild | undefined): ListItem[] {
+    return view.children.flatMap((item) => [{ child: item }, ...(item === child ? (item.reviews ?? []).map((review) => ({ child: item, review })) : [])]);
+  }
+
   handleInput(data: string) {
     const view = this.view();
     const child = this.current(view);
@@ -223,9 +261,12 @@ export class FlockDashboard {
       return this.tui.requestRender();
     }
     if (matchesKey(data, "up") || matchesKey(data, "down")) {
-      const index = view.children.indexOf(child!);
-      const next = view.children[Math.max(0, Math.min(view.children.length - 1, index + (matchesKey(data, "up") ? -1 : 1)))];
-      this.selected = next?.name;
+      const items = this.items(view, child);
+      const review = this.currentReview(child);
+      const index = items.findIndex((item) => item.child === child && item.review === review);
+      const next = items[Math.max(0, Math.min(items.length - 1, index + (matchesKey(data, "up") ? -1 : 1)))];
+      this.selected = next?.child.name;
+      this.selectedReview = next?.review?.id;
       return this.tui.requestRender();
     }
     const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
@@ -233,6 +274,12 @@ export class FlockDashboard {
     if (key.action === "help") {
       this.help = !this.help;
       return this.tui.requestRender();
+    }
+    if (key.action === "focus" && child) {
+      // A review line: its reviewer's pane while it runs, else its full verdict. A held decision: its dialog.
+      const review = this.currentReview(child);
+      if (review) return this.done(review.running ? { action: "focus", name: review.running } : { action: "verdict", name: child.name, review: review.id });
+      if (child.attention === "decision") return this.done({ action: "decide", name: child.name });
     }
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
   }
@@ -248,7 +295,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split: number) =>
       `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
-    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${view.reviewMode ?? "off"}`;
+    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${paintReviewMode(view.reviewMode)}`;
     const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);
@@ -258,7 +305,7 @@ export class FlockDashboard {
     const rightWidth = inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
-    const details = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2) : emptyLines(view))
+    const details = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2, this.currentReview(child)?.id) : emptyLines(view))
       .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, rightWidth - 1)) : [""]));
     const detailKey = this.help ? "?" : child?.name;
     if (detailKey !== this.detailKey) this.detailOffset = 0;
@@ -303,19 +350,26 @@ export class FlockDashboard {
 
   private listLines(view: DashboardView, child: DashboardChild | undefined, width: number, height: number): string[] {
     if (!view.children.length) return [dim(" no children")];
-    const index = Math.max(0, view.children.indexOf(child!));
-    const offset = Math.max(0, Math.min(index - height + 1, view.children.length - height));
-    return view.children.slice(Math.max(0, offset), Math.max(0, offset) + height).map((item) => {
-      const mark = item === child ? `${ACCENT}${BOLD}›${RESET}` : " ";
-      const label = item.closed ? dim(`${item.glyph} ${item.identity}`) : `${item.glyph} ${item.identity}`;
+    const items = this.items(view, child);
+    const review = this.currentReview(child);
+    const index = Math.max(0, items.findIndex((item) => item.child === child && item.review === review));
+    const offset = Math.max(0, Math.min(index - height + 1, items.length - height));
+    return items.slice(offset, offset + height).map((item) => {
+      const mark = item.child === child && item.review === review ? `${ACCENT}${BOLD}›${RESET}` : " ";
+      if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
+      const label = item.child.closed ? dim(`${item.child.glyph} ${item.child.identity}`) : `${item.child.glyph} ${item.child.identity}`;
       return truncateToWidth(` ${mark} ${label}`, width, "…");
     });
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
-    const next = recommendedKey(child);
+    const review = this.currentReview(child);
+    const next = review ? { action: "focus" as const, phase: "working" as const } : recommendedKey(child);
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
-      const word = action === "message" && child?.closed ? "reopen" : ACTION_WORDS[action];
+      const word = action === "message" && child?.closed ? "reopen"
+        : action === "focus" && review ? (review.running ? "reviewer" : "verdict")
+        : action === "focus" && child?.attention === "decision" ? "decide"
+        : ACTION_WORDS[action];
       // The next step stands out: inverse in its state colour.
       if (action === next?.action) return `${PALETTE[next.phase].ansi}${INVERSE} ${label} ${word} ${RESET}`;
       return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
@@ -351,7 +405,21 @@ export function questionBanner(q: DashboardQuestion, width: number): string[] {
   ];
 }
 
-function detailLines(child: DashboardChild, width: number): string[] {
+/** The Reviews section: one line per round (the selected one marked), the latest P0/P1 headlines under them. */
+function reviewLines(child: DashboardChild, selected: string | undefined): string[] {
+  if (!child.reviews?.length) return [];
+  const latest = child.reviews.at(-1)!;
+  return [
+    "",
+    `${BOLD}Reviews${RESET}${child.reviewChip ? `  ${child.reviewChip}` : ""}`,
+    ...child.reviews.map((review) => `${review.id === selected ? `${ACCENT}${BOLD}›${RESET}` : " "} ${review.line}`),
+    ...latest.findings.slice(0, 5).map((finding) => `${REVIEW_PALETTE.block.ansi}   ${oneLine(finding)}${RESET}`),
+    ...(latest.findings.length > 5 ? [dim(`   … ${latest.findings.length - 5} more`)] : []),
+    dim(" ↓ to a review line, Enter: its reviewer's pane or full verdict"),
+  ];
+}
+
+function detailLines(child: DashboardChild, width: number, selectedReview?: string): string[] {
   const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
   const asked = firstQuestion(child.questions);
   const lines = [
@@ -380,9 +448,10 @@ function detailLines(child: DashboardChild, width: number): string[] {
   }
   if (child.report) {
     const prose = child.report.text.split("\n").filter((line) => line.trim());
-    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}${child.review ? `  ${dim(child.review)}` : ""}`);
+    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}`);
     lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
   }
+  lines.push(...reviewLines(child, selectedReview));
   return lines;
 }
 
@@ -415,7 +484,7 @@ const shortcutLabel = (key: string) => key.replace(/\b\w/g, (c) => c.toUpperCase
 function helpLines(): string[] {
   return [
     `${BOLD}What to do when a child…${RESET}`,
-    ...NEXT_STEPS.map(({ phase, when, todo }) => `${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${when.padEnd(15)}${RESET} ${todo}`),
+    ...NEXT_STEPS.map(({ phase, when, todo, glyph }) => `${PALETTE[phase].ansi}${glyph ?? PALETTE[phase].glyph} ${when.padEnd(15)}${RESET} ${todo}`),
     dim("The highlighted key is the selected child's next step."),
     "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
@@ -427,6 +496,12 @@ function helpLines(): string[] {
       return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;
     }),
     `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`,
+    "",
+    `${BOLD}Review gate${RESET} ${dim("· v cycles off → ask → auto → always; a review is always a reviewer agent's session")}`,
+    `${ACCENT}${"off".padEnd(8)}${RESET} no gate; r still reviews by hand`,
+    `${ACCENT}${"ask".padEnd(8)}${RESET} done work with new commits waits for your decision (${REVIEW_PALETTE.decision.glyph} ${REVIEW_PALETTE.decision.word})`,
+    `${ACCENT}${"auto".padEnd(8)}${RESET} the report goes on; the lead decides with subagent_review (${REVIEW_PALETTE.lead.glyph} ${REVIEW_PALETTE.lead.word})`,
+    `${ACCENT}${"always".padEnd(8)}${RESET} a reviewer starts by itself; after 3 rounds of one child it asks you again`
   ];
 }
 

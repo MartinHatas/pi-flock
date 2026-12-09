@@ -2,9 +2,9 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
-import { paint, PALETTE, reducedMotion, type StatePhase } from "./palette.ts";
+import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
-import { firstQuestion, mostUrgent, urgency, type Attention, type DashboardView } from "./flock-dashboard.ts";
+import { attentionSwatch, firstQuestion, mostUrgent, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
@@ -12,7 +12,7 @@ import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapsho
 import { REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
-import { reviewHoldsClose, reviewStatus } from "./review.ts";
+import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
 import {
@@ -146,9 +146,11 @@ export function legendLines(): string[] {
     "⏰                a reminder went out: unanswered question or idle order",
     `${paint("working", "order 7")}           the open order, in the row's state colour`,
     `${paint("done", `${PALETTE.done.glyph} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
-    "· review pending    the review gate waits for your decision on its done work",
-    "· reviewing         a reviewer checks its last done work; the lead waits for the verdict",
-    "· reviewed: BLOCK   the latest review's verdict (OK, OK with notes, BLOCK); BLOCK keeps autoclose off it",
+    "",
+    `${BOLD}Reviews${RST}  a reviewer agent checking a child's work; the chip follows the child's state`,
+    ...(Object.keys(REVIEW_PALETTE) as ReviewPhase[]).map((phase) => `${paintReview(phase, `${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.padEnd(15)}`)} ${REVIEW_PALETTE[phase].meaning}`),
+    `${paintReview("reviewing", "   ↳ rv-2")}          the running reviewer, nested under the child it reviews`,
+    `review ${paintReviewMode("off")}|${paintReviewMode("ask")}|${paintReviewMode("auto")}|${paintReviewMode("always")}  the gate: nobody, you, the lead, or always (v, Ctrl+Alt+R)`,
   ];
 }
 
@@ -200,7 +202,7 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${panel.reviewMode ?? "off"}`;
+const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${paintReviewMode(panel.reviewMode)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -248,8 +250,25 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
     : " starting… ";
   const questions = state === "asking" ? questionTag(agent) : "";
-  const review = reviewStatus(agent);
-  return questions || review ? `${label.trimEnd()}${questions ? ` · ${questions}` : ""}${review ? ` · ${review}` : ""} ` : label;
+  return questions ? `${label.trimEnd()} · ${questions} ` : label;
+}
+
+/** `◆ review?`, `✗ BLOCK 1·P0` in its review swatch: what a subject row carries after its state. */
+export const reviewChip = (review: ReviewState) => paintReview(review.phase, `${REVIEW_PALETTE[review.phase].glyph} ${review.text}`);
+
+/** A held decision always needs the user; a BLOCK needs a fix order until one was sent. */
+function reviewAttention(agent: RunningSubagent, review: ReviewState | undefined): Attention | undefined {
+  if (review?.phase === "decision") return "decision";
+  if (review?.phase !== "block") return;
+  const { accepted, queued } = openOrders(agent);
+  return accepted.length || queued.length ? undefined : "block";
+}
+
+/** The row's attention: the more urgent of its state's and its review's. */
+function rowAttention(agent: RunningSubagent, state: WidgetState, review: ReviewState | undefined): Attention | undefined {
+  const questions = rowQuestions(agent);
+  const options = [ROW_ATTENTION[state], reviewAttention(agent, review)].filter((item): item is Attention => !!item);
+  return options.reduce<Attention | undefined>((best, item) => (!best || urgency({ attention: item, questions }) > urgency({ attention: best, questions }) ? item : best), undefined);
 }
 
 /** The next step a row state asks of the user. */
@@ -271,31 +290,55 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
 }
 
 /** Bottom hint: the single most urgent next step, bold in its state colour, else the generic hint. */
-function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>): string {
-  const urgent = mostUrgent(rows.map((row) => ({ ...row, attention: ROW_ATTENTION[row.state], questions: rowQuestions(row.agent) })));
+function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; attention?: Attention; review?: ReviewState }>): string {
+  const urgent = mostUrgent(rows.map((row) => ({ ...row, questions: rowQuestions(row.agent) })));
   if (!urgent?.attention) return `${ICON_DIM}${PANEL_HINT}${RST}`;
   const { name, lastReport } = urgent.agent;
   const text = {
+    decision: `${name} waits for your review decision · /flock then Enter`,
+    block: `${name} review ${urgent.review?.text ?? "BLOCK"} · send the findings: /flock then m`,
     question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
     approval: `${name} waits for your approval · /flock then Enter`,
     reported: `${name} ${PALETTE.reported.word}${lastReport?.re ? ` on ${humanIds(lastReport.re)}` : ""} · /flock then Enter`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
     done: `${name} is ${PALETTE.done.word} · /flock then c`,
   }[urgent.attention];
-  return `${BOLD}${PALETTE[urgent.attention].ansi}${PALETTE[urgent.attention].glyph} ${text}${RST}`;
+  const swatch = attentionSwatch(urgent.attention);
+  return `${BOLD}${swatch.ansi}${swatch.glyph} ${text}${RST}`;
 }
 
 /** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
 const worktreeMerged = (agent: Pick<RunningSubagent, "cwd" | "sourceCwd" | "merged">) =>
   agent.merged ?? (agent.cwd && agent.sourceCwd && agent.cwd !== agent.sourceCwd ? false : undefined);
 
-/** One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label and every open order. */
+/** One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label, review, attention and every open order. */
 export function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
     const state = widgetState(snapshot, phases.get(agent.surface), worktreeMerged(agent));
-    return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent) };
+    const review = agent.review ? undefined : reviewState(agent);
+    return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent), review, attention: rowAttention(agent, state, review) };
   });
+}
+
+/** Rows without the reviewers of live children; those come back by subject name, nested under its row. */
+export function nestReviewers<T extends { agent: RunningSubagent }>(rows: T[]): { rows: T[]; nested: Map<string, T[]> } {
+  const names = new Set(rows.map((row) => row.agent.name));
+  const nested = new Map<string, T[]>();
+  const top = rows.filter((row) => {
+    const subject = row.agent.review?.child;
+    if (!subject || subject === row.agent.name || !names.has(subject)) return true;
+    nested.set(subject, [...(nested.get(subject) ?? []), row]);
+    return false;
+  });
+  return { rows: top, nested };
+}
+
+/** `   ↳ rv-2 reviewing 41s` under its subject's row, in the reviewing colour; a stalled or failed reviewer says so. */
+function reviewerLine({ agent, state }: PanelRow, width: number, now: number): string {
+  const glyph = WIDGET_PHASE[state] === "working" ? widgetGlyph(state, now) : REVIEW_PALETTE.reviewing.glyph;
+  const trouble = WIDGET_PHASE[state] === "working" ? "" : ` · ${WIDGET_STATE_NAMES[state]}`;
+  return frameRow(paintReview("reviewing", `   ↳ ${glyph} ${agent.review!.id} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))}${trouble} `), "", width);
 }
 
 /** Panel line budget for a terminal `rows` tall (10 when unknown); never under 4: header, goal, one line, bottom. */
@@ -304,13 +347,19 @@ export function panelLineBudget(rows?: number): number {
 }
 
 type PanelRow = ReturnType<typeof childRows>[number];
-const rowUrgency = ({ agent, state }: PanelRow) => urgency({ attention: ROW_ATTENTION[state], questions: rowQuestions(agent) });
+const rowUrgency = ({ agent, attention }: PanelRow) => urgency({ attention, questions: rowQuestions(agent) });
 
 /**
  * A child's panel lines. `detailed`: its latest text inline or on its own line, and its guide;
  * `full`: the guide for a question or approval only; `guide`: one line plus its guide; `line`: one line.
  */
-function panelRowLines({ agent, state, label }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
+function panelRowLines(row: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line", reviewers: PanelRow[] = []): string[] {
+  const lines = rowLines(row, width, now, mode);
+  // The running reviewer of this child; one line mode leaves it to the row's chip.
+  return mode === "line" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
+}
+
+function rowLines({ agent, state, label, review }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
   const detailed = mode === "detailed";
   const elapsed = formatElapsedMMSS(agent.startTime);
   // The checkout lives on the child's own card; the row stays one line.
@@ -320,7 +369,8 @@ function panelRowLines({ agent, state, label }: PanelRow, width: number, now: nu
   const orders = humanIds(openOrdersLabel(agent));
   const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
   const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
-  const right = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
+  const stateText = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
+  const right = review ? `${stateText.replace(/ (\x1b\[0m)$/, "$1")} ${reviewChip(review)} ` : stateText;
   if (mode === "line") return [frameRow(left, right, width)];
 
   // A question or approval always gets its guide line; a report's only while rows have room for two lines.
@@ -355,7 +405,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
-  const rows = childRows(agents, phases, now);
+  const { rows, nested } = nestReviewers(childRows(agents, phases, now));
   const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
   if (panel.goal) {
     const checks = `${ICON_DIM} · ${goalChecks(panel.goal)}${RST} `;
@@ -369,7 +419,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
   const room = panelLineBudget(termRows) - lines.length - 1;
   const ordered = sortWidgetRows(rows, false);
-  const full = ordered.flatMap((row) => panelRowLines(row, width, now, detailed ? "detailed" : "full"));
+  const full = ordered.flatMap((row) => panelRowLines(row, width, now, detailed ? "detailed" : "full", nested.get(row.agent.name)));
   if (recap && full.length + 1 <= room) lines.push(frameRow(` ${ICON_DIM}${recap}${RST} `, "", width), ...full);
   else if (full.length <= room) lines.push(...full);
   else {
@@ -381,7 +431,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     if (withGuide && keep < ordered.length) keep--;
     const kept = new Set(byUrgency.slice(0, Math.max(0, keep)));
     for (const row of sortWidgetRows(ordered.filter((row) => kept.has(row)), true)) {
-      lines.push(...panelRowLines(row, width, now, withGuide && row === guided ? "guide" : "line"));
+      lines.push(...panelRowLines(row, width, now, withGuide && row === guided ? "guide" : "line", nested.get(row.agent.name)));
     }
     const hidden = ordered.filter((row) => !kept.has(row));
     if (hidden.length) lines.push(frameRow(` +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state), undefined, RST)} · ${ICON_DIM}/flock${RST} `, "", width));
@@ -395,7 +445,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
 export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases, closed: ClosedChild[] = []): DashboardView {
   const now = Date.now();
   const recapAt = panel.recap && recapAge(panel.recap.timestamp, now);
-  const rows = sortWidgetRows(childRows(agents, phases, now), false);
+  const rows = sortWidgetRows(nestReviewers(childRows(agents, phases, now)).rows, false);
+  const liveNames = new Set(agents.map((agent) => agent.name));
   return {
     title: panelTitle(rows.map((row) => row.state), now, panel),
     goal: panel.goal,
@@ -405,14 +456,14 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
     reviewMode: panel.reviewMode ?? "off",
-    children: [...rows.map(({ agent, state, label, orders: { accepted, queued } }) => {
+    children: [...rows.map(({ agent, state, label, review, attention, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
       return {
         name: agent.name,
         glyph: widgetIcon(state, now),
         identity: childIdentity(agent),
-        status: paintState(state, label.trim(), now),
+        status: `${paintState(state, label.trim(), now)}${review ? ` ${reviewChip(review)}` : ""}`,
         cwd: agent.cwd,
         branch: agent.branch,
         intent: agent.intent,
@@ -426,10 +477,11 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         goal: currentOrderGoal(agent),
         recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },
         report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
-        review: reviewStatus(agent),
+        ...(review ? { reviewChip: reviewChip(review) } : {}),
+        reviews: dashboardReviews(agent, liveNames, now),
         questions: rowQuestions(agent),
         reminded: hasActiveReminder(agent.reminders),
-        attention: ROW_ATTENTION[state],
+        attention,
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
@@ -439,6 +491,23 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
       };
     })],
   };
+}
+
+/** `rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`: each review of the child, oldest first; `running` names a live reviewer. */
+export function dashboardReviews(agent: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir">, live: ReadonlySet<string>, now: number): DashboardReview[] {
+  return childReviews(agent.registryDir, agent.name).map((record) => {
+    const state = recordState(record);
+    const active = state.phase === "reviewing";
+    const chip = paintReview(state.phase, `${REVIEW_PALETTE[state.phase].glyph} ${active ? REVIEW_PALETTE.reviewing.word : state.text}`);
+    const since = active ? record.at : record.doneAt ?? record.at;
+    const age = since ? ` ${ICON_DIM}· ${formatElapsedDuration(Math.max(0, now - since))}${RST}` : "";
+    return {
+      id: record.id,
+      line: `${record.id} r${record.round} @${record.sha.slice(0, 7)} ${chip}${age}`,
+      ...(active && record.reviewer && live.has(record.reviewer) ? { running: record.reviewer } : {}),
+      findings: record.findings ?? [],
+    };
+  });
 }
 
 /** Panel state cached once per slow tick and on goal or mode changes; frames in between only re-render. */
