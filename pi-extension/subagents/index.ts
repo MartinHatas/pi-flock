@@ -103,7 +103,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, leadDeciding, leadReview, leadRunSettled, reconcileReviews, reviewGate, reviewNow, savedReviewMode, verdictLines, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, reconcileReviews, reviewGate, reviewNow, savedReviewMode, setGateMode, verdictLines, type ReviewMode } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -232,15 +232,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // subagent_review (and its guidelines) is active only in auto, or while a report the user handed to the lead (`l`) waits.
   const syncReviewTool = () => {
     if (process.env.PI_SUBAGENT_SESSION) return;
-    const want = reviewGate.mode === "auto" || (reviewGate.mode !== "off" && leadDeciding());
+    const want = leadToolWanted();
     const active = pi.getActiveTools();
     if (want !== active.includes(REVIEW_TOOL)) pi.setActiveTools(want ? [...active, REVIEW_TOOL] : active.filter((tool) => tool !== REVIEW_TOOL));
   };
   reviewGate.leadTool = syncReviewTool;
-  const applyReviewMode = () => {
-    reviewGate.mode = !process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off";
-    syncReviewTool();
-  };
+  // setGateMode syncs the tool (reviewGate.leadTool) and drops auto's pending decisions when leaving auto.
+  const applyReviewMode = () => setGateMode(!process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off");
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   registerGoal(pi, isOrchestrating);
@@ -340,10 +338,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // A2-4: child output a busy lead dropped (Esc, dequeue) is sent again once its run settles.
   // Auto: a delivered report the settled run didn't decide is recorded as `lead: no review` first, so a report sent now waits for the next run.
-  pi.on("agent_settled", () => {
-    leadRunSettled();
-    settleHandoffs();
-  });
+  // Reports already in the session are confirmed first, so the run that saw them decides them.
+  pi.on("agent_settled", () => settleHandoffs(leadRunSettled));
 
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
@@ -902,6 +898,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       name: Type.String({ description: "The child whose work to review (its display name)." }),
       note: Type.Optional(Type.String({ description: "Focus for the reviewer, e.g. the risky part of the change." })),
       skip: Type.Optional(Type.Boolean({ description: "true: no review for the waiting report; give `reason`." })),
+      sha: Type.Optional(Type.String({ description: "The commit (as in the report's `@<sha>`) when several reports of the child wait for your decision." })),
       reason: Type.Optional(Type.String({ description: "Why no review is needed (required with skip)." })),
     }),
     renderCall(args, theme) {

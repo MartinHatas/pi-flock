@@ -355,8 +355,8 @@ const rowUrgency = ({ agent, attention }: PanelRow) => urgency({ attention, ques
  */
 function panelRowLines(row: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line", reviewers: PanelRow[] = []): string[] {
   const lines = rowLines(row, width, now, mode);
-  // The running reviewer of this child; one line mode leaves it to the row's chip.
-  return mode === "line" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
+  // The running reviewer of this child, only where the budget counted it (detailed, full); over budget the row's chip says it.
+  return mode === "line" || mode === "guide" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
 }
 
 function rowLines({ agent, state, label, review }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {

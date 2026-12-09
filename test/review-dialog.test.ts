@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { deliverPendingReport } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
-import { leadDeciding, reviewGate, reviewStatus } from "../pi-extension/subagents/review.ts";
+import { leadToolWanted, reviewGate, reviewStatus } from "../pi-extension/subagents/review.ts";
 
 function asking() {
   const pi = lead({ ui: true });
@@ -47,10 +47,10 @@ describe("decision dialog", () => {
     await until(() => t.contents().length === 1, "the report");
     assert.match(t.contents()[0], /\n\nReview gate auto: 2 commits · 2 files \+2 −0 @\w{7}; call subagent_review\(\{name:"api"\}\)/);
     assert.equal(reviewStatus(t.api), "lead deciding");
-    assert.equal(leadDeciding(), true, "subagent_review is offered while it waits");
+    assert.equal(leadToolWanted(), true, "subagent_review is offered while it waits");
     assert.match(await t.review(), /^Review rv-1 of "api" wo-1 @\w{7} started/);
     assert.equal(t.launches.length, 1);
-    assert.equal(leadDeciding(), false);
+    assert.equal(leadToolWanted(), false);
     assert.equal(reviewGate.mode, "ask", "the mode stays");
   });
 });

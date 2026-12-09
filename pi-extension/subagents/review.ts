@@ -55,9 +55,38 @@ export const reviewGate = {
   leadTool: () => {},
 };
 
-/** Some report waits for the lead's review decision (auto, or the dialog's `l`). */
-export function leadDeciding(): boolean {
-  return [...stores.values()].some((reviews) => Object.values(reviews.decisions).some((decision) => decision.lead === "pending"));
+/**
+ * A pending decision the lead may make now: in auto any, else only one the user handed over with the dialog's `l`
+ * (`delegated`). One rule for offering subagent_review and for running it.
+ */
+const leadMay = (decision: Decision) => decision.lead === "pending" && (!!decision.delegated || reviewGate.mode === "auto");
+
+/** subagent_review is offered: the gate is auto, or a report the user handed to the lead (`l`) waits. */
+export function leadToolWanted(): boolean {
+  return reviewGate.mode === "auto" || [...stores.values()].some((reviews) => Object.values(reviews.decisions).some(leadMay));
+}
+
+/**
+ * Set the gate mode. Leaving auto, the reports still waiting for the lead's decision in auto are recorded as `lead: no
+ * review`, which releases autoclose; reports the user handed over with `l` stay the lead's to decide.
+ */
+export function setGateMode(mode: ReviewMode): void {
+  reviewGate.mode = mode;
+  let changed = false;
+  if (mode !== "auto") {
+    for (const [registryDir, reviews] of stores) {
+      const dropped = Object.values(reviews.decisions).filter((decision) => decision.lead === "pending" && !decision.delegated);
+      for (const decision of dropped) {
+        Object.assign(decision, { lead: "none", at: Date.now() });
+        delete decision.delivered;
+      }
+      if (dropped.length) save(registryDir || undefined);
+      changed ||= dropped.length > 0;
+    }
+  }
+  reviewGate.leadTool();
+  // The mode's own callers refresh the panel; only dropped decisions change it here.
+  if (changed) updateWidget();
 }
 
 export type ReviewVerdict = "OK" | "OK with notes" | "BLOCK" | "unknown";
@@ -78,11 +107,14 @@ type Stat = { commits: number; files: number; added: number; deleted: number };
  * The decision on one held report, by `<child>/<report file>`: the review it got, or why none (`skipped`: by the user, no UI
  * to ask, or the dialog failed with `error`). `lead`: the lead decides (auto): `pending` until it calls subagent_review
  * (`review`, `skip` with `reason`) or its run settles without a decision (`none`). `delivered`: the report reached the
- * lead, so the next settled run without a decision is `none`. `at`: when it was decided (ms).
+ * lead, so the next settled run without a decision is `none`. `delegated`: the user handed it to the lead with the
+ * dialog's `l`, so it stays the lead's in any mode. `contractChanges`: the report's, for the reviewer's task. `at`: when it
+ * was decided (ms).
  */
 type Decision = {
   child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string;
-  lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; stat?: Stat; delivered?: boolean; at?: number;
+  lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; contractChanges?: string; stat?: Stat;
+  delivered?: boolean; delegated?: boolean; at?: number;
 };
 type Store = { seq: number; reviews: Record<string, ReviewRecord>; decisions: Record<string, Decision> };
 
@@ -231,7 +263,7 @@ function priorDecision(registryDir: string | undefined, child: string, sha: stri
   if (record) return { child, sha, review: record.id };
   // The lead deciding, or having decided without a review, covers the commit too.
   const skip = Object.values(store(registryDir).decisions).find((decision) => decision.child === child && decision.sha === sha
-    && (decision.skipped === "user" || decision.skipped === "headless" || (decision.lead && decision.lead !== "review")));
+    && (decision.skipped === "user" || decision.skipped === "headless" || decision.lead === "skip" || decision.lead === "none" || (decision.lead === "pending" && leadMay(decision))));
   if (!skip) return;
   const { review: _review, delivered: _delivered, ...shared } = skip;
   return shared;
@@ -365,10 +397,11 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   return { hold: true };
 }
 
-/** The lead decides on `found` (auto, or the dialog's `l`). */
-function leadDecision(found: ReviewTarget): Decision {
+/** The lead decides on `found` (auto, or the dialog's `l`: `delegated`), with what its review will need. */
+function leadDecision(found: ReviewTarget, delegated = false): Decision {
   return {
     child: found.child, sha: found.sha, lead: "pending", ...(found.re ? { re: found.re } : {}), ...(found.branch ? { branch: found.branch } : {}),
+    ...(found.contractChanges ? { contractChanges: found.contractChanges } : {}), ...(delegated ? { delegated } : {}),
     stat: { commits: found.commits, files: found.files, added: found.added, deleted: found.deleted }, at: Date.now(),
   };
 }
@@ -415,7 +448,7 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
     if (choice.action === "always") reviewGate.always();
     if (choice.action === "skip") decision = { ...base, skipped: choice.headless ? "headless" : "user", at: Date.now() };
     // `l`: this report goes the auto path; subagent_review accepts it whatever the mode.
-    else if (choice.action === "lead") decision = leadDecision(found);
+    else if (choice.action === "lead") decision = leadDecision(found, true);
     else {
       // Saved with the review's id, before the launch: a lead that stops meanwhile still delivers the report with its review.
       const decisions = store(found.registryDir).decisions;
@@ -432,8 +465,9 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
 /** Save `decision` for the held report `leader` and every report sharing it, release them, and deliver each once. */
 function settle(leader: string, decision: Decision): void {
   const released = [...held].filter(([file, entry]) => file === leader || entry.leader === leader);
+  // A copy each: whether the lead has seen a report (`delivered`) is per report.
   for (const [file, entry] of released) {
-    store(entry.registryDir).decisions[entry.envelope] = decision;
+    store(entry.registryDir).decisions[entry.envelope] = { ...decision };
     held.delete(file);
   }
   for (const dir of new Set(released.map(([, entry]) => entry.registryDir))) save(dir);
@@ -552,10 +586,10 @@ export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; 
 
 // ── The lead decides (auto) ──
 
-/** The child's decisions the lead still has to make, by envelope; oldest first. */
+/** The child's decisions the lead still has to make (leadMay), by envelope; oldest first. */
 function leadPending(registryDir: string | undefined, child: string): Array<[string, Decision]> {
   return Object.entries(store(registryDir).decisions)
-    .filter(([, decision]) => decision.child === child && decision.lead === "pending")
+    .filter(([, decision]) => decision.child === child && leadMay(decision))
     .sort(([, a], [, b]) => (a.at ?? 0) - (b.at ?? 0));
 }
 
@@ -586,18 +620,26 @@ export function leadRunSettled(): void {
 export type LeadReviewResult = { ok: boolean; text: string; details: Record<string, unknown> };
 
 /**
- * subagent_review: the lead's decision on a child's work, auto mode only. With a report waiting for its decision, that
- * commit is reviewed (`note` for the reviewer) or skipped with `reason`; without one, `name`'s last reported commit is
- * reviewed like `/flock review <name>`. One active review per commit, whichever path started it.
+ * subagent_review: the lead's decision on a child's work. Its target is a report the lead has seen (`delivered`) that
+ * waits for its decision (leadMay: auto, or handed over with `l`); a report still queued for the lead never is. Several
+ * such reports on different commits need `sha`. That commit is reviewed (`note` for the reviewer) or skipped with
+ * `reason`. In auto with none waiting, `name`'s last reported commit is reviewed like `/flock review <name>`. One active
+ * review per commit, whichever path started it.
  */
-export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string }): Promise<LeadReviewResult> {
+export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string; sha?: string }): Promise<LeadReviewResult> {
   const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
-  const pending = leadPending(child.registryDir, child.name);
-  // Outside auto, only a report the user handed to the lead (dialog `l`) is the lead's to decide.
-  if (reviewGate.mode !== "auto" && !pending.length) return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
   if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
-  const latest = pending.at(-1)?.[1];
-  // Every report of the same commit shares the decision.
+  const pending = leadPending(child.registryDir, child.name);
+  const seen = pending.filter(([, decision]) => decision.delivered);
+  if (!seen.length && reviewGate.mode !== "auto") return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
+  const wanted = params.sha?.trim();
+  const commits = [...new Map(seen.map(([, decision]) => [decision.sha, decision])).values()];
+  const matching = wanted ? commits.filter(({ sha }) => sha.startsWith(wanted) || wanted.startsWith(sha)) : commits;
+  const list = commits.map(({ sha, re }) => `@${short(sha)}${re ? ` (${re})` : ""}`).join(", ");
+  if (wanted && !matching.length) return refuse(`No report of "${child.name}" @${wanted} waits for your review decision${list ? `; waiting: ${list}` : ""}.`);
+  if (matching.length > 1) return refuse(`Several reports of "${child.name}" wait for your review decision: ${list}. Call subagent_review again with sha set to one of them.`);
+  const latest = matching[0];
+  // Every report of the same commit shares the decision, a queued one too.
   const decide = (decision: Omit<Decision, "child" | "sha">) => {
     for (const [, entry] of pending) if (entry.sha === latest!.sha) Object.assign(entry, decision, { at: Date.now() });
     save(child.registryDir);
@@ -611,7 +653,10 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
     decide({ lead: "skip", reason });
     return { ok: true, text: `Review of "${child.name}" @${short(latest.sha)} skipped: ${oneLine(reason)}.`, details: { name: child.name, sha: latest.sha, skipped: true, reason } };
   }
-  const { fields, re } = latest ? { fields: { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}) }, re: latest.re } : manualTarget(child);
+  // The report's own fields, so the reviewer gets its contract changes like a gate-started review.
+  const { fields, re } = latest
+    ? { fields: { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}) }, re: latest.re }
+    : manualTarget(child);
   const found = target(child, fields, re, true);
   if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`);
   const note = params.note?.trim() || undefined;

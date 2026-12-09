@@ -407,11 +407,13 @@ function handOff(file: string, sessionFile: string, build: () => ParentMessage &
 
 /**
  * The lead's run settled: reports it took may autoclose (A2-32); a send it didn't take up is lost;
- * confirm what reached its session, send what is due.
+ * confirm what reached its session, then `confirmed` (what the settled run saw is known), then send what is due.
  */
-export function settleHandoffs(): void {
+export function settleHandoffs(confirmed: () => void = () => {}): void {
   settles++;
   for (const running of runningSubagents.values()) if (running.autoCloseWait === "lead-run") running.autoCloseWait = undefined;
+  for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
+  confirmed();
   drainHandoffs();
 }
 
