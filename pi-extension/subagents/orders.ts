@@ -422,9 +422,21 @@ export function dropHandoffs(): void {
   drainTimer = undefined;
 }
 
-/** Orders of a child whose terminal report is on its way to the lead, or held by the review gate. */
+/**
+ * Orders of a child whose terminal report is on its way to the lead: handed off, held by the review gate, or still queued
+ * in its `.reports/` (e.g. waiting behind a held one). A close must not close them; their reports do.
+ */
 function reportsInFlight(sessionFile: string): Set<string> {
-  return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile)]);
+  const queued: string[] = [];
+  try {
+    for (const file of queuedFiles(`${sessionFile}.reports`)) {
+      try {
+        const payload = JSON.parse(readFileSync(file, "utf8"));
+        if (payload?.v === 2 && payload.state === "report" && typeof payload.re === "string" && payload.status !== "unknown-order") queued.push(payload.re);
+      } catch {} // Unreadable or gone meanwhile: not counted.
+    }
+  } catch {}
+  return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile), ...queued]);
 }
 
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */

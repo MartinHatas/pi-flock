@@ -164,6 +164,9 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
+    // A newer commit reviewed by hand (the same commit would join rv-1 instead).
+    const newer = commit(cwd, "newer.ts");
+    api.lastReport = { ...api.lastReport, text: report(newer).report };
     assert.ok((await reviewNow(api)).ok);
     finish(launches[1].review, "- Merge verdict: OK");
     assert.equal(reviewStatus(api), "reviewing", "rv-1 still runs");

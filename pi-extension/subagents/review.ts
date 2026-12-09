@@ -29,7 +29,8 @@ export const nextReviewMode = (mode: ReviewMode): ReviewMode => REVIEW_MODES[(RE
 export const AUTO_REVIEW_ROUNDS = 3;
 
 /** What index.ts launches: a `reviewer` named `name` (made unique) in `cwd` with `task`, running `review`. Resolves to its name. */
-export type ReviewLaunch = { name: string; cwd: string; task: string; review: ReviewRef };
+/** `signal`: the lead session's review work; aborted (shutdown, reload), the launch must not send the reviewer's command. */
+export type ReviewLaunch = { name: string; cwd: string; task: string; review: ReviewRef; signal?: AbortSignal };
 
 /** Shared with index.ts, which owns the switch and the launch path. Fields, never `export let` (Pi's loader freezes bindings). */
 export const reviewGate = {
@@ -96,6 +97,7 @@ export function forgetReviewStores(): void {
   reviewSession.controller = new AbortController();
   stores.clear();
   held.clear();
+  launching.clear();
 }
 
 const reviewNumber = (id: string) => Number(id.slice(3)) || 0;
@@ -146,28 +148,40 @@ function reviewBase(child: Pick<RunningSubagent, "name" | "registryDir">, cwd: s
   }
 }
 
-/** What a review of `sha` in the child's checkout covers. */
+/** What a review of `sha` in the child's checkout covers: `base..sha`, or (`single`) the commit's own patch. */
 export type ReviewTarget = {
   child: string; cwd: string; registryDir?: string; sessionFile: string; re?: string; branch?: string;
-  sha: string; base: string; commits: number; files: number; added: number; deleted: number;
+  sha: string; base: string; single?: boolean; commits: number; files: number; added: number; deleted: number;
   goal?: string; acceptance?: string; contractChanges?: string; round: number; previous?: ReviewRecord;
 };
 
-/** The commit `fields` names in `cwd`, its base and diff size; an error text when there is nothing to review. */
-function target(child: RunningSubagent, fields: ReportFields | undefined, re: string | undefined): ReviewTarget | string {
+/** Git's empty tree: what a root commit's patch is taken against. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/**
+ * The commit `fields` names in `cwd`, its base and diff size; an error text when there is nothing to review. `manual`: with
+ * no base, or no commits past it (HEAD at the default branch's tip), the commit's own patch (`<sha>^!`, a root commit
+ * against the empty tree). The automatic trigger keeps the strict range.
+ */
+function target(child: RunningSubagent, fields: ReportFields | undefined, re: string | undefined, manual = false): ReviewTarget | string {
   const cwd = child.cwd;
   if (!cwd) return "no checkout";
   if (!fields?.commit) return "no commit in Branch/commit";
   const sha = git(cwd, "rev-parse", "--verify", "--quiet", `${fields.commit}^{commit}`);
   if (!sha) return `commit ${fields.commit} not found in ${cwd}`;
-  const base = reviewBase(child, cwd, sha);
-  if (!base) return "no base commit (worktree start or default branch)";
-  const commits = Number(git(cwd, "rev-list", "--count", `${base}..${sha}`)) || 0;
-  const stat = git(cwd, "diff", "--shortstat", `${base}..${sha}`) ?? "";
+  let base = reviewBase(child, cwd, sha);
+  if (!base && !manual) return "no base commit (worktree start or default branch)";
+  let commits = base ? Number(git(cwd, "rev-list", "--count", `${base}..${sha}`)) || 0 : 0;
+  const single = manual && !commits;
+  if (single) {
+    base = git(cwd, "rev-parse", "--verify", "--quiet", `${sha}^`) || EMPTY_TREE;
+    commits = 1;
+  }
+  const stat = git(cwd, "diff", "--shortstat", base!, sha) ?? "";
   const count = (pattern: RegExp) => Number(stat.match(pattern)?.[1]) || 0;
   const order = re ? childOrders(child).get(re) : undefined;
   return {
-    child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base, commits,
+    child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base: base!, ...(single ? { single } : {}), commits,
     files: count(/(\d+) files? changed/), added: count(/(\d+) insertions?/), deleted: count(/(\d+) deletions?/),
     goal: order?.goal, acceptance: order?.acceptance, contractChanges: fields.contractChanges,
     ...fixLoop(child.registryDir, child.name),
@@ -258,6 +272,15 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     return { hold: true };
   }
   const prior = priorDecision(child.registryDir, child.name, found.sha);
+  // A review of this commit still launching (a manual one, say): the report waits until its launch succeeds or fails.
+  const pending = prior?.review ? launching.get(prior.review) : undefined;
+  if (prior && pending) {
+    held.set(file, entry);
+    updateWidget();
+    const signal = reviewSession.controller.signal;
+    void pending.then(() => { if (!signal.aborted) settle(file, prior); });
+    return { hold: true };
+  }
   if (prior) {
     reviews.decisions[envelope] = prior;
     save(child.registryDir);
@@ -297,7 +320,7 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
     else {
       // Saved with the review's id, before the launch: a lead that stops meanwhile still delivers the report with its review.
       const decisions = store(found.registryDir).decisions;
-      decision = { ...base, review: (await startReview(found, choice.note, (id) => { decisions[envelope] = { ...base, review: id }; })).id };
+      decision = { ...base, review: (await startOrShare(found, choice.note, (id) => { decisions[envelope] = { ...base, review: id }; })).record.id };
       if (signal.aborted) return;
     }
   } catch (error) {
@@ -328,7 +351,9 @@ export function reviewTask(found: ReviewTarget, id: string, note?: string): stri
     `Review the work of flock child "${found.child}"${found.re ? ` on order ${found.re}` : ""} (review ${id}, round ${found.round}).`,
     "",
     `Checkout: ${found.cwd} (the child's own; read-only: never edit, check out, stash or commit).`,
-    `Diff range: ${found.base}..${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, ${found.commits} commit(s). Start with \`git log --oneline ${found.base}..${found.sha}\` and \`git diff ${found.base}..${found.sha}\`; the child may commit more meanwhile, so review this range, not HEAD.`,
+    found.single
+      ? `Commit: ${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, its own patch only (no work-start range: ${found.base === EMPTY_TREE ? "a root commit" : "nothing past the default branch"}). Start with \`git show ${found.sha}\`; the child may commit more meanwhile, so review this commit, not HEAD.`
+      : `Diff range: ${found.base}..${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, ${found.commits} commit(s). Start with \`git log --oneline ${found.base}..${found.sha}\` and \`git diff ${found.base}..${found.sha}\`; the child may commit more meanwhile, so review this range, not HEAD.`,
     "",
     `Goal: ${found.goal ?? "(no Goal line in the order)"}`,
     "",
@@ -347,8 +372,24 @@ export function reviewTask(found: ReviewTarget, id: string, note?: string): stri
   ].join("\n");
 }
 
+/** Reviews whose reviewer is launching, by id: a report or manual review of the same commit waits on it. */
+const launching = new Map<string, Promise<ReviewRecord>>();
+
+/** The child's review of `sha` that is starting or running: there is one at a time, whichever entry point started it. */
+function activeReview(registryDir: string | undefined, child: string, sha: string): ReviewRecord | undefined {
+  return childReviews(registryDir, child).find((record) => record.sha === sha && (record.state === "starting" || record.state === "running"));
+}
+
+/** Join the active review of the target's commit (after its launch settles), else start one. `decided`: as startReview. */
+async function startOrShare(found: ReviewTarget, note?: string, decided?: (id: string) => void): Promise<{ record: ReviewRecord; shared: boolean }> {
+  const active = activeReview(found.registryDir, found.child, found.sha);
+  if (!active) return { record: await startReview(found, note, decided), shared: false };
+  decided?.(active.id);
+  return { record: (await launching.get(active.id)) ?? active, shared: true };
+}
+
 /** Record review `rv-N` (`decided` adds what else goes in the same save), launch its reviewer, record how that went. */
-async function startReview(found: ReviewTarget, note?: string, decided?: (id: string) => void): Promise<ReviewRecord> {
+function startReview(found: ReviewTarget, note?: string, decided?: (id: string) => void): Promise<ReviewRecord> {
   const reviews = store(found.registryDir);
   const id = `rv-${++reviews.seq}`;
   decided?.(id);
@@ -359,16 +400,23 @@ async function startReview(found: ReviewTarget, note?: string, decided?: (id: st
   reviews.reviews[id] = record;
   save(found.registryDir); // the id is never handed out twice
   updateWidget();
-  try {
-    record.reviewer = await reviewGate.launch({ name: `review-${found.child}`, cwd: found.cwd, task: reviewTask(found, id, note), review: { id, child: found.child, re: found.re, sha: found.sha } });
-    record.state = "running";
-  } catch (error) {
-    record.state = "failed";
-    record.error = (error as Error)?.message ?? String(error);
-  }
-  save(found.registryDir);
-  updateWidget();
-  return record;
+  const signal = reviewSession.controller.signal;
+  const launched = (async () => {
+    try {
+      record.reviewer = await reviewGate.launch({ name: `review-${found.child}`, cwd: found.cwd, task: reviewTask(found, id, note), review: { id, child: found.child, re: found.re, sha: found.sha }, signal });
+      record.state = "running";
+    } catch (error) {
+      record.state = "failed";
+      record.error = (error as Error)?.message ?? String(error);
+    }
+    launching.delete(id);
+    // A shut-down session's store is gone: the next one finds this review starting and marks it lost.
+    if (!signal.aborted) save(found.registryDir);
+    updateWidget();
+    return record;
+  })();
+  launching.set(id, launched);
+  return launched;
 }
 
 /**
@@ -386,15 +434,16 @@ function manualTarget(child: RunningSubagent): { fields: ReportFields; re?: stri
 
 /**
  * `/flock review <child>` or dashboard `r`: review the commit of the child's last report (or its checkout's HEAD) now, in
- * any mode. Needs only a commit with commits past the base. Resolves to what the user is told; the lead gets a quiet note.
+ * any mode. Needs only a commit: the range from the child's base, else the commit's own patch. One review per commit at a
+ * time: a running one is joined, not doubled. Resolves to what the user is told; the lead gets a quiet note.
  */
 export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; text: string }> {
   const { fields, re } = manualTarget(child);
-  const found = target(child, fields, re);
+  const found = target(child, fields, re, true);
   if (typeof found === "string") return { ok: false, text: `Cannot review ${child.name}: ${found}.` };
-  if (!found.commits) return { ok: false, text: `Cannot review ${child.name}: ${short(found.sha)} has no commits past its base ${short(found.base)}.` };
-  const record = await startReview(found);
+  const { record, shared } = await startOrShare(found);
   if (record.state === "failed") return { ok: false, text: `Review ${record.id} of ${child.name} could not start: ${record.error}` };
+  if (shared) return { ok: true, text: `Review ${record.id} of ${child.name} @${short(found.sha)} is already running (${record.reviewer}); its verdict arrives as the reviewer's result.` };
   const text = `You started review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} (${record.reviewer}); its verdict arrives as the reviewer's result.`;
   live.pi?.sendMessage({ customType: "flock_review", content: text, display: true, details: { id: record.id, child: child.name, re: found.re, sha: found.sha, reviewer: record.reviewer } }, { triggerTurn: false });
   return { ok: true, text: humanIds(text) };

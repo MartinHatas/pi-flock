@@ -1016,7 +1016,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
    * decision or auto mode approved it). The `reviewer` profile's model, in the child's checkout; registered and watched
    * like any spawn, so its result reaches the lead as a steer.
    */
-  reviewGate.launch = async ({ name: base, cwd, task, review }) => {
+  reviewGate.launch = async ({ name: base, cwd, task, review, signal }) => {
+    signal?.throwIfAborted();
     const ctx = live.ctx;
     if (!ctx?.sessionManager.getSessionFile()) throw new Error("no lead session file");
     if (!isTmuxAvailable()) throw new Error(`tmux not available. ${TMUX_SETUP_HINT}`);
@@ -1036,6 +1037,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     try {
       const running = await launchSubagent({ agent: "reviewer", name, task, cwd }, ctx, {
         model,
+        signal,
         register: (sessionFile) => registerNameOrThrow(registryDir, name, { sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: tmuxSocket() }),
       }).catch((error) => {
         unregisterName(registryDir, name);

@@ -308,8 +308,11 @@ export async function closeOrphanOnThrow<T>(
 }
 
 type LaunchContext = { sessionManager: { getSessionFile(): string | null | undefined; getSessionId(): string; getSessionDir(): string }; cwd: string };
-/** `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel. */
-type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel };
+/**
+ * `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel.
+ * `signal`: aborted before the command is sent (e.g. a lead reload during the shell-ready delay), the launch fails and its pane is closed.
+ */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -463,6 +466,7 @@ async function launchInPane(
   if (!surfacePreCreated) {
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   }
+  options?.signal?.throwIfAborted();
 
   // Build the task message: wrapper instructions around the task, handed off as an artifact.
   const modeHint = agentDefs?.autoExit
