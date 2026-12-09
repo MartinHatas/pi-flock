@@ -32,14 +32,14 @@ const BOLD_INVERSE = "\x1b[1;7m";
 
 /**
  * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
- * pane option ("asking", "approval" of its own launch, "review", "ready" to close, "interrupted", "failed") or a merged worktree.
+ * pane option ("asking", "approval" of its own launch, "reported", "ready" to close, "interrupted", "failed") or a merged worktree.
  * `unmerged`: a worktree child finished its order, but its branch isn't merged yet.
  */
-type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "review" | "ready" | "unmerged" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "review", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
+type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "reported" | "ready" | "unmerged" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "reported", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
 /** Palette colour of each widget state; the child card and tmux border use the same phases. */
 export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", working: "working", asking: "question", approval: "approval", review: "review",
+  active: "working", working: "working", asking: "question", approval: "approval", reported: "reported",
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
 };
 /** The word a row shows for each widget state: its phase's palette word; only stalled, starting and unmerged (done, not ready to close) have their own. */
@@ -50,9 +50,9 @@ export const WIDGET_STATE_NAMES = {
   unmerged: "done",
 } as Record<WidgetState, string>;
 /** Rows that need the human: listed first when the widget overflows. */
-const ATTENTION_STATES = new Set<WidgetState>(["asking", "approval", "review", "stalled", "failed"]);
+const ATTENTION_STATES = new Set<WidgetState>(["asking", "approval", "reported", "stalled", "failed"]);
 /** Rows that pulse; failed rows stay steady red. */
-const PULSE_STATES = new Set<WidgetState>(["asking", "approval", "review"]);
+const PULSE_STATES = new Set<WidgetState>(["asking", "approval", "reported"]);
 const ANIMATED_STATES = new Set<WidgetState>(["active", "working", ...PULSE_STATES]);
 export const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
@@ -68,7 +68,7 @@ export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: b
   // Live attention first: a merged child that asks, waits for approval, reports or fails needs the user, not a close.
   if (phase === "question") return "asking";
   if (phase === "approval") return "approval";
-  if (phase === "review") return "review";
+  if (phase === "reported") return "reported";
   if (phase === "interrupted" || phase === "failed") return phase;
   // A done order closes cleanly only outside a worktree or once its branch is merged.
   if (phase === "done") return merged === false ? "unmerged" : "ready";
@@ -85,7 +85,7 @@ export function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, mer
   const word = WIDGET_STATE_NAMES[state];
   if (state === "ready") return ` ${word}${merged ? " · merged" : ""} `;
   if (state === "unmerged") return ` ${word} · not merged `;
-  if (state === "review" || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
+  if (state === "reported" || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
   if (state === "asking") return ` ${word}${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
 }
@@ -244,7 +244,7 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
   if (silent != null) return `${widgetRowLabel(state, { ...snapshot, activeDurationText: `${formatElapsedDuration(silent)} silent` }).trimEnd()} · /flock → p `;
   // A running tool shows its own elapsed time rather than the whole active phase.
   const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-  const label = statusConfig.enabled || state === "ready" || state === "unmerged" || state === "review" || state === "asking" || state === "approval"
+  const label = statusConfig.enabled || state === "ready" || state === "unmerged" || state === "reported" || state === "asking" || state === "approval"
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
     : " starting… ";
   const questions = state === "asking" ? questionTag(agent) : "";
@@ -253,12 +253,12 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
 }
 
 /** The next step a row state asks of the user. */
-const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", approval: "approval", review: "review", stalled: "failed", failed: "failed", ready: "done" };
+const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", approval: "approval", reported: "reported", stalled: "failed", failed: "failed", ready: "done" };
 
 const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
 /** Second row line: what the child wants and where the user acts on it. */
 function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
-  if (state === "review") return paint("review", `   ↳ ${PALETTE.review.word}${agent.lastReport?.re ? ` on ${humanIds(agent.lastReport.re)}` : ""} · /flock → Enter to review its pane `);
+  if (state === "reported") return paint("reported", `   ↳ ${PALETTE.reported.word}${agent.lastReport?.re ? ` on ${humanIds(agent.lastReport.re)}` : ""} · /flock → Enter to read its pane `);
   if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
   if (!q) return;
@@ -278,7 +278,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState }>):
   const text = {
     question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
     approval: `${name} waits for your approval · /flock then Enter`,
-    review: `${name} ${PALETTE.review.word}${lastReport?.re ? ` on ${humanIds(lastReport.re)}` : ""} · /flock then Enter`,
+    reported: `${name} ${PALETTE.reported.word}${lastReport?.re ? ` on ${humanIds(lastReport.re)}` : ""} · /flock then Enter`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
     done: `${name} is ${PALETTE.done.word} · /flock then c`,
   }[urgent.attention];

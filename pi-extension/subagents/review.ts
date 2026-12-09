@@ -23,6 +23,7 @@ import { childOrders } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
+import { REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 
 /** off: no gate. ask: the user decides. auto: the lead decides (subagent_review). always: the reviewer starts. */
 export const REVIEW_MODES = ["off", "ask", "auto", "always"] as const;
@@ -58,7 +59,7 @@ export type ReviewRecord = {
   /** starting: being launched; lost: its reviewer ended while the lead was away, with no result. */
   state: "starting" | "running" | "done" | "failed" | "lost";
   reviewer?: string; error?: string; note?: string;
-  verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; findings?: string[];
+  verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; p2?: number; findings?: string[];
   /** When it started (ms); missing in RG-1 records. */
   at?: number;
 };
@@ -577,22 +578,24 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
 // ── The verdict ──
 
 /** Tolerant parse of a reviewer's output: its `Merge verdict:` line and P0/P1/P2 finding lines. */
-export function parseReview(text: string): { verdict: ReviewVerdict; raw?: string; p0: number; p1: number; findings: string[] } {
+export function parseReview(text: string): { verdict: ReviewVerdict; raw?: string; p0: number; p1: number; p2: number; findings: string[] } {
   const clean = (line: string) => line.replace(/[*_`]/g, "").trim();
   const raw = text.split(/\r?\n/).map(clean).reverse().find((line) => /^(?:[-+>]\s*)?(?:merge\s+)?verdict\s*:/i.test(line))?.replace(/^.*?verdict\s*:\s*/i, "").trim();
   const verdict: ReviewVerdict = !raw ? "unknown" : /^block/i.test(raw) ? "BLOCK" : /^ok\s+with\s+notes/i.test(raw) ? "OK with notes" : /^ok\b/i.test(raw) ? "OK" : "unknown";
   const findings: string[] = [];
   let p0 = 0;
   let p1 = 0;
+  let p2 = 0;
   for (const line of text.split(/\r?\n/).map(clean)) {
     // `- Finding: P1, …`, `- P0: …`, `1. [P1] …`, `### P1 …`; never the format's own `P0/P1/P2` template line.
     const match = line.match(/^[-+>#\s]*(?:\d+[.)]\s*)?(?:finding\s*:?\s*)?[[(]?P([012])\b(?!\s*\/)/i);
     if (!match) continue;
     if (match[1] === "0") p0++;
     if (match[1] === "1") p1++;
+    if (match[1] === "2") p2++;
     if (match[1] !== "2") findings.push(line.replace(/^[-+>#\s]*(?:\d+[.)]\s*)?/, "").slice(0, 300));
   }
-  return { verdict, ...(raw ? { raw: raw.slice(0, 80) } : {}), p0, p1, findings: findings.slice(0, 20) };
+  return { verdict, ...(raw ? { raw: raw.slice(0, 80) } : {}), p0, p1, p2, findings: findings.slice(0, 20) };
 }
 
 /** `BLOCK · 1 P0 · 2 P1`; an unrecognised verdict is shown as such. */
@@ -614,8 +617,8 @@ export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registr
   const parsed = parseReview(summary);
   // A failed reviewer's verdict is not authoritative, however good it reads: its commit is not reviewed.
   Object.assign(record, failed
-    ? { state: "failed", error: "the reviewer failed", verdict: undefined, p0: undefined, p1: undefined }
-    : { state: "done", verdict: parsed.verdict, ...(parsed.raw ? { rawVerdict: parsed.raw } : {}), p0: parsed.p0, p1: parsed.p1, findings: parsed.findings });
+    ? { state: "failed", error: "the reviewer failed", verdict: undefined, p0: undefined, p1: undefined, p2: undefined }
+    : { state: "done", verdict: parsed.verdict, ...(parsed.raw ? { rawVerdict: parsed.raw } : {}), p0: parsed.p0, p1: parsed.p1, p2: parsed.p2, findings: parsed.findings });
   save(reviewer.registryDir);
   updateWidget();
   return { line: `Review ${ref.id} of ${ref.child}${ref.re ? ` ${ref.re}` : ""} @${short(ref.sha)}: ${verdictLine(record)}`, record };
@@ -636,17 +639,52 @@ export function reconcileReviews(registryDir: string, running: ReadonlySet<strin
 
 // ── What the panel shows ──
 
+/** What a child's review stands at, in the review palette's words; `id`: the review it is about. */
+export type ReviewState = { phase: ReviewPhase; text: string; id?: string; record?: ReviewRecord };
+
+/** `BLOCK 1·P0 2·P1`, `OK`, `OK +2 notes`, `reviewing rv-2`, `review failed`: one review's chip. */
+export function recordState(record: ReviewRecord): ReviewState {
+  const base = { id: record.id, record };
+  if (record.state === "starting" || record.state === "running") return { ...base, phase: "reviewing", text: `reviewing ${record.id}` };
+  if (record.state === "failed" || record.state === "lost") return { ...base, phase: "failed", text: REVIEW_PALETTE.failed.word };
+  const counts = [record.p0 ? `${record.p0}·P0` : "", record.p1 ? `${record.p1}·P1` : ""].filter(Boolean).join(" ");
+  if (record.verdict === "BLOCK" || counts) return { ...base, phase: "block", text: [record.verdict === "BLOCK" || !record.verdict || record.verdict === "unknown" ? "BLOCK" : record.verdict, counts].filter(Boolean).join(" ") };
+  if (record.verdict === "OK") return { ...base, phase: "ok", text: record.p2 ? `OK +${record.p2} notes` : "OK" };
+  if (record.verdict === "OK with notes") return { ...base, phase: "ok", text: `OK +${record.p2 || ""}${record.p2 ? " " : ""}notes` };
+  return { ...base, phase: "failed", text: "no verdict" };
+}
+
+/** A decision that left the child's work unreviewed, as a state; undefined for one that started a review. */
+function skipState(decision: Decision): ReviewState | undefined {
+  if (decision.lead === "skip") return { phase: "skipped", text: `lead skipped: ${oneLine(decision.reason ?? "")}` };
+  if (decision.lead === "none") return { phase: "skipped", text: "lead: no review" };
+  if (decision.skipped) return { phase: "skipped", text: REVIEW_PALETTE.skipped.word };
+}
+
 /**
- * `review pending` (held for a decision), `lead deciding` (auto), `reviewing` (any review of it running), or
- * `reviewed: <verdict>` of its latest finished review.
+ * Where a child's review stands: a decision the user must make (`review?`), the lead deciding (auto), a reviewer
+ * running, else the latest outcome: its last review's verdict, or a later skip. Undefined when its work never met the gate.
  */
-export function reviewStatus(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir">): string | undefined {
-  if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile)) return "review pending";
-  if (leadPending(child.registryDir, child.name).length) return "lead deciding";
+export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir"> & Partial<Pick<RunningSubagent, "lastReport">>): ReviewState | undefined {
+  if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile)) return { phase: "decision", text: REVIEW_PALETTE.decision.word };
+  if (leadPending(child.registryDir, child.name).length) return { phase: "lead", text: REVIEW_PALETTE.lead.word };
   const reviews = childReviews(child.registryDir, child.name);
-  if (reviews.some((record) => record.state === "starting" || record.state === "running")) return "reviewing";
-  const latest = reviews.filter((record) => record.state === "done").at(-1);
-  if (latest) return `reviewed: ${latest.verdict === "unknown" ? "no verdict" : latest.verdict}`;
+  const active = reviews.filter((record) => record.state === "starting" || record.state === "running").at(-1);
+  if (active) return recordState(active);
+  const latest = reviews.at(-1);
+  const skip = Object.values(store(child.registryDir).decisions)
+    .filter((decision) => decision.child === child.name && skipState(decision))
+    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
+  const outcome = skip && (!latest || (skip.at ?? 0) > (latest.at ?? 0)) ? { sha: skip.sha, state: skipState(skip) } : latest && { sha: latest.sha, state: recordState(latest) };
+  // An outcome about an older commit than the child's last report says nothing about its current work.
+  const commit = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
+  if (outcome && commit && !(outcome.sha.startsWith(commit) || commit.startsWith(outcome.sha))) return;
+  return outcome?.state;
+}
+
+/** The plain words of reviewState (`review?`, `lead deciding`, `reviewing rv-2`, `BLOCK 1·P0`, `OK`, …). */
+export function reviewStatus(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir">): string | undefined {
+  return reviewState(child)?.text;
 }
 
 /**
@@ -655,8 +693,8 @@ export function reviewStatus(child: Pick<RunningSubagent, "name" | "sessionFile"
  * a fix to send. A newer commit with no review of its own is not held by an older one's findings.
  */
 export function reviewHoldsClose(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir" | "lastReport">): boolean {
-  const status = reviewStatus(child);
-  if (status === "review pending" || status === "lead deciding" || status === "reviewing") return true;
+  if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile) || leadPending(child.registryDir, child.name).length) return true;
+  if (childReviews(child.registryDir, child.name).some((record) => record.state === "starting" || record.state === "running")) return true;
   const commit = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
   const latest = childReviews(child.registryDir, child.name)
     .filter((record) => record.state === "done" && (!commit || record.sha.startsWith(commit) || commit.startsWith(record.sha)))

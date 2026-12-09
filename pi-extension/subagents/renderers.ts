@@ -339,7 +339,7 @@ export const REPORT_BADGES: Record<ReportStatus, { glyph: string; phase: StatePh
   blocked: { glyph: "!", phase: "failed" },
   failed: { glyph: "✗", phase: "failed" },
   cancelled: { glyph: "⊘", phase: "ready" },
-  unknown: { glyph: "◆", phase: "review" },
+  unknown: { glyph: "◆", phase: "reported" },
 };
 
 /** `subagent_report` box: header with order id and status chip; prose collapsed to a preview. */

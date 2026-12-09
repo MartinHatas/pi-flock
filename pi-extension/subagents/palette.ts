@@ -4,7 +4,7 @@
  * child) stays the pane badge colour in tmux.ts; this palette only says what state a child is in.
  * The keys are the `@pi-child-phase` values; only `word` is shown to the user.
  */
-export type StatePhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
+export type StatePhase = "working" | "question" | "approval" | "reported" | "done" | "interrupted" | "failed" | "ready";
 
 type Swatch = {
   /** tmux colour name for border formats and styles. */
@@ -25,11 +25,28 @@ export const PALETTE: Record<StatePhase, Swatch> = {
   working: { tmux: "colour39", ansi: fg(39), glyph: "◉", word: "working", meaning: "working on an order" },
   question: { tmux: "colour214", ansi: fg(214), glyph: "?", word: "asking", meaning: "asked a question; waits for your answer or the lead's" },
   approval: { tmux: "colour214", ansi: fg(214), glyph: "◆", word: "needs approval", meaning: "waits for you to approve a launch in its pane" },
-  review: { tmux: "colour170", ansi: fg(170), glyph: "●", word: "reported", meaning: "sent its report; read it, then reply or close" },
+  reported: { tmux: "colour170", ansi: fg(170), glyph: "●", word: "reported", meaning: "sent its report; read it, then reply or close" },
   done: { tmux: "colour42", ansi: fg(42), glyph: "✓", word: "ready to close", meaning: "finished its order; close it" },
   interrupted: { tmux: "colour208", ansi: fg(208), glyph: "Ⅱ", word: "interrupted", meaning: "stopped mid-order; type in its pane to continue" },
   failed: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "failed", meaning: "failed, or stalled (no readable activity file for 60 s)" },
   ready: { tmux: "colour244", ansi: fg(244), glyph: "○", word: "idle", meaning: "no order running; waits for the next one" },
+};
+
+/**
+ * What a reviewer's check of a child's work stands at; "review" only ever means a reviewer agent's session.
+ * `decision`: the user decides (counts as attention); `lead`: the lead decides (auto); `reviewing`: a reviewer runs;
+ * `ok`, `block` (BLOCK or any P0/P1), `failed` (failed, lost or no verdict), `skipped` (by the user or the lead).
+ */
+export type ReviewPhase = "decision" | "lead" | "reviewing" | "ok" | "block" | "failed" | "skipped";
+
+export const REVIEW_PALETTE: Record<ReviewPhase, Swatch> = {
+  decision: { tmux: "colour214", ansi: fg(214), glyph: "◆", word: "review?", meaning: "a reviewer could check its done work; waits for your decision" },
+  lead: { tmux: "colour33", ansi: fg(33), glyph: "◇", word: "lead deciding", meaning: "review gate auto: the lead decides whether to review it" },
+  reviewing: { tmux: "colour37", ansi: fg(37), glyph: "◉", word: "reviewing", meaning: "a reviewer checks its work; wait for the verdict before merging" },
+  ok: { tmux: "colour42", ansi: fg(42), glyph: "✓", word: "OK", meaning: "the latest review passed (OK, or OK with notes)" },
+  block: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "BLOCK", meaning: "BLOCK or a P0/P1 finding: send the findings to the child" },
+  failed: { tmux: "colour208", ansi: fg(208), glyph: "!", word: "review failed", meaning: "the reviewer failed, was lost or gave no verdict" },
+  skipped: { tmux: "colour244", ansi: fg(244), glyph: "–", word: "review skipped", meaning: "no review: skipped by you or the lead" },
 };
 
 export const RESET = "\x1b[0m";
@@ -39,6 +56,11 @@ export const ACCENT = "\x1b[38;2;77;163;255m";
 /** Paint text in a state's colour (raw ANSI, theme-independent). */
 export function paint(phase: StatePhase, text: string): string {
   return `${PALETTE[phase].ansi}${text}${RESET}`;
+}
+
+/** Paint text in a review state's colour. */
+export function paintReview(phase: ReviewPhase, text: string): string {
+  return `${REVIEW_PALETTE[phase].ansi}${text}${RESET}`;
 }
 
 /** Set PI_FLOCK_REDUCED_MOTION=1 to stop spinners, pulses and blinking. */

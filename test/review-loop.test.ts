@@ -38,7 +38,7 @@ describe("no recursion, rounds, verdicts", () => {
     const final = completionMessage(reviewer, { name: "review-api", task: "", summary, exitCode: 0, elapsed: 60 });
     assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1\n\nSub-agent "review-api" completed`));
     assert.equal(final.message.details.review.verdict, "BLOCK");
-    assert.equal(reviewStatus(api), "reviewed: BLOCK");
+    assert.equal(reviewStatus(api), "BLOCK 1·P0 1·P1");
     // Round 2 carries round 1's verdict and findings.
     const fixed = commit(cwd, "fix.ts");
     const next = reviewTrigger(api, report(fixed), false) as any;
@@ -78,12 +78,12 @@ describe("no recursion, rounds, verdicts", () => {
   });
 
   it("parses verdicts tolerantly; an unknown one is shown as such", () => {
-    assert.deepEqual(parseReview("- Merge verdict: OK"), { verdict: "OK", raw: "OK", p0: 0, p1: 0, findings: [] });
+    assert.deepEqual(parseReview("- Merge verdict: OK"), { verdict: "OK", raw: "OK", p0: 0, p1: 0, p2: 0, findings: [] });
     assert.deepEqual(parseReview("Merge verdict: OK with notes (minor)").verdict, "OK with notes");
     assert.deepEqual(parseReview("**Merge verdict:** `BLOCK` — see P0").verdict, "BLOCK");
     const mixed = parseReview("## Review\n- Finding: P0/P1/P2, issue, location\n1. [P1] retry loop unbounded\n- P0: secrets logged\n### P2 nit\nNo verdict here");
     assert.deepEqual([mixed.verdict, mixed.p0, mixed.p1, mixed.findings], ["unknown", 1, 1, ["[P1] retry loop unbounded", "P0: secrets logged"]]);
-    assert.deepEqual(parseReview("Merge verdict: needs work"), { verdict: "unknown", raw: "needs work", p0: 0, p1: 0, findings: [] });
+    assert.deepEqual(parseReview("Merge verdict: needs work"), { verdict: "unknown", raw: "needs work", p0: 0, p1: 0, p2: 0, findings: [] });
   });
 });
 
@@ -115,7 +115,7 @@ describe("autoclose and the panel", () => {
     await until(() => launches.length === 2, "round 2");
     await until(() => !childOpen(api), "wo-3 reported");
     completionMessage({ ...reviewer, review: launches[1].review }, { name: "review-api", task: "", summary: "Merge verdict: OK", exitCode: 0, elapsed: 1 });
-    assert.equal(reviewStatus(api), "reviewed: OK");
+    assert.equal(reviewStatus(api), "OK");
     assert.equal(isFinished(api, "done"), true);
   });
 
@@ -129,7 +129,7 @@ describe("autoclose and the panel", () => {
     await until(() => launches.length === 1, "the reviewer");
     const { reconcileReviews } = await import("../pi-extension/subagents/review.ts");
     reconcileReviews(registryDir(), new Set(["api"]));
-    assert.equal(reviewStatus(api), undefined);
+    assert.equal(reviewStatus(api), "review failed", "lost");
     assert.equal(reviewHoldsClose(api), false);
   });
 });
@@ -195,7 +195,7 @@ describe("mode switch and manual review", () => {
     assert.match(pi.notes.at(-1)!, new RegExp(`^You started review rv-1 of "api" order 1 @${sha.slice(0, 7)} \\(review-api\\)`));
     const note = pi.sentMessages.at(-1);
     assert.deepEqual([note.message.customType, note.options.triggerTurn], ["flock_review", false]);
-    assert.equal(reviewStatus(api), "reviewing");
+    assert.equal(reviewStatus(api), "reviewing rv-1");
   });
 
   it("dashboard: v cycles the gate (flock on), r reviews the selected live child with a checkout", async () => {

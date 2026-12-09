@@ -5,7 +5,10 @@ import type { ReportStatus } from "./reports.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
 /** `approval`: a launch approval dialog of its own waits in the pane (P1-7). */
-export type ChildPhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
+export type ChildPhase = "working" | "question" | "approval" | "reported" | "done" | "interrupted" | "failed" | "ready";
+
+/** A pane published before RG-2 says `review` for `reported`; read through this. */
+export const readPhase = (value: string): string => (value === "review" ? "reported" : value);
 
 /** Phase after a turn ends; a running agent is always `working`. */
 export function childPhase(turn: {
@@ -22,7 +25,7 @@ export function childPhase(turn: {
   if (turn.aborted) return "interrupted";
   if (turn.failed) return "failed";
   if (turn.reportStatus === undefined) return "ready";
-  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "review";
+  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "reported";
 }
 
 const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -81,7 +84,7 @@ export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "ans
 /** UX-2, UX-3: what the human does next in this pane once the child reported, failed or was interrupted. */
 export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
   approval: { full: "approve or cancel the launch below", short: "approve the launch below" },
-  review: { full: "Reported · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
+  reported: { full: "Reported · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   done: { full: "Ready to close · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },

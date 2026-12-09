@@ -169,7 +169,7 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     api.lastReport = { ...api.lastReport, text: report(newer).report };
     assert.ok((await reviewNow(api)).ok);
     finish(launches[1].review, "- Merge verdict: OK");
-    assert.equal(reviewStatus(api), "reviewing", "rv-1 still runs");
+    assert.equal(reviewStatus(api), "reviewing rv-1", "rv-1 still runs");
     assert.equal(isFinished(api, "done"), false);
     finish(launches[0].review, "- Merge verdict: OK");
     assert.equal(isFinished(api, "done"), true);
@@ -184,7 +184,7 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
     finish(launches[0].review, "- Finding: P1, missing test\n- Merge verdict: OK with notes");
-    assert.equal(reviewStatus(api), "reviewed: OK with notes");
+    assert.equal(reviewStatus(api), "OK with notes 1·P1");
     assert.equal(isFinished(api, "done"), false, "the lead has a fix to send");
     // The fix lands as a new commit the gate doesn't review (off): the old findings are not about it.
     reviewGate.mode = "off";
@@ -193,6 +193,7 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     deliverPendingReport(api);
     await until(() => contents().length === 2, "the fix report");
     assert.equal(isFinished(api, "done"), true);
+    assert.equal(reviewStatus(api), undefined, "no chip from an older commit's review");
   });
 });
 
@@ -207,7 +208,7 @@ describe("finding 5: a failed reviewer decides nothing", () => {
     await until(() => contents().length === 1, "the report");
     const final = finish(launches[0].review, "- Merge verdict: OK", true);
     assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: FAILED · 0 P0 · 0 P1`));
-    assert.equal(reviewStatus(api), undefined);
+    assert.equal(reviewStatus(api), "review failed");
     assert.equal(typeof reviewTrigger(api, report(sha), false), "object", "not reviewed");
   });
 });

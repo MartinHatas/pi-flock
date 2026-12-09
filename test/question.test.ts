@@ -471,7 +471,7 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.ok(child, "api reconnected");
         assert.deepEqual([...(child.questions ?? [])], [["q-3", { re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]]);
         assert.equal(runningMap.get("web").questions?.size ?? 0, 0, "a close settles the child's questions");
-        const phases = new Map([["%5", "review"], ["%6", "question"]]);
+        const phases = new Map([["%5", "reported"], ["%6", "question"]]);
         const lines = strip(renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoSpawn: false }));
         assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
         assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);

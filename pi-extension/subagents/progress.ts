@@ -47,7 +47,7 @@ export function stateFg(phase: StatePhase, text: string): string {
 }
 
 /** Phases where the pane needs the human: the card's state is inverted so it stands out. */
-const ATTENTION_PHASES = new Set<StatePhase>(["question", "approval", "review"]);
+const ATTENTION_PHASES = new Set<StatePhase>(["question", "approval", "reported"]);
 
 /** Small tmux panes get two lines of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {

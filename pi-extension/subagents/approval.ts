@@ -8,7 +8,7 @@ import { setLeadAttention } from "./tmux.ts";
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 /** `pi.events`: a child's subagent-done.ts hears APPROVAL_DIALOG and shows its own attention. */
 type Events = { emit(channel: string, data: unknown): void };
-type Action = "approve" | "edit" | "review" | "cancel";
+type Action = "approve" | "edit" | "each" | "cancel";
 /** Event bus channel: `{ open, reason }` when an approval dialog opens or closes in this pane (P1-7). */
 export const APPROVAL_DIALOG = "pi-flock:approval-dialog";
 /** P1-8: approvals requested this close together share one dialog. Parallel tool calls and codemode batches arrive within a tick. */
@@ -94,7 +94,7 @@ function framedDialog<A extends string>(ctx: ApprovalContext, signal: AbortSigna
 /** The launch approval frame; `batch` swaps E edit for R one by one and words the keys for all. */
 function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, body: (inner: number) => string[], batch = false) {
   return framedDialog<Action>(ctx, signal, "APPROVE", title, body, batch
-    ? { hints: [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]], keys: [["enter", "approve"], ["r", "review"]], escape: "cancel" }
+    ? { hints: [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]], keys: [["enter", "approve"], ["r", "each"]], escape: "cancel" }
     : { hints: [["Enter approve", "E edit", "Esc cancel"]], keys: [["enter", "approve"], ["e", "edit"]], escape: "cancel" });
 }
 
@@ -136,7 +136,7 @@ async function approveOne(ctx: ApprovalContext, events: Events | undefined, { si
   }
 }
 
-/** Several launches: one dialog to approve or cancel them all, or review them one by one (edit or skip each). */
+/** Several launches: one dialog to approve or cancel them all, or go through them one by one (edit or skip each). */
 async function approveBatch({ ctx, events, requests }: Batch): Promise<void> {
   const open = requests.filter((request) => !request.signal?.aborted);
   for (const request of requests) if (!open.includes(request)) request.resolve(undefined);
@@ -162,7 +162,7 @@ async function approveBatch({ ctx, events, requests }: Batch): Promise<void> {
     for (const request of open) request.signal?.removeEventListener("abort", onAbort);
   }
   for (const request of open) {
-    if (action === "review") request.resolve(await approveOne(ctx, events, request));
+    if (action === "each") request.resolve(await approveOne(ctx, events, request));
     else request.resolve(action === "approve" && !request.signal?.aborted && request.task.trim() ? request.task : undefined);
   }
 }

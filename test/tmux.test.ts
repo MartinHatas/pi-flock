@@ -278,7 +278,7 @@ describe("tmux pane chrome", () => {
       working: "◆5 api · ⠹ working",
       question: "● ◆5 api · asking",
       approval: "◆5 api · needs approval",
-      review: "● ◆5 api · reported",
+      reported: "● ◆5 api · reported",
       done: "◆5 api · ✓ READY TO CLOSE",
       failed: "◆5 api · failed",
       ready: "◆5 api · idle",
@@ -290,6 +290,10 @@ describe("tmux pane chrome", () => {
       assert.equal(plain(out).trim(), `[⤢] ${label} [⧉ float] [✕ close]`, phase);
       assert.ok(out.includes(`#[fg=${PALETTE[phase as keyof typeof PALETTE].tmux}]`), phase);
     }
+    // A child still running pre-RG-2 code publishes `review`: it reads `reported`, reversed, in the same colour.
+    const legacy = renderBorder(format, { ...child, "@pi-child-phase": "review", mouse: "" });
+    assert.equal(plain(legacy).trim(), "● ◆5 api · reported");
+    assert.ok(legacy.includes(`#[fg=${PALETTE.reported.tmux}]`));
     // A2-22: a done child whose worktree branch isn't merged reads like its card, still green.
     const unmerged = renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-unmerged": "1", mouse: "" });
     assert.equal(plain(unmerged).trim(), "◆5 api · ✓ DONE · NOT MERGED");
@@ -327,16 +331,18 @@ describe("tmux pane chrome", () => {
   it("upgrades every earlier pi-flock border format and leaves custom ones alone", async () => {
     const { childBorderFormat, ourBorderFallback } = await import("../pi-extension/subagents/tmux.ts");
     const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
+    const RG1 = `#{?@pi-child-label,#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}#[fg=#{@pi-child-color}]#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]asking,#{?#{==:#{@pi-child-phase},approval},#[fg=colour214]needs approval,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]reported,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]#{?@pi-child-unmerged,✓ DONE · NOT MERGED,✓ READY TO CLOSE},#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold]#{?@pi-lead-attention,#[fg=colour214]#[reverse] ● NEEDS YOU #[noreverse],} 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`;
     const earlier = [
       `#{?@pi-child-label,#[fg=#{@pi-child-color}] #{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{==:#{@pi-child-phase},done},#[fg=green] ✓ READY TO CLOSE#[fg=#{@pi-child-color}],}#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label} #[default],${user}}`,
       `#{?@pi-child-label,#[fg=#{@pi-child-color}]#{?#{?#{@pi-child-phase},#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},1,},#{@pi-child-attention}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold] 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
       // Before UX-8's palette words (asking, reported, needs approval).
       `#{?@pi-child-label,#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}#[fg=#{@pi-child-color}]#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]question,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]review,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]✓ READY TO CLOSE,#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold]#{?@pi-lead-attention,#[fg=colour214]#[reverse] ● NEEDS YOU #[noreverse],} 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`,
-      // Before the lead's NEEDS YOU (UX-1).
+      // RG-1 (the human phase published as `review`), before the lead's NEEDS YOU (UX-1), and before A2-22's `✓ DONE · NOT MERGED`.
+      RG1,
+      RG1.replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
+      RG1.replace(/#\{\?@pi-child-unmerged,[^,]*,(✓ READY TO CLOSE)\}/, "$1"),
       childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
-      // Before A2-22's `✓ DONE · NOT MERGED`.
-      childBorderFormat(user).replace(/#\{\?@pi-child-unmerged,[^,]*,(✓ READY TO CLOSE)\}/, "$1"),
       childBorderFormat(user),
     ];
     assert.notEqual(earlier.at(-2), earlier.at(-1));

@@ -10,7 +10,10 @@ import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { isFinished } from "../pi-extension/subagents/panel.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
-import { forgetReviewStores, reviewGate, reviewHoldsClose, reviewStatus, reviewTrigger } from "../pi-extension/subagents/review.ts";
+import { forgetReviewStores, recordState, reviewGate, reviewHoldsClose, reviewStatus, reviewTrigger } from "../pi-extension/subagents/review.ts";
+import { PALETTE, REVIEW_PALETTE } from "../pi-extension/subagents/palette.ts";
+import { childPhase, readPhase } from "../pi-extension/subagents/child-phase.ts";
+import { WIDGET_PHASE } from "../pi-extension/subagents/panel.ts";
 
 /** The lead with the gate in `mode` and `api` (live, done order wo-1 reported) on a two-commit branch. */
 function setup(mode: "off" | "ask" | "auto" | "always", opts: { ui?: boolean } = {}) {
@@ -69,17 +72,17 @@ describe("auto: the lead decides", () => {
     assert.equal(t.launches.length, 1);
     assert.deepEqual(t.launches[0].review, { id: "rv-1", child: "api", re: "wo-1", sha: t.sha });
     assert.ok(t.launches[0].task.includes("Focus from the user: check the cache"));
-    assert.equal(reviewStatus(t.api), "reviewing");
+    assert.equal(reviewStatus(t.api), "reviewing rv-1");
     // Called again: joins the running review, no second reviewer.
     const again = await t.review({});
     assert.match(again.text, /^Review rv-1 of "api" wo-1 @\w+ is already running/);
     assert.equal(t.launches.length, 1);
     // The lead's run settling now records nothing more: the decision is made.
     t.lead.settle();
-    assert.equal(reviewStatus(t.api), "reviewing");
+    assert.equal(reviewStatus(t.api), "reviewing rv-1");
     // A restart re-reads the decision.
     forgetReviewStores();
-    assert.equal(reviewStatus(t.api), "reviewing");
+    assert.equal(reviewStatus(t.api), "reviewing rv-1");
   });
 
   it("skip needs a reason and records it; a settled run without a decision records `lead: no review`", async () => {
@@ -92,6 +95,7 @@ describe("auto: the lead decides", () => {
     assert.deepEqual([skipped.details.skipped, skipped.details.reason], [true, "docs only"]);
     assert.equal(t.launches.length, 0);
     assert.equal(reviewHoldsClose(t.api), false);
+    assert.equal(reviewStatus(t.api), "lead skipped: docs only");
     assert.match((await t.review({ skip: true, reason: "again" })).text, /^No report of "api" waits for your review decision\./);
 
     // The next report: the lead's run settles without deciding.
@@ -101,7 +105,7 @@ describe("auto: the lead decides", () => {
     await until(() => t.contents().length === 2, "report 2");
     assert.equal(reviewStatus(t.api), "lead deciding");
     t.lead.settle();
-    assert.equal(reviewStatus(t.api), undefined);
+    assert.equal(reviewStatus(t.api), "lead: no review");
     assert.equal(reviewHoldsClose(t.api), false);
     forgetReviewStores();
     const store = JSON.parse((await import("node:fs")).readFileSync(join(registryDir(), "reviews.json"), "utf8"));
@@ -178,5 +182,32 @@ describe("subagent_review outside auto", () => {
     await flock("review auto");
     await flock("off");
     assert.equal(active.includes("subagent_review"), false, "flock off: gate off");
+  });
+});
+
+describe("vocabulary: `review` is only a reviewer's session", () => {
+  it("the human phase is `reported` everywhere; a pane's old `review` reads as `reported`", () => {
+    assert.ok(!("review" in PALETTE));
+    assert.equal(PALETTE.reported.word, "reported");
+    assert.equal(childPhase({ running: false, awaitingAnswer: false, reportStatus: "partial" }), "reported");
+    assert.ok(!Object.values(WIDGET_PHASE).includes("review" as any));
+    assert.equal(readPhase("review"), "reported");
+    assert.equal(readPhase("done"), "done");
+  });
+
+  it("review states have one glyph, colour and word each, shared by every surface", () => {
+    assert.deepEqual(Object.fromEntries(Object.entries(REVIEW_PALETTE).map(([phase, swatch]) => [phase, `${swatch.glyph} ${swatch.word}`])), {
+      decision: "◆ review?", lead: "◇ lead deciding", reviewing: "◉ reviewing", ok: "✓ OK", block: "✗ BLOCK", failed: "! review failed", skipped: "– review skipped",
+    });
+    assert.equal(REVIEW_PALETTE.decision.ansi, PALETTE.question.ansi, "amber like every decision the user owes");
+    const record = (extra: Record<string, unknown>) => ({ id: "rv-2", child: "api", sha: "abc", base: "", round: 2, state: "done" as const, ...extra });
+    const chip = (extra: Record<string, unknown>) => { const state = recordState(record(extra) as any); return `${state.phase} ${state.text}`; };
+    assert.equal(chip({ state: "running" }), "reviewing reviewing rv-2");
+    assert.equal(chip({ verdict: "BLOCK", p0: 1, p1: 2 }), "block BLOCK 1·P0 2·P1");
+    assert.equal(chip({ verdict: "OK with notes", p1: 1 }), "block OK with notes 1·P1", "any P1 is red");
+    assert.equal(chip({ verdict: "OK" }), "ok OK");
+    assert.equal(chip({ verdict: "OK with notes", p2: 2 }), "ok OK +2 notes");
+    assert.equal(chip({ verdict: "unknown" }), "failed no verdict");
+    assert.equal(chip({ state: "lost" }), "failed review failed");
   });
 });

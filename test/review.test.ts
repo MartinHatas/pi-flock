@@ -67,7 +67,7 @@ describe("ask and auto", () => {
     const [spec] = launches;
     assert.deepEqual([spec.name, spec.cwd, spec.review], ["review-api", cwd, { id: "rv-1", child: "api", re: "wo-1", sha }]);
     for (const part of ["review rv-1, round 1", "Goal: ship the odds endpoint", "- npm test green", `${base}..${sha}`, "GET /odds adds field `v`", "Merge verdict:"]) assert.ok(spec.task.includes(part), part);
-    assert.equal(reviewStatus(api), "reviewing");
+    assert.equal(reviewStatus(api), "reviewing rv-1");
     assert.equal(queuedFiles(`${api.sessionFile}.reports`).length, 0, "delivered and confirmed");
   });
 
@@ -82,7 +82,7 @@ describe("ask and auto", () => {
     await until(() => dialogs.length === 1, "the review dialog");
     assert.equal(contents().length, 0);
     assert.equal(queuedFiles(`${api.sessionFile}.reports`).length, 1, "the held report stays on disk");
-    assert.equal(reviewStatus(api), "review pending");
+    assert.equal(reviewStatus(api), "review?");
     assert.equal(reviewHoldsClose(api), true);
     // A close meanwhile doesn't list wo-1 as unreported: its report is held, not lost.
     const quiet = userClosedNote(api, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 });
@@ -96,7 +96,7 @@ describe("ask and auto", () => {
     await until(() => contents().length === 1, "the report after the decision");
     assert.match(contents()[0], /\n\nReview skipped by user\.$/);
     assert.equal(launches.length, 0);
-    assert.equal(reviewStatus(api), undefined);
+    assert.equal(reviewStatus(api), "review skipped");
   });
 
   it("ask: e adds a focus note for the reviewer, Enter starts the review", async () => {

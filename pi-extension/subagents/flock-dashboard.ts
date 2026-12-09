@@ -50,7 +50,7 @@ export type DashboardChild = {
   review?: string;
   questions: DashboardQuestion[];
   reminded: boolean;
-  /** Set when the child needs the user: asking, reported for review, failed or stalled, or ready to close. */
+  /** Set when the child needs the user: asking, reported, failed or stalled, or ready to close. */
   attention?: Attention;
 };
 export type DashboardView = {
@@ -96,12 +96,12 @@ const ACTION_WORDS: Record<Key["action"], string> = {
 };
 
 /** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
-export type Attention = "question" | "approval" | "review" | "failed" | "done";
+export type Attention = "question" | "approval" | "reported" | "failed" | "done";
 
 // A question only for the lead asks nothing of the user; a dialog in the child's pane blocks it like a question for the user.
-const ATTENTION_RANK: Record<Attention, number> = { question: 0, approval: 4, review: 3, failed: 2, done: 1 };
+const ATTENTION_RANK: Record<Attention, number> = { question: 0, approval: 4, reported: 3, failed: 2, done: 1 };
 
-/** How urgently a child needs the user: a question for them, a report to review, a failure or stall, then a close. 0 = nothing to do. */
+/** How urgently a child needs the user: a question for them, a report to read, a failure or stall, then a close. 0 = nothing to do. */
 export function urgency(child: { attention?: Attention; questions: DashboardQuestion[] }): number {
   if (child.attention === "question" && child.questions.some((q) => q.audience === "user")) return 4;
   return child.attention ? ATTENTION_RANK[child.attention] : 0;
@@ -129,7 +129,7 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
   // A question in the child's pane is answered there: Enter focuses it.
   if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
   if (child?.attention === "approval") return { action: "focus", phase: "approval" };
-  if (child?.attention === "review") return { action: "focus", phase: "review" };
+  if (child?.attention === "reported") return { action: "focus", phase: "reported" };
   // UX-3: first see what broke.
   if (child?.attention === "failed") return { action: "peek", phase: "failed" };
   if (child?.attention === "done") return { action: "close", phase: "done" };
@@ -140,7 +140,7 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string }
   { phase: "question", when: `${PALETTE.question.word} you`, todo: "Enter → answer the dialog in its pane" },
   { phase: "question", when: `${PALETTE.question.word} the lead`, todo: "nothing: the lead answers; a answers it yourself" },
   { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
-  { phase: "review", when: PALETTE.review.word, todo: "Enter → read the report in its pane; m sends the next order" },
+  { phase: "reported", when: PALETTE.reported.word, todo: "Enter → read the report in its pane; m sends the next order" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
   { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },

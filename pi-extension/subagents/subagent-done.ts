@@ -37,7 +37,7 @@ import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
-import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
+import { cardTitle, childPhase, createBorderSpinner, nextStep, readPhase, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
@@ -255,10 +255,12 @@ export default function (pi: ExtensionAPI) {
     const pane = process.env.TMUX_PANE;
     if (pane && !agentStarted && goalState === "ready") {
       try {
-        const previous = execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
-        if (previous === "done" || previous === "review") {
-          goalState = publishedPhase = previous;
-          // The status itself is gone; any non-done status keeps `review`.
+        const previous = readPhase(execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim());
+        if (previous === "done" || previous === "reported") {
+          // An old pane's `review` is published again as `reported`.
+          goalState = previous;
+          if (previous === "done") publishedPhase = previous;
+          // The status itself is gone; any non-done status keeps `reported`.
           lastReportStatus = previous === "done" ? "done" : "unknown";
         }
       } catch {
