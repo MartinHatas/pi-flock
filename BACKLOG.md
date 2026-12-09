@@ -179,6 +179,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | A2-32 | P2 | Autoclose too eager: fires ~1 s after `Status: done`, so the user can't look at the pane and every lead follow-up reopens the session (seen 3× today). User decision: close only after the lead's model has received the report and ended its turn without sending that child a new order | done | S |
 | A2-33 | P3 | question.test.ts U-8 suite failed once in 9 full runs during footer (fixed sleep in the file, per the child); passes alone. Replace the sleep with an awaited condition (like A2-31's tmuxIdle) | todo | S |
 | A2-34 | P3 | test/exit.test.ts (A2-27) failed once at load avg ~24 (import-all child must exit within 10 s); full suite takes ~46 s at that load vs ~18 s idle. Make the exit check load-tolerant (longer limit, or measure open handles instead of wall time) | todo | S |
+| A2-35 | P3 | "idle with order open and no report" reminder fires while the child's report is already queued in `.reports/` waiting for a busy lead (seen: flaky-u8). Like A2-26 for questions: skip/reword the reminder when a report is queued or in flight | todo | S |
 
 ## Log
 
