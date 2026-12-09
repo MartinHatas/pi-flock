@@ -78,7 +78,7 @@ import {
   dropHandoffs,
   reconcileEndedChildren,
   restoreUserQuestions,
-  restoreParked,
+  restoreReply,
   settleHandoffs,
 } from "./orders.ts";
 
@@ -316,7 +316,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           statusState: createStatusState({ startTimeMs: state.startTime }),
         };
         restoreUserQuestions(running, branch);
-        restoreParked(running, branch);
+        restoreReply(running, branch);
         runningSubagents.set(running.id, running);
         labelChild(running, owner);
         reportWhenDone(running);

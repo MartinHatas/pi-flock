@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
-import { askLeadFor, askLeadText, deliverPendingReport, dropHandoffs, handleSubagentSteer, reportedStep, restoreParked, sendUserMessage, setOrderState } from "../pi-extension/subagents/orders.ts";
+import { askLeadFor, askLeadText, deliverPendingReport, dropHandoffs, handleSubagentSteer, reportedStep, restoreReply, sendUserMessage, setOrderState } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
+import { drainInbox } from "../pi-extension/subagents/child-inbox.ts";
 import { reportGist, parseReportFields } from "../pi-extension/subagents/child-report.ts";
 import { dashboardView, legendLines, markReportedSteps, panelLineBudget, renderFlockPanelLines, widgetIcon, widgetState } from "../pi-extension/subagents/panel.ts";
 import { FlockDashboard } from "../pi-extension/subagents/flock-dashboard.ts";
@@ -24,6 +25,8 @@ let tmux: ReturnType<typeof fakeTmux>;
 let pi: ReturnType<typeof createMockExtensionApi>;
 let n = 0;
 const savedNow = Date.now;
+/** A real clock, moved forward by `skew` ms: report files and replies are ordered by time. */
+let skew = 0;
 
 beforeEach(() => {
   dir = createTestDir("pi-rx1-");
@@ -32,7 +35,8 @@ beforeEach(() => {
   (subagentsModule as any).default(pi.api);
   pi.startSession();
   pi.lead.holdRuns(); // a run a report starts goes on until settle()
-  Date.now = () => 1_000_000;
+  skew = 0;
+  Date.now = () => savedNow() + skew;
 });
 afterEach(async () => {
   await tmuxIdle();
@@ -159,10 +163,10 @@ describe("reported steps (RX-1)", () => {
     report(api);
     pi.lead.settle();
     markReportedSteps([api], reported(api));
-    assert.equal(api.autoCloseWait, undefined, "still reported: nothing changes");
+    assert.equal(api.reply, undefined, "still reported: nothing changes");
     await tmuxIdle(); // one tick a second: each mark is written before the next
     markReportedSteps([api], new Map([[api.surface, "working"]]));
-    assert.equal(api.autoCloseWait, "local");
+    assert.equal(api.reply?.kind, "local");
     await tmuxIdle();
     markReportedSteps([api], reported(api));
     assert.equal(reportedStep(api), "local");
@@ -187,6 +191,7 @@ describe("reported steps (RX-1)", () => {
     report(api, "Status: done");
     pi.lead.settle();
     markReportedSteps([api], new Map([[api.surface, "working"]]));
+    assert.equal(api.reply, undefined);
     assert.equal(api.autoCloseWait, undefined);
   });
 
@@ -214,7 +219,7 @@ describe("reported steps (RX-1)", () => {
     pi.lead.settle();
     // The user types in its pane; the turn ends in a Status line and goes to the lead as a follow-up report.
     markReportedSteps([ops], new Map([[ops.surface, "working"]]));
-    assert.equal(ops.autoCloseWait, "local");
+    assert.equal(ops.reply?.kind, "local");
     const blocked = "Status: blocked\nChanges: none\nOpen questions: is the 0.0.70 order still wanted?";
     queueReport(ops.sessionFile, { v: 2, re: "wo-1", state: "report", report: blocked, aborted: false, fields: parseReportFields(blocked), followUp: true } as any);
     deliverPendingReport(ops);
@@ -274,16 +279,15 @@ describe("reported steps (RX-1)", () => {
     const result = (id: string, details: any) => ({ type: "message", message: { role: "toolResult", toolCallId: id, toolName: "subagent_message", details: { name: "api", ...details } } });
     const restored = (branch: unknown[]) => {
       const api: any = { name: "api" };
-      restoreParked(api, branch);
-      return [api.autoCloseWait, api.parkedInfo];
+      restoreReply(api, branch);
+      return [api.reply?.kind, api.reply?.text, api.autoCloseWait];
     };
-    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "don't run it" })]), ["parked", "don't run it"]);
-    assert.deepEqual(restored([report("api", "blocked"), call("t1", "older lead: no text in details\nsecond"), result("t1", { kind: "info" })]), ["parked", "older lead: no text in details"]);
-    assert.deepEqual(restored([report("api", "blocked"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", text: "from the dashboard" } }]), ["parked", "from the dashboard"]);
-    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "x" }), result("t2", { kind: "order" })]), [undefined, undefined], "an order since");
-    assert.deepEqual(restored([result("t1", { kind: "info", text: "x" }), report("api", "partial")]), [undefined, undefined], "a report since");
-    assert.deepEqual(restored([report("api", "done"), result("t1", { kind: "info", text: "x" })]), [undefined, undefined], "autoclose unchanged: a done report");
-    assert.deepEqual(restored([report("web", "blocked"), result("t1", { kind: "info", text: "x" })].map((e: any) => e.customType ? e : { ...e, message: { ...e.message, details: { ...e.message.details, name: "web" } } })), [undefined, undefined], "another child");
+    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "don't run it" })]), ["info", "don't run it", undefined], "autoclose untouched");
+    assert.deepEqual(restored([report("api", "blocked"), call("t1", "older lead: no text in details\nsecond"), result("t1", { kind: "info" })]), ["info", "older lead: no text in details", undefined]);
+    assert.deepEqual(restored([report("api", "blocked"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", text: "from the dashboard" } }]), ["info", "from the dashboard", undefined]);
+    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "x" }), result("t2", { kind: "order" })]), ["turn", undefined, undefined], "an order since");
+    assert.deepEqual(restored([result("t1", { kind: "info", text: "x" }), report("api", "partial")]), [undefined, undefined, undefined], "a report since");
+    assert.deepEqual(restored([report("web", "blocked"), result("t1", { kind: "info", text: "x" })].map((e: any) => e.customType ? e : { ...e, message: { ...e.message, details: { ...e.message.details, name: "web" } } })), [undefined, undefined, undefined], "another child");
   });
 
   it("the card says `Parked by the lead · <info>`, calm; the legend lists parked", () => {
@@ -347,5 +351,92 @@ describe("reported steps (RX-1)", () => {
     assert.equal(askLeadText({ name: "api", lastReport: undefined }), `"api" waits for your next step. Reply with an order, answer, or close it.`);
     const tool = pi.registeredTools.find((item) => item.name === "subagent_message");
     assert.ok(tool.promptGuidelines.some((line: string) => line.startsWith("After a child's report that is not `Status: done`, give it its next step in the same turn")));
+  });
+
+  describe("rv-7: waiting only when the lead's run settled and nothing reached the child since the report", () => {
+    /** The child takes its inbox the way subagent-done.ts does: drained, handed to its session, deleted. */
+    const childReads = (agent: any) => drainInbox(agent.sessionFile, () => {});
+
+    it("1: a fast info reply to a report the lead sees before its handoff is confirmed stays parked (live kiwi timing)", () => {
+      const ops = child();
+      report(ops, "Status: partial");
+      pi.lead.settle();
+      pi.lead.start(); // the lead is busy when the blocked follow-up arrives: it waits
+      const blocked = "Status: blocked\nOpen questions: is the 0.0.70 order still wanted?";
+      queueReport(ops.sessionFile, { v: 2, re: "wo-1", state: "report", report: blocked, aborted: false, fields: parseReportFields(blocked), followUp: true } as any);
+      deliverPendingReport(ops);
+      assert.equal(ops.lastReport.status, "partial", "not sent while the lead is busy");
+      // The busy run settles: the report is sent while agent_settled handlers run, and Pi appends it only after them.
+      const end = pi.lead.settleAsync();
+      end();
+      assert.ok(pi.lead.entries.some((entry: any) => entry.content?.includes("Status: blocked")), "the lead's run has the report");
+      assert.equal(ops.lastReport.status, "partial", "not confirmed yet");
+      // The lead answers at once with an info; the child reads it.
+      handleSubagentSteer({ name: ops.name, kind: "info", message: "Correct call: that 0.0.70 order was stale, don't run it.\nLater." });
+      childReads(ops);
+      pi.lead.settle(); // confirms the report, then the run ends
+      assert.equal(ops.lastReport.status, "blocked");
+      assert.equal(reportedStep(ops), "parked");
+      assert.deepEqual(row(ops), { status: "parked", attention: undefined, waiting: undefined });
+      const lines = renderFlockPanelLines([ops], 140, reported(ops), on).map(strip);
+      assert.ok(lines.some((line) => line.includes(`↳ parked by lead: "Correct call: that 0.0.70 order was stale, don't run it."`)), lines.join("\n"));
+      handleSubagentSteer({ name: ops.name, kind: "order", message: "Goal: deploy 0.0.71" });
+      assert.equal(reportedStep(ops), "queued");
+    });
+
+    it("2: an answer the child took without a new report stays calm, never waiting", () => {
+      const api = child();
+      report(api);
+      pi.lead.settle();
+      handleSubagentSteer({ name: api.name, kind: "answer", message: "v2", re: "q-1" });
+      assert.equal(reportedStep(api), "queued");
+      childReads(api);
+      assert.notEqual(reportedStep(api), "waiting");
+      assert.equal(row(api).attention, undefined);
+    });
+
+    it("3: a reload replays sends with the live precedence: an order beats a later or earlier info", () => {
+      const sent = (kind: string, text?: string) => ({ type: "message", message: { role: "toolResult", toolCallId: kind, toolName: "subagent_message", details: { name: "", kind, ...(text ? { text } : {}) } } });
+      const reportEntry = { type: "custom_message", customType: "subagent_report", details: { name: "", fields: { status: "blocked" } } };
+      for (const sends of [["order", "info"], ["info", "order"]]) {
+        // Live.
+        const live1 = child();
+        report(live1);
+        pi.lead.settle();
+        for (const kind of sends) handleSubagentSteer({ name: live1.name, kind, message: kind === "info" ? "hold on" : "Goal: next" });
+        assert.equal(reportedStep(live1), "queued", `live ${sends}`);
+        // Reload: the same branch, a fresh record of the child with its order still queued.
+        const restored: any = { ...child(), lastReport: undefined };
+        setOrderState(restored, "wo-2", "queued", "Goal: next");
+        const name = (entry: any) => JSON.parse(JSON.stringify(entry).replaceAll('"name":""', `"name":"${restored.name}"`));
+        restoreReply(restored, [reportEntry, ...sends.map((kind) => sent(kind, kind === "info" ? "hold on" : undefined))].map(name));
+        assert.equal(reportedStep(restored), "queued", `reload ${sends}`);
+      }
+    });
+
+    it("4: `n` whose lead run never starts frees itself: the child waits again and can be asked again", () => {
+      const api = child();
+      report(api);
+      pi.lead.settle();
+      pi.lead.failRuns(1);
+      assert.equal(askLeadFor(api, "reported"), true);
+      assert.equal(reportedStep(api), "reading");
+      assert.equal(askLeadFor(api, "reported"), false, "no second send meanwhile");
+      skew += 31_000; // no run took it up while the lead sat idle
+      assert.equal(reportedStep(api), "waiting");
+      assert.equal(askLeadFor(api, "reported"), true);
+      assert.equal(pi.sentMessages.filter(({ message }: any) => message.customType === "flock_ask_lead").length, 2);
+    });
+
+    it("5: a turn typed while the lead reads the report makes it local after the lead settles", () => {
+      const api = child();
+      report(api);
+      assert.equal(reportedStep(api), "reading");
+      markReportedSteps([api], new Map([[api.surface, "working"]]));
+      markReportedSteps([api], reported(api));
+      pi.lead.settle();
+      assert.equal(reportedStep(api), "local");
+      assert.equal(row(api).attention, undefined);
+    });
   });
 });

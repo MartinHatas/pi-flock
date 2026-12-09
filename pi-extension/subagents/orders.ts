@@ -203,13 +203,9 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
     };
   }
   if (kind === "order") setOrderState(running, messageId, "queued", message);
-  // RX-1: an info starts no turn: it parks the child, unless a message that starts one is already on its way.
+  running.autoCloseWait = "message";
   const info = kind === "info" ? orderFirstLine(message) : undefined;
-  if (info === undefined) running.autoCloseWait = "message";
-  else if (running.autoCloseWait !== "message") {
-    running.autoCloseWait = "parked";
-    running.parkedInfo = info;
-  }
+  recordReply(running, info === undefined ? "turn" : "info", now, info);
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -459,18 +455,30 @@ function reportsInFlight(sessionFile: string): Set<string> {
   return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile), ...queued]);
 }
 
+/** RX-1: something reached the child since its report; an info never replaces a turn (an order still on its way wins). */
+export function recordReply(running: Pick<RunningSubagent, "reply">, kind: NonNullable<RunningSubagent["reply"]>["kind"], at: number, text?: string): void {
+  if (kind === "info" && running.reply?.kind === "turn") return;
+  running.reply = { kind, at, ...(text !== undefined ? { text } : {}) };
+}
+
+/** Dashboard `n` is out until a lead run settles after it, or no run took it up within ATTEMPT_TIMEOUT_MS while the lead was idle (as inFlight). */
+const askingLead = ({ askedLead }: Pick<RunningSubagent, "askedLead">) =>
+  !!askedLead && askedLead.settles === settles && !((!live.ctx || live.ctx.isIdle()) && Date.now() - askedLead.at >= ATTEMPT_TIMEOUT_MS);
+
 /**
  * RX-1: who acts next on a child whose pane says `reported`. `reading`: the lead's run that took its report is going
- * (A2-32 `lead-run`), or a report of it is on its way to the lead; `local`: the user typed a turn in its pane since;
- * `parked`: the lead sent it an info since, read or not, and nothing that starts a turn; `queued`: a message for it is
- * queued (a done report shows `reported` only then); else `waiting`: the lead's run ended and nothing at all was sent.
+ * (A2-32 `lead-run`), a report of it is on its way to the lead, or `n` asked the lead. Then from what reached it since
+ * the report (`reply`): `parked` an info; an order, answer or cancel `queued` until the child took it, then `local`
+ * (calm, like a turn the user typed). Nothing: `queued` while its inbox has something (a done report shows `reported`
+ * only then), else `waiting`: the lead's run ended and nothing at all reached the child.
  */
 export function reportedStep(running: RunningSubagent): ReportedStep {
-  if (running.autoCloseWait === "lead-run" || reportsInFlight(running.sessionFile).size) return "reading";
-  if (running.autoCloseWait === "local") return "local";
-  if (running.autoCloseWait === "parked") return "parked";
-  if (openOrders(running).queued.length || running.lastReport?.status === "done" || inboxPending(running.sessionFile)) return "queued";
-  return "waiting";
+  if (running.autoCloseWait === "lead-run" || askingLead(running) || reportsInFlight(running.sessionFile).size) return "reading";
+  const pending = () => openOrders(running).queued.length > 0 || inboxPending(running.sessionFile);
+  if (running.reply?.kind === "info") return "parked";
+  if (running.reply?.kind === "turn") return pending() ? "queued" : "local";
+  if (running.reply?.kind === "local") return "local";
+  return running.lastReport?.status === "done" || pending() ? "queued" : "waiting";
 }
 
 /** `"api" waits for your next step on wo-3 (partial: <gist>). …`: what dashboard `n` sends the lead. */
@@ -482,12 +490,12 @@ export function askLeadText(running: Pick<RunningSubagent, "name" | "lastReport"
 }
 
 /**
- * RX-1 dashboard `n`: ask the lead for the next step of a child waiting for it. It reads `lead reading` until the run
- * that takes the message settles, so a second press sends nothing. False when the child isn't waiting.
+ * RX-1 dashboard `n`: ask the lead for the next step of a child waiting for it. It reads `lead reading` until a lead run
+ * settles after it, so a second press sends nothing; a send no run took up frees it after 30 s idle. False when the child isn't waiting.
  */
 export function askLeadFor(running: RunningSubagent, phase: string | undefined): boolean {
   if (phase !== "reported" || reportedStep(running) !== "waiting" || !live.pi) return false;
-  running.autoCloseWait = "lead-run";
+  running.askedLead = { settles, at: Date.now() };
   live.pi.sendMessage(
     { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } },
     { triggerTurn: true, deliverAs: "steer" },
@@ -543,31 +551,25 @@ export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "qu
 }
 
 /**
- * RX-1: a reconnected child is parked when, in the lead's branch, the last message sent to it after its last report was an
- * info (a subagent_message result, or the note of a dashboard send) and that report wasn't done. Not recorded there, so
- * lost on a reload: a turn the user typed in its pane since (it reads parked again) and the lead's settle.
+ * RX-1: a reconnected child's `reply`, replayed from the lead's branch with the live rules (recordReply): the sends after its
+ * last report (subagent_message results, notes of dashboard sends). Not recorded there, so lost on a reload: a turn the
+ * user typed in its pane, and the lead's settle.
  */
-export function restoreParked(running: Pick<RunningSubagent, "name" | "autoCloseWait" | "parkedInfo">, branch: readonly unknown[]): void {
+export function restoreReply(running: Pick<RunningSubagent, "name" | "reply">, branch: readonly unknown[]): void {
   const args = new Map<string, any>();
-  let parked: string | undefined;
-  let reportDone = false;
-  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any }>) {
+  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any; timestamp?: string }>) {
     const message = entry?.type === "message" ? entry.message : undefined;
     if (message?.role === "assistant") for (const part of message.content ?? []) if (part?.type === "toolCall") args.set(part.id, part.arguments);
     const details = entry?.type === "custom_message" ? entry.details : message?.role === "toolResult" && message.toolName === "subagent_message" ? message.details : undefined;
     if (details?.name !== running.name || details.error) continue;
-    if (entry.customType === "subagent_report" && !details.late) {
-      parked = undefined;
-      reportDone = (details.fields?.status ?? details.status) === "done";
-    } else if (entry.customType === "subagent_result") parked = undefined;
-    else if (message || entry.customType === "flock_user_message") {
+    if ((entry.customType === "subagent_report" && !details.late) || entry.customType === "subagent_result") running.reply = undefined;
+    else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string") {
+      const at = Date.parse(entry.timestamp ?? "") || message?.timestamp || 0;
       // Older results carry no `text`: the info is the call's `message` argument.
-      parked = details.kind === "info" ? orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")) : undefined;
+      if (details.kind === "info") recordReply(running, "info", at, orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")));
+      else recordReply(running, "turn", at);
     }
   }
-  if (parked === undefined || reportDone || running.autoCloseWait) return;
-  running.autoCloseWait = "parked";
-  running.parkedInfo = parked;
 }
 
 /**
@@ -692,7 +694,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     }
     return handOff(file, running.sessionFile, () => {
       // The review line as the decision reads at each send: one made in auto may have ended since (a mode change).
-      const current = () => reportMessage(running, payload, ...gateTrailer(running, file, gate));
+      const current = () => reportMessage(running, payload, queuedAt(file), ...gateTrailer(running, file, gate));
       const message = current();
       // In auto, the lead's run that took the report decides its review (review.ts).
       return { ...message, rebuild: current, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
@@ -711,7 +713,11 @@ function isLateReport(running: RunningSubagent, { re, status, followUp }: OrderR
 }
 
 /** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line, rendered as `reviewChip`. */
-function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
+/** When a child queued a report: the time its file name starts with (reports.ts enqueue). */
+const queuedAt = (file: string) => Number(basename(file).split("-")[0]) || 0;
+
+/** `queuedAt`: when the child queued it; what reached the child since outlives it (RX-1 reply). */
+function reportMessage(running: RunningSubagent, payload: OrderReport, queuedAt: number, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
   const { aborted, re, status, fields, followUp } = payload;
   if (isLateReport(running, payload)) {
@@ -744,7 +750,8 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
       running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
-      running.parkedInfo = undefined;
+      // rv-7: a reply the lead sent once it saw this report, before the report was confirmed, is newer than it and stays.
+      if (running.reply && running.reply.at < queuedAt) running.reply = undefined;
       // The commit lets a manual review find it after a lead reload (review.ts).
       if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
     },

@@ -11,7 +11,7 @@ import { humanIds, oneLine } from "./display.ts";
 import { reportGist } from "./child-report.ts";
 import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
-import { currentOrderGoal, openOrders, openOrdersLabel, reportedStep } from "./orders.ts";
+import { currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
 import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
@@ -319,7 +319,7 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
   }
   if (state === "parked") {
     const tail = ` · /flock → ${PARKED_KEYS}`;
-    return paint("ready", `   ${parkedLine(agent.parkedInfo, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
+    return paint("ready", `   ${parkedLine(agent.reply?.text, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
   }
   if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
@@ -531,7 +531,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         reminded: hasActiveReminder(agent.reminders),
         attention,
         ...(state === "reported" ? { waiting: { head: reportHead(report), gist: report && reportGist(report.text) } } : {}),
-        ...(state === "parked" ? { parked: parkedLine(agent.parkedInfo, 200) } : {}),
+        ...(state === "parked" ? { parked: parkedLine(agent.reply?.text, 200) } : {}),
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
@@ -663,10 +663,11 @@ export function markReportedSteps(agents: Iterable<RunningSubagent> = runningSub
   for (const agent of agents) {
     const phase = phases.get(agent.surface);
     // shortcut: a typed turn shorter than one slow tick (1 s) goes unseen and the child reads waiting again; have the child note it if that shows up.
-    const idle = !agent.autoCloseWait || agent.autoCloseWait === "parked";
-    if (phase && phase !== "reported" && idle && agent.lastReport && agent.lastReport.status !== "done") agent.autoCloseWait = "local";
+    // Whatever the lead is doing: a lead run reading the report doesn't hide the typed turn (rv-7). An info starts no
+    // turn, so a turn after one is typed too; after an order, answer or cancel it is theirs.
+    if (phase && phase !== "reported" && agent.reply?.kind !== "turn" && agent.reply?.kind !== "local" && agent.lastReport && agent.lastReport.status !== "done") recordReply(agent, "local", Date.now());
     const step = phase === "reported" ? reportedStep(agent) : undefined;
-    if (!agent.review && agent.surface) setChildStepMark(agent.surface, step, step === "parked" ? agent.parkedInfo : undefined);
+    if (!agent.review && agent.surface) setChildStepMark(agent.surface, step, step === "parked" ? agent.reply?.text : undefined);
   }
 }
 

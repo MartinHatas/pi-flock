@@ -37,7 +37,8 @@ export const PALETTE: Record<StatePhase, Swatch> = {
  * (`@pi-child-step`). `reading`: the lead's run that took the report is going (or the report is on its way to it);
  * `waiting`: that run ended and the child got nothing since: nobody acts, the user decides; `queued`: a message from the lead is on
  * its way to it; `parked`: the lead sent it an info since (no turn) and nothing that starts one: the lead's deliberate pause;
- * `local`: the user typed a turn in its pane since (A2-25), it is theirs.
+ * `local`: the user typed a turn in its pane since (A2-25), or it took an order, answer or cancel without reporting again;
+ * calm. `waiting` only when the lead's run settled and nothing at all reached the child since its report.
  */
 export type ReportedStep = "reading" | "waiting" | "queued" | "parked" | "local";
 
