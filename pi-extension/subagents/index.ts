@@ -8,7 +8,7 @@ import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, 
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
-import { createIntentWorktree, flockWorktreeAt, flockWorktrees, leftBehindLines, pruneFlockWorktree } from "./worktree.ts";
+import { createIntentWorktree, flockWorktrees, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -83,6 +83,7 @@ import {
 } from "./orders.ts";
 
 import {
+  leftBehindOf,
   reportWhenDone,
   startStatusRefresh,
   stopStatusRefresh,
@@ -989,9 +990,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       try { closeSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
     },
     leftBehind: (name) => {
-      const cwd = [...runningSubagents.values()].find((item) => item.name === name)?.cwd;
-      const worktree = cwd ? flockWorktreeAt(cwd) : undefined;
-      return worktree ? leftBehindLines(worktree) : [];
+      const child = [...runningSubagents.values()].find((item) => item.name === name);
+      return child ? leftBehindOf(child) : [];
     },
     worktrees: (ctx) => {
       try { return flockWorktrees(childCwds(ctx), liveChildCwds()); }
