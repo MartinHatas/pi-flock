@@ -101,7 +101,7 @@ Candidate consumers (other repos, this session): web (live, /src/web), app (clos
 A closed one reopens when you message it with subagent_message.
 ```
 
-The candidates are this session's live and closed children whose folder still exists, outside the provider's git repo (its worktrees and subfolders count as the repo). The note names at most 5 and ends the list with `+N more`. With none, the second line reads `Candidate consumers: none in this session yet; spawn one per consumer repo.` and the third is left out. A `Contract changes:` that starts with `internal` or `no change crosses` gets no note. You can relay it yourself with `m` in the [Flock dashboard](#flock-dashboard).
+The candidates are this session's live and closed persistent children that can write (`repo`, `ops` and the like) whose folder still exists, outside the provider's git repo (its worktrees and subfolders count as the repo). Auto-exit and read-only children and the review gate's reviewers are never candidates. The note names at most 5 and ends the list with `+N more`. With none, the second line reads `Candidate consumers: none in this session yet; spawn one per consumer repo.` and the third is left out. The `repo` and `ops` profiles write `Contract changes: internal: <what changed>` when no other repo needs to act; that (and, from older children, a value starting with `none outside` or `no change crosses`) gets no note. You can relay it yourself with `m` in the [Flock dashboard](#flock-dashboard).
 
 ### Follow up
 

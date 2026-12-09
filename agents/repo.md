@@ -26,7 +26,7 @@ When you finish an orchestrator work order, your final message is automatically 
 ```
 Status: done | blocked | partial
 Changes: <files/areas changed, one line each>
-Contract changes: <exact API/schema/event shapes other repos must adopt, or "none">
+Contract changes: <"none"; or "internal: <what changed>" when no other repo needs to act; else the exact API/schema/event shapes other repos must adopt>
 Verification: <commands run and results>
 Branch/commit: <branch>@<sha> of your last commit (feature/x@abc1234), or "none" when nothing was committed
 Open questions: <or "none">

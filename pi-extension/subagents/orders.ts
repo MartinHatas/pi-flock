@@ -7,7 +7,7 @@ import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.t
 import type { ReportedStep } from "./palette.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
+import { canWrite, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -708,11 +708,15 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
   }));
 }
 
-/** Candidate consumers of a provider's contract change: the session's live and closed children in other repos. */
+/**
+ * Candidate consumers of a provider's contract change: the session's live and closed children in other repos that can act
+ * on it (RL-1): persistent and writing (repo/ops-like). Never an auto-exit or read-only child, nor a gate-launched reviewer.
+ */
 function relayCandidates(provider: RunningSubagent) {
-  const open = [...runningSubagents.values()];
-  const closed = provider.registryDir ? closedChildren(provider.registryDir, new Set(open.map((child) => child.name))) : [];
-  return contractConsumers(provider, [...open.map(({ name, cwd }) => ({ name, cwd })), ...closed.map(({ name, cwd }) => ({ name, cwd, closed: true }))]);
+  const open = [...runningSubagents.values()].filter((child) => child.persistent && !child.review && canWrite(child));
+  const closed = provider.registryDir ? closedChildren(provider.registryDir, new Set([...runningSubagents.values()].map((child) => child.name))) : [];
+  const consumers = closed.filter((child) => !child.autoExit && canWrite(child));
+  return contractConsumers(provider, [...open.map(({ name, cwd }) => ({ name, cwd })), ...consumers.map(({ name, cwd }) => ({ name, cwd, closed: true }))]);
 }
 
 /**
