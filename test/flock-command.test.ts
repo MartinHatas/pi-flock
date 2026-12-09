@@ -379,7 +379,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);
@@ -675,7 +675,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);

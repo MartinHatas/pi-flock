@@ -105,6 +105,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 10 | Child lifecycle state (working/question/review/interrupted/failed) in activity file, shown in parent widget counts | done (via `@pi-child-phase`) | |
 | 11 | tmux notification + bell when a child asks or reports while user is in another pane | done (absorbed by UX-1 + U-8 bells) | |
 | 12 | Contract relay: parse `Contract changes:` from provider report, draft consumer follow-ups via approval | done (8013cc0) | |
+| RG-1 | Review gate: `review off\|ask\|auto` switch (default ask with flock on, persisted); a writing persistent child's done report with new commits is held for an ask dialog (batch, e note, a always) or reviewed at once (auto, ask again after 3 rounds); extension launches `reviewer` (`review-<child>`, no preview) with Goal/Acceptance/range/contract/previous findings; report trailer `Review rv-N started …`/`skipped`; result tagged `Review rv-N of <child> <wo-N> @<sha>: <VERDICT> · n P0 · n P1`; row `reviewing`/`reviewed: …`; autoclose holds while pending/running and on BLOCK; `/flock review <child>`, dashboard `r`/`v`, Ctrl+Alt+R | review (review-gate) | user request; decisions in `<artifacts>/reviews.json` |
 
 ## P2: UI
 

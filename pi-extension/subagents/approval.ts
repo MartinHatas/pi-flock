@@ -1,5 +1,5 @@
 import { ExtensionEditorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
@@ -35,19 +35,22 @@ const requestLines = (details: string[], task: string, inner: number) => [
   ...wrapTextWithAnsi(displayText(task), inner),
 ];
 
-/** The scrollable approval frame; `batch` swaps E edit for R one by one and words the keys for all. */
-function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: string, body: (inner: number) => string[], batch = false) {
-  return ctx.ui.custom<Action>((tui, _theme, _keys, done) => {
+/** What a framed dialog's keys do: `keys` maps a key (`enter` or a letter, either case) to an action; Esc gives `escape`. */
+type DialogKeys<A extends string> = { hints: string[][]; keys: Array<[string, A]>; escape: A };
+
+/** The scrollable amber frame shared by launch approvals and review decisions: `◆ <verb> · <title>`, body, key hints. */
+function framedDialog<A extends string>(ctx: ApprovalContext, signal: AbortSignal | undefined, verb: string, title_: string, body: (inner: number) => string[], spec: DialogKeys<A>) {
+  return ctx.ui.custom<A>((tui, _theme, _keys, done) => {
     let offset = 0;
     let total = 0;
     let page = 1;
     let finished = false;
-    const finish = (action: Action) => {
+    const finish = (action: A) => {
       if (finished) return;
       finished = true;
       done(action);
     };
-    const abort = () => finish("cancel");
+    const abort = () => finish(spec.escape);
     signal?.addEventListener("abort", abort, { once: true });
     return {
       invalidate() {},
@@ -58,27 +61,23 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: 
         total = lines.length;
         const height = Math.max(3, Math.min(20, tui.terminal.rows - 6));
         page = Math.max(1, height - 2);
-        // The scroll keys take a body row of their own so the footer keeps all three decision keys (UX2-09).
+        // The scroll keys take a body row of their own so the footer keeps all decision keys (UX2-09).
         const scrolls = total > page;
         if (scrolls) page = Math.max(1, page - 1);
         offset = Math.max(0, Math.min(offset, total - page));
-        const title = `${BOLD}${AMBER}◆ APPROVE · ${displayText(title_)}${RESET}`;
+        const title = `${BOLD}${AMBER}◆ ${verb} · ${displayText(title_)}${RESET}`;
         const position = scrolls ? `${DIM}${offset + 1}–${Math.min(offset + page, total)} of ${total}${RESET}` : "";
-        const hints = batch
-          ? [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]]
-          : [["Enter approve", "E edit", "Esc cancel"]];
         // The widest wording that fits the bottom edge (`╰ hint ╯`).
-        const [first, ...rest] = hints.find((keys) => visibleWidth(keys.join(" · ")) + 4 <= width) ?? hints.at(-1)!;
+        const [first, ...rest] = spec.hints.find((keys) => visibleWidth(keys.join(" · ")) + 4 <= width) ?? spec.hints.at(-1)!;
         const hint = `${BOLD}${AMBER}${first}${RESET}${DIM} · ${rest.join(" · ")}${RESET}`;
         const rows = lines.slice(offset, offset + page).map((line) => ` ${line}`);
         if (scrolls) rows.push(`${DIM} ↑↓ PgUp/Dn scroll${RESET}`);
         return frameBox({ title, right: position, body: rows, hint }, width, AMBER);
       },
       handleInput(data: string) {
-        if (matchesKey(data, "escape")) return finish("cancel");
-        if (matchesKey(data, "enter")) return finish("approve");
-        if (!batch && (matchesKey(data, "e") || data === "E")) return finish("edit");
-        if (batch && (matchesKey(data, "r") || data === "R")) return finish("review");
+        if (matchesKey(data, "escape")) return finish(spec.escape);
+        const key = spec.keys.find(([name]) => matchesKey(data, name as KeyId) || (name.length === 1 && data === name.toUpperCase()));
+        if (key) return finish(key[1]);
         if (matchesKey(data, "up")) offset--;
         else if (matchesKey(data, "down")) offset++;
         else if (matchesKey(data, "pageUp")) offset -= page;
@@ -92,18 +91,25 @@ function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title_: 
   }, { blocked: { kind: "permission", message: title_ } });
 }
 
+/** The launch approval frame; `batch` swaps E edit for R one by one and words the keys for all. */
+function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, body: (inner: number) => string[], batch = false) {
+  return framedDialog<Action>(ctx, signal, "APPROVE", title, body, batch
+    ? { hints: [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]], keys: [["enter", "approve"], ["r", "review"]], escape: "cancel" }
+    : { hints: [["Enter approve", "E edit", "Esc cancel"]], keys: [["enter", "approve"], ["e", "edit"]], escape: "cancel" });
+}
+
 /**
  * Pi's editor dialog in `ctx.ui.custom`: `ctx.ui.editor` takes no signal (Pi 1.8), so an aborted launch
  * left it open and the approval queue stuck behind it (A1-12). Here the abort closes it.
  */
-function editTask(ctx: ApprovalContext, signal: AbortSignal | undefined, task: string) {
+function editTask(ctx: ApprovalContext, signal: AbortSignal | undefined, task: string, heading = "Edit work order") {
   return ctx.ui.custom<string | undefined>((tui, _theme, keybindings, done) => {
     const cancel = () => done(undefined);
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
-    const editor = new ExtensionEditorComponent(tui, keybindings, "Edit work order", task, done, cancel);
+    const editor = new ExtensionEditorComponent(tui, keybindings, heading, task, done, cancel);
     return Object.assign(editor, { dispose: () => signal?.removeEventListener("abort", cancel) });
-  }, { blocked: { kind: "question", message: "Edit work order" } });
+  }, { blocked: { kind: "question", message: heading } });
 }
 
 /** UX-1 in the lead (border `● NEEDS YOU`); in a child, its card and bell via APPROVAL_DIALOG. */
@@ -184,5 +190,93 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
     // shortcut: a launch whose preflight is slow (a `repo` clone's ls-remote) can miss the window and get its own dialog; hold the batch for it if that annoys.
     clearTimeout(pending.timer);
     pending.timer = setTimeout(flush, BATCH_WINDOW_MS);
+  });
+}
+
+/** One finished child turn that may be reviewed: the dialog title (`<child> · <wo-N>`) and its summary lines. */
+export type ReviewAsk = { title: string; lines: string[] };
+/** The user's review decision; `always` also switches the review gate to auto. `headless`: no UI could ask. */
+export type ReviewChoice = { action: "review" | "skip" | "always"; note?: string; headless?: boolean };
+type ReviewAction = "review" | "note" | "skip" | "always" | "each";
+type ReviewRequest = ReviewAsk & { resolve: (choice: ReviewChoice) => void; reject: (error: unknown) => void };
+/** Reports reach the lead on each child's 1 s watcher tick: done reports a tick or so apart share one dialog. */
+export const REVIEW_BATCH_WINDOW_MS = 1500;
+let pendingReviews: { ctx: ApprovalContext; events?: Events; requests: ReviewRequest[]; timer?: ReturnType<typeof setTimeout> } | undefined;
+
+const reviewBody = ({ lines }: ReviewAsk, note: string | undefined, inner: number) => [
+  ...wrapTextWithAnsi(displayText(lines.join("\n")), inner),
+  ...(note ? ["", `${BOLD}Focus note${RESET}`, ...wrapTextWithAnsi(displayText(note), inner)] : []),
+];
+
+/** One review: Enter review, e focus note (then decide again), s skip, a always (auto from now on); Esc skips. */
+async function decideOne(ctx: ApprovalContext, events: Events | undefined, request: ReviewAsk): Promise<ReviewChoice> {
+  let note: string | undefined;
+  attention(events, true, `Review ${request.title}`);
+  try {
+    for (;;) {
+      const action = await framedDialog<ReviewAction>(ctx, undefined, "REVIEW", request.title, (inner) => reviewBody(request, note, inner), {
+        hints: [["Enter review", "e note", "s skip", "a always", "Esc skip"], ["Enter review", "e note", "s skip", "a always"]],
+        keys: [["enter", "review"], ["e", "note"], ["s", "skip"], ["a", "always"]],
+        escape: "skip",
+      });
+      if (action === "note") {
+        const edited = await editTask(ctx, undefined, note ?? "", "Focus note for the reviewer");
+        if (edited !== undefined) note = edited.trim() || undefined;
+        continue;
+      }
+      if (action === "review" || action === "always") return { action, ...(note ? { note } : {}) };
+      return { action: "skip" };
+    }
+  } finally {
+    attention(events, false, `Review ${request.title}`);
+  }
+}
+
+/** Several: Enter review all, a always (review all, auto from now on), R one by one, s or Esc skip all. */
+async function decideBatch(ctx: ApprovalContext, events: Events | undefined, requests: ReviewRequest[]): Promise<void> {
+  if (requests.length < 2) {
+    for (const request of requests) request.resolve(await decideOne(ctx, events, request));
+    return;
+  }
+  const title = `${requests.length} finished children`;
+  let action: ReviewAction | undefined;
+  attention(events, true, `Review ${title}`);
+  try {
+    action = await framedDialog<ReviewAction>(ctx, undefined, "REVIEW", title, (inner) => requests.flatMap((request, i) => [
+      ...(i ? [""] : []),
+      `${BOLD}${AMBER}${i + 1}. ${displayText(request.title)}${RESET}`,
+      ...reviewBody(request, undefined, inner),
+    ]), {
+      hints: [["Enter review all", "R one by one", "s skip all", "a always"], ["Enter all", "R each", "s skip all", "a always"]],
+      keys: [["enter", "review"], ["r", "each"], ["s", "skip"], ["a", "always"]],
+      escape: "skip",
+    });
+  } finally {
+    attention(events, false, `Review ${title}`);
+  }
+  for (const request of requests) {
+    if (action === "each") request.resolve(await decideOne(ctx, events, request));
+    else request.resolve({ action: action === "review" || action === "always" ? action : "skip" });
+  }
+}
+
+/**
+ * Ask the user whether to review a child's finished work. Asks arriving within REVIEW_BATCH_WINDOW_MS of each other
+ * share one dialog; review and launch dialogs never overlap. Without a UI nobody can answer: skipped (`headless`).
+ */
+export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Events): Promise<ReviewChoice> {
+  if (!ctx.hasUI) return Promise.resolve({ action: "skip", headless: true });
+  return new Promise((resolve, reject) => {
+    pendingReviews ??= { ctx, events, requests: [] };
+    pendingReviews.requests.push({ ...request, resolve, reject });
+    clearTimeout(pendingReviews.timer);
+    pendingReviews.timer = setTimeout(() => {
+      const batch = pendingReviews!;
+      pendingReviews = undefined;
+      approvalQueue = approvalQueue.then(() => decideBatch(batch.ctx, batch.events, batch.requests)).catch((error) => {
+        for (const request of batch.requests) request.reject(error);
+      });
+    }, REVIEW_BATCH_WINDOW_MS);
+    pendingReviews.timer.unref?.();
   });
 }

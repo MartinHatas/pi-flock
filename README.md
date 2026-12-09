@@ -149,11 +149,32 @@ It replaces a standalone recap extension: remove that one, or you get two recaps
 
 Focus the child (`/flock focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
 
+### Review gate
+
+The review gate decides whether a `reviewer` checks a child's finished work before the lead sees its report. The `review` switch has three modes: `off`, `ask` (the default while flock mode is on; Pi remembers your choice per session) and `auto`. With flock mode off the gate is off. Set it with `/flock review off|ask|auto`, dashboard `v` (cycles off → ask → auto) or `Ctrl+Alt+R` in the lead.
+
+A report starts the gate only when all of these hold:
+
+- its `Status:` is done, and it isn't late, cancelled or for an unknown order;
+- the child is persistent (`repo`, `ops`) and can write (its tools include `edit` or `write`, or aren't restricted). Read-only profiles (`scout`, `researcher`, `oracle`, `reviewer`, `evidence-auditor`) never start it, so a review is never reviewed. One-shot `worker` results and uncommitted changes are not reviewed;
+- its `Branch/commit:` names a commit in the child's checkout with commits past the child's base: the commit its worktree was created at, else the merge base with `origin/HEAD`, `main` or `master`;
+- that commit wasn't reviewed or skipped for this child before.
+
+**ask.** The report is held, its file kept in the child's `.reports/`, and the lead pane shows `◆ REVIEW · api · wo-7` with `pi-intent/api-1a2b@abc1234 · 3 commits · 5 files +120 −14` and the order's `Goal:` line. `Enter` reviews, `e` adds a focus note for the reviewer (then decide again), `s` or `Esc` skips, `a` reviews and switches the gate to auto. Done reports a moment apart share one dialog (`◆ REVIEW · 2 finished children`): `Enter` reviews all, `R` one by one, `s` skips all, `a` reviews all and switches to auto. The panel row reads `review pending` meanwhile. After your decision the report goes to the lead with one more line: `Review rv-1 started (review-api); wait for its verdict before merging.` or `Review skipped by user.` Without a UI nothing can ask: `Review skipped: no UI to ask. /flock review api starts one.`
+
+**auto.** Same check, no dialog: the report goes on with the `Review rv-1 started …` line. After three rounds in a row for the same child (each BLOCK, or with a P0 or P1), the fourth asks you again (`◆ REVIEW · api · wo-9 · round 4, auto paused`).
+
+**The reviewer.** pi-flock launches it itself, not the lead's model, without the launch preview (your decision, or auto, approved it): profile `reviewer` with its own model, named `review-<child>` (`-2`, … when taken), in the child's checkout. Its task holds the order's `Goal:` line and Acceptance section, the diff range `<base>..<commit>`, the child's contract changes, your focus note, and from round 2 the previous review's verdict and P0/P1 findings. Review ids are `rv-N` per lead session. While it runs, the child's panel row reads `reviewing`; then `reviewed: OK`, `reviewed: OK with notes` or `reviewed: BLOCK`. Its result reaches the lead tagged `Review rv-1 of api wo-7 @abc1234: BLOCK · 1 P0 · 2 P1`, read from its `Merge verdict:` line and its P0/P1 findings (a verdict it can't read shows as `unknown verdict "…"` or `no verdict`). The lead is told to send BLOCK or P0/P1 findings back to the same child as a new order and not to merge; its next done report (a new commit) goes through the gate again. It merges only after OK.
+
+**Review now.** `/flock review <child>` or dashboard `r` reviews the commit of the child's last report in any mode, even with the gate off: it needs only a commit with commits past the base. The lead gets a quiet note `You started review rv-2 of "api" wo-7 @abc1234 (review-api)`.
+
+Decisions and verdicts are saved in the lead session's `reviews.json`, before the held report goes on: a lead that stops meanwhile finds the report file again at start and delivers it with the same line, without asking again. Known gaps: a reviewer that ends while the lead is away has no result to deliver (as for any one-shot child); its review then reads lost (`Review rv-1 was lost … /flock review api starts another.` on a report still held). A held report waits while later messages of the same child (a close note, a takeover note) go ahead of it.
+
 ### Close
 
 A child is ready to close when its card shows `✓ READY TO CLOSE` (see [Child card](#child-card)) or its panel row shows `ready to close · merged`: its worktree branch is merged into the source checkout and the child isn't working. A worktree child that reported done before its branch is merged reads `done · not merged` in the lead (green `✓`, but no `· /flock → c to close` and no highlighted `c`): merge the branch first, or close it anyway. A question, approval, report or failure always shows before either, so a merged child that asks again reads `asking`, not `ready to close`. Exit the child from its own pane, or close it from the lead with `/flock close <name>` (asks first, then kills the pane). The lead gets a quiet "closed by the user" note and doesn't start a turn.
 
-**Autoclose.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once its last report says `Status: done`; its worktree branch doesn't need to be merged. It waits until the lead's model has that report and the lead's run that took it has ended, so you can still read the child's pane meanwhile. If the lead (or you) sends the child an order, answer or info after the report, it stays open until its next done report. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": reported done.`, followed by any left-behind lines (which say when the branch is not merged), and its card says `auto-closed: reported done` where a user close says `closed by the user`. Autoclose is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
+**Autoclose.** `/flock autoclose on` (dashboard `d`) closes a persistent child by itself once its last report says `Status: done`; its worktree branch doesn't need to be merged. It waits until the lead's model has that report and the lead's run that took it has ended, so you can still read the child's pane meanwhile. If the lead (or you) sends the child an order, answer or info after the report, it stays open until its next done report. A child that is working, asks a question, waits for an approval, has an open order or unread inbox messages stays open. A child whose review is pending or running, or whose latest review says BLOCK, stays open too (see [Review gate](#review-gate)). It closes the same way as `c`, without the confirmation; the lead's quiet note reads `Auto-closed "api": reported done.`, followed by any left-behind lines (which say when the branch is not merged), and its card says `auto-closed: reported done` where a user close says `closed by the user`. Autoclose is off at every session start and is checked on the panel's 1 s refresh. Auto-exit children close themselves and are not affected.
 
 A child that ran in a pi-flock worktree leaves it behind. The close confirmation and the lead's close note say what is left and how to remove it:
 
@@ -222,7 +243,7 @@ Every message from the lead has a kind and an id. The lead picks the kind with `
 The lead shows one panel above its editor:
 
 ```
-╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ── delegate ● autospawn ○ autoclose ○ ╮
+╭ ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ── delegate ● autospawn ○ autoclose ○ review ask ╮
 │ ◎ Ship odds-api v2 contract · checks 3                                                        │
 │ ⠸ 12:34  ◆5 api order 7 +1 queued (v2) ↳ running npm test                             working │
 │ ? 12:34  ◆6 web ⏰ order 3 (/r/web)                                 asking · question 2 → YOU │
@@ -231,14 +252,14 @@ The lead shows one panel above its editor:
 ╰ ? web needs your answer · /flock then Enter ──── ⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k ╯
 ```
 
-- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `delegate` is flock mode (`/flock on|off`, dashboard `o`): on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
+- **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and four switches. `delegate` is flock mode (`/flock on|off`, dashboard `o`): on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). `review off|ask|auto` is the [review gate](#review-gate). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and how many acceptance checks you accepted, e.g. `◎ Ship odds-api v2 · 2/5 checks` (`no checks` without any). No goal, no line.
 - **Recap line:** the lead's latest [recap](#recap) and its age, cut to one line: `↳ recap · 3m: <text>`, under the goal line (under the header without a goal). No recap, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. Ready-to-close rows sort to the bottom.
 - **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). The recap line goes first when lines run short, before any child row loses a line. When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - **Bottom right:** what Pi's footer showed: the git branch, the model and thinking level, the session cost and the context use, e.g. `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k` (see [Pi's footer](#pis-footer)).
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`, plus a dim, unframed `↳ recap · 3m: <text>` line under it once there is a recap. With flock mode off it is one dim line: `🦆 flock off · /flock`, with no recap line. Both end in the same footer bits, right-aligned.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review ask · /flock`, plus a dim, unframed `↳ recap · 3m: <text>` line under it once there is a recap. With flock mode off it is one dim line: `🦆 flock off · /flock`, with no recap line. Both end in the same footer bits, right-aligned.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -276,11 +297,13 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 | `a` | Answer the child's question to the lead; with several, pick the question. The editor title shows the question. A dialog open in the child's pane is answered there (`Enter`) |
 | `x` | Cancel an order of the child (asks first: `Cancel order 7 for api? — <first line>`). With several open orders, pick one first (`Cancel which order of api?`); the running one is listed first, so Enter takes it |
 | `c` | Close the child (asks first) |
+| `r` | Review the commit of the child's last report now, in any review mode (see [Review gate](#review-gate)) |
 | `w` | List pi-flock worktrees and prune the merged, clean ones (asks first; see [Close](#close)) |
 | `g` | Goal: set, add a check, lead may also…, show, pause, resume, complete, clear |
 | `s` | Spawn an agent profile: pick it, name the child (lowercase suggested; empty takes the free default such as `repo-2`; a taken name is refused and asked again), then write the task |
 | `l` | Legend |
 | `d` | Autoclose on or off (see [Close](#close)). `Ctrl+Alt+C` in the lead does the same without the dashboard |
+| `v` | Review gate off → ask → auto (see [Review gate](#review-gate)). `Ctrl+Alt+R` in the lead does the same without the dashboard |
 | `o` / `u` | Delegate on or off: the `delegate` switch is flock mode (on, the lead hands work to children; off, a plain Pi session) / autospawn on or off. Turning flock off while children are open or autospawn is on asks first, and says that open children keep working in their panes and can still report. `Ctrl+Alt+D` / `Ctrl+Alt+S` in the lead do the same without the dashboard, with the same confirmation and notes |
 | `?` | What to do in each state, and the key help |
 | `PgUp` / `PgDn` | Scroll the details or the `?` help |
@@ -444,8 +467,10 @@ The spawning tools are active only in orchestrator mode.
 | `/flock on\|off` | Turn orchestrator (flock) mode on or off. `Ctrl+Alt+D` toggles it, like dashboard `o`. |
 | `/flock autospawn on\|off` | Skip or restore launch approval. `Ctrl+Alt+S` toggles it, like dashboard `u`. |
 | `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. `Ctrl+Alt+C` toggles it, like dashboard `d`. |
+| `/flock review off\|ask\|auto` | The [review gate](#review-gate). `ask` by default; remembered per session. `Ctrl+Alt+R` cycles it, like dashboard `v`. |
+| `/flock review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
 
-Tab completes actions, child names, goal subcommands, recap settings, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`); `/flock recap` works there too. `Ctrl+Alt+D`, `Ctrl+Alt+S` and `Ctrl+Alt+C` work only in the lead.
+Tab completes actions, child names, goal subcommands, recap settings, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`); `/flock recap` works there too. `Ctrl+Alt+D`, `Ctrl+Alt+S`, `Ctrl+Alt+C` and `Ctrl+Alt+R` work only in the lead.
 
 ### Profiles
 

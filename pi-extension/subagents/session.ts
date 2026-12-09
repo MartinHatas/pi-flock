@@ -118,6 +118,8 @@ export interface NameRegistryEntry {
   lastReport?: { re?: string; status: ReportStatus; chip: string };
   /** tmux server socket its latest pane was opened on (A2-6): only that server can tell it ended. */
   tmuxSocket?: string;
+  /** Commit its flock worktree was created at: where a review of its work starts (review.ts). */
+  base?: string;
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;

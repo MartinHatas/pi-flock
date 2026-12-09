@@ -46,6 +46,8 @@ export type DashboardChild = {
   recap?: { text: string; age: string };
   /** Latest report: painted status chip and its prose. */
   report?: { re?: string; chip: string; text: string };
+  /** `review pending`, `reviewing` or `reviewed: <verdict>` (review.ts). */
+  review?: string;
   questions: DashboardQuestion[];
   reminded: boolean;
   /** Set when the child needs the user: asking, reported for review, failed or stalled, or ready to close. */
@@ -61,10 +63,12 @@ export type DashboardView = {
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
+  /** Review gate mode in effect. */
+  reviewMode?: string;
   children: DashboardChild[];
 };
 
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose";
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review";
 export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
@@ -75,6 +79,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
+  { key: "r", label: "r", action: "reviewNow", text: "review the commit of the child's last report now, in any review mode" },
   { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
@@ -82,11 +87,12 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "o", label: "o", action: "flock", text: "delegate on/off (flock mode): on, the lead hands work to children; off, a plain pi session" },
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
+  { key: "v", label: "v", action: "review", text: "review gate off → ask → auto: whether a reviewer checks a child's done work with new commits" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {
-  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", help: "keys",
+  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", reviewNow: "review", worktrees: "worktrees",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", help: "keys",
 };
 
 /** `approval`: the child's own launch approval dialog waits in its pane (P1-7). */
@@ -172,7 +178,8 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
     case "cancel": return cancelTargets(child).length > 0;
-    case "spawn": case "autospawn": return view.flockOn;
+    case "reviewNow": return !!child && !child.closed && !!child.report;
+    case "spawn": case "autospawn": case "review": return view.flockOn;
     default: return true;
   }
 }
@@ -241,7 +248,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split: number) =>
       `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
-    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)}`;
+    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${view.reviewMode ?? "off"}`;
     const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);
@@ -373,7 +380,7 @@ function detailLines(child: DashboardChild, width: number): string[] {
   }
   if (child.report) {
     const prose = child.report.text.split("\n").filter((line) => line.trim());
-    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}`);
+    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}${child.review ? `  ${dim(child.review)}` : ""}`);
     lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
   }
   return lines;

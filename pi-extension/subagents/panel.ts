@@ -12,6 +12,7 @@ import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapsho
 import { REPORT_BADGES } from "./renderers.ts";
 import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
+import { reviewHoldsClose, reviewStatus } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
 import {
@@ -145,6 +146,9 @@ export function legendLines(): string[] {
     "⏰                a reminder went out: unanswered question or idle order",
     `${paint("working", "order 7")}           the open order, in the row's state colour`,
     `${paint("done", `${PALETTE.done.glyph} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
+    "· review pending    the review gate waits for your decision on its done work",
+    "· reviewing         a reviewer checks its last done work; the lead waits for the verdict",
+    "· reviewed: BLOCK   the latest review's verdict (OK, OK with notes, BLOCK); BLOCK keeps autoclose off it",
   ];
 }
 
@@ -191,12 +195,12 @@ const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, the lead's latest recap and the three switches. */
-type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; leadEdits?: string };
+type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)}`;
+const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${panel.reviewMode ?? "off"}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -244,7 +248,8 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
     : " starting… ";
   const questions = state === "asking" ? questionTag(agent) : "";
-  return questions ? `${label.trimEnd()} · ${questions} ` : label;
+  const review = reviewStatus(agent);
+  return questions || review ? `${label.trimEnd()}${questions ? ` · ${questions}` : ""}${review ? ` · ${review}` : ""} ` : label;
 }
 
 /** The next step a row state asks of the user. */
@@ -399,6 +404,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     flockOn: panel.flockOn,
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
+    reviewMode: panel.reviewMode ?? "off",
     children: [...rows.map(({ agent, state, label, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
@@ -420,6 +426,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         goal: currentOrderGoal(agent),
         recap: agent.recapCursor?.recap && { text: agent.recapCursor.recap.text, age: recapAge(agent.recapCursor.recap.timestamp, now) },
         report: report && badge ? { re: report.re, chip: paint(badge.phase, `${badge.glyph} ${report.chip}`), text: report.text } : undefined,
+        review: reviewStatus(agent),
         questions: rowQuestions(agent),
         reminded: hasActiveReminder(agent.reminders),
         attention: ROW_ATTENTION[state],
@@ -503,10 +510,12 @@ export function refreshRecaps(agents: Iterable<RunningSubagent>, now: number): P
  * phase is done (not working, asking or awaiting approval) and nothing is open
  * for it (orders, questions, inbox). An unmerged worktree doesn't keep it open;
  * the close note's left-behind lines name it. A2-32: the lead's run that took the
- * report must have ended, and nothing was sent to the child since (autoCloseWait).
+ * report must have ended, and nothing was sent to the child since (autoCloseWait). A review of its work must not be
+ * pending or running, and a BLOCK verdict keeps it open (review.ts).
  */
 export function isFinished(agent: RunningSubagent, phase: string | undefined): boolean {
   if (!agent.persistent || agent.lastReport?.status !== "done" || phase !== "done" || agent.autoCloseWait) return false;
+  if (reviewHoldsClose(agent)) return false;
   if (agent.questions?.size) return false;
   const { accepted, queued } = openOrders(agent);
   if (accepted.length || queued.length) return false;
