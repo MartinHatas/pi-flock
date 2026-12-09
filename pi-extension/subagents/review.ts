@@ -351,9 +351,10 @@ export function reviewTask(found: ReviewTarget, id: string, note?: string): stri
     `Review the work of flock child "${found.child}"${found.re ? ` on order ${found.re}` : ""} (review ${id}, round ${found.round}).`,
     "",
     `Checkout: ${found.cwd} (the child's own; read-only: never edit, check out, stash or commit).`,
+    // The exact diff that sized the review: a merge's own `git show` is empty after a clean merge, its first-parent diff is not.
     found.single
-      ? `Commit: ${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, its own patch only (no work-start range: ${found.base === EMPTY_TREE ? "a root commit" : "nothing past the default branch"}). Start with \`git show ${found.sha}\`; the child may commit more meanwhile, so review this commit, not HEAD.`
-      : `Diff range: ${found.base}..${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, ${found.commits} commit(s). Start with \`git log --oneline ${found.base}..${found.sha}\` and \`git diff ${found.base}..${found.sha}\`; the child may commit more meanwhile, so review this range, not HEAD.`,
+      ? `Commit: ${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, its own change only (no work-start range: ${found.base === EMPTY_TREE ? "a root commit, diffed against the empty tree" : "nothing past the default branch, diffed against its first parent"}). Read its message with \`git log -1 ${found.sha}\` and review \`git diff ${found.base} ${found.sha}\`; the child may commit more meanwhile, so review this diff, not HEAD.`
+      : `Diff range: ${found.base}..${found.sha}${found.branch ? ` (branch ${found.branch})` : ""}, ${found.commits} commit(s). Start with \`git log --oneline ${found.base}..${found.sha}\` and review \`git diff ${found.base} ${found.sha}\`; the child may commit more meanwhile, so review this diff, not HEAD.`,
     "",
     `Goal: ${found.goal ?? "(no Goal line in the order)"}`,
     "",

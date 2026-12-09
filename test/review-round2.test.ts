@@ -131,9 +131,31 @@ describe("round 2, finding 4: manual review needs only a commit", () => {
     const result = await reviewNow(api);
     assert.ok(result.ok, result.text);
     assert.equal(launches[0].review.sha, head);
-    assert.ok(launches[0].task.includes(`Start with \`git show ${head}\``), launches[0].task);
+    const parent = git(cwd, "rev-parse", `${head}^`);
+    assert.ok(launches[0].task.includes(`review \`git diff ${parent} ${head}\``), launches[0].task);
     assert.ok(launches[0].task.includes("nothing past the default branch"));
     assert.equal(reviewTrigger(api, report(head), false), "no new commits");
+  });
+
+  it("a clean --no-ff merge at the default branch's tip: the reviewer gets the first-parent diff that sized it, not `git show`", async () => {
+    const { launches } = lead();
+    const cwd = join(fixture.root, "merge");
+    mkdirSync(cwd, { recursive: true });
+    git(cwd, "init", "-q", "-b", "main");
+    const before = commit(cwd, "README.md");
+    git(cwd, "checkout", "-qb", "feature");
+    commit(cwd, "a.ts");
+    commit(cwd, "b.ts");
+    git(cwd, "checkout", "-q", "main");
+    git(cwd, "merge", "-q", "--no-ff", "-m", "merge feature", "feature");
+    const merge = git(cwd, "rev-parse", "HEAD");
+    assert.equal(git(cwd, "show", "--format=", merge), "", "git show has no patch for a clean merge");
+    const result = await reviewNow(child("api", cwd));
+    assert.ok(result.ok, result.text);
+    const { task } = launches[0];
+    assert.ok(task.includes(`review \`git diff ${before} ${merge}\``), task);
+    assert.doesNotMatch(task, /git show/);
+    assert.match(git(cwd, "diff", "--stat", before, merge), /a\.ts[\s\S]*b\.ts/, "the diff it names has both files");
   });
 
   it("no default ref (a `trunk` repo): the parent patch, or a root commit against the empty tree", async () => {
@@ -145,7 +167,8 @@ describe("round 2, finding 4: manual review needs only a commit", () => {
     const api = child("api", cwd);
     assert.ok((await reviewNow(api)).ok);
     assert.equal(launches[0].review.sha, root);
-    assert.ok(launches[0].task.includes("a root commit"), launches[0].task);
+    assert.ok(launches[0].task.includes(`a root commit, diffed against the empty tree`), launches[0].task);
+    assert.ok(launches[0].task.includes(`review \`git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 ${root}\``), launches[0].task);
     const next = commit(cwd, "b.ts");
     const web = child("web", cwd);
     assert.ok((await reviewNow(web)).ok);
