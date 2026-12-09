@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { stateFg } from "./progress.ts";
-import type { StatePhase } from "./palette.ts";
+import { REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { formatReportChip, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
@@ -305,6 +305,23 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
     };
   });
 
+  // ── subagent_review: a gate-launched reviewer's verdict ──
+  pi.registerMessageRenderer("subagent_review", (message, options, theme) => {
+    const details = message.details as any;
+    if (!details?.review) return undefined;
+    return { render: (width: number) => renderReviewLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme) };
+  });
+
+  // ── flock_review: the user started a review by hand (/flock review, dashboard r) ──
+  pi.registerMessageRenderer("flock_review", (message) => ({
+    invalidate() {},
+    render(width: number): string[] {
+      const details = (message.details ?? {}) as any;
+      const chip = reviewChipText({ phase: "reviewing", text: `${details.id ?? "review"} started` });
+      return ["", truncateToWidth(`  ${chip}${stateFg("ready", ` · ${details.child ?? ""}${details.sha ? ` @${String(details.sha).slice(0, 7)}` : ""} · by you`)}`, width)];
+    },
+  }));
+
   // ── subagent_report message renderer ──
   pi.registerMessageRenderer("subagent_report", (message, options, theme) => {
     const details = message.details as any;
@@ -333,13 +350,47 @@ export function userMessageNote(details: any, content: string): string {
   return `You ${head}${text ? `: ${text}` : ""}`;
 }
 
+/** Review palette foreground that resets only the foreground, so the box background survives. */
+export function reviewFg(phase: ReviewPhase, text: string): string {
+  return `${(REVIEW_PALETTE[phase] ?? REVIEW_PALETTE.failed).ansi}${text}\x1b[39m`;
+}
+
+/** `◉ rv-2 started`: a review state as one glyph-led chip. */
+export const reviewChipText = (chip: { phase: ReviewPhase; text: string }) => reviewFg(chip.phase, `${(REVIEW_PALETTE[chip.phase] ?? REVIEW_PALETTE.failed).glyph} ${chip.text}`);
+
+/**
+ * `subagent_review` box: `Review rv-2 of api wo-3 @abc1234 · ✗ BLOCK 1·P0 2·P1` coloured by the verdict; collapsed, the
+ * P0/P1 headlines; expanded, the reviewer's whole result (the content the lead reads, unchanged).
+ */
+export function renderReviewLines(details: any, content: string, expanded: boolean, width: number, theme: any): string[] {
+  const review = details.review ?? {};
+  const phase: ReviewPhase = review.phase in REVIEW_PALETTE ? review.phase : "failed";
+  const target = `Review ${review.id ?? "?"} of ${review.child ?? "?"}${review.re ? ` ${review.re}` : ""}${review.sha ? ` @${String(review.sha).slice(0, 7)}` : ""}`;
+  const header = `${theme.fg("toolTitle", theme.bold(target))}${theme.fg("dim", " · ")}${reviewChipText({ phase, text: review.text ?? "no verdict" })}`;
+  const by = theme.fg("dim", `${details.name ?? "reviewer"}${review.round ? ` · round ${review.round}` : ""}${details.elapsed != null ? ` · ${formatElapsed(details.elapsed)}` : ""}`);
+  const lineWidth = Math.max(0, width - 6);
+  const lines = [truncateToWidth(header, Math.max(0, width - 4)), by];
+  const findings: string[] = Array.isArray(review.findings) ? review.findings : [];
+  if (expanded) {
+    // The tag line is the header already.
+    lines.push("", ...content.replace(/^Review rv-[^\n]*\n\n/, "").split("\n"));
+  } else {
+    lines.push(...findings.slice(0, 5).map((line) => reviewFg("block", truncateToWidth(`  ${line}`, lineWidth))));
+    if (findings.length > 5) lines.push(theme.fg("muted", `  … ${findings.length - 5} more P0/P1`));
+    lines.push(theme.fg("muted", keyHint("app.tools.expand", "for the full review")));
+  }
+  const box = new Box(1, 1, (text: string) => theme.bg(phase === "block" || phase === "failed" ? "toolErrorBg" : "toolSuccessBg", text));
+  box.addChild(new Text(lines.join("\n"), 0, 0));
+  return ["", ...box.render(width)];
+}
+
 export const REPORT_BADGES: Record<ReportStatus, { glyph: string; phase: StatePhase }> = {
   done: { glyph: "✓", phase: "done" },
   partial: { glyph: "◐", phase: "interrupted" },
   blocked: { glyph: "!", phase: "failed" },
   failed: { glyph: "✗", phase: "failed" },
   cancelled: { glyph: "⊘", phase: "ready" },
-  unknown: { glyph: "◆", phase: "review" },
+  unknown: { glyph: "◆", phase: "reported" },
 };
 
 /** `subagent_report` box: header with order id and status chip; prose collapsed to a preview. */
@@ -357,8 +408,10 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   ].filter(Boolean).join(theme.fg("dim", " · "));
   const header = `${stateFg(badge.phase, badge.glyph)} ${theme.fg("toolTitle", theme.bold(name))}${agentTag} ` +
     `${theme.fg("dim", "— reports")}${meta ? ` ${meta}` : ""}`;
-  // The prose follows the one-line content header.
-  const body = content.replace(/^[^\n]*\n\n/, "");
+  // The prose follows the one-line content header; the review gate's trailer renders as its chip instead.
+  const reviewChip = details.reviewChip && typeof details.review === "string" ? details.reviewChip : undefined;
+  const prose = content.replace(/^[^\n]*\n\n/, "");
+  const body = reviewChip && prose.endsWith(`\n\n${details.review}`) ? prose.slice(0, -details.review.length - 2) : prose;
   const lines = body.split("\n");
   const contentLines = [truncateToWidth(header, Math.max(0, width - 4))];
   // Contract changes stand out above the prose, verbatim, so the relay to consumers is not missed.
@@ -376,8 +429,9 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   } else {
     contentLines.push(...lines.slice(0, 5).map((line) => theme.fg("dim", truncateToWidth(line, Math.max(0, width - 6)))));
     if (lines.length > 5) contentLines.push(theme.fg("muted", `… ${lines.length - 5} more lines`));
-    contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
   }
+  if (reviewChip) contentLines.push(truncateToWidth(reviewChipText(reviewChip), Math.max(0, width - 4)));
+  if (!expanded) contentLines.push(theme.fg("muted", keyHint("app.tools.expand", "to expand")));
   const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
   box.addChild(new Text(contentLines.join("\n"), 0, 0));
   return ["", ...box.render(width)];

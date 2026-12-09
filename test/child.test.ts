@@ -8,6 +8,7 @@ import {
   fakeTmux,
   piRun,
   tmuxIdle,
+  until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
@@ -495,7 +496,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
 
     child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
     assert.equal(card()[3], "↪ Reported · type here to continue, or /flock → Back to lead");
-    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.review.ansi} ↪ Reported`), "magenta");
+    assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[3].includes(`${paletteModule.PALETTE.reported.ansi} ↪ Reported`), "magenta");
     assert.match(card()[4], /^type to continue · \/flock → lead ─+ \/flock → Tools list$/);
     assert.equal(compact(), "● svc-a / type to continue · /flock → lead");
 
@@ -766,9 +767,9 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     assert.equal(childPhase({ ...idle, failed: true }), "failed");
     assert.equal(childPhase(idle), "ready");
     assert.equal(childPhase({ ...idle, reportStatus: "done" }), "done");
-    assert.equal(childPhase({ ...idle, reportStatus: "done", inboxPending: true }), "review");
-    assert.equal(childPhase({ ...idle, reportStatus: "partial" }), "review");
-    assert.equal(childPhase({ ...idle, reportStatus: "unknown" }), "review");
+    assert.equal(childPhase({ ...idle, reportStatus: "done", inboxPending: true }), "reported");
+    assert.equal(childPhase({ ...idle, reportStatus: "partial" }), "reported");
+    assert.equal(childPhase({ ...idle, reportStatus: "unknown" }), "reported");
   });
 
   it("publishes @pi-child-phase on its pane only when it changes and shows READY TO CLOSE", async () => {
@@ -787,7 +788,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "hi" }] }] });
       child.fire("agent_settled", { aborted: false });
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("set-option") && line.includes("@pi-child-phase")).map((line) => line.split(" ")[5]),
-        ["ready", "working", "done", "working", "review", "working", "review"], "turns without a new order keep the last report's phase (UX-4)");
+        ["ready", "working", "done", "working", "reported", "working", "reported"], "turns without a new order keep the last report's phase (UX-4)");
       // Phase and border line colour in one tmux call.
       assert.match(readFileSync(log, "utf8"), /^set-option -p -t %42 @pi-child-phase ready ; set-option -p -t %42 pane-border-style fg=colour244 ; set-option -p -u -t %42 @pi-child-unmerged$/m);
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase done ; set-option -p -t %42 pane-border-style fg=colour42 ; set-option -p -u -t %42 @pi-child-unmerged$/m);
@@ -798,11 +799,45 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const resumed = await bootChild("repo", { pane: "%44" });
       resumed.fire("session_start");
       assert.match(resumed.progressLines()[0], /^◆44 svc-a · ✓ READY TO CLOSE/);
-      assert.equal(readFileSync(log, "utf8"), "");
+      // Nothing written; only its review mark is read (RG-2).
+      assert.doesNotMatch(readFileSync(log, "utf8"), /set-option/);
       resumed.fire("agent_start");
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase working ; /m);
       // Stop its border spinner before PATH points back at the real tmux.
       resumed.fire("session_shutdown");
+
+      // A pane published by a pre-RG-2 child says `review`: it resumes as `reported` and republishes the new value.
+      tmux.write((LOG_ARGS) => `case "$1" in show-options) echo review ;; *) ${LOG_ARGS} ;; esac`);
+      writeFileSync(log, "");
+      const old = await bootChild("repo", { pane: "%45" });
+      old.fire("session_start");
+      assert.match(old.progressLines()[0], /^◆45 svc-a · ● REPORTED/);
+      assert.match(readFileSync(log, "utf8"), /@pi-child-phase reported ; /m);
+      old.fire("session_shutdown");
+
+      // RG-2: the lead's review mark on this pane: not READY TO CLOSE while under review or after BLOCK.
+      let mark = "reviewing\trv-2";
+      tmux.write((LOG_ARGS) => `case "$1" in display-message) cat '${join(tmux.dir, "mark")}' ;; *) ${LOG_ARGS} ;; esac`);
+      writeFileSync(join(tmux.dir, "mark"), `${mark}\n`);
+      const reviewed = await bootChild("repo", { pane: "%46" });
+      reviewed.fire("session_start");
+      reviewed.turn("[orchestrator order] Goal: x", "Status: done", "extension");
+      await until(() => /UNDER REVIEW rv-2/.test(reviewed.progressLines()[0]), "the review mark");
+      // Re-rendered by the async read, outside the fake pane env: no badge here.
+      assert.match(reviewed.progressLines()[0], /svc-a · ◉ UNDER REVIEW rv-2 ─/);
+      assert.ok(reviewed.rawProgressLines(120, { terminal: { rows: 40 } })[0].includes(`${paletteModule.REVIEW_PALETTE.reviewing.ansi}◉ UNDER REVIEW rv-2`), "teal");
+      assert.equal(reviewed.progressLines(120, { terminal: { rows: 40 } })[3], "↪ Under review rv-2 · a reviewer checks this work; wait for its verdict");
+      mark = "block\tBLOCK 1·P0";
+      writeFileSync(join(tmux.dir, "mark"), `${mark}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      reviewed.fire("session_tree");
+      await until(() => /✗ BLOCK/.test(reviewed.progressLines()[0]), "BLOCK");
+      assert.equal(reviewed.progressLines(120, { terminal: { rows: 40 } })[3], "↪ BLOCK — fix order expected (BLOCK 1·P0)");
+      writeFileSync(join(tmux.dir, "mark"), "ok\tOK\n");
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      reviewed.fire("session_tree");
+      await until(() => /READY TO CLOSE/.test(reviewed.progressLines()[0]), "OK: ready to close");
+      reviewed.fire("session_shutdown");
 
       // A work order already waiting in the inbox means the pane is not closable yet.
       const waiting = await bootChild("repo", { pane: "%43" });
@@ -984,7 +1019,7 @@ it("pulses attention states only while the pane is unfocused and puts the tools 
     fire("session_start", {}, ctx);
     mock.timers.tick(PULSE_INTERVAL_MS * 4);
     assert.equal(renders, 4);
-    state = { ...state, phase: "review" };
+    state = { ...state, phase: "reported" };
     fire("session_start", {}, ctx);
     fire("session_shutdown", {}, ctx);
     mock.timers.tick(PULSE_INTERVAL_MS * 4);

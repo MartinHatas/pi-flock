@@ -16,7 +16,7 @@ export const TOGGLE_SHORTCUTS = {
   flock: { key: "ctrl+alt+d", description: "Toggle delegate (flock mode)" },
   autospawn: { key: "ctrl+alt+s", description: "Toggle autospawn" },
   autoclose: { key: "ctrl+alt+c", description: "Toggle autoclose" },
-  review: { key: "ctrl+alt+r", description: "Cycle the review gate: off → ask → auto" },
+  review: { key: "ctrl+alt+r", description: "Cycle the review gate: off → ask → auto → always" },
 } as const;
 export type FlockToggle = keyof typeof TOGGLE_SHORTCUTS;
 
@@ -70,6 +70,8 @@ export type FlockHost = {
   setReview(ctx: ExtensionContext, mode: ReviewMode): void;
   /** Review the commit of the child's last report now, in any mode. */
   reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
+  /** A finished review's full verdict (dashboard Enter on its line). */
+  verdict(ctx: ExtensionContext, name: string, review: string): Promise<void>;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -97,7 +99,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "off", description: "Flock mode off" },
   { name: "autospawn", description: "Autospawn on|off: launch without the approval preview", args: true },
   { name: "autoclose", description: "Autoclose on|off: close finished children", args: true },
-  { name: "review", description: "Review gate off|ask|auto, or review <child>'s last reported commit now", args: true },
+  { name: "review", description: "Review gate off|ask|auto|always, or review <child>'s last reported commit now", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
@@ -167,9 +169,10 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
 }
 
 const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
-  off: "Done reports go straight to the lead",
-  ask: "Ask before reviewing a child's done work with new commits",
-  auto: "Review a child's done work with new commits without asking",
+  off: "Done reports go straight to the lead; /flock review <child> still reviews",
+  ask: "Ask you before reviewing a child's done work with new commits",
+  auto: "The lead decides with subagent_review whether a child's done work is reviewed",
+  always: "Review a child's done work with new commits without asking",
 };
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
@@ -216,7 +219,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "review":
       if ((REVIEW_MODES as readonly string[]).includes(arg)) return host.setReview(ctx, arg as ReviewMode);
       if (arg) return host.reviewChild(ctx, arg);
-      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto, or /flock review <child> to review its last reported commit now.`, "info");
+      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto|always, or /flock review <child> to review its last reported commit now.`, "info");
   }
   return dashboard(ctx, host);
 }
@@ -239,11 +242,14 @@ async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> 
     selected = pick.name ?? selected;
     // Focus leaves the lead, so the dashboard stays closed.
     if (pick.action === "focus") return host.focus(ctx, pick.name!);
+    // The review decision dialog waits under the dashboard: closing it shows the dialog.
+    if (pick.action === "decide") return;
     await dashboardAction(ctx, host, pick);
   }
 }
 
-async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action, name = "" }: DashboardPick): Promise<void> {
+async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: DashboardPick): Promise<void> {
+  const { action, name = "" } = pick;
   const children = host.dashboard(ctx).children;
   const child = children.find((item) => item.name === name);
   switch (action) {
@@ -255,6 +261,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "worktrees": return worktreesFlow(ctx, host);
     case "flock": case "autospawn": case "autoclose": case "review": return toggleFlock(ctx, host, action);
     case "reviewNow": return host.reviewChild(ctx, name);
+    case "verdict": return host.verdict(ctx, name, pick.review ?? "");
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];

@@ -208,14 +208,14 @@ describe("subagents widget rendering", () => {
     Date.now = () => now;
     try {
       const agents = [child(1, now), child(2, now, activeTool(now)), child(3, now), child(4, now), { ...child(5, now), merged: true }];
-      const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "review"]]);
+      const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "reported"]]);
       const at = (t: number, width = 80) => { Date.now = () => t; return renderFlockPanelLines(agents, width, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
       const plain = at(now);
       assert.match(at(now, 103)[0], /1 working · 1 asking · 1 reported · 2 ready to close/);
       assert.match(plain[1], /child-number-2 .* working · bash 5s/);
       assert.match(plain[2], /\? .*child-number-3 .* asking/);
       assert.match(plain[3], /● .*child-number-4 .* reported/);
-      assert.match(plain[4], /^│   ↳ reported · \/flock → Enter to review its pane +│$/);
+      assert.match(plain[4], /^│   ↳ reported · \/flock → Enter to read its pane +│$/);
       assert.match(plain[5], /✓ .*child-number-1 .* ready to close · \/flock → c to close │/);
       // Too wide for one line at 80 columns: the status moves to its own line.
       assert.match(plain[6], /✓ .*child-number-5 \(worker\) +│$/);
@@ -239,7 +239,7 @@ describe("subagents widget rendering", () => {
       const stalled = { ...child(3, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
       assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "done"], ["s2", "failed"]])), /^╰ ✗ child-number-2 failed · \/flock then p ─+╯$/);
       assert.match(hint([child(1, now), stalled], new Map([["s1", "done"]])), /^╰ ✗ child-number-3 is stalled · \/flock then p ─+╯$/);
-      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "review"], ["s2", "failed"]])), /^╰ ● child-number-1 reported · \/flock then Enter ─+╯$/);
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "reported"], ["s2", "failed"]])), /^╰ ● child-number-1 reported · \/flock then Enter ─+╯$/);
     } finally {
       Date.now = originalNow;
     }
@@ -254,10 +254,10 @@ describe("subagents widget rendering", () => {
     try {
       const { PALETTE } = paletteModule;
       const at = (i: number, phase: string) => ({ ...child(i, now), surface: `%${i}`, orders: new Map([[`wo-${i}`, { state: "accepted" }]]) , phase });
-      const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "review")];
+      const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "reported")];
       const phases = new Map(agents.map((a) => [a.surface, a.phase]));
       const lines: string[] = renderFlockPanelLines(agents, 140, phases);
-      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["review", "●", "reported"] } as const;
+      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["reported", "●", "reported"] } as const;
       for (const [i, [phase, glyph, label]] of Object.entries(expect)) {
         const row = lines.find((line) => line.includes(`child-number-${i}`))!;
         const color = PALETTE[phase].ansi;
@@ -473,7 +473,7 @@ describe("subagent display helpers", () => {
 
     it("pulses question and review between their colour and bold-inverse; failed and done stay steady", () => {
       const { PALETTE, PULSE } = { PALETTE: paletteModule.PALETTE, PULSE: 700 };
-      for (const [state, phase] of [["asking", "question"], ["approval", "approval"], ["review", "review"]] as const) {
+      for (const [state, phase] of [["asking", "question"], ["approval", "approval"], ["reported", "reported"]] as const) {
         assert.equal(widgetIcon(state, 0, false), `${PALETTE[phase].ansi}${strip(widgetIcon(state, 0))}\x1b[0m`);
         assert.ok(widgetIcon(state, PULSE, false).startsWith(`\x1b[1;7m${PALETTE[phase].ansi}`));
         assert.equal(widgetIcon(state, PULSE * 2, false), widgetIcon(state, 0, false));
@@ -485,7 +485,7 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", working: "working", asking: "question", approval: "approval", review: "review", waiting: "ready",
+        active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", waiting: "ready",
         idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
       };
       assert.deepEqual(WIDGET_PHASE, expected);
@@ -558,7 +558,7 @@ it("prefers the published phase over activity data; activity only flags a stall"
   // Idle phase is grey idle whatever the activity says; other phases ignore a stall.
   for (const snap of [waiting, active, stalled]) {
     assert.equal(widgetState(snap, "ready"), "idle");
-    assert.equal(widgetState(snap, "review"), "review");
+    assert.equal(widgetState(snap, "reported"), "reported");
   }
   // No phase (older children): the activity file decides, including stalled.
   assert.equal(widgetState(stalled), "stalled");
@@ -568,7 +568,7 @@ it("prefers the published phase over activity data; activity only flags a stall"
 it("uses one glyph set from the palette in the widget, legend and child card", () => {
   const { PALETTE } = paletteModule;
   assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.glyph])),
-    { working: "◉", question: "?", approval: "◆", review: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
+    { working: "◉", question: "?", approval: "◆", reported: "●", done: "✓", interrupted: "Ⅱ", failed: "✗", ready: "○" });
   const legend = legendLines().map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
   for (const [phase, swatch] of Object.entries(PALETTE)) assert.ok(legend.some((line: string) => line.startsWith(`${swatch.glyph} ${swatch.word}`)), phase);
   assert.equal(widgetGlyph("active", 0, false), "⠋", "working spins while motion is on");
@@ -577,7 +577,7 @@ it("uses one glyph set from the palette in the widget, legend and child card", (
 it("says one word per state on the panel, legend, child card and border (UX-8)", async () => {
   const { PALETTE } = paletteModule;
   assert.deepEqual(Object.fromEntries(Object.entries(PALETTE).map(([phase, swatch]) => [phase, swatch.word])),
-    { working: "working", question: "asking", approval: "needs approval", review: "reported", done: "ready to close", interrupted: "interrupted", failed: "failed", ready: "idle" });
+    { working: "working", question: "asking", approval: "needs approval", reported: "reported", done: "ready to close", interrupted: "interrupted", failed: "failed", ready: "idle" });
   // Activity-only states share their phase's word: active is working, waiting is idle.
   assert.equal(formatStateCounts(["active", "working", "waiting", "idle", "starting"]), "2 working · 2 idle · 1 starting");
 });
@@ -745,7 +745,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "partial", chip: "partial", text: "Status: partial" } });
     const done = makeChild(dir, "docs", "%4");
     const idle = makeChild(dir, "api", "%5");
-    const phases = new Map([["%1", "question"], ["%2", "question"], ["%3", "review"], ["%4", "done"], ["%5", "ready"]]);
+    const phases = new Map([["%1", "question"], ["%2", "question"], ["%3", "reported"], ["%4", "done"], ["%5", "ready"]]);
     const render = (agents: any[], width = 100) => renderFlockPanelLines(agents, width, phases, on);
     const text = (agents: any[], width = 100) => strip(render(agents, width));
 
@@ -754,10 +754,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const userGuide = all.find((line: string) => line.includes("asks YOU"))!;
     assert.match(userGuide, /^│   ↳ asks YOU: "Use the dev stack or nonprod\? .*…" · \/flock → a to answer │$/);
     assert.ok(all.some((line: string) => /^│   ↳ asks the lead: "Which port\?" +│$/.test(line)), "lead questions say who answers, no key");
-    assert.ok(all.some((line: string) => /^│   ↳ reported on order 4 · \/flock → Enter to review its pane +│$/.test(line)));
+    assert.ok(all.some((line: string) => /^│   ↳ reported on order 4 · \/flock → Enter to read its pane +│$/.test(line)));
     assert.ok(all.some((line: string) => /docs .* ready to close · \/flock → c to close │$/.test(line)));
     assert.ok(render([userQ]).some((line: string) => line.includes(`${PALETTE.question.ansi}   ↳ asks YOU`)), "question guide is amber");
-    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.review.ansi}   ↳ reported`)), "review guide is in the review colour");
+    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.reported.ansi}   ↳ reported`)), "review guide is in the review colour");
 
     // Hint priority: question for you > review > ready to close > generic. A lead question is not the user's step.
     const hint = (agents: any[]) => text(agents).at(-1);
@@ -773,7 +773,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
 
     // The dashboard view carries the same attention, so it can pick the same child.
     const view = dashboardView([idle, done, review, userQ], on, phases);
-    assert.deepEqual(view.children.map((c: any) => [c.name, c.attention]), [["api", undefined], ["web", "review"], ["smoke", "question"], ["docs", "done"]]);
+    assert.deepEqual(view.children.map((c: any) => [c.name, c.attention]), [["api", undefined], ["web", "reported"], ["smoke", "question"], ["docs", "done"]]);
   }));
 
   it("shows `needs approval` while a child's own launch approval waits in its pane (P1-7)", withLead(async (dir) => {
@@ -781,7 +781,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const { recommendedKey } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const repo = makeChild(dir, "api", "%5", { orders: new Map([["wo-2", { state: "accepted" }]]) });
     const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "done", chip: "done", text: "Status: done" } });
-    const phases = new Map([["%5", "approval"], ["%3", "review"]]);
+    const phases = new Map([["%5", "approval"], ["%3", "reported"]]);
     const render = () => renderFlockPanelLines([review, repo], 110, phases, on);
     const lines = strip(render());
     assert.match(lines[0], /· 1 needs approval · 1 reported/);
@@ -998,19 +998,19 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       makeChild(dir, name, surface, { cwd: join(dir, "repo", ".worktrees", name), sourceCwd: join(dir, "repo"), lastReport: { status: "done", chip: "done", text: "Status: done" }, orders: new Map(), ...extra });
     const asking = worktree("asking", "%1", { merged: true, questions: new Map([["q-1", { re: "wo-2", audience: "user", question: "v1 or v2?" }]]) });
     const approval = worktree("approval", "%2", { merged: true });
-    const review = worktree("review", "%3", { merged: true });
+    const reported = worktree("reported", "%3", { merged: true });
     const failed = worktree("failed", "%4", { merged: true });
     const unmerged = worktree("unmerged", "%5", { merged: false });
     const unchecked = worktree("unchecked", "%6");
     const merged = worktree("merged", "%7", { merged: true });
     const plain = makeChild(dir, "plain", "%8", { lastReport: { status: "done", chip: "done", text: "Status: done" }, orders: new Map() });
-    const phases = new Map([["%1", "question"], ["%2", "approval"], ["%3", "review"], ["%4", "failed"], ["%5", "done"], ["%6", "done"], ["%7", "done"], ["%8", "done"]]);
-    const view = dashboardView([asking, approval, review, failed, unmerged, unchecked, merged, plain], on, phases);
+    const phases = new Map([["%1", "question"], ["%2", "approval"], ["%3", "reported"], ["%4", "failed"], ["%5", "done"], ["%6", "done"], ["%7", "done"], ["%8", "done"]]);
+    const view = dashboardView([asking, approval, reported, failed, unmerged, unchecked, merged, plain], on, phases);
     const states = Object.fromEntries(view.children.map((c: any) => [c.name, [strip([c.status])[0], c.attention]]));
     assert.deepEqual(states, {
       asking: ["asking · question 1 → YOU", "question"],
       approval: ["needs approval", "approval"],
-      review: ["reported", "review"],
+      reported: ["reported", "reported"],
       failed: ["failed", "failed"],
       unmerged: ["done · not merged", undefined],
       unchecked: ["done · not merged", undefined],

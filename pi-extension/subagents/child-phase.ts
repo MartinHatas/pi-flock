@@ -1,11 +1,14 @@
 /** Lifecycle phase a child shows on its card and publishes on its tmux pane. */
 import { execFile } from "node:child_process";
-import { PALETTE } from "./palette.ts";
+import { PALETTE, REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
 /** `approval`: a launch approval dialog of its own waits in the pane (P1-7). */
-export type ChildPhase = "working" | "question" | "approval" | "review" | "done" | "interrupted" | "failed" | "ready";
+export type ChildPhase = "working" | "question" | "approval" | "reported" | "done" | "interrupted" | "failed" | "ready";
+
+/** A pane published before RG-2 says `review` for `reported`; read through this. */
+export const readPhase = (value: string): string => (value === "review" ? "reported" : value);
 
 /** Phase after a turn ends; a running agent is always `working`. */
 export function childPhase(turn: {
@@ -22,7 +25,7 @@ export function childPhase(turn: {
   if (turn.aborted) return "interrupted";
   if (turn.failed) return "failed";
   if (turn.reportStatus === undefined) return "ready";
-  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "review";
+  return turn.reportStatus === "done" && !turn.inboxPending ? "done" : "reported";
 }
 
 const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -81,7 +84,7 @@ export const DIALOG_NEXT_STEP = { full: "answer the question below", short: "ans
 /** UX-2, UX-3: what the human does next in this pane once the child reported, failed or was interrupted. */
 export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short: string }>> = {
   approval: { full: "approve or cancel the launch below", short: "approve the launch below" },
-  review: { full: "Reported · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
+  reported: { full: "Reported · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   done: { full: "Ready to close · /quit closes this pane, or /flock → Back to lead", short: "/quit to close · /flock → lead" },
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },
@@ -91,6 +94,25 @@ export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string;
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
   return PHASE_NEXT_STEPS[phase];
 }
+/**
+ * RG-2: a done child's card while the lead's review mark (`@pi-child-review`) holds its close: title, next step and the
+ * review swatch. Undefined for OK, a skip, or no mark: the card reads READY TO CLOSE.
+ */
+export function reviewCard(mark: { phase: ReviewPhase; text: string } | undefined): { title: string; next: { full: string; short: string }; swatch: { glyph: string; ansi: string } } | undefined {
+  if (!mark) return;
+  const swatch = REVIEW_PALETTE[mark.phase];
+  const id = mark.text.replace(/^reviewing /, "");
+  const cards: Partial<Record<ReviewPhase, { title: string; next: { full: string; short: string } }>> = {
+    decision: { title: "REVIEW?", next: { full: "Review? · the user decides in the lead whether a reviewer checks this work", short: "review? · decided in the lead" } },
+    lead: { title: "LEAD DECIDING", next: { full: "Lead deciding · the lead decides whether a reviewer checks this work", short: "the lead decides on a review" } },
+    reviewing: { title: `UNDER REVIEW ${id}`, next: { full: `Under review ${id} · a reviewer checks this work; wait for its verdict`, short: `under review ${id}` } },
+    block: { title: "BLOCK", next: { full: `BLOCK — fix order expected (${mark.text})`, short: "BLOCK — fix order expected" } },
+    failed: { title: "REVIEW FAILED", next: { full: "Review failed · the lead can start another with /flock review", short: "review failed" } },
+  };
+  const card = cards[mark.phase];
+  return card && { ...card, swatch };
+}
+
 /** Card title per phase: the palette word, upper-cased. */
 export const cardTitle = (phase: ChildPhase) => PALETTE[phase].word.toUpperCase();
 /** A2-21: `done` in a flock worktree whose branch isn't merged yet; the lead's row says the same (`done · not merged`). */

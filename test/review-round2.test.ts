@@ -46,7 +46,7 @@ describe("round 2, finding 2: one active review per commit, gate and manual", ()
     let fail!: (error: Error) => void;
     reviewGate.launch = (spec) => { launches.push(spec); return new Promise((_, reject) => { fail = reject; }); };
     const manual = reviewNow(api); // the checkout's HEAD is `sha`
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await wait(100);
@@ -66,7 +66,7 @@ describe("round 2, finding 2: one active review per commit, gate and manual", ()
     let launched!: () => void;
     reviewGate.launch = (spec) => { launches.push(spec); return new Promise((resolve) => { launched = () => resolve(spec.name); }); };
     const manual = reviewNow(api);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await wait(50);
@@ -100,7 +100,7 @@ describe("round 2, finding 3: a reload during the reviewer's shell-ready delay",
     try {
       const { cwd, base, sha } = repo();
       const api = child("api", cwd, base);
-      reviewGate.mode = "auto";
+      reviewGate.mode = "always";
       queueReport(api.sessionFile, report(sha));
       deliverPendingReport(api);
       await until(() => fixture.tmux.calls().some((line) => line.startsWith("split-window")), "the reviewer's pane");

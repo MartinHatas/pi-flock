@@ -13,6 +13,8 @@ export type ProgressState = {
   color?: "accent" | "warning" | "success" | "error" | "dim";
   /** Child state: the card's glyph and colour come from the shared palette, so it matches the lead widget. */
   phase?: StatePhase;
+  /** A review state's glyph and colour (RG-2), in place of the phase's: `◉ UNDER REVIEW rv-2` in the reviewing colour. */
+  swatch?: { glyph: string; ansi: string };
   objective?: string;
   summary?: string;
   details?: string[];
@@ -47,7 +49,7 @@ export function stateFg(phase: StatePhase, text: string): string {
 }
 
 /** Phases where the pane needs the human: the card's state is inverted so it stands out. */
-const ATTENTION_PHASES = new Set<StatePhase>(["question", "approval", "review"]);
+const ATTENTION_PHASES = new Set<StatePhase>(["question", "approval", "reported"]);
 
 /** Small tmux panes get two lines of chrome so the editor and transcript keep the space. */
 export function isCompactPane(rows: number | undefined, width: number): boolean {
@@ -141,9 +143,10 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
       render(width: number) {
         liveTui = tui;
         if (width <= 0) return [];
-        const glyph = state.spinning && timerKind === "spin" ? SPINNER_FRAMES[frame] : PALETTE[state.phase].glyph;
+        const glyph = state.spinning && timerKind === "spin" ? SPINNER_FRAMES[frame] : state.swatch?.glyph ?? PALETTE[state.phase].glyph;
+        const fg = (text: string) => (state.swatch ? `${state.swatch.ansi}${text}\x1b[39m` : stateFg(state.phase, text));
         const paint = (text: string) => {
-          const styled = theme.bold(stateFg(state.phase, text));
+          const styled = theme.bold(fg(text));
           return attention && pulseOn ? theme.inverse(styled) : styled;
         };
         const name = state.identity ?? (state.summary ? theme.bold(clean(state.summary)) : "");
@@ -152,7 +155,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         if (isCompactPane(tui?.terminal?.rows, width)) {
           // Top and bottom edge only; the next step beats the goal, the goal beats the hint.
           const head = [[paint(glyph), name || paint(state.title)].filter(Boolean).join(" "), order].filter(Boolean).join(" · ");
-          const tail = state.next ? stateFg(state.phase, state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
+          const tail = state.next ? fg(state.next.short) : state.objective ? theme.fg("muted", clean(state.objective)) : theme.fg("dim", options.hint || "/flock");
           return frameBox({ title: head, body: [], hint: tail, hintRight: edgeBits(tail, stats, width) }, width);
         }
         const title = [name, paint(`${glyph} ${state.title}`), order].filter(Boolean).join(" · ");
@@ -162,11 +165,11 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         const body = [
           ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
           ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /flock recap")}`,
-          ...(state.next ? [stateFg(state.phase, ` ↪ ${state.next.full}`)] : []),
+          ...(state.next ? [fg(` ↪ ${state.next.full}`)] : []),
         ];
         // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
         const optionsHint = options.hint ? theme.fg("dim", options.hint) : "";
-        const hint = state.next ? theme.bold(stateFg(state.phase, state.next.short)) : optionsHint || theme.fg("dim", "/flock");
+        const hint = state.next ? theme.bold(fg(state.next.short)) : optionsHint || theme.fg("dim", "/flock");
         // The options hint beside a next step drops before any stat.
         const hintRight = edgeBits(hint, state.next && optionsHint ? [optionsHint, ...stats] : stats, width);
         return frameBox({ title, right, body, hint, hintRight }, width);

@@ -59,14 +59,21 @@ export const report = (sha: string, status = "done", re = "wo-1") => {
 };
 
 /** The lead with flock's extension loaded; reviewer launches recorded, not run. */
-export function lead(opts: { ui?: boolean; failUi?: boolean } = {}) {
+/** `tools`: the lead's active tools, tracked (`active()`); with `subagent` among them flock mode is on and `/flock review` works. */
+export function lead(opts: { ui?: boolean; failUi?: boolean; tools?: string[] } = {}) {
   const pi = createMockExtensionApi();
+  let active = opts.tools;
+  if (active) {
+    pi.api.getActiveTools = () => active;
+    pi.api.setActiveTools = (names: string[]) => { active = names; };
+    pi.api.appendEntry = () => {};
+  }
   (subagentsModule as any).default(pi.api);
   pi.startSession();
   const launches: any[] = [];
   reviewGate.launch = async (spec) => { launches.push(spec); return `${spec.name}`; };
   const always: string[] = [];
-  reviewGate.always = () => { always.push("auto"); reviewGate.mode = "auto"; };
+  reviewGate.always = () => { always.push("always"); reviewGate.mode = "always"; };
   const dialogs: string[][] = [];
   const keys: string[] = [];
   if (opts.ui) {
@@ -84,7 +91,7 @@ export function lead(opts: { ui?: boolean; failUi?: boolean } = {}) {
     });
   }
   const contents = () => pi.sentMessages.map(({ message }) => message.content as string);
-  return { ...pi, launches, always, dialogs, keys, contents };
+  return { ...pi, launches, always, dialogs, keys, contents, active: () => active ?? [] };
 }
 
 beforeEach(() => {

@@ -1570,9 +1570,9 @@ describe("protocol nudges (P-9, P-10)", () => {
     const line = 'Reminder: "api" is idle with order wo-7 open and no report. Check its pane or send a follow-up.';
     assert.deepEqual(dueReminders(clocks, { name: "api", phase: "working", order: "wo-7" }, 0, config), []);
     assert.deepEqual(dueReminders(clocks, { name: "api", phase: "working", order: "wo-7" }, 60 * MIN, config), [], "working is not idle");
-    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 61 * MIN, config), []);
-    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 76 * MIN, config), [line]);
-    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "review", order: "wo-7" }, 99 * MIN, config), [], "once only");
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "reported", order: "wo-7" }, 61 * MIN, config), []);
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "reported", order: "wo-7" }, 76 * MIN, config), [line]);
+    assert.deepEqual(dueReminders(clocks, { name: "api", phase: "reported", order: "wo-7" }, 99 * MIN, config), [], "once only");
     assert.deepEqual(dueReminders(new Map(), { name: "api", phase: "ready" }, 0, config), []);
     const noOrder = new Map();
     dueReminders(noOrder, { name: "api", phase: "ready" }, 0, config);
@@ -1745,7 +1745,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const plainBox = plain(renderer(long, { expanded: false }, theme).render(120));
     // The status chip takes the palette colour of its report status.
     const { PALETTE } = paletteModule;
-    const chipPhases = { done: "done", blocked: "failed", partial: "interrupted", cancelled: "ready", failed: "failed", unknown: "review" } as const;
+    const chipPhases = { done: "done", blocked: "failed", partial: "interrupted", cancelled: "ready", failed: "failed", unknown: "reported" } as const;
     for (const [status, phase] of Object.entries(chipPhases)) {
       const msg = { ...withFields, details: { ...withFields.details, fields: { status } } };
       const header = renderer(msg, { expanded: false }, theme).render(120).find((line: string) => line.includes("reports"));

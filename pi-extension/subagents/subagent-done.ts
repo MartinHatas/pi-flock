@@ -29,15 +29,15 @@ import {
   type UserQuestionNote,
   type ReportStatus,
 } from "./reports.ts";
-import { focusLeadPane, paneBadge, ringBell } from "./tmux.ts";
+import { focusLeadPane, paneBadge, readChildReviewMark, ringBell } from "./tmux.ts";
 import { askInPane } from "./question-dialog.ts";
-import { PALETTE, reducedMotion } from "./palette.ts";
+import { PALETTE, reducedMotion, type ReviewPhase } from "./palette.ts";
 import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
-import { cardTitle, childPhase, createBorderSpinner, nextStep, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
+import { cardTitle, childPhase, createBorderSpinner, nextStep, readPhase, reviewCard, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
@@ -143,11 +143,28 @@ export default function (pi: ExtensionAPI) {
   function isUnmerged() {
     return goalState === "done" && !!worktree && !merged;
   }
+  // RG-2: the lead marks this pane with its review state; read off the render path, at most every 2s.
+  let reviewMark: { phase: ReviewPhase; text: string } | undefined;
+  let reviewMarkKey = "";
+  let reviewCheckedAt = 0;
+  const checkReviewMark = () => {
+    const pane = process.env.TMUX_PANE;
+    if (!pane || Date.now() - reviewCheckedAt < 2000) return;
+    reviewCheckedAt = Date.now();
+    readChildReviewMark(pane, (mark) => {
+      const key = mark ? `${mark.phase}\t${mark.text}` : "";
+      if (key === reviewMarkKey) return;
+      reviewMarkKey = key;
+      reviewMark = mark;
+      refreshProgress();
+    });
+  };
   // Every child gets the full card in roomy panes and a two-line card in small ones.
   const progressState = (): ProgressState & { phase: ChildPhase } => {
     checkMerged();
+    checkReviewMark();
     const unmerged = isUnmerged();
-    return {
+    const card = {
       title: unmerged ? UNMERGED_TITLE : cardTitle(goalState),
       phase: goalState,
       spinning: goalState === "working",
@@ -159,6 +176,9 @@ export default function (pi: ExtensionAPI) {
       details: [`Checkout: ${process.cwd()}`],
       next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0),
     };
+    // Under review, BLOCK or waiting for a review decision: not ready to close yet.
+    const review = goalState === "done" ? reviewCard(reviewMark) : undefined;
+    return review ? { ...card, title: review.title, swatch: review.swatch, next: review.next } : card;
   };
   // Pi's footer is replaced; the card's bottom edge shows model, cost and context % (the checkout is on the card already).
   registerFooter(pi);
@@ -255,10 +275,12 @@ export default function (pi: ExtensionAPI) {
     const pane = process.env.TMUX_PANE;
     if (pane && !agentStarted && goalState === "ready") {
       try {
-        const previous = execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
-        if (previous === "done" || previous === "review") {
-          goalState = publishedPhase = previous;
-          // The status itself is gone; any non-done status keeps `review`.
+        const previous = readPhase(execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim());
+        if (previous === "done" || previous === "reported") {
+          // An old pane's `review` is published again as `reported`.
+          goalState = previous;
+          if (previous === "done") publishedPhase = previous;
+          // The status itself is gone; any non-done status keeps `reported`.
           lastReportStatus = previous === "done" ? "done" : "unknown";
         }
       } catch {
@@ -282,7 +304,10 @@ export default function (pi: ExtensionAPI) {
       } catch {
         // No inbox dir: each send recreates it, and the tick reads what lands there.
       }
-      inboxTimer = setInterval(() => inboxTick(sessionFile, ctx), 500);
+      inboxTimer = setInterval(() => {
+        inboxTick(sessionFile, ctx);
+        checkReviewMark();
+      }, 500);
       inboxTimer.unref?.(); // Pi's TUI keeps the process alive; a script or test that never shuts down still exits.
     }
   });

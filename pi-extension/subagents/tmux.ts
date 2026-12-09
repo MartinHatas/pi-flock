@@ -15,8 +15,8 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PALETTE, type StatePhase } from "./palette.ts";
-import { UNMERGED_TITLE } from "./child-phase.ts";
+import { PALETTE, REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { readPhase, UNMERGED_TITLE } from "./child-phase.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -178,7 +178,8 @@ export function readChildPhases(): Map<string, string> {
   const out = execFileSync("tmux", ["list-panes", "-t", process.env.TMUX_PANE, "-F", "#{pane_id} #{@pi-child-phase}"], { encoding: "utf8" });
   for (const line of out.split("\n")) {
     const [id, phase] = line.trim().split(" ");
-    if (id && phase) phases.set(id, phase);
+    // A child still running pre-RG-2 code publishes `review` for `reported`.
+    if (id && phase) phases.set(id, readPhase(phase));
   }
   return phases;
 }
@@ -496,13 +497,40 @@ export function ringBell(message: string, pane = process.env.TMUX_PANE): void {
   execFile("tmux", ["display-message", "-t", pane, message.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#", "##")], { timeout: 2000 }, () => {});
 }
 
-export function markChildPane(surface: string, metadata: string, name: string): void {
-  const badge = paneBadge(surface);
-  if (!badge) return;
+/** `badge`: a reviewer's `rv-2 ▸ api` in its subject child's colour, instead of its own `◆12 name`. */
+export function markChildPane(surface: string, metadata: string, name: string, badge?: { label: string; color: string }): void {
+  const own = paneBadge(surface);
+  if (!own) return;
   execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-state", metadata]);
-  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", `${badge.label} ${safeLabel(name)}`]);
-  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-color", badge.color]);
+  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", badge ? safeLabel(badge.label) : `${own.label} ${safeLabel(name)}`]);
+  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-color", badge?.color ?? own.color]);
   installBorderFormat(surface, true);
+}
+
+/** What the lead last wrote as each child pane's review mark, so an unchanged one is not written again. */
+const reviewMarks = new Map<string, string>();
+
+/**
+ * The lead marks a child's pane with its review state (`@pi-child-review` = the phase, `@pi-child-review-text` = its
+ * words): the border reads it, and the child's card polls it. Undefined clears it. Async and best effort.
+ */
+export function setChildReviewMark(surface: string, mark: { phase: ReviewPhase; text: string } | undefined): void {
+  const value = mark ? `${mark.phase}\t${mark.text}` : "";
+  if (!/^%\d+$/.test(surface) || reviewMarks.get(surface) === value || !isTmuxAvailable()) return;
+  reviewMarks.set(surface, value);
+  const args = mark
+    ? ["set-option", "-p", "-t", surface, "@pi-child-review", mark.phase, ";", "set-option", "-p", "-t", surface, "@pi-child-review-text", safeLabel(mark.text)]
+    : ["set-option", "-p", "-u", "-t", surface, "@pi-child-review", ";", "set-option", "-p", "-u", "-t", surface, "@pi-child-review-text"];
+  // A failed write is tried again on the next tick.
+  execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) reviewMarks.delete(surface); });
+}
+
+/** A child reads its own pane's review mark (its card); undefined when none or unreadable. */
+export function readChildReviewMark(pane: string, done: (mark: { phase: ReviewPhase; text: string } | undefined) => void): void {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-review}\t#{@pi-child-review-text}"], { timeout: 2000 }, (error, stdout) => {
+    const [phase, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
+    done(!error && phase in REVIEW_PALETTE ? { phase: phase as ReviewPhase, text } : undefined);
+  });
 }
 
 /**
@@ -620,9 +648,10 @@ const LEGACY_BORDER_PREFIXES = [
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
   // Current layout, then the right-aligned-zoom layout (with today's and earlier phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
-  for (const words of [PHASE_WORDS, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS]) for (const zoomLeft of [true, false]) {
-    const [head, tail] = childBorderFormat("\0", zoomLeft, words).split("\0");
-    for (const ours of [head, head.replace(ATTENTION, LEGACY_ATTENTION)].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
+  const layouts: Array<[PhaseWord[], string]> = [[PHASE_WORDS, ATTENTION], ...[PHASE_WORDS_BEFORE_REPORTED, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS].map((words): [PhaseWord[], string] => [words, RG1_ATTENTION])];
+  for (const [words, attention] of layouts) for (const zoomLeft of [true, false]) {
+    const [head, tail] = childBorderFormat("\0", zoomLeft, words, attention).split("\0");
+    for (const ours of [head, head.replace(attention, legacyAttention(attention))].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
       if (format.startsWith(ours) && format.endsWith(tail)) return format.slice(ours.length, format.length - tail.length);
     }
   }
@@ -630,23 +659,42 @@ export function ourBorderFallback(format: string): string | undefined {
   return legacy === undefined ? undefined : format.slice(legacy.length, -1);
 }
 
+/** One `@pi-child-phase` value, its tmux colour and the word the border shows for it. */
+type PhaseWord = readonly [value: string, colour: string, text: string];
 /** Phase word after the badge, in the state colour (the palette word; done stands out upper-cased); the spinner only shows while working. */
-const PHASE_WORDS_BEFORE_UNMERGED: Array<[StatePhase, string]> = (Object.keys(PALETTE) as StatePhase[]).map((phase) => [phase,
+const phaseWord = (phase: StatePhase): string =>
   phase === "working" ? `#{?@pi-child-spin,#{@pi-child-spin} ,}${PALETTE.working.word}`
   : phase === "done" ? `${PALETTE.done.glyph} ${PALETTE.done.word.toUpperCase()}`
-  : PALETTE[phase].word]);
+  : PALETTE[phase].word;
 /** A2-22: a done child whose worktree branch isn't merged sets `@pi-child-unmerged`; its border reads like its card (`✓ DONE · NOT MERGED`). */
-const PHASE_WORDS: Array<[StatePhase, string]> = PHASE_WORDS_BEFORE_UNMERGED.map(([phase, word]) => [phase,
-  phase === "done" ? `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}` : word]);
-/** Words the previous version wrote, so its borders are still recognised and upgraded. */
-const PREVIOUS_PHASE_WORDS: Array<[StatePhase, string]> = [
-  ["working", "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],
-  ["question", "question"],
-  ["review", "review"],
-  ["done", `${PALETTE.done.glyph} READY TO CLOSE`],
-  ["interrupted", "interrupted"],
-  ["failed", "failed"],
-  ["ready", "idle"],
+const unmergedWord = (word: string) => `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}`;
+/**
+ * RG-2: a done child whose work waits for a review decision, is under review, got BLOCK or a failed review reads that
+ * (`◉ REVIEWING`, in its review colour) instead of `✓ READY TO CLOSE`, which only an OK, a skip or no review leaves.
+ */
+const REVIEW_HOLDS: ReviewPhase[] = ["decision", "lead", "reviewing", "block", "failed"];
+const reviewWord = (word: string) => REVIEW_HOLDS.reduceRight(
+  (rest, phase) => `#{?#{==:#{@pi-child-review},${phase}},#[fg=${REVIEW_PALETTE[phase].tmux}]${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.toUpperCase()},${rest}}`,
+  word,
+);
+/** Today's words; a pane still publishing the pre-RG-2 `review` reads `reported` too. */
+const PHASE_WORDS: PhaseWord[] = (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
+  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase))) : phaseWord(phase)];
+  return phase === "reported" ? [word, ["review", PALETTE.reported.tmux, PALETTE.reported.word]] : [word];
+});
+/** RG-1's phases (the human phase `reported` was published as `review`), with and before A2-22's unmerged word. */
+const RG1_PHASES: Array<[string, StatePhase]> = [["working", "working"], ["question", "question"], ["approval", "approval"], ["review", "reported"], ["done", "done"], ["interrupted", "interrupted"], ["failed", "failed"], ["ready", "ready"]];
+const PHASE_WORDS_BEFORE_REPORTED: PhaseWord[] = RG1_PHASES.map(([value, phase]) => [value, PALETTE[phase].tmux, phase === "done" ? unmergedWord(phaseWord(phase)) : phaseWord(phase)]);
+const PHASE_WORDS_BEFORE_UNMERGED: PhaseWord[] = RG1_PHASES.map(([value, phase]) => [value, PALETTE[phase].tmux, phaseWord(phase)]);
+/** Words the version before UX-8 wrote, so its borders are still recognised and upgraded. */
+const PREVIOUS_PHASE_WORDS: PhaseWord[] = [
+  ["working", PALETTE.working.tmux, "#{?@pi-child-spin,#{@pi-child-spin} ,}working"],
+  ["question", PALETTE.question.tmux, "question"],
+  ["review", PALETTE.reported.tmux, "review"],
+  ["done", PALETTE.done.tmux, `${PALETTE.done.glyph} READY TO CLOSE`],
+  ["interrupted", PALETTE.interrupted.tmux, "interrupted"],
+  ["failed", PALETTE.failed.tmux, "failed"],
+  ["ready", PALETTE.ready.tmux, "idle"],
 ];
 
 /** tmux 3.8 mouse buttons (Control7 float/dock, Control8 zoom, Control9 close), labelled and dimmed. */
@@ -662,22 +710,24 @@ function borderButtons(close: boolean, zoom = true): string {
 const LEFT_ZOOM = "#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}";
 
 const phaseIs = (phase: string) => `#{==:#{@pi-child-phase},${phase}}`;
-const ATTENTION = `#{||:${phaseIs("question")},${phaseIs("review")}}`;
-const LEGACY_ATTENTION = `#{?#{@pi-child-phase},#{?${ATTENTION},1,},#{@pi-child-attention}}`;
+/** Phases that reverse the label: a question, or a report to read (an old pane's `review` too). */
+const ATTENTION = `#{||:${phaseIs("question")},#{||:${phaseIs("reported")},${phaseIs("review")}}}`;
+const RG1_ATTENTION = `#{||:${phaseIs("question")},${phaseIs("review")}}`;
+const legacyAttention = (attention: string) => `#{?#{@pi-child-phase},#{?${attention},1,},#{@pi-child-attention}}`;
 /** Lead pane waits on the user (setLeadAttention): an amber `● NEEDS YOU` before the lead label. */
 const LEAD_ATTENTION = `#{?@pi-lead-attention,#[fg=${PALETTE.question.tmux}]#[reverse] ● NEEDS YOU #[noreverse],}`;
 
 /**
  * Child panes: badge label, then ` · <phase>` coloured by state from the
- * child's `@pi-child-phase`; question/review reverse the label. The lead pane (`@pi-lead`)
+ * child's `@pi-child-phase`; question/reported reverse the label. The lead pane (`@pi-lead`)
  * reads `🦆 lead · <name>` without a close button, led by `● NEEDS YOU` while a dialog waits. Other panes keep `fallback`.
  */
-export function childBorderFormat(fallback: string, zoomLeft = true, words: ReadonlyArray<readonly [StatePhase, string]> = PHASE_WORDS): string {
+export function childBorderFormat(fallback: string, zoomLeft = true, words: ReadonlyArray<PhaseWord> = PHASE_WORDS, attention = ATTENTION): string {
   const word = words.reduceRight<string>(
-    (rest, [phase, text]) => `#{?${phaseIs(phase)},#[fg=${PALETTE[phase].tmux}]${text},${rest}}`,
+    (rest, [phase, colour, text]) => `#{?${phaseIs(phase)},#[fg=${colour}]${text},${rest}}`,
     "#{@pi-child-phase}",
   );
-  const label = `#[fg=#{@pi-child-color}]#{?${ATTENTION},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]`;
+  const label = `#[fg=#{@pi-child-color}]#{?${attention},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · ${word},} #[default]`;
   const child = zoomLeft ? `${LEFT_ZOOM}${label}${borderButtons(true, false)}` : `${label}${borderButtons(true)}`;
   const lead = `#[bold]${LEAD_ATTENTION} 🦆 lead · #{@pi-lead-name} #[default]${borderButtons(false)}`;
   return `#{?@pi-child-label,${child},#{?@pi-lead,${lead},${fallback}}}`;

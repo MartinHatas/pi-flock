@@ -466,10 +466,10 @@ describe("/flock command (flock-command.ts)", async () => {
     const kid = (name: string, attention?: string, questions: any[] = []) => ({ name, glyph: "·", identity: name, status: "", queued: [], questions, reminded: false, ...(attention ? { attention } : {}) });
     const userQ = kid("smoke", "question", [{ id: "q-1", audience: "user", question: "dev or nonprod?" }]);
     const leadQ = kid("lead-q", "question", [{ id: "q-5", audience: "orchestrator", question: "Which port?" }]);
-    const review = kid("web", "review");
+    const review = kid("web", "reported");
     const done = kid("docs", "done");
     const failed = kid("ci", "failed");
-    assert.deepEqual([userQ, review, failed, done, leadQ, kid("api")].map(urgency), [4, 3, 2, 1, 0, 0]);
+    assert.deepEqual([userQ, review, failed, done, leadQ, kid("api")].map(urgency), [7, 3, 2, 1, 0, 0]);
     const open = (children: any[], selected?: string) => {
       const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children }), () => {}, selected);
       const raw = view.render(120);
@@ -488,7 +488,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const inverse = (phase: keyof typeof PALETTE, label: string) => `${PALETTE[phase].ansi}\x1b[1;7m ${label} \x1b[0m`;
     assert.ok(open([userQ]).bar.includes(inverse("question", "a answer")));
     assert.ok(open([leadQ]).bar.includes(inverse("question", "a answer")));
-    assert.ok(open([review]).bar.includes(inverse("review", "Enter focus")));
+    assert.ok(open([review]).bar.includes(inverse("reported", "Enter focus")));
     assert.ok(open([done]).bar.includes(inverse("done", "c close")));
     assert.ok(open([failed]).bar.includes(inverse("failed", "p peek")), "UX-3: peek at what broke");
     assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "no next step, no highlight");

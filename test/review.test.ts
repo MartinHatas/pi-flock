@@ -41,7 +41,7 @@ describe("review trigger (2a–2e)", () => {
     const { contents, launches } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the first report");
@@ -53,11 +53,11 @@ describe("review trigger (2a–2e)", () => {
 });
 
 describe("ask and auto", () => {
-  it("auto: the report goes on with the trailer; the reviewer gets goal, acceptance, range, contract; the row shows reviewing", async () => {
+  it("always: the report goes on with the trailer; the reviewer gets goal, acceptance, range, contract; the row shows reviewing", async () => {
     const { contents, launches, sentMessages } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -67,7 +67,7 @@ describe("ask and auto", () => {
     const [spec] = launches;
     assert.deepEqual([spec.name, spec.cwd, spec.review], ["review-api", cwd, { id: "rv-1", child: "api", re: "wo-1", sha }]);
     for (const part of ["review rv-1, round 1", "Goal: ship the odds endpoint", "- npm test green", `${base}..${sha}`, "GET /odds adds field `v`", "Merge verdict:"]) assert.ok(spec.task.includes(part), part);
-    assert.equal(reviewStatus(api), "reviewing");
+    assert.equal(reviewStatus(api), "reviewing rv-1");
     assert.equal(queuedFiles(`${api.sessionFile}.reports`).length, 0, "delivered and confirmed");
   });
 
@@ -82,21 +82,23 @@ describe("ask and auto", () => {
     await until(() => dialogs.length === 1, "the review dialog");
     assert.equal(contents().length, 0);
     assert.equal(queuedFiles(`${api.sessionFile}.reports`).length, 1, "the held report stays on disk");
-    assert.equal(reviewStatus(api), "review pending");
+    assert.equal(reviewStatus(api), "review?");
     assert.equal(reviewHoldsClose(api), true);
     // A close meanwhile doesn't list wo-1 as unreported: its report is held, not lost.
     const quiet = userClosedNote(api, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 });
     assert.equal(closeNote(api, quiet), quiet);
     const [frame] = dialogs;
-    assert.match(frame[0], /^╭ ◆ REVIEW · api · wo-1 ─+╮$/);
+    assert.match(frame[0], /^╭ ◆ REVIEW\? · api · wo-1 · round 1 ─+╮$/);
     assert.ok(frame.some((line) => new RegExp(`pi-intent/x@${sha.slice(0, 7)} · 2 commits · 2 files \\+2 −0`).test(line)), frame.join("\n"));
     assert.ok(frame.some((line) => line.includes("Goal: ship the odds endpoint")));
-    assert.match(frame.at(-1)!, /Enter review · e note · s skip · a always/);
+    assert.match(frame.at(-1)!, /Enter review · e note · d diff · l lead(?: decides)? · s skip · a always.* mode ask ╯$/);
+    // Up to 5 commits, one line each.
+    assert.ok(frame.some((line) => / {2}\w{7} b\.ts/.test(line)) && frame.some((line) => / {2}\w{7} a\.ts/.test(line)), frame.join("\n"));
     keys.push("s");
     await until(() => contents().length === 1, "the report after the decision");
     assert.match(contents()[0], /\n\nReview skipped by user\.$/);
     assert.equal(launches.length, 0);
-    assert.equal(reviewStatus(api), undefined);
+    assert.equal(reviewStatus(api), "review skipped");
   });
 
   it("ask: e adds a focus note for the reviewer, Enter starts the review", async () => {
@@ -112,7 +114,7 @@ describe("ask and auto", () => {
     assert.ok(launches[0].task.includes("Focus from the user: check the cache invalidation"));
   });
 
-  it("ask: a always reviews this one and switches the gate to auto", async () => {
+  it("ask: a always reviews this one and switches the gate to always", async () => {
     const { contents, keys, always, launches } = lead({ ui: true });
     const { cwd, base, sha } = repo();
     reviewGate.mode = "ask";
@@ -121,7 +123,7 @@ describe("ask and auto", () => {
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
-    assert.deepEqual(always, ["auto"]);
+    assert.deepEqual(always, ["always"]);
     assert.equal(launches.length, 1);
   });
 
@@ -140,8 +142,8 @@ describe("ask and auto", () => {
     keys.push("\r");
     await until(() => contents().length === 2, "both reports");
     assert.equal(dialogs.length, 1);
-    assert.match(dialogs[0][0], /^╭ ◆ REVIEW · 2 finished children ─+╮$/);
-    assert.match(dialogs[0].at(-1)!, /Enter review all · R one by one · s skip all · a always/);
+    assert.match(dialogs[0][0], /^╭ ◆ REVIEW\? · 2 finished children ─+╮$/);
+    assert.match(dialogs[0].at(-1)!, /Enter (review )?all · R (one by one|each) · l lead( decides)? · s skip all · a always/);
     assert.deepEqual(launches.map((spec) => spec.name).sort(), ["review-api", "review-web"]);
     assert.deepEqual(contents().map((text) => text.match(/Review rv-\d started \((review-\w+)\)/)?.[1]).sort(), ["review-api", "review-web"]);
   });
@@ -151,7 +153,7 @@ describe("ask and auto", () => {
     reviewGate.launch = async () => { throw new Error("tmux not available"); };
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -163,7 +165,7 @@ describe("ask and auto", () => {
     const pi = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     pi.lead.start(); // busy: the decided report waits for the lead
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);

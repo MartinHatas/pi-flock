@@ -5,7 +5,7 @@ import { withReadFirst } from "./checkout.ts";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { workOrderGoal } from "./child-report.ts";
-import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
+import { CHILD_EXIT_OPTION, closeSurface, createSurface, markChildPane, paneBadge, sendLongCommand, shellEscape, tmuxSocket } from "./tmux.ts";
 import { allocateMessageId, countSessionEntryLines, getSessionId, readNameRegistry, readSubagentLoadout, resolveNameInRegistry, writeSubagentLoadout, type SubagentLoadout } from "./session.ts";
 import { createStatusState } from "./status.ts";
 import { getSubagentActivityFile } from "./activity.ts";
@@ -543,7 +543,11 @@ export function childPaneLabel({ name, persistent, intent }: RunningSubagent): s
 export function labelChild(running: RunningSubagent, owner: string): void {
   const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent, interactive, review } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive, ...(review ? { review } : {}) }), childPaneLabel(running));
+    // A reviewer's badge is `rv-2 ▸ api` in its subject child's colour.
+    const subject = review ? [...runningSubagents.values()].find((child) => child.name === review.child) : undefined;
+    const color = subject && paneBadge(subject.surface)?.color;
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive, ...(review ? { review } : {}) }), childPaneLabel(running),
+      review ? { label: `${review.id} ▸ ${review.child}`, color: color ?? paneBadge(running.surface)?.color ?? "colour244" } : undefined);
   } catch {
     live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }

@@ -63,6 +63,7 @@ import {
 
 import {
   registerMessageRenderers,
+  reviewChipText,
 } from "./renderers.ts";
 
 import {
@@ -102,7 +103,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, reconcileReviews, REVIEW_MODES, reviewGate, reviewNow, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, reconcileReviews, reviewGate, reviewNow, savedReviewMode, setGateMode, verdictLines, type ReviewMode } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -126,8 +127,10 @@ onWidgetRefresh(updateWidget);
 
 /** Custom session entry recording flock mode on/off (`/flock on|off`). */
 const ORCHESTRATE_ENTRY = "subagents-orchestrate";
-/** Custom session entry recording the review gate mode (`/flock review off|ask|auto`). */
+/** Custom session entry recording the review gate mode (`/flock review off|ask|auto|always`), `{ mode, v: 2 }` (savedReviewMode). */
 const REVIEW_ENTRY = "flock-review";
+/** The lead's review decision in review gate auto; active only in that mode. */
+const REVIEW_TOOL = "subagent_review";
 
 // Expose registration on a process-global so project-local extensions loaded
 // via jiti (separate module instances) can reach this shared map. Set at module
@@ -226,7 +229,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   // The gate is the top lead's: a child running helpers of its own never reviews them.
-  const applyReviewMode = () => { reviewGate.mode = !process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off"; };
+  // subagent_review (and its guidelines) is active only in auto, or while a report the user handed to the lead (`l`) waits.
+  const syncReviewTool = () => {
+    if (process.env.PI_SUBAGENT_SESSION) return;
+    const want = leadToolWanted();
+    const active = pi.getActiveTools();
+    if (want !== active.includes(REVIEW_TOOL)) pi.setActiveTools(want ? [...active, REVIEW_TOOL] : active.filter((tool) => tool !== REVIEW_TOOL));
+  };
+  reviewGate.leadTool = syncReviewTool;
+  // setGateMode syncs the tool (reviewGate.leadTool) and drops auto's pending decisions when leaving auto.
+  const applyReviewMode = () => setGateMode(!process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off");
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   registerGoal(pi, isOrchestrating);
@@ -271,7 +283,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       if (entry?.type === "custom" && entry.customType === ORCHESTRATE_ENTRY) {
         orchestrate = !!entry.data?.on;
       }
-      if (entry?.type === "custom" && entry.customType === REVIEW_ENTRY && REVIEW_MODES.includes(entry.data?.mode)) reviewMode = entry.data.mode;
+      if (entry?.type === "custom" && entry.customType === REVIEW_ENTRY) reviewMode = savedReviewMode(entry.data) ?? reviewMode;
     }
     // Default: on for top-level sessions. Subagents (PI_SUBAGENT_SESSION) keep
     // whatever their --tools allowlist grants and show no flock panel.
@@ -325,7 +337,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
 
   // A2-4: child output a busy lead dropped (Esc, dequeue) is sent again once its run settles.
-  pi.on("agent_settled", () => settleHandoffs());
+  // Auto: a delivered report the settled run didn't decide is recorded as `lead: no review` first, so a report sent now waits for the next run.
+  // Reports already in the session are confirmed first, so the run that saw them decides them.
+  pi.on("agent_settled", () => settleHandoffs(leadRunSettled));
 
   // Clean up on session shutdown
   pi.on("session_shutdown", (event, _ctx) => {
@@ -384,12 +398,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       promptGuidelines: [
         "If your plan has a step that writes files in a repository, delegate it: propose the children (name, profile, cwd, scope) in the same reply as the plan. The launch tool asks for confirmation; if declined, do not retry without the user asking.",
         "Use a `repo` agent with an absolute cwd. For independent tasks in the same repo, give each a distinct intent and name; the orchestrator isolates conflicting checkouts in a worktree. Use subagent_message for follow-ups.",
-        "If work must happen in a separate checkout, pass worktree: true before launching, or use the existing worktree as cwd. Do not ask a child to create or switch to a different worktree from inside Pi; review commands use the session directory.",
+        "If work must happen in a separate checkout, pass worktree: true before launching, or use the existing worktree as cwd. Do not ask a child to create or switch to a different worktree from inside Pi; git and diff commands use the session directory.",
         "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",
         "Order work by dependency: change the provider side of a contract first, then pass its reported contract changes verbatim into the consumers' work orders.",
-        "`repo` children stay open after reporting; the user reviews and steers them directly. Send follow-up work with subagent_message to the same name. Never ask a child to exit.",
+        "`repo` children stay open after reporting; the user checks and steers them directly. Send follow-up work with subagent_message to the same name. Never ask a child to exit.",
         "With the review gate on, a child's done report can end with `Review rv-N started (<reviewer>)`: the harness launched that reviewer itself; do not spawn another. Wait for its result, tagged `Review rv-N of <child> <order> @<sha>: <VERDICT> · n P0 · n P1`, before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge; its next done report is reviewed again. Merge only after OK (or OK with notes and no P0/P1).",
-        "Use `repo` for persistent per-repo work the user reviews, or `ops` for persistent infra, deploy-repo or secrets work (it never prints secrets, asks before MFA/SSO prompts and changes only through Draft MRs). For one-shot help pick an auto-exit profile: `scout` (code recon), `researcher` (web brief), `reviewer` (diff/plan review), `oracle` (check a plan against decisions you pass in the task), `worker` (implement a scoped task).",
+        "Use `repo` for persistent per-repo work the user checks in its pane, or `ops` for persistent infra, deploy-repo or secrets work (it never prints secrets, asks before MFA/SSO prompts and changes only through Draft MRs). For one-shot help pick an auto-exit profile: `scout` (code recon), `researcher` (web brief), `reviewer` (diff/plan review), `oracle` (check a plan against decisions you pass in the task), `worker` (implement a scoped task).",
       ],
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -863,6 +877,52 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       execute: (_toolCallId, params, signal, _onUpdate, ctx) => messageChild(ctx, params, signal),
     });
 
+  // ── subagent_review tool (review gate auto: the lead decides each review) ──
+  if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool({
+    name: REVIEW_TOOL,
+    defaultActive: false,
+    label: "Review Subagent Work",
+    description:
+      "Decide whether a child's reported work gets a review, for a report waiting for YOUR decision: one that ends with " +
+      "`Review gate auto: … call subagent_review(…)` (review gate auto, or a report the user handed you with the review dialog's `l`). " +
+      "`subagent_review({name})` starts the harness's reviewer on that report's commit (one review per commit; its verdict arrives " +
+      "as a steer tagged `Review rv-N of <child> …`); `subagent_review({name, skip: true, reason})` records that it needs no review. " +
+      "With several such reports of one child on different commits, pass `sha`. It decides nothing else: with no report waiting for " +
+      "your decision (none, still on its way to you, held for the user's own decision, or already decided) it refuses and launches " +
+      "nothing; only the user can review then, with /flock review <child>.",
+    promptSnippet: "Decide a waiting `Review gate auto` report: start the harness reviewer, or skip with a reason.",
+    promptGuidelines: [
+      "When a child's report ends with `Review gate auto: …`, decide in the same turn with subagent_review: call subagent_review({name}) when the change touches code logic, contracts, auth/secrets, data or infra effects, or is non-trivial in size; call subagent_review({name, skip: true, reason}) for docs, typos or formatting only.",
+      "subagent_review only decides a report that ends with `Review gate auto: …`; it cannot review anything else. To have other work reviewed, ask the user to run /flock review <child>. Never spawn a raw `subagent` reviewer for a child's work while subagent_review is available.",
+      "After subagent_review starts a review, wait for its verdict before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge.",
+    ],
+    parameters: Type.Object({
+      name: Type.String({ description: "The child whose work to review (its display name)." }),
+      note: Type.Optional(Type.String({ description: "Focus for the reviewer, e.g. the risky part of the change." })),
+      skip: Type.Optional(Type.Boolean({ description: "true: no review for the waiting report; give `reason`." })),
+      sha: Type.Optional(Type.String({ description: "The commit (as in the report's `@<sha>`) when several reports of the child wait for your decision." })),
+      reason: Type.Optional(Type.String({ description: "Why no review is needed (required with skip)." })),
+    }),
+    renderCall(args, theme) {
+      return new Text(`◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`, 0, 0);
+    },
+    // `◉ rv-2 started` / `– review skipped: <reason>` chips; a refusal stays dim text.
+    renderResult(result, _opts, theme) {
+      const details = (result.details ?? {}) as { id?: string; skipped?: boolean; reason?: string; state?: string; error?: string };
+      const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+      if (details.skipped) return new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0);
+      if (details.id && !details.error) return new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0);
+      return new Text(theme.fg("dim", text), 0, 0);
+    },
+    async execute(_toolCallId, params) {
+      const child = [...runningSubagents.values()].find((item) => item.name === params.name);
+      const result = child
+        ? await leadReview(child, params)
+        : { ok: false, text: `"${params.name}" is not running; subagent_review needs a live child.`, details: { name: params.name, error: "not running" } };
+      return { content: [{ type: "text" as const, text: result.text }], details: result.details };
+    },
+  });
+
   // /flock — the single user command (menu, direct form, completions); children register their own.
   const findChild = (ctx: ExtensionContext, name: string) => {
     const child = [...runningSubagents.values()].find((item) => item.name === name);
@@ -992,11 +1052,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const { ok, text } = await reviewNow(child);
       ctx.ui.notify(text, ok ? "info" : "warning");
     },
+    verdict: async (ctx, name, id) => {
+      const child = findChild(ctx, name);
+      const verdict = child && verdictLines(child.registryDir, id);
+      if (!verdict) return void (child && ctx.ui.notify(`No review ${id} of ${name}.`, "warning"));
+      await showScrollView(ctx, (theme) => theme.bold(verdict.title), verdict.lines);
+    },
   };
   const REVIEW_NOTES: Record<ReviewMode, string> = {
     off: "Review gate off: done reports go straight to the lead.",
     ask: "Review gate ask: a child's done work with new commits waits for your review decision.",
-    auto: "Review gate auto: a reviewer checks a child's done work with new commits before the lead sees it.",
+    auto: "Review gate auto: the lead decides whether a child's done work with new commits is reviewed.",
+    always: "Review gate always: a reviewer checks a child's done work with new commits before the lead sees it.",
   };
   function setReviewMode(ctx: Pick<ExtensionContext, "ui">, mode: ReviewMode) {
     if (!isOrchestrating()) {
@@ -1005,12 +1072,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     reviewMode = mode;
     applyReviewMode();
-    pi.appendEntry(REVIEW_ENTRY, { mode });
+    pi.appendEntry(REVIEW_ENTRY, { mode, v: 2 });
     updateWidget();
     ctx.ui.notify(REVIEW_NOTES[mode], "info");
   }
   // The review dialog's `a` always.
-  reviewGate.always = () => { if (live.ctx) setReviewMode(live.ctx, "auto"); };
+  reviewGate.always = () => { if (live.ctx) setReviewMode(live.ctx, "always"); };
   /**
    * The gate's reviewer: launched by the extension, not the lead's model, and without the launch preview (the review
    * decision or auto mode approved it). The `reviewer` profile's model, in the child's checkout; registered and watched

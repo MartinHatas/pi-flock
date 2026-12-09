@@ -1,5 +1,5 @@
 import { ExtensionEditorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
@@ -8,7 +8,7 @@ import { setLeadAttention } from "./tmux.ts";
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 /** `pi.events`: a child's subagent-done.ts hears APPROVAL_DIALOG and shows its own attention. */
 type Events = { emit(channel: string, data: unknown): void };
-type Action = "approve" | "edit" | "review" | "cancel";
+type Action = "approve" | "edit" | "each" | "cancel";
 /** Event bus channel: `{ open, reason }` when an approval dialog opens or closes in this pane (P1-7). */
 export const APPROVAL_DIALOG = "pi-flock:approval-dialog";
 /** P1-8: approvals requested this close together share one dialog. Parallel tool calls and codemode batches arrive within a tick. */
@@ -35,8 +35,8 @@ const requestLines = (details: string[], task: string, inner: number) => [
   ...wrapTextWithAnsi(displayText(task), inner),
 ];
 
-/** What a framed dialog's keys do: `keys` maps a key (`enter` or a letter, either case) to an action; Esc gives `escape`. */
-type DialogKeys<A extends string> = { hints: string[][]; keys: Array<[string, A]>; escape: A };
+/** What a framed dialog's keys do: `keys` maps a key (`enter` or a letter, either case) to an action; Esc gives `escape`. `hintRight`: dim text at the bottom right (the review mode). */
+type DialogKeys<A extends string> = { hints: string[][]; keys: Array<[string, A]>; escape: A; hintRight?: string };
 
 /** The scrollable amber frame shared by launch approvals and review decisions: `◆ <verb> · <title>`, body, key hints. */
 function framedDialog<A extends string>(ctx: ApprovalContext, signal: AbortSignal | undefined, verb: string, title_: string, body: (inner: number) => string[], spec: DialogKeys<A>) {
@@ -72,7 +72,7 @@ function framedDialog<A extends string>(ctx: ApprovalContext, signal: AbortSigna
         const hint = `${BOLD}${AMBER}${first}${RESET}${DIM} · ${rest.join(" · ")}${RESET}`;
         const rows = lines.slice(offset, offset + page).map((line) => ` ${line}`);
         if (scrolls) rows.push(`${DIM} ↑↓ PgUp/Dn scroll${RESET}`);
-        return frameBox({ title, right: position, body: rows, hint }, width, AMBER);
+        return frameBox({ title, right: position, body: rows, hint, ...(spec.hintRight ? { hintRight: `${DIM}${spec.hintRight}${RESET}` } : {}) }, width, AMBER);
       },
       handleInput(data: string) {
         if (matchesKey(data, "escape")) return finish(spec.escape);
@@ -94,7 +94,7 @@ function framedDialog<A extends string>(ctx: ApprovalContext, signal: AbortSigna
 /** The launch approval frame; `batch` swaps E edit for R one by one and words the keys for all. */
 function preview(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, body: (inner: number) => string[], batch = false) {
   return framedDialog<Action>(ctx, signal, "APPROVE", title, body, batch
-    ? { hints: [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]], keys: [["enter", "approve"], ["r", "review"]], escape: "cancel" }
+    ? { hints: [["Enter approve all", "R one by one", "Esc cancel all"], ["Enter approve all", "R each", "Esc cancel all"], ["Enter all", "R each", "Esc cancel all"]], keys: [["enter", "approve"], ["r", "each"]], escape: "cancel" }
     : { hints: [["Enter approve", "E edit", "Esc cancel"]], keys: [["enter", "approve"], ["e", "edit"]], escape: "cancel" });
 }
 
@@ -136,7 +136,7 @@ async function approveOne(ctx: ApprovalContext, events: Events | undefined, { si
   }
 }
 
-/** Several launches: one dialog to approve or cancel them all, or review them one by one (edit or skip each). */
+/** Several launches: one dialog to approve or cancel them all, or go through them one by one (edit or skip each). */
 async function approveBatch({ ctx, events, requests }: Batch): Promise<void> {
   const open = requests.filter((request) => !request.signal?.aborted);
   for (const request of requests) if (!open.includes(request)) request.resolve(undefined);
@@ -162,7 +162,7 @@ async function approveBatch({ ctx, events, requests }: Batch): Promise<void> {
     for (const request of open) request.signal?.removeEventListener("abort", onAbort);
   }
   for (const request of open) {
-    if (action === "review") request.resolve(await approveOne(ctx, events, request));
+    if (action === "each") request.resolve(await approveOne(ctx, events, request));
     else request.resolve(action === "approve" && !request.signal?.aborted && request.task.trim() ? request.task : undefined);
   }
 }
@@ -193,14 +193,18 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
   });
 }
 
-/** One finished child turn that may be reviewed: the dialog title (`<child> · <wo-N>`) and its summary lines. */
-export type ReviewAsk = { title: string; lines: string[] };
 /**
- * The user's review decision; `always` also switches the review gate to auto. `headless`: no UI could ask. `aborted`:
- * the lead session ended (or its review work was aborted) before the user decided; nothing was decided.
+ * One finished child turn that may be reviewed: the dialog title (`<child> · <wo-N> · round N (last: …)`), its summary
+ * lines, its diff (stat, then patch) for `d`, and the review mode for the footer.
  */
-export type ReviewChoice = { action: "review" | "skip" | "always"; note?: string; headless?: boolean; aborted?: boolean };
-type ReviewAction = "review" | "note" | "skip" | "always" | "each";
+export type ReviewAsk = { title: string; lines: string[]; diff?: () => string[]; mode?: string };
+/**
+ * The user's review decision; `always` also switches the review gate to always; `lead`: the lead decides this one, as
+ * in auto. `headless`: no UI could ask. `aborted`: the lead session ended (or its review work was aborted) before the
+ * user decided; nothing was decided.
+ */
+export type ReviewChoice = { action: "review" | "skip" | "always" | "lead"; note?: string; headless?: boolean; aborted?: boolean };
+type ReviewAction = "review" | "note" | "diff" | "lead" | "skip" | "always" | "each";
 type ReviewRequest = ReviewAsk & { signal?: AbortSignal; resolve: (choice: ReviewChoice) => void; reject: (error: unknown) => void };
 /** Reports reach the lead on each child's 1 s watcher tick: done reports a tick or so apart share one dialog. */
 export const REVIEW_BATCH_WINDOW_MS = 1500;
@@ -212,7 +216,21 @@ const reviewBody = ({ lines }: ReviewAsk, note: string | undefined, inner: numbe
   ...(note ? ["", `${BOLD}Focus note${RESET}`, ...wrapTextWithAnsi(displayText(note), inner)] : []),
 ];
 
-/** One review: Enter review, e focus note (then decide again), s skip, a always (auto from now on); Esc skips. An abort closes it undecided. */
+/** `d` in the review dialog: the diff, read-only, scrolled with ↑↓ PgUp/PgDn; Esc (or d, q) goes back to the decision. */
+function showDiff(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, lines: string[]) {
+  const paint = (line: string) => /^\+(?!\+\+ )/.test(line) ? `${PALETTE.done.ansi}${line}${RESET}` : /^-(?!-- )/.test(line) ? `${PALETTE.failed.ansi}${line}${RESET}` : /^@@/.test(line) ? `${PALETTE.working.ansi}${line}${RESET}` : line;
+  const shown = lines.map((line) => paint(displayText(line)));
+  return framedDialog<"back">(ctx, signal, "DIFF", title, (inner) => shown.map((line) => truncateToWidth(line, inner, "…")), {
+    hints: [["Esc back to the decision", "read-only"], ["Esc back"]],
+    keys: [["d", "back"], ["q", "back"]],
+    escape: "back",
+  });
+}
+
+/**
+ * One review: Enter review, e focus note (then decide again), d diff, l lead decides, s skip, a always (always from now
+ * on); Esc skips. An abort closes it undecided.
+ */
 async function decideOne(ctx: ApprovalContext, events: Events | undefined, request: ReviewAsk & { signal?: AbortSignal }): Promise<ReviewChoice> {
   const { signal } = request;
   if (signal?.aborted) return ABORTED;
@@ -220,10 +238,15 @@ async function decideOne(ctx: ApprovalContext, events: Events | undefined, reque
   attention(events, true, `Review ${request.title}`);
   try {
     for (;;) {
-      const action = await framedDialog<ReviewAction>(ctx, signal, "REVIEW", request.title, (inner) => reviewBody(request, note, inner), {
-        hints: [["Enter review", "e note", "s skip", "a always", "Esc skip"], ["Enter review", "e note", "s skip", "a always"]],
-        keys: [["enter", "review"], ["e", "note"], ["s", "skip"], ["a", "always"]],
+      const action = await framedDialog<ReviewAction>(ctx, signal, "REVIEW?", request.title, (inner) => reviewBody(request, note, inner), {
+        hints: [
+          ["Enter review", "e note", "d diff", "l lead decides", "s skip", "a always", "Esc skip"],
+          ["Enter review", "e note", "d diff", "l lead", "s skip", "a always"],
+          ["Enter review", "e", "d", "l", "s", "a"],
+        ],
+        keys: [["enter", "review"], ["e", "note"], ["d", "diff"], ["l", "lead"], ["s", "skip"], ["a", "always"]],
         escape: "skip",
+        ...(request.mode ? { hintRight: `mode ${request.mode}` } : {}),
       });
       if (signal?.aborted) return ABORTED;
       if (action === "note") {
@@ -232,7 +255,13 @@ async function decideOne(ctx: ApprovalContext, events: Events | undefined, reque
         if (edited !== undefined) note = edited.trim() || undefined;
         continue;
       }
+      if (action === "diff") {
+        await showDiff(ctx, signal, request.title, request.diff?.() ?? ["(no diff)"]);
+        if (signal?.aborted) return ABORTED;
+        continue;
+      }
       if (action === "review" || action === "always") return { action, ...(note ? { note } : {}) };
+      if (action === "lead") return { action };
       return { action: "skip" };
     }
   } finally {
@@ -240,7 +269,7 @@ async function decideOne(ctx: ApprovalContext, events: Events | undefined, reque
   }
 }
 
-/** Several: Enter review all, a always (review all, auto from now on), R one by one, s or Esc skip all. Aborted ones decide nothing. */
+/** Several: Enter review all, a always (review all, always from now on), l the lead decides all, R one by one, s or Esc skip all. Aborted ones decide nothing. */
 async function decideBatch(ctx: ApprovalContext, events: Events | undefined, requests: ReviewRequest[]): Promise<void> {
   const open = requests.filter((request) => !request.signal?.aborted);
   for (const request of requests) if (!open.includes(request)) request.resolve(ABORTED);
@@ -256,14 +285,15 @@ async function decideBatch(ctx: ApprovalContext, events: Events | undefined, req
   let action: ReviewAction | undefined;
   attention(events, true, `Review ${title}`);
   try {
-    action = await framedDialog<ReviewAction>(ctx, allAborted.signal, "REVIEW", title, (inner) => open.flatMap((request, i) => [
+    action = await framedDialog<ReviewAction>(ctx, allAborted.signal, "REVIEW?", title, (inner) => open.flatMap((request, i) => [
       ...(i ? [""] : []),
       `${BOLD}${AMBER}${i + 1}. ${displayText(request.title)}${RESET}`,
       ...reviewBody(request, undefined, inner),
     ]), {
-      hints: [["Enter review all", "R one by one", "s skip all", "a always"], ["Enter all", "R each", "s skip all", "a always"]],
-      keys: [["enter", "review"], ["r", "each"], ["s", "skip"], ["a", "always"]],
+      hints: [["Enter review all", "R one by one", "l lead decides", "s skip all", "a always"], ["Enter all", "R each", "l lead", "s skip all", "a always"]],
+      keys: [["enter", "review"], ["r", "each"], ["l", "lead"], ["s", "skip"], ["a", "always"]],
       escape: "skip",
+      ...(open[0].mode ? { hintRight: `mode ${open[0].mode}` } : {}),
     });
   } finally {
     attention(events, false, `Review ${title}`);
@@ -272,7 +302,7 @@ async function decideBatch(ctx: ApprovalContext, events: Events | undefined, req
   for (const request of open) {
     if (request.signal?.aborted) request.resolve(ABORTED);
     else if (action === "each") request.resolve(await decideOne(ctx, events, request));
-    else request.resolve({ action: action === "review" || action === "always" ? action : "skip" });
+    else request.resolve({ action: action === "review" || action === "always" || action === "lead" ? action : "skip" });
   }
 }
 

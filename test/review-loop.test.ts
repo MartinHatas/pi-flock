@@ -23,7 +23,7 @@ describe("no recursion, rounds, verdicts", () => {
     const { contents, launches } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the gated report");
@@ -38,7 +38,7 @@ describe("no recursion, rounds, verdicts", () => {
     const final = completionMessage(reviewer, { name: "review-api", task: "", summary, exitCode: 0, elapsed: 60 });
     assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1\n\nSub-agent "review-api" completed`));
     assert.equal(final.message.details.review.verdict, "BLOCK");
-    assert.equal(reviewStatus(api), "reviewed: BLOCK");
+    assert.equal(reviewStatus(api), "BLOCK 1·P0 1·P1");
     // Round 2 carries round 1's verdict and findings.
     const fixed = commit(cwd, "fix.ts");
     const next = reviewTrigger(api, report(fixed), false) as any;
@@ -46,11 +46,11 @@ describe("no recursion, rounds, verdicts", () => {
     assert.equal(next.previous.id, "rv-1");
   });
 
-  it("auto falls back to ask after three rounds for the same child", async () => {
+  it("always falls back to ask after three rounds for the same child", async () => {
     const { contents, dialogs, keys, launches } = lead({ ui: true });
     const { cwd, base } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     for (let round = 1; round <= 3; round++) {
       const sha = commit(cwd, `fix-${round}.ts`);
       // Each fix comes as a new order: a second report on a closed order would be late.
@@ -70,20 +70,19 @@ describe("no recursion, rounds, verdicts", () => {
     queueReport(api.sessionFile, report(fourth, "done", "wo-4"));
     deliverPendingReport(api);
     await until(() => dialogs.length === 1, "round 4 asks");
-    assert.match(dialogs[0][0], /REVIEW · api · wo-4 · round 4, auto paused/);
-    assert.ok(dialogs[0].some((line) => line.includes("Round 4 · previous OK with notes · 0 P0 · 1 P1")));
+    assert.match(dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: OK with notes 1·P1\) · always paused/);
     keys.push("\r");
     await until(() => contents().length === 4, "report 4");
     assert.equal(launches.length, 4);
   });
 
   it("parses verdicts tolerantly; an unknown one is shown as such", () => {
-    assert.deepEqual(parseReview("- Merge verdict: OK"), { verdict: "OK", raw: "OK", p0: 0, p1: 0, findings: [] });
+    assert.deepEqual(parseReview("- Merge verdict: OK"), { verdict: "OK", raw: "OK", p0: 0, p1: 0, p2: 0, findings: [] });
     assert.deepEqual(parseReview("Merge verdict: OK with notes (minor)").verdict, "OK with notes");
     assert.deepEqual(parseReview("**Merge verdict:** `BLOCK` — see P0").verdict, "BLOCK");
     const mixed = parseReview("## Review\n- Finding: P0/P1/P2, issue, location\n1. [P1] retry loop unbounded\n- P0: secrets logged\n### P2 nit\nNo verdict here");
     assert.deepEqual([mixed.verdict, mixed.p0, mixed.p1, mixed.findings], ["unknown", 1, 1, ["[P1] retry loop unbounded", "P0: secrets logged"]]);
-    assert.deepEqual(parseReview("Merge verdict: needs work"), { verdict: "unknown", raw: "needs work", p0: 0, p1: 0, findings: [] });
+    assert.deepEqual(parseReview("Merge verdict: needs work"), { verdict: "unknown", raw: "needs work", p0: 0, p1: 0, p2: 0, findings: [] });
   });
 });
 
@@ -99,7 +98,7 @@ describe("autoclose and the panel", () => {
     api.lastReport = { re: "wo-1", status: "done", chip: "done", text: "" };
     assert.equal(isFinished(api, "done"), true, "no review: finished");
     setOrderState(api, "wo-2", "accepted", "Goal: more");
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha, "done", "wo-2"));
     deliverPendingReport(api);
     await until(() => launches.length === 1, "the reviewer");
@@ -115,7 +114,7 @@ describe("autoclose and the panel", () => {
     await until(() => launches.length === 2, "round 2");
     await until(() => !childOpen(api), "wo-3 reported");
     completionMessage({ ...reviewer, review: launches[1].review }, { name: "review-api", task: "", summary: "Merge verdict: OK", exitCode: 0, elapsed: 1 });
-    assert.equal(reviewStatus(api), "reviewed: OK");
+    assert.equal(reviewStatus(api), "OK");
     assert.equal(isFinished(api, "done"), true);
   });
 
@@ -123,13 +122,13 @@ describe("autoclose and the panel", () => {
     const { launches } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => launches.length === 1, "the reviewer");
     const { reconcileReviews } = await import("../pi-extension/subagents/review.ts");
     reconcileReviews(registryDir(), new Set(["api"]));
-    assert.equal(reviewStatus(api), undefined);
+    assert.equal(reviewStatus(api), "review failed", "lost");
     assert.equal(reviewHoldsClose(api), false);
   });
 });
@@ -150,28 +149,34 @@ describe("mode switch and manual review", () => {
     return { ...pi, entries, notes, ctx, flock };
   }
 
-  it("defaults to ask with flock on, off with flock off; persists /flock review and Ctrl+Alt+R cycles", async () => {
+  it("defaults to ask with flock on, off with flock off; persists /flock review (versioned) and Ctrl+Alt+R cycles off → ask → auto → always", async () => {
     boot([]);
     assert.equal(reviewGate.mode, "ask");
+    // RG-1 wrote `auto` for "the reviewer starts": that is always now.
     boot([{ type: "custom", customType: "flock-review", data: { mode: "auto" } }]);
-    assert.equal(reviewGate.mode, "auto");
+    assert.equal(reviewGate.mode, "always", "RG-1 auto migrates to always");
+    boot([{ type: "custom", customType: "flock-review", data: { mode: "auto", v: 2 } }]);
+    assert.equal(reviewGate.mode, "auto", "a versioned auto is auto");
+    boot([{ type: "custom", customType: "flock-review", data: { mode: "bogus", v: 2 } }]);
+    assert.equal(reviewGate.mode, "ask", "an unknown mode is ignored");
     boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }, { type: "custom", customType: "flock-review", data: { mode: "auto" } }], []);
     assert.equal(reviewGate.mode, "off", "off while flock is off");
 
     const lead = boot([]);
     await lead.flock("review off");
     assert.equal(reviewGate.mode, "off");
-    await lead.registeredShortcuts.get("ctrl+alt+r").handler(lead.ctx);
-    assert.equal(reviewGate.mode, "ask");
-    await lead.registeredShortcuts.get("ctrl+alt+r").handler(lead.ctx);
-    assert.equal(reviewGate.mode, "auto");
-    assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.data.mode]), [["flock-review", "off"], ["flock-review", "ask"], ["flock-review", "auto"]]);
+    for (const mode of ["ask", "auto", "always", "off"]) {
+      await lead.registeredShortcuts.get("ctrl+alt+r").handler(lead.ctx);
+      assert.equal(reviewGate.mode, mode);
+    }
+    assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.data.mode, entry.data.v]), [["flock-review", "off", 2], ["flock-review", "ask", 2], ["flock-review", "auto", 2], ["flock-review", "always", 2], ["flock-review", "off", 2]]);
+    await lead.flock("review always");
     await lead.flock("off");
     assert.equal(reviewGate.mode, "off");
     await lead.flock("review ask");
     assert.equal(lead.notes.at(-1), "The review gate requires flock mode in the parent pane.");
     await lead.flock("on");
-    assert.equal(reviewGate.mode, "auto", "the choice comes back with flock mode");
+    assert.equal(reviewGate.mode, "always", "the choice comes back with flock mode");
   });
 
   it("/flock review <child> reviews its last report's commit in any mode and leaves the lead a quiet note", async () => {
@@ -189,7 +194,7 @@ describe("mode switch and manual review", () => {
     assert.match(pi.notes.at(-1)!, new RegExp(`^You started review rv-1 of "api" order 1 @${sha.slice(0, 7)} \\(review-api\\)`));
     const note = pi.sentMessages.at(-1);
     assert.deepEqual([note.message.customType, note.options.triggerTurn], ["flock_review", false]);
-    assert.equal(reviewStatus(api), "reviewing");
+    assert.equal(reviewStatus(api), "reviewing rv-1");
   });
 
   it("dashboard: v cycles the gate (flock on), r reviews the selected live child with a checkout", async () => {
@@ -209,10 +214,10 @@ describe("mode switch and manual review", () => {
     };
     const ctx: any = { ui: { notify: (text: string) => calls.push(text) } };
     await toggleFlock(ctx, host, "review");
-    await runFlock("review auto", ctx, host);
+    await runFlock("review always", ctx, host);
     await runFlock("review api", ctx, host);
     await runFlock("review", ctx, host);
-    assert.deepEqual(calls, ["mode auto", "mode auto", "review api", "Review gate: ask. /flock review off|ask|auto, or /flock review <child> to review its last reported commit now."]);
+    assert.deepEqual(calls, ["mode auto", "mode always", "review api", "Review gate: ask. /flock review off|ask|auto|always, or /flock review <child> to review its last reported commit now."]);
   });
 });
 
@@ -249,6 +254,8 @@ describe("the reviewer launch", () => {
       assert.match(script, /PI_SUBAGENT_AGENT='?reviewer/);
       // Its pane metadata carries the review, so a reloaded lead still tags its result.
       assert.ok(fixture.tmux.calls().some((line) => line.includes('"review":{"id":"rv-1"')), "pane metadata");
+      // RG-2: its badge names the review and its child.
+      assert.ok(fixture.tmux.calls().some((line) => line.endsWith("@pi-child-label rv-1 ▸ api")), fixture.tmux.text());
       reviewer.abortController?.abort();
     } finally {
       for (const running of runningSubagents.values()) running.abortController?.abort();
