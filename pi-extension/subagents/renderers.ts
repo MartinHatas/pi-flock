@@ -4,7 +4,7 @@ import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { stateFg } from "./progress.ts";
 import { REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
-import { formatReportChip, type ReportStatus } from "./reports.ts";
+import { formatReportChip, isInternalContract, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
 import { PANE_CLOSED } from "./state.ts";
 
@@ -423,13 +423,15 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   const body = reviewChip && prose.endsWith(`\n\n${details.review}`) ? prose.slice(0, -details.review.length - 2) : prose;
   const lines = body.split("\n");
   const contentLines = [truncateToWidth(header, Math.max(0, width - 4))];
-  // Contract changes stand out above the prose, verbatim, so the relay to consumers is not missed.
+  // Contract changes stand out above the prose, verbatim, so the relay to consumers is not missed; one that stays
+  // inside the repo (RL-1) shows without a relay prompt.
   const contract = typeof fields?.contractChanges === "string" ? fields.contractChanges.split("\n") : [];
   if (contract.length) {
     const consumers: string[] = Array.isArray(details.consumers) ? details.consumers : [];
-    const to = consumers.length ? `relay verbatim to ${consumers.join(", ")}` : "relay verbatim to its consumers";
+    const title = isInternalContract(fields.contractChanges) ? "Contract changes · internal, nothing to relay"
+      : `⇄ Contract changes · ${consumers.length ? `relay verbatim to ${consumers.join(", ")}` : "relay verbatim to its consumers"}`;
     const shown = expanded ? contract : contract.slice(0, 6);
-    contentLines.push(stateFg("question", theme.bold(truncateToWidth(`⇄ Contract changes · ${to}`, Math.max(0, width - 4)))),
+    contentLines.push(stateFg("question", theme.bold(truncateToWidth(title, Math.max(0, width - 4)))),
       ...shown.map((line) => stateFg("question", truncateToWidth(`  ${line}`, Math.max(0, width - 4)))),
       ...(contract.length > shown.length ? [theme.fg("muted", `  … ${contract.length - shown.length} more lines`)] : []));
   }

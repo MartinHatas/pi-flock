@@ -1834,9 +1834,10 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
     const runningMap = runningSubagents as Map<string, any>;
-    const { api, sentMessages, startSession } = createMockExtensionApi();
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
     (subagentsModule as any).default(api);
     startSession();
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
     const provider = { ...makeChild(dir), cwd: join(dir, "api") };
     const webRepo = join(dir, "web");
     for (const path of [provider.cwd, webRepo]) mkdirSync(path);
@@ -1869,11 +1870,20 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       deliverPendingReport(provider);
       const messages = sentMessages.map(({ message }) => message);
       assert.equal(messages.length, 4);
+      assert.deepEqual(messages.map((message) => !!message.details.fields.contractChanges), [true, false, true, true]);
       for (const message of messages.slice(0, 3)) {
         assert.doesNotMatch(message.content, /Candidate consumers/, message.content);
         assert.equal(message.details.consumers, undefined);
+        // The card still shows what changed, without a relay prompt.
+        const card = plain(renderer(message, { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+        assert.ok(!card.some((line) => /⇄|relay verbatim/.test(line)), card.join("\n"));
+        // `none outside …` is dropped as `none` when parsed: no contract block at all.
+        const contract = message.details.fields.contractChanges;
+        if (contract) assert.equal(card[card.indexOf("Contract changes · internal, nothing to relay") + 1], contract, card.join("\n"));
       }
       assert.deepEqual(messages[3].details.consumers, ["web", "deploy"], "not a reviewer, an auto-exit or a read-only child");
+      const card = plain(renderer(messages[3], { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+      assert.equal(card[card.indexOf("⇄ Contract changes · relay verbatim to web, deploy") + 1], "GET /v2/odds now returns `price` as a string");
       assert.match(messages[3].content, new RegExp(`Candidate consumers \\(other repos, this session\\): web \\(live, ${webRepo}\\), deploy \\(closed, ${webRepo}\\)\\.`));
     } finally {
       runningMap.clear();

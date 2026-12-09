@@ -353,6 +353,18 @@ describe("/flock command (flock-command.ts)", async () => {
     ]);
   });
 
+  it("RL-1: m offers no relay for a contract change that stays internal (internal:, legacy prefixes); a cross-repo one still relays", async () => {
+    const { contractRelays } = await import("../pi-extension/subagents/flock-command.ts");
+    const root = mkdtempSync(join(tmpdir(), "flock-relay-internal-"));
+    const cwd = (path: string) => (mkdirSync(join(root, path), { recursive: true }), join(root, path));
+    const target = { name: "api", cwd: cwd("api") };
+    const web = (contract: string) => ({ name: "web", cwd: cwd("web"), report: { re: "wo-2", chip: "done", text: `Status: done\nContract changes: ${contract}\nVerification: ok` } });
+    for (const contract of ["internal: renamed a private type", "none outside this repo", "No change crosses the repo boundary"]) {
+      assert.deepEqual(contractRelays([web(contract)] as any, target), [], contract);
+    }
+    assert.deepEqual(contractRelays([web("GET /v2/odds returns price as a string")] as any, target), [{ from: "web", re: "wo-2", text: "GET /v2/odds returns price as a string" }]);
+  });
+
   it("ignores keys that don't apply to the selection, and unknown keys", async () => {
     const ignored = async (keys: string[], data = dashboardData()) => {
       const h = harness({}, [], [keys], data);
