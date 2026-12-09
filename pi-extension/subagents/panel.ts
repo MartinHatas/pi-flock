@@ -2,15 +2,16 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
-import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, mostUrgent, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
-import { paneBadge, setChildReviewMark, syncLeadAttention } from "./tmux.ts";
+import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
+import { reportGist } from "./child-report.ts";
 import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
-import { currentOrderGoal, openOrders, openOrdersLabel } from "./orders.ts";
+import { canAskLead, childReportSeq, currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
 import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
@@ -34,17 +35,25 @@ const BOLD_INVERSE = "\x1b[1;7m";
  * Widget-level state: a status kind, refined by the child's `@pi-child-phase`
  * pane option ("asking", "approval" of its own launch, "reported", "ready" to close, "interrupted", "failed") or a merged worktree.
  * `unmerged`: a worktree child finished its order, but its branch isn't merged yet.
+ * RX-1: a reported child splits by who acts next (orders.ts reportedStep): `reported` waits for its next step (nobody acts),
+ * `leadReading` (the lead's run has its report), `nextQueued` (a message for it is on its way), `parked` (the lead sent it an info and
+ * no order), `reportedLocal` (the user typed in its pane).
  */
-type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "reported" | "ready" | "unmerged" | "interrupted" | "failed";
-const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "reported", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
-/** Palette colour of each widget state; the child card and tmux border use the same phases. */
+type WidgetState = StatusSnapshot["kind"] | "working" | "idle" | "asking" | "approval" | "reported" | "leadReading" | "nextQueued" | "parked" | "reportedLocal" | "ready" | "unmerged" | "interrupted" | "failed";
+const WIDGET_STATE_ORDER: WidgetState[] = ["active", "working", "asking", "approval", "reported", "leadReading", "nextQueued", "parked", "reportedLocal", "waiting", "idle", "starting", "interrupted", "stalled", "failed", "unmerged", "ready"];
+/** Palette phase of each widget state; the child card and tmux border use the same phases. */
 export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
-  active: "working", working: "working", asking: "question", approval: "approval", reported: "reported",
+  active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", parked: "reported", reportedLocal: "reported",
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
 };
-/** The word a row shows for each widget state: its phase's palette word; only stalled, starting and unmerged (done, not ready to close) have their own. */
+/** The reported steps with a swatch of their own (glyph, colour, word); `reportedLocal` keeps the reported one. */
+const STEP_SWATCHES: Partial<Record<WidgetState, { glyph: string; ansi: string; word: string }>> = { reported: REPORTED_PALETTE.waiting, leadReading: REPORTED_PALETTE.reading, nextQueued: REPORTED_PALETTE.queued, parked: REPORTED_PALETTE.parked };
+/** Glyph and colour of a widget state: its reported step's, else its phase's. */
+const stateSwatch = (state: WidgetState) => STEP_SWATCHES[state] ?? PALETTE[WIDGET_PHASE[state]];
+const REPORTED_STATES = new Set<WidgetState>(["reported", "leadReading", "nextQueued", "parked", "reportedLocal"]);
+/** The word a row shows for each widget state: its swatch's word; only stalled, starting and unmerged (done, not ready to close) have their own. */
 export const WIDGET_STATE_NAMES = {
-  ...Object.fromEntries(Object.entries(WIDGET_PHASE).map(([state, phase]) => [state, PALETTE[phase].word])),
+  ...Object.fromEntries(Object.keys(WIDGET_PHASE).map((state) => [state, (STEP_SWATCHES[state as WidgetState] ?? PALETTE[WIDGET_PHASE[state as WidgetState]]).word])),
   stalled: "stalled",
   starting: "starting",
   unmerged: "done",
@@ -63,12 +72,15 @@ const DUCK_FRAME_MS = 400;
 /** The panel's height, frame included: at most this many lines, and at most a third of the terminal. */
 const MAX_PANEL_LINES = 10;
 
-/** `merged`: undefined outside a flock worktree; for a worktree child, whether its branch is merged (false until checked). */
-export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean): WidgetState {
+/**
+ * `merged`: undefined outside a flock worktree; for a worktree child, whether its branch is merged (false until checked).
+ * `step`: who acts next on a reported child (RX-1); none reads as waiting for its next step.
+ */
+export function widgetState(snapshot: StatusSnapshot, phase?: string, merged?: boolean, step?: ReportedStep): WidgetState {
   // Live attention first: a merged child that asks, waits for approval, reports or fails needs the user, not a close.
   if (phase === "question") return "asking";
   if (phase === "approval") return "approval";
-  if (phase === "reported") return "reported";
+  if (phase === "reported") return step === "reading" ? "leadReading" : step === "queued" ? "nextQueued" : step === "parked" ? "parked" : step === "local" ? "reportedLocal" : "reported";
   if (phase === "interrupted" || phase === "failed") return phase;
   // A done order closes cleanly only outside a worktree or once its branch is merged.
   if (phase === "done") return merged === false ? "unmerged" : "ready";
@@ -85,7 +97,7 @@ export function widgetRowLabel(state: WidgetState, snapshot: StatusSnapshot, mer
   const word = WIDGET_STATE_NAMES[state];
   if (state === "ready") return ` ${word}${merged ? " · merged" : ""} `;
   if (state === "unmerged") return ` ${word} · not merged `;
-  if (state === "reported" || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
+  if (REPORTED_STATES.has(state) || state === "approval" || state === "interrupted" || state === "failed" || state === "working" || state === "idle") return ` ${word} `;
   if (state === "asking") return ` ${word}${snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : ""} `;
   return formatWidgetRightLabel(snapshot);
 }
@@ -104,7 +116,7 @@ export function formatStateCounts(states: WidgetState[], short?: { now: number }
     .filter(([, n]) => n > 0)
     .map(([state, n]) => {
       const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
-      return paintAfter === undefined ? text : `${PALETTE[WIDGET_PHASE[state]].ansi}${text}${paintAfter}`;
+      return paintAfter === undefined ? text : `${stateSwatch(state).ansi}${text}${paintAfter}`;
     })
     .join(short ? " " : " · ");
 }
@@ -118,7 +130,7 @@ export function widgetTickMs(states: WidgetState[], still = reducedMotion()): nu
 /** Paint text in a widget state's colour; attention states alternate with bold-inverse every PULSE_INTERVAL_MS. */
 function paintState(state: WidgetState, text: string, now: number, still = reducedMotion()): string {
   const pulse = PULSE_STATES.has(state) && !still && Math.floor(now / PULSE_INTERVAL_MS) % 2 === 1 ? BOLD_INVERSE : "";
-  return `${pulse}${PALETTE[WIDGET_PHASE[state]].ansi}${text}${RST}`;
+  return `${pulse}${stateSwatch(state).ansi}${text}${RST}`;
 }
 
 /** Map a widget state to a colored single-char icon; animated states derive their frame from `now`. */
@@ -131,7 +143,7 @@ export function widgetGlyph(state: WidgetState, now: number, still = reducedMoti
   const phase = WIDGET_PHASE[state];
   if (phase === "working" && !still) return spinnerFrame(now);
   // Launching is the one non-phase glyph: grey like idle, but visibly not settled yet.
-  return state === "starting" ? "◌" : PALETTE[phase].glyph;
+  return state === "starting" ? "◌" : stateSwatch(state).glyph;
 }
 
 /** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
@@ -141,6 +153,11 @@ export function legendLines(): string[] {
       const glyph = PALETTE[phase].glyph;
       return `${paint(phase, `${glyph} ${PALETTE[phase].word.padEnd(15)}`)} ${PALETTE[phase].meaning}`;
     }),
+    "",
+    `${BOLD}Reported${RST}  who acts next once a child reported`,
+    ...(["waiting", "reading", "queued", "parked"] as const).map((step) => `${REPORTED_PALETTE[step].ansi}${REPORTED_PALETTE[step].glyph} ${REPORTED_PALETTE[step].word.padEnd(21)}${RST} ${REPORTED_PALETTE[step].meaning}`),
+    `${paint("reported", `${PALETTE.reported.glyph} ${PALETTE.reported.word.padEnd(21)}`)} you typed a turn in its pane since; it is yours`,
+    `${paint("reported", "  · no status line")}     its report has no readable Status: line`,
     "",
     `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
     "⏰                a reminder went out: unanswered question or idle order",
@@ -246,9 +263,10 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
   if (silent != null) return `${widgetRowLabel(state, { ...snapshot, activeDurationText: `${formatElapsedDuration(silent)} silent` }).trimEnd()} · /flock → p `;
   // A running tool shows its own elapsed time rather than the whole active phase.
   const toolSince = snapshot.kind === "active" && agent.activity?.toolActive ? agent.activity.toolStartedAt : undefined;
-  const label = statusConfig.enabled || state === "ready" || state === "unmerged" || state === "reported" || state === "asking" || state === "approval"
+  const label = statusConfig.enabled || state === "ready" || state === "unmerged" || REPORTED_STATES.has(state) || state === "asking" || state === "approval"
     ? widgetRowLabel(state, toolSince ? { ...snapshot, activeDurationText: formatElapsedDuration(now - toolSince) } : snapshot, agent.merged)
     : " starting… ";
+  if (REPORTED_STATES.has(state) && agent.lastReport?.status === "unknown") return `${label.trimEnd()} · no status line `;
   const questions = state === "asking" ? questionTag(agent) : "";
   return questions ? `${label.trimEnd()} · ${questions} ` : label;
 }
@@ -275,9 +293,34 @@ function rowAttention(agent: RunningSubagent, state: WidgetState, review: Review
 const ROW_ATTENTION: Partial<Record<WidgetState, Attention>> = { asking: "question", approval: "approval", reported: "reported", stalled: "failed", failed: "failed", ready: "done" };
 
 const rowQuestions = (agent: Pick<RunningSubagent, "questions">) => [...(agent.questions ?? [])].map(([id, q]) => ({ id, ...q }));
+
+/** `reported partial on order 3`, `reported on order 3 · no status line`; plain `reported` when the report is unknown (a lead reload). */
+function reportHead(report: RunningSubagent["lastReport"]): string {
+  if (!report) return "reported";
+  const on = report.re ? ` on ${humanIds(report.re)}` : "";
+  return report.status === "unknown" ? `reported${on} · no status line` : `reported ${report.status}${on}`;
+}
+/** RX-1: WAITING_ACTIONS, short for the panel. */
+const WAITING_KEYS = "m order · c close · Enter pane · n ask lead";
+/** RX-1: `↳ parked by lead: "<first line of the info>"`, the info cut to `room`. */
+const parkedLine = (info: string | undefined, room: number) => `↳ parked by lead${info ? `: "${truncateToWidth(info, Math.max(8, room), "…")}"` : ""}`;
+const PARKED_KEYS = "m order · c close";
+
 /** Second row line: what the child wants and where the user acts on it. */
 function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): string | undefined {
-  if (state === "reported") return paint("reported", `   ↳ ${PALETTE.reported.word}${agent.lastReport?.re ? ` on ${humanIds(agent.lastReport.re)}` : ""} · /flock → Enter to read its pane `);
+  if (state === "reported") {
+    // Cut the report's gist first, then the keys.
+    const head = `   ↳ ✋ ${reportHead(agent.lastReport)}, the lead didn't reply`;
+    const tail = ` · /flock → ${WAITING_KEYS}`;
+    const gist = agent.lastReport && reportGist(agent.lastReport.text);
+    const room = width - 2 - visibleWidth(head) - visibleWidth(tail) - 5;
+    const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
+    return paint("reported", `${head}${text}${tail} `);
+  }
+  if (state === "parked") {
+    const tail = ` · /flock → ${PARKED_KEYS}`;
+    return paint("ready", `   ${parkedLine(agent.reply?.text, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
+  }
   if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
   if (!q) return;
@@ -299,23 +342,28 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
     block: `${name} review ${urgent.review?.text ?? "BLOCK"} · send the findings: /flock then m`,
     question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
     approval: `${name} waits for your approval · /flock then Enter`,
-    reported: `${name} ${PALETTE.reported.word}${lastReport?.re ? ` on ${humanIds(lastReport.re)}` : ""} · /flock then Enter`,
+    reported: `${name} ${reportHead(lastReport)} — the lead didn't reply · /flock: ${WAITING_KEYS}`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
     done: `${name} is ${PALETTE.done.word} · /flock then c`,
   }[urgent.attention];
   const swatch = attentionSwatch(urgent.attention);
-  return `${BOLD}${swatch.ansi}${swatch.glyph} ${text}${RST}`;
+  return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : swatch.glyph} ${text}${RST}`;
 }
 
 /** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
 const worktreeMerged = (agent: Pick<RunningSubagent, "cwd" | "sourceCwd" | "merged">) =>
   agent.merged ?? (agent.cwd && agent.sourceCwd && agent.cwd !== agent.sourceCwd ? false : undefined);
 
+/** A child's widget state from its activity, its published phase, its worktree and, when reported, who acts next. */
+function agentState(agent: RunningSubagent, snapshot: StatusSnapshot, phase: string | undefined): WidgetState {
+  return widgetState(snapshot, phase, worktreeMerged(agent), phase === "reported" ? reportedStep(agent) : undefined);
+}
+
 /** One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label, review, attention and every open order. */
 export function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
-    const state = widgetState(snapshot, phases.get(agent.surface), worktreeMerged(agent));
+    const state = agentState(agent, snapshot, phases.get(agent.surface));
     const review = agent.review ? undefined : reviewState(agent);
     return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent), review, attention: rowAttention(agent, state, review) };
   });
@@ -368,7 +416,7 @@ function rowLines({ agent, state, label, review }: PanelRow, width: number, now:
   const agentTag = tag ? ` (${tag})` : "";
   const orders = humanIds(openOrdersLabel(agent));
   const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-  const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${paint(WIDGET_PHASE[state], orders)}` : ""}${agentTag} `;
+  const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${stateSwatch(state).ansi}${orders}${RST}` : ""}${agentTag} `;
   const stateText = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
   const right = review ? `${stateText.replace(/ (\x1b\[0m)$/, "$1")} ${reviewChip(review)} ` : stateText;
   if (mode === "line") return [frameRow(left, right, width)];
@@ -482,6 +530,9 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         questions: rowQuestions(agent),
         reminded: hasActiveReminder(agent.reminders),
         attention,
+        ...(state === "reported" ? { waiting: { head: reportHead(report), gist: report && reportGist(report.text) } } : {}),
+        ...(state === "parked" ? { parked: parkedLine(agent.reply?.text, 200) } : {}),
+        ...(REPORTED_STATES.has(state) && canAskLead(agent) ? { askLead: true } : {}),
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
@@ -605,6 +656,26 @@ export function closeFinishedChildren(agents: Iterable<RunningSubagent> = runnin
   }
 }
 
+/**
+ * RX-1: a child that left `reported` after a non-done report, with nothing sent to it, ran a turn the user typed in its
+ * pane (A2-25): it is local, the lead owes it no reply. Then mark each reported pane with who acts next, for its card.
+ */
+export function markReportedSteps(agents: Iterable<RunningSubagent> = runningSubagents.values(), phases = live.childPhases): void {
+  for (const agent of agents) {
+    const phase = phases.get(agent.surface);
+    // shortcut: a typed turn shorter than one slow tick (1 s) goes unseen and the child reads waiting again; have the child note it if that shows up.
+    // Whatever the lead is doing: a lead run reading the report doesn't hide the typed turn (rv-7). An info starts no
+    // turn, so a turn after one is typed too; after an order, answer or cancel it is theirs.
+    if (phase && phase !== "reported" && agent.lastReport && agent.lastReport.status !== "done") {
+      const seq = childReportSeq(agent);
+      const reply = agent.reply;
+      if (!reply || reply.seq < seq || reply.kind === "info") recordReply(agent, "local", seq);
+    }
+    const step = phase === "reported" ? reportedStep(agent) : undefined;
+    if (!agent.review && agent.surface) setChildStepMark(agent.surface, step, step === "parked" ? agent.reply?.text : undefined);
+  }
+}
+
 /** RG-2: mark each child's pane with its review state, for its border and card (tmux.ts setChildReviewMark). */
 export function publishReviewMarks(agents: Iterable<RunningSubagent> = runningSubagents.values()): void {
   for (const agent of agents) {
@@ -615,7 +686,7 @@ export function publishReviewMarks(agents: Iterable<RunningSubagent> = runningSu
 }
 
 export function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
-  return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), worktreeMerged(agent));
+  return agentState(agent, classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface));
 }
 
 function widgetTick() {
@@ -627,6 +698,7 @@ function widgetTick() {
       refreshChildPhases();
       refreshMergedChecks(now);
       publishReviewMarks();
+      markReportedSteps();
       void refreshRecaps(runningSubagents.values(), now);
       closeFinishedChildren();
     }

@@ -138,10 +138,15 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       /** Messages still queued in the inbox dir, oldest first. */
       queued: () => queuedFiles(`${sessionFile}.inbox.d`).map((file) => JSON.parse(readFileSync(file, "utf8"))),
       ask: (question: string) => tools.get("ask_question").execute("q", { question }, undefined, undefined, ctx),
-      reports: () => {
+      /** Terminal report numbers (RX-1 `seq`) seen by reports(), which leaves them out of the payloads. */
+      seqs: [] as number[],
+      reports(): any[] {
         const out: any[] = [];
         deliverReports(sessionFile, (payload) => out.push(payload));
-        return out;
+        return out.map(({ seq, ...payload }) => {
+          if (seq !== undefined) this.seqs.push(seq);
+          return payload;
+        });
       },
     };
   }
@@ -172,6 +177,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       { v: 2, re: "wo-3", state: "accepted" },
       { v: 2, re: "wo-3", state: "report", report: "Status: done (three)", aborted: false, fields: { status: "done" } },
     ]);
+    assert.deepEqual(child.seqs, [1, 2, 3], "terminal reports are numbered");
   });
 
   it("A2-7: after /reload an idle child still takes orders, and a turn typed in its pane reports nothing", async () => {

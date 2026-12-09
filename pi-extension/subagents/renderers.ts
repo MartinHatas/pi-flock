@@ -229,6 +229,15 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
     },
   }));
 
+  // ── flock_ask_lead renderer (RX-1: the user asked the lead for a waiting child's next step) ──
+  pi.registerMessageRenderer("flock_ask_lead", (message) => ({
+    invalidate() {},
+    render(width: number): string[] {
+      const text = typeof message.content === "string" ? message.content : "";
+      return ["", stateFg("reported", truncateToWidth(`  ✋ ${humanIds(oneLine(text))}`, width))];
+    },
+  }));
+
   // ── subagent_undelivered message renderer ──
   pi.registerMessageRenderer("subagent_undelivered", (message, options, theme) => {
     const details = message.details as any;

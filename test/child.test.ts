@@ -850,6 +850,38 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     }
   });
 
+  it("RX-1: a reported card follows the lead's step mark: waiting names who acts, reading is calm, parked shows the info", async () => {
+    const tmux = fakeTmux();
+    const step = join(tmux.dir, "step");
+    tmux.write(() => `case "$*" in *@pi-child-step*) cat '${step}' ;; esac`);
+    writeFileSync(step, "waiting\n");
+    try {
+      const child = await bootChild("repo", { pane: "%47" });
+      child.fire("session_start");
+      child.turn("[orchestrator order] Goal: Ship it", "Status: partial", "extension");
+      // The pulse re-renders through the TUI the card was last rendered with.
+      let renders = 0;
+      const tui = { terminal: { rows: 40 }, requestRender() { renders++; } };
+      const line = () => child.progressLines(120, tui)[3];
+      await until(() => line() === "↪ Waiting for the lead's next step · type here to continue yourself, or /flock → Back to lead", "the waiting step");
+      await until(() => renders > 0, "the waiting card pulses");
+      writeFileSync(step, "reading\n");
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      child.fire("session_tree");
+      await until(() => line() === "↪ The lead is reading this report", "the reading step");
+      renders = 0;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(renders, 0, "calm while the lead reads");
+      writeFileSync(step, "parked\tCorrect call: don't run it\n");
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      child.fire("session_tree");
+      await until(() => line() === "↪ Parked by the lead · Correct call: don't run it", "the parked step");
+      child.fire("session_shutdown");
+    } finally {
+      tmux.restore();
+    }
+  });
+
   it("spins the pane border one tmux call at a time and clears it after work (mock timers)", async () => {
     mock.timers.enable({ apis: ["setInterval"] });
     try {

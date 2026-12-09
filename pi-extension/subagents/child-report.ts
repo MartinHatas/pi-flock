@@ -198,6 +198,13 @@ export function parseReportFields(report: string): ReportFields {
   };
 }
 
+/** RX-1: a report in one line: the first line of its Open questions, else its first line besides the Status line; bullets and bold dropped. */
+export function reportGist(report: string): string | undefined {
+  const questions = parseReportFields(report).openQuestions;
+  const lines = (questions ?? report).split(/\r?\n/).map((line) => line.replace(/\*\*/g, "").replace(/^\s*(?:[-*+>]|#+|\d+\.)\s*/, "").trim());
+  return lines.find((line) => line && !line.startsWith("```") && (questions || !/^status\s*:/i.test(line)));
+}
+
 /** True when a report's first `Status:` line says done (markdown emphasis and list bullets tolerated). */
 export function reportSaysDone(report: string): boolean {
   return parseReportFields(report).status === "done";

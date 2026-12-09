@@ -49,6 +49,8 @@ export type FlockHost = {
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
   close(ctx: ExtensionContext, name: string): void;
+  /** RX-1: ask the lead for the next step of a child waiting for one; once per lead run. */
+  askLead(ctx: ExtensionContext, name: string): void;
   /** What closing the child leaves behind: its flock-made worktree, branch and state, and how to clean up (UX-9). */
   leftBehind(name: string): string[];
   /** Flock-made worktrees of the repos this session's children used. */
@@ -255,6 +257,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
   switch (action) {
     case "peek": return host.peek(ctx, name);
     case "close": return void (await childAction(ctx, host, "close", name));
+    case "askLead": return host.askLead(ctx, name);
     case "goal": return void (await goalMenu(ctx, host));
     case "spawn": return void (await spawnFlow(ctx, host));
     case "legend": return host.legend(ctx);

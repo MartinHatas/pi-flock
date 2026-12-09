@@ -1,6 +1,6 @@
 /** Lifecycle phase a child shows on its card and publishes on its tmux pane. */
 import { execFile } from "node:child_process";
-import { PALETTE, REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
+import { PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
@@ -89,10 +89,23 @@ export const PHASE_NEXT_STEPS: Partial<Record<ChildPhase, { full: string; short:
   interrupted: { full: "Interrupted · type here to continue, or /flock → Back to lead", short: "type to continue · /flock → lead" },
   failed: { full: "Failed · read the error above, retry here, or /flock → Back to lead", short: "see the error · /flock → lead" },
 };
-/** The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog. */
-export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string; short: string } | undefined {
+/**
+ * RX-1: a reported card's next step once the lead marked who acts on the report (`@pi-child-step`); `calm`: not the
+ * human's turn, so the card doesn't pulse. No mark (an older lead) or `local`: the plain reported step.
+ */
+export const REPORTED_STEP_CARDS: Partial<Record<ReportedStep, { full: string; short: string; calm?: boolean }>> = {
+  reading: { full: "The lead is reading this report", short: "the lead is reading this report", calm: true },
+  waiting: { full: "Waiting for the lead's next step · type here to continue yourself, or /flock → Back to lead", short: "waiting for the lead · type to continue" },
+  queued: { full: "Next order queued · it starts here shortly", short: "next order queued", calm: true },
+};
+/**
+ * The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog; `step`: the lead's mark on a
+ * report, `text` its text (the first line of the info that parked it).
+ */
+export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedStep, text = ""): { full: string; short: string; calm?: boolean } | undefined {
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
-  return PHASE_NEXT_STEPS[phase];
+  if (phase === "reported" && step === "parked") return { full: `Parked by the lead${text ? ` · ${text}` : ""}`, short: "parked by the lead", calm: true };
+  return (phase === "reported" && step && REPORTED_STEP_CARDS[step]) || PHASE_NEXT_STEPS[phase];
 }
 /**
  * RG-2: a done child's card while the lead's review mark (`@pi-child-review`) holds its close: title, next step and the

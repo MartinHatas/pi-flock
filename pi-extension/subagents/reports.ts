@@ -52,6 +52,8 @@ export type OrderReport = {
   fields?: ReportFields;
   /** A2-25: a report the human's own turn produced after a non-done report on `re`; it replaces that report. */
   followUp?: true;
+  /** RX-1: this child's report number, 1, 2, … (queueReport); missing from older children. */
+  seq?: number;
 };
 /** Display-only notice that the human took over a child during an open order (P-10). Not terminal. */
 export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: string };
@@ -195,7 +197,28 @@ export function queuedFiles(dir: string): string[] {
 }
 
 export function queueReport(sessionFile: string, payload: ReportPayload): void {
-  enqueue(`${sessionFile}.reports`, payload);
+  enqueue(`${sessionFile}.reports`, (payload as OrderReport).state === "report" ? { ...payload, seq: nextReportSeq(sessionFile) } : payload);
+}
+
+/**
+ * RX-1: the number of the latest report the child wrote, counted in `${sessionFile}.report-seq` so it survives a reload or
+ * a restart of the child; 0 before its first. The lead reads it to stamp what it sends with the report it answers.
+ */
+export function readReportSeq(sessionFile: string): number {
+  try {
+    return Number(readFileSync(`${sessionFile}.report-seq`, "utf8")) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The counter goes up before the report is queued, so a lead reading it in between counts the report as written. */
+function nextReportSeq(sessionFile: string): number {
+  const seq = readReportSeq(sessionFile) + 1;
+  try {
+    writeAtomic(`${sessionFile}.report-seq`, String(seq));
+  } catch {} // The report must still go out; a number used twice only keeps a reply longer (calm).
+  return seq;
 }
 
 export function isOrderAck(payload: ReportPayload): payload is OrderAck {

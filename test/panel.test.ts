@@ -211,17 +211,17 @@ describe("subagents widget rendering", () => {
       const phases = new Map([["s1", "done"], ["s3", "question"], ["s4", "reported"]]);
       const at = (t: number, width = 80) => { Date.now = () => t; return renderFlockPanelLines(agents, width, phases).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "")); };
       const plain = at(now);
-      assert.match(at(now, 103)[0], /1 working · 1 asking · 1 reported · 2 ready to close/);
+      assert.match(at(now, 125)[0], /1 working · 1 asking · 1 waiting for next step · 2 ready to close/);
       assert.match(plain[1], /child-number-2 .* working · bash 5s/);
       assert.match(plain[2], /\? .*child-number-3 .* asking/);
-      assert.match(plain[3], /● .*child-number-4 .* reported/);
-      assert.match(plain[4], /^│   ↳ reported · \/flock → Enter to read its pane +│$/);
+      assert.match(plain[3], /● .*child-number-4 .* waiting for next step/);
+      assert.match(plain[4], /^│   ↳ ✋ reported, the lead didn't reply · \/flock → m order · c close · Enter …│$/);
       assert.match(plain[5], /✓ .*child-number-1 .* ready to close · \/flock → c to close │/);
       // Too wide for one line at 80 columns: the status moves to its own line.
       assert.match(plain[6], /✓ .*child-number-5 \(worker\) +│$/);
       assert.match(plain[7], /^│   ↳ ready to close · merged · \/flock → c to close +│$/);
       // No question for the user: the report is the most urgent next step.
-      assert.match(plain[8], /^╰ ● child-number-4 reported · \/flock then Enter ─+╯$/);
+      assert.match(plain[8], /^╰ ✋ child-number-4 reported — the lead didn't reply · \/flock: m order · c clo…╯$/);
       const raw = (t: number) => { Date.now = () => t; return renderFlockPanelLines(agents, 80, phases); };
       assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
       assert.equal(raw(now)[5], raw(now + 500)[5], "ready to close is calm");
@@ -239,7 +239,7 @@ describe("subagents widget rendering", () => {
       const stalled = { ...child(3, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
       assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "done"], ["s2", "failed"]])), /^╰ ✗ child-number-2 failed · \/flock then p ─+╯$/);
       assert.match(hint([child(1, now), stalled], new Map([["s1", "done"]])), /^╰ ✗ child-number-3 is stalled · \/flock then p ─+╯$/);
-      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "reported"], ["s2", "failed"]])), /^╰ ● child-number-1 reported · \/flock then Enter ─+╯$/);
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "reported"], ["s2", "failed"]])), /^╰ ✋ child-number-1 reported — the lead didn't reply · \/flock: m order · c clo…╯$/);
     } finally {
       Date.now = originalNow;
     }
@@ -257,7 +257,7 @@ describe("subagents widget rendering", () => {
       const agents = [at(1, "question"), at(2, "failed"), at(3, "done"), at(4, "interrupted"), at(5, "reported")];
       const phases = new Map(agents.map((a) => [a.surface, a.phase]));
       const lines: string[] = renderFlockPanelLines(agents, 140, phases);
-      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["reported", "●", "reported"] } as const;
+      const expect = { 1: ["question", "?", "asking"], 2: ["failed", "✗", "failed"], 3: ["done", "✓", "ready to close"], 4: ["interrupted", "Ⅱ", "interrupted"], 5: ["reported", "●", "waiting for next step"] } as const;
       for (const [i, [phase, glyph, label]] of Object.entries(expect)) {
         const row = lines.find((line) => line.includes(`child-number-${i}`))!;
         const color = PALETTE[phase].ansi;
@@ -485,12 +485,14 @@ describe("subagent display helpers", () => {
 
     it("paints every widget state in its palette colour", () => {
       const expected: Record<string, string> = {
-        active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", waiting: "ready",
+        active: "working", working: "working", asking: "question", approval: "approval", reported: "reported", leadReading: "reported", nextQueued: "reported", parked: "reported", reportedLocal: "reported", waiting: "ready",
         idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
       };
       assert.deepEqual(WIDGET_PHASE, expected);
+      // RX-1: the lead reading a report and a queued next order have colours of their own.
+      const own: Record<string, string> = { leadReading: paletteModule.REPORTED_PALETTE.reading.ansi, nextQueued: paletteModule.REPORTED_PALETTE.queued.ansi, parked: paletteModule.PALETTE.ready.ansi };
       for (const [state, phase] of Object.entries(expected)) {
-        assert.ok(widgetIcon(state, 0, false).startsWith(paletteModule.PALETTE[phase as keyof typeof paletteModule.PALETTE].ansi), state);
+        assert.ok(widgetIcon(state, 0, false).startsWith(own[state] ?? paletteModule.PALETTE[phase as keyof typeof paletteModule.PALETTE].ansi), state);
       }
     });
 
@@ -742,7 +744,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const { PALETTE } = paletteModule;
     const userQ = makeChild(dir, "smoke", "%1", { questions: new Map([["q-1", { re: "wo-1", audience: "user", question: "Use the dev stack or nonprod? ".repeat(6) }]]) });
     const leadQ = makeChild(dir, "lead-q", "%2", { questions: new Map([["q-5", { audience: "orchestrator", question: "Which port?" }]]) });
-    const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "partial", chip: "partial", text: "Status: partial" } });
+    const review = makeChild(dir, "web", "%3", { lastReport: { re: "wo-4", status: "partial", chip: "partial", text: "Status: partial\nChanges: half\nOpen questions: Which schema?" } });
     const done = makeChild(dir, "docs", "%4");
     const idle = makeChild(dir, "api", "%5");
     const phases = new Map([["%1", "question"], ["%2", "question"], ["%3", "reported"], ["%4", "done"], ["%5", "ready"]]);
@@ -754,15 +756,17 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const userGuide = all.find((line: string) => line.includes("asks YOU"))!;
     assert.match(userGuide, /^│   ↳ asks YOU: "Use the dev stack or nonprod\? .*…" · \/flock → a to answer │$/);
     assert.ok(all.some((line: string) => /^│   ↳ asks the lead: "Which port\?" +│$/.test(line)), "lead questions say who answers, no key");
-    assert.ok(all.some((line: string) => /^│   ↳ reported on order 4 · \/flock → Enter to read its pane +│$/.test(line)));
+    // RX-1: who acts next, the report's gist (Open questions first) and the keys; the gist goes first when narrow.
+    assert.ok(text([review], 150).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply: "Which schema\?" · \/flock → m order · c close · Enter pane · n ask lead +│$/.test(line)));
+    assert.ok(text([review], 120).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply · \/flock → m order · c close · Enter pane · n ask lead +│$/.test(line)));
     assert.ok(all.some((line: string) => /docs .* ready to close · \/flock → c to close │$/.test(line)));
     assert.ok(render([userQ]).some((line: string) => line.includes(`${PALETTE.question.ansi}   ↳ asks YOU`)), "question guide is amber");
-    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.reported.ansi}   ↳ reported`)), "review guide is in the review colour");
+    assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.reported.ansi}   ↳ ✋ reported`)), "the waiting guide is in the reported colour");
 
     // Hint priority: question for you > review > ready to close > generic. A lead question is not the user's step.
     const hint = (agents: any[]) => text(agents).at(-1);
     assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/flock then a ─+╯$/);
-    assert.match(hint([idle, done, leadQ, review])!, /^╰ ● web reported on order 4 · \/flock then Enter ─+╯$/);
+    assert.match(text([idle, done, leadQ, review], 130).at(-1)!, /^╰ ✋ web reported partial on order 4 — the lead didn't reply · \/flock: m order · c close · Enter pane · n ask lead ─+╯$/);
     assert.match(hint([idle, leadQ, done])!, /^╰ ✓ docs is ready to close · \/flock then c ─+╯$/);
     assert.match(hint([idle, leadQ])!, /^╰ \/flock to open the dashboard ─+╯$/);
     // Bold, in the state's colour.
@@ -784,7 +788,8 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const phases = new Map([["%5", "approval"], ["%3", "reported"]]);
     const render = () => renderFlockPanelLines([review, repo], 110, phases, on);
     const lines = strip(render());
-    assert.match(lines[0], /· 1 needs approval · 1 reported/);
+    // A done report shows `reported` only while a message for it is queued: its next order, not your step.
+    assert.match(lines[0], /· 1 needs approval · 1 next order queued/);
     assert.ok(lines.some((line: string) => /◆ .*◆5 api order 2 .* needs approval │$/.test(line)), lines.join("\n"));
     assert.ok(lines.some((line: string) => /^│   ↳ asks YOU to approve a launch in its pane · \/flock → Enter to approve there +│$/.test(line)));
     // It blocks the child like a question for you: it leads the hint, in amber.
@@ -1010,7 +1015,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.deepEqual(states, {
       asking: ["asking · question 1 → YOU", "question"],
       approval: ["needs approval", "approval"],
-      reported: ["reported", "reported"],
+      reported: ["next order queued", undefined],
       failed: ["failed", "failed"],
       unmerged: ["done · not merged", undefined],
       unchecked: ["done · not merged", undefined],

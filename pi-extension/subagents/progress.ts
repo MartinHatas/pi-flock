@@ -26,8 +26,8 @@ export type ProgressState = {
   order?: string;
   /** Checkout shown on the card header's right side. */
   location?: string;
-  /** What the human should do now, in the state colour: `full` on the card, `short` on the compact card and the footer. */
-  next?: { full: string; short: string };
+  /** What the human should do now, in the state colour: `full` on the card, `short` on the compact card and the footer; `calm`: not the human's turn, no pulse (RX-1). */
+  next?: { full: string; short: string; calm?: boolean };
 };
 
 export type ProgressOptions = {
@@ -128,7 +128,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
     if (!ctx?.hasUI) return stopTimer();
     const recap = latestRecap(ctx);
     const state = stateFor(ctx);
-    const attention = ATTENTION_PHASES.has(state.phase);
+    const attention = ATTENTION_PHASES.has(state.phase) && !state.next?.calm;
     const kind = reducedMotion() ? undefined : state.spinning ? "spin" : attention ? "pulse" : undefined;
     if (kind !== timerKind) {
       stopTimer();

@@ -105,6 +105,19 @@ export interface RunningSubagent {
    * hasn't ended. `message`: the lead (or the user) sent the child something since; the next report decides.
    */
   autoCloseWait?: "lead-run" | "message";
+  /**
+   * RX-1: what reached the child since its latest report, for who acts next (orders.ts reportedStep): `turn` an order,
+   * answer or cancel; `info` an info (`text`: its first line); `local` a turn the user typed in its pane. `seq`: the number
+   * of the latest report the child had written then (reports.ts readReportSeq); it answers reports up to that one, and a
+   * report with a higher number clears it. Among replies to one report an info never replaces a turn.
+   */
+  reply?: { kind: "turn" | "info" | "local"; seq: number; text?: string };
+  /** RX-1: the number of the child's latest report the lead took (its `seq`). */
+  reportSeq?: number;
+  /** RX-1: reconnected after a lead reload with no reply established for its latest report: calm until a lead run settles. */
+  unsure?: boolean;
+  /** RX-1 dashboard `n`: when it asked the lead (time and lead settle count); it holds until a lead run settles, or 30 s idle. */
+  askedLead?: { settles: number; at: number };
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */
