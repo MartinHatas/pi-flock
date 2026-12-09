@@ -1,14 +1,16 @@
 /**
  * Review gate: whether a `reviewer` child checks a writing child's finished work before the lead sees the report.
- * Mode `off | ask | auto` (index.ts keeps `reviewGate.mode` current; off whenever flock mode is off).
+ * Mode `off | ask | auto | always` (index.ts keeps `reviewGate.mode` current; off whenever flock mode is off).
  *
  * deliverPendingReport (orders.ts) asks gateReport about each terminal report. A report qualifies when its status is
  * done (not late, cancelled or unknown-order), the child is persistent and can write, and its Branch/commit names a
  * commit with commits past the child's base (the worktree's start commit, else the merge base with the default
- * branch) that no earlier review or skip already covered. A qualifying report is held, its file staying in the
- * child's `.reports/`, until the user decides (`ask`) or the reviewer launched (`auto`); the decision is saved in
- * `<registryDir>/reviews.json` before the report goes on with one trailer line, so a lead restart re-reads the file
- * and delivers it with the same trailer instead of asking again.
+ * branch) that no earlier review or skip already covered. `ask` holds a qualifying report, its file staying in the
+ * child's `.reports/`, until the user decides; `always` holds it until the reviewer launched; `auto` delivers it at
+ * once with a hint line and the lead decides with subagent_review (its run settling undecided records `lead: no
+ * review`). After AUTO_REVIEW_ROUNDS reviews in a child's fix loop, `auto` and `always` ask the user instead. The
+ * decision is saved in `<registryDir>/reviews.json` before the report goes on with one trailer line, so a lead
+ * restart re-reads the file and delivers it with the same trailer instead of asking again.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -22,11 +24,21 @@ import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
 
-export const REVIEW_MODES = ["off", "ask", "auto"] as const;
+/** off: no gate. ask: the user decides. auto: the lead decides (subagent_review). always: the reviewer starts. */
+export const REVIEW_MODES = ["off", "ask", "auto", "always"] as const;
 export type ReviewMode = (typeof REVIEW_MODES)[number];
 export const nextReviewMode = (mode: ReviewMode): ReviewMode => REVIEW_MODES[(REVIEW_MODES.indexOf(mode) + 1) % REVIEW_MODES.length];
-/** In auto, a child's fix loop gets this many reviews; the next one asks the user again. */
+/** In auto and always, a child's fix loop gets this many reviews; the next one asks the user again. */
 export const AUTO_REVIEW_ROUNDS = 3;
+/**
+ * The mode a persisted `flock-review` entry means. RG-1 wrote `{ mode }` with `auto` = reviewer starts, today's
+ * `always`; entries written since carry `v: 2`.
+ */
+export function savedReviewMode(data: unknown): ReviewMode | undefined {
+  const { mode, v } = (data ?? {}) as { mode?: unknown; v?: unknown };
+  if (!(REVIEW_MODES as readonly unknown[]).includes(mode)) return undefined;
+  return v === 2 ? mode as ReviewMode : mode === "auto" ? "always" : mode as ReviewMode;
+}
 
 /** What index.ts launches: a `reviewer` named `name` (made unique) in `cwd` with `task`, running `review`. Resolves to its name. */
 /** `signal`: the lead session's review work; aborted (shutdown, reload), the launch must not send the reviewer's command. */
@@ -35,7 +47,7 @@ export type ReviewLaunch = { name: string; cwd: string; task: string; review: Re
 /** Shared with index.ts, which owns the switch and the launch path. Fields, never `export let` (Pi's loader freezes bindings). */
 export const reviewGate = {
   mode: "off" as ReviewMode,
-  /** The dialog's `a` always: switch to auto and persist it. */
+  /** The dialog's `a` always: switch to always and persist it. */
   always: () => {},
   launch: (_spec: ReviewLaunch): Promise<string> => Promise.reject(new Error("no reviewer launcher")),
 };
@@ -47,12 +59,21 @@ export type ReviewRecord = {
   state: "starting" | "running" | "done" | "failed" | "lost";
   reviewer?: string; error?: string; note?: string;
   verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; findings?: string[];
+  /** When it started (ms); missing in RG-1 records. */
+  at?: number;
 };
+/** A review target's size, for the auto hint. */
+type Stat = { commits: number; files: number; added: number; deleted: number };
 /**
  * The decision on one held report, by `<child>/<report file>`: the review it got, or why none (`skipped`: by the user, no UI
- * to ask, or the dialog failed with `error`).
+ * to ask, or the dialog failed with `error`). `lead`: the lead decides (auto): `pending` until it calls subagent_review
+ * (`review`, `skip` with `reason`) or its run settles without a decision (`none`). `delivered`: the report reached the
+ * lead, so the next settled run without a decision is `none`. `at`: when it was decided (ms).
  */
-type Decision = { child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string };
+type Decision = {
+  child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string;
+  lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; stat?: Stat; delivered?: boolean; at?: number;
+};
 type Store = { seq: number; reviews: Record<string, ReviewRecord>; decisions: Record<string, Decision> };
 
 /** Stores by registry dir ("" for children without one: memory only). */
@@ -195,8 +216,12 @@ function target(child: RunningSubagent, fields: ReportFields | undefined, re: st
 function priorDecision(registryDir: string | undefined, child: string, sha: string): Decision | undefined {
   const record = childReviews(registryDir, child).filter((review) => review.sha === sha && review.state !== "failed" && review.state !== "lost").at(-1);
   if (record) return { child, sha, review: record.id };
-  const skip = Object.values(store(registryDir).decisions).find((decision) => decision.child === child && decision.sha === sha && (decision.skipped === "user" || decision.skipped === "headless"));
-  return skip && { child, sha, skipped: skip.skipped };
+  // The lead deciding, or having decided without a review, covers the commit too.
+  const skip = Object.values(store(registryDir).decisions).find((decision) => decision.child === child && decision.sha === sha
+    && (decision.skipped === "user" || decision.skipped === "headless" || (decision.lead && decision.lead !== "review")));
+  if (!skip) return;
+  const { review: _review, delivered: _delivered, ...shared } = skip;
+  return shared;
 }
 
 /** Trigger 2a–2d: the review target of a terminal report, or why it doesn't qualify. */
@@ -239,7 +264,18 @@ export function holdsReport(sessionFile: string): boolean {
 
 const short = (sha: string) => sha.slice(0, 7);
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The auto hint: what the lead decides on, and the two calls that decide it. */
+export function autoHint(child: string, sha: string, stat: Stat | undefined): string {
+  const size = stat ? `${plural(stat.commits, "commit")} · ${plural(stat.files, "file")} +${stat.added} −${stat.deleted} ` : "";
+  return `Review gate auto: ${size}@${short(sha)}; call subagent_review({name:"${child}"}) to review, or subagent_review({name:"${child}", skip:true, reason:"…"}).`;
+}
+
 function trailer(registryDir: string | undefined, decision: Decision): string {
+  if (decision.lead === "pending") return autoHint(decision.child, decision.sha, decision.stat);
+  if (decision.lead === "skip") return `Review skipped by the lead: ${oneLine(decision.reason ?? "")}`;
+  if (decision.lead === "none") return "Review not started: the lead's run ended without a review decision (lead: no review).";
   if (decision.skipped === "headless") return `Review skipped: no UI to ask. /flock review ${decision.child} starts one.`;
   if (decision.skipped === "error") return `Review not decided: the review dialog failed${decision.error ? ` (${oneLine(decision.error)})` : ""}. /flock review ${decision.child} starts one.`;
   if (decision.skipped) return "Review skipped by user.";
@@ -286,15 +322,30 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     save(child.registryDir);
     return { trailer: trailer(child.registryDir, prior) };
   }
+  // Auto: the report goes on now, and the lead decides; past the round cap the user does.
+  if (reviewGate.mode === "auto" && found.round <= AUTO_REVIEW_ROUNDS) {
+    const decision = leadDecision(found);
+    reviews.decisions[envelope] = decision;
+    save(child.registryDir);
+    updateWidget();
+    return { trailer: trailer(child.registryDir, decision) };
+  }
   held.set(file, entry);
   updateWidget();
   void decide(found, envelope, file, reviewSession.controller.signal);
   return { hold: true };
 }
 
+/** The lead decides on `found` (auto, or the dialog's `l`). */
+function leadDecision(found: ReviewTarget): Decision {
+  return {
+    child: found.child, sha: found.sha, lead: "pending", ...(found.re ? { re: found.re } : {}), ...(found.branch ? { branch: found.branch } : {}),
+    stat: { commits: found.commits, files: found.files, added: found.added, deleted: found.deleted }, at: Date.now(),
+  };
+}
+
 /** The dialog's summary of a review target. */
 export function reviewSummary(found: ReviewTarget): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   return [
     `${found.branch ? `${found.branch}@` : ""}${short(found.sha)} · ${plural(found.commits, "commit")} · ${plural(found.files, "file")} +${found.added} −${found.deleted}`,
     `Goal: ${found.goal ?? "(no Goal line in the order)"}`,
@@ -311,12 +362,13 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
   const base = { child: found.child, sha: found.sha };
   let decision: Decision;
   try {
-    const auto = reviewGate.mode === "auto" && found.round <= AUTO_REVIEW_ROUNDS;
-    const title = `${found.child}${found.re ? ` · ${found.re}` : ""}${reviewGate.mode === "auto" && !auto ? ` · round ${found.round}, auto paused` : ""}`;
-    const choice: ReviewChoice = auto ? { action: "review" } : await askReview(live.ctx ?? { hasUI: false } as any, { title, lines: reviewSummary(found) }, live.pi?.events, signal);
+    const always = reviewGate.mode === "always" && found.round <= AUTO_REVIEW_ROUNDS;
+    const paused = (reviewGate.mode === "always" || reviewGate.mode === "auto") && !always;
+    const title = `${found.child}${found.re ? ` · ${found.re}` : ""}${paused ? ` · round ${found.round}, ${reviewGate.mode} paused` : ""}`;
+    const choice: ReviewChoice = always ? { action: "review" } : await askReview(live.ctx ?? { hasUI: false } as any, { title, lines: reviewSummary(found) }, live.pi?.events, signal);
     if (signal.aborted || choice.aborted) return;
     if (choice.action === "always") reviewGate.always();
-    if (choice.action === "skip") decision = { ...base, skipped: choice.headless ? "headless" : "user" };
+    if (choice.action === "skip") decision = { ...base, skipped: choice.headless ? "headless" : "user", at: Date.now() };
     else {
       // Saved with the review's id, before the launch: a lead that stops meanwhile still delivers the report with its review.
       const decisions = store(found.registryDir).decisions;
@@ -325,7 +377,7 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
     }
   } catch (error) {
     if (signal.aborted) return;
-    decision = { ...base, skipped: "error", error: (error as Error)?.message ?? String(error) };
+    decision = { ...base, skipped: "error", error: (error as Error)?.message ?? String(error), at: Date.now() };
   }
   settle(file, decision);
 }
@@ -396,7 +448,7 @@ function startReview(found: ReviewTarget, note?: string, decided?: (id: string) 
   decided?.(id);
   const record: ReviewRecord = {
     id, child: found.child, ...(found.re ? { re: found.re } : {}), sha: found.sha, base: found.base, ...(found.branch ? { branch: found.branch } : {}),
-    round: found.round, state: "starting", ...(note ? { note } : {}),
+    round: found.round, state: "starting", ...(note ? { note } : {}), at: Date.now(),
   };
   reviews.reviews[id] = record;
   save(found.registryDir); // the id is never handed out twice
@@ -448,6 +500,78 @@ export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; 
   const text = `You started review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} (${record.reviewer}); its verdict arrives as the reviewer's result.`;
   live.pi?.sendMessage({ customType: "flock_review", content: text, display: true, details: { id: record.id, child: child.name, re: found.re, sha: found.sha, reviewer: record.reviewer } }, { triggerTurn: false });
   return { ok: true, text: humanIds(text) };
+}
+
+// ── The lead decides (auto) ──
+
+/** The child's decisions the lead still has to make, by envelope; oldest first. */
+function leadPending(registryDir: string | undefined, child: string): Array<[string, Decision]> {
+  return Object.entries(store(registryDir).decisions)
+    .filter(([, decision]) => decision.child === child && decision.lead === "pending")
+    .sort(([, a], [, b]) => (a.at ?? 0) - (b.at ?? 0));
+}
+
+/** A report whose decision is the lead's reached its session (orders.ts apply): its next settled run decides. */
+export function reviewDelivered(child: Pick<RunningSubagent, "name" | "registryDir">, file: string): void {
+  const decision = store(child.registryDir).decisions[`${child.name}/${basename(file)}`];
+  if (decision?.lead !== "pending" || decision.delivered) return;
+  decision.delivered = true;
+  save(child.registryDir);
+}
+
+/** The lead's run settled: each delivered report it left undecided is recorded as `lead: no review`. */
+export function leadRunSettled(): void {
+  for (const [registryDir, reviews] of stores) {
+    let changed = false;
+    for (const decision of Object.values(reviews.decisions)) {
+      if (decision.lead !== "pending" || !decision.delivered) continue;
+      Object.assign(decision, { lead: "none", at: Date.now() });
+      delete decision.delivered;
+      changed = true;
+    }
+    if (changed) save(registryDir || undefined);
+  }
+  updateWidget();
+}
+
+export type LeadReviewResult = { ok: boolean; text: string; details: Record<string, unknown> };
+
+/**
+ * subagent_review: the lead's decision on a child's work, auto mode only. With a report waiting for its decision, that
+ * commit is reviewed (`note` for the reviewer) or skipped with `reason`; without one, `name`'s last reported commit is
+ * reviewed like `/flock review <name>`. One active review per commit, whichever path started it.
+ */
+export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string }): Promise<LeadReviewResult> {
+  const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
+  if (reviewGate.mode !== "auto") return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
+  if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
+  const pending = leadPending(child.registryDir, child.name);
+  const latest = pending.at(-1)?.[1];
+  // Every report of the same commit shares the decision.
+  const decide = (decision: Omit<Decision, "child" | "sha">) => {
+    for (const [, entry] of pending) if (entry.sha === latest!.sha) Object.assign(entry, decision, { at: Date.now() });
+    save(child.registryDir);
+    updateWidget();
+  };
+  if (params.skip) {
+    const reason = params.reason?.trim();
+    if (!reason) return refuse("A skip needs a reason: subagent_review({name, skip: true, reason: \"…\"}).");
+    if (!latest) return refuse(`No report of "${child.name}" waits for your review decision.`);
+    decide({ lead: "skip", reason });
+    return { ok: true, text: `Review of "${child.name}" @${short(latest.sha)} skipped: ${oneLine(reason)}.`, details: { name: child.name, sha: latest.sha, skipped: true, reason } };
+  }
+  const { fields, re } = latest ? { fields: { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}) }, re: latest.re } : manualTarget(child);
+  const found = target(child, fields, re, true);
+  if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`);
+  const note = params.note?.trim() || undefined;
+  const { record, shared } = await startOrShare(found, note, latest ? (id) => decide({ lead: "review", review: id }) : undefined);
+  const details = { name: child.name, id: record.id, re: found.re, sha: found.sha, reviewer: record.reviewer, state: record.state, ...(note ? { note } : {}) };
+  if (record.state === "failed") return { ok: false, text: `Review ${record.id} of "${child.name}" could not start: ${record.error}. /flock review ${child.name} retries.`, details: { ...details, error: record.error } };
+  return {
+    ok: true,
+    text: `Review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} ${shared ? "is already running" : "started"} (${record.reviewer}); wait for its verdict, tagged "Review ${record.id} of …", before merging.`,
+    details,
+  };
 }
 
 // ── The verdict ──
@@ -512,9 +636,13 @@ export function reconcileReviews(registryDir: string, running: ReadonlySet<strin
 
 // ── What the panel shows ──
 
-/** `review pending` (held for a decision), `reviewing` (any review of it running), or `reviewed: <verdict>` of its latest finished review. */
+/**
+ * `review pending` (held for a decision), `lead deciding` (auto), `reviewing` (any review of it running), or
+ * `reviewed: <verdict>` of its latest finished review.
+ */
 export function reviewStatus(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir">): string | undefined {
   if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile)) return "review pending";
+  if (leadPending(child.registryDir, child.name).length) return "lead deciding";
   const reviews = childReviews(child.registryDir, child.name);
   if (reviews.some((record) => record.state === "starting" || record.state === "running")) return "reviewing";
   const latest = reviews.filter((record) => record.state === "done").at(-1);
@@ -522,13 +650,13 @@ export function reviewStatus(child: Pick<RunningSubagent, "name" | "sessionFile"
 }
 
 /**
- * Autoclose waits while any review of the child is pending or running, and while the latest finished review of its
+ * Autoclose waits while any review of the child is pending, waits for the lead's decision, or is running, and while the latest finished review of its
  * current work (the commit of its last report; any, when that names none) is BLOCK or has a P0 or P1: the lead has
  * a fix to send. A newer commit with no review of its own is not held by an older one's findings.
  */
 export function reviewHoldsClose(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir" | "lastReport">): boolean {
   const status = reviewStatus(child);
-  if (status === "review pending" || status === "reviewing") return true;
+  if (status === "review pending" || status === "lead deciding" || status === "reviewing") return true;
   const commit = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
   const latest = childReviews(child.registryDir, child.name)
     .filter((record) => record.state === "done" && (!commit || record.sha.startsWith(commit) || commit.startsWith(record.sha)))

@@ -87,7 +87,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "o", label: "o", action: "flock", text: "delegate on/off (flock mode): on, the lead hands work to children; off, a plain pi session" },
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
-  { key: "v", label: "v", action: "review", text: "review gate off → ask → auto: whether a reviewer checks a child's done work with new commits" },
+  { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always)" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"], string> = {

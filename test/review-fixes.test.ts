@@ -65,12 +65,12 @@ describe("finding 2: one review per commit", () => {
     for (const text of contents()) assert.match(text, /\n\nReview rv-1 started \(review-api\); wait for its verdict before merging\.$/);
   });
 
-  it("auto: the second report of a commit under review carries the wait line too", async () => {
+  it("always: the second report of a commit under review carries the wait line too", async () => {
     const { contents, launches } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
     setOrderState(api, "wo-2", "accepted", "Goal: next");
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha, "done", "wo-1"));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "wo-1");
@@ -160,7 +160,7 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     const { launches, contents } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -179,7 +179,7 @@ describe("finding 4: autoclose sees every review and open findings", () => {
     const { launches, contents } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -201,7 +201,7 @@ describe("finding 5: a failed reviewer decides nothing", () => {
     const { launches, contents } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");

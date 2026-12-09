@@ -16,7 +16,7 @@ export const TOGGLE_SHORTCUTS = {
   flock: { key: "ctrl+alt+d", description: "Toggle delegate (flock mode)" },
   autospawn: { key: "ctrl+alt+s", description: "Toggle autospawn" },
   autoclose: { key: "ctrl+alt+c", description: "Toggle autoclose" },
-  review: { key: "ctrl+alt+r", description: "Cycle the review gate: off → ask → auto" },
+  review: { key: "ctrl+alt+r", description: "Cycle the review gate: off → ask → auto → always" },
 } as const;
 export type FlockToggle = keyof typeof TOGGLE_SHORTCUTS;
 
@@ -97,7 +97,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "off", description: "Flock mode off" },
   { name: "autospawn", description: "Autospawn on|off: launch without the approval preview", args: true },
   { name: "autoclose", description: "Autoclose on|off: close finished children", args: true },
-  { name: "review", description: "Review gate off|ask|auto, or review <child>'s last reported commit now", args: true },
+  { name: "review", description: "Review gate off|ask|auto|always, or review <child>'s last reported commit now", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
@@ -167,9 +167,10 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
 }
 
 const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
-  off: "Done reports go straight to the lead",
-  ask: "Ask before reviewing a child's done work with new commits",
-  auto: "Review a child's done work with new commits without asking",
+  off: "Done reports go straight to the lead; /flock review <child> still reviews",
+  ask: "Ask you before reviewing a child's done work with new commits",
+  auto: "The lead decides with subagent_review whether a child's done work is reviewed",
+  always: "Review a child's done work with new commits without asking",
 };
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
@@ -216,7 +217,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "review":
       if ((REVIEW_MODES as readonly string[]).includes(arg)) return host.setReview(ctx, arg as ReviewMode);
       if (arg) return host.reviewChild(ctx, arg);
-      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto, or /flock review <child> to review its last reported commit now.`, "info");
+      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto|always, or /flock review <child> to review its last reported commit now.`, "info");
   }
   return dashboard(ctx, host);
 }

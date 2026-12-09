@@ -66,7 +66,7 @@ export function lead(opts: { ui?: boolean; failUi?: boolean } = {}) {
   const launches: any[] = [];
   reviewGate.launch = async (spec) => { launches.push(spec); return `${spec.name}`; };
   const always: string[] = [];
-  reviewGate.always = () => { always.push("auto"); reviewGate.mode = "auto"; };
+  reviewGate.always = () => { always.push("always"); reviewGate.mode = "always"; };
   const dialogs: string[][] = [];
   const keys: string[] = [];
   if (opts.ui) {

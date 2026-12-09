@@ -41,7 +41,7 @@ describe("review trigger (2a–2e)", () => {
     const { contents, launches } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the first report");
@@ -53,11 +53,11 @@ describe("review trigger (2a–2e)", () => {
 });
 
 describe("ask and auto", () => {
-  it("auto: the report goes on with the trailer; the reviewer gets goal, acceptance, range, contract; the row shows reviewing", async () => {
+  it("always: the report goes on with the trailer; the reviewer gets goal, acceptance, range, contract; the row shows reviewing", async () => {
     const { contents, launches, sentMessages } = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -112,7 +112,7 @@ describe("ask and auto", () => {
     assert.ok(launches[0].task.includes("Focus from the user: check the cache invalidation"));
   });
 
-  it("ask: a always reviews this one and switches the gate to auto", async () => {
+  it("ask: a always reviews this one and switches the gate to always", async () => {
     const { contents, keys, always, launches } = lead({ ui: true });
     const { cwd, base, sha } = repo();
     reviewGate.mode = "ask";
@@ -121,7 +121,7 @@ describe("ask and auto", () => {
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
-    assert.deepEqual(always, ["auto"]);
+    assert.deepEqual(always, ["always"]);
     assert.equal(launches.length, 1);
   });
 
@@ -151,7 +151,7 @@ describe("ask and auto", () => {
     reviewGate.launch = async () => { throw new Error("tmux not available"); };
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);
     await until(() => contents().length === 1, "the report");
@@ -163,7 +163,7 @@ describe("ask and auto", () => {
     const pi = lead();
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
-    reviewGate.mode = "auto";
+    reviewGate.mode = "always";
     pi.lead.start(); // busy: the decided report waits for the lead
     queueReport(api.sessionFile, report(sha));
     deliverPendingReport(api);

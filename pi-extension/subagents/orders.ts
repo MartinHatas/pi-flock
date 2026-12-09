@@ -6,7 +6,7 @@ import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.
 import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, heldReports, holdsReport } from "./review.ts";
+import { gateReport, heldReports, holdsReport, reviewDelivered } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -605,7 +605,11 @@ export function deliverPendingReport(running: RunningSubagent): void {
       behindHeld = true;
       return false;
     }
-    return handOff(file, running.sessionFile, () => reportMessage(running, payload, gate.trailer));
+    return handOff(file, running.sessionFile, () => {
+      const message = reportMessage(running, payload, gate.trailer);
+      // In auto, the lead's run that took the report decides its review (review.ts).
+      return { ...message, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
+    });
   });
 }
 
