@@ -73,6 +73,7 @@ import {
   openOrdersLabel,
   noteUserMessage,
   sendUserMessage,
+  askLeadFor,
   setOrderState,
   dropHandoffs,
   reconcileEndedChildren,
@@ -814,6 +815,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "Reply to a child's ask_question with kind `answer` and `re` = the question id (e.g. q-3), not a new order. A question marked for the USER must go to the user (ask_user_question); relay their answer.",
         "Stop an order with kind `cancel` and `re` = its id (e.g. wo-7); a closed child cannot be cancelled.",
         "Expect exactly one report per order, tagged with its id (`reports on wo-7`). Don't resend an order that is queued or accepted; wait for its report.",
+        "After a child's report that is not `Status: done`, give it its next step in the same turn: an order or an answer with subagent_message, or close it (ask the user to, with /flock → c). Don't end the turn leaving a reported child without a next step unless you asked the user something about it.",
       ],
       parameters: Type.Object({
         name: Type.String({
@@ -971,6 +973,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       try {
         if (!peekSurface(child.surface, `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`)) await peekOverlay(ctx, child.name, capturePane(child.surface));
       } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+    },
+    askLead: (ctx, name) => {
+      const child = findChild(ctx, name);
+      if (!child) return;
+      if (askLeadFor(child, live.childPhases.get(child.surface))) ctx.ui.notify(`Asked the lead for ${name}'s next step.`, "info");
+      else ctx.ui.notify(`${name} isn't waiting for the lead's next step.`, "info");
     },
     // The pane watcher sees the pane vanish and reports the close as usual.
     close: (ctx, name) => {

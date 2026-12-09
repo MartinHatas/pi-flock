@@ -33,6 +33,21 @@ export const PALETTE: Record<StatePhase, Swatch> = {
 };
 
 /**
+ * RX-1: who acts next on a child that reported (`@pi-child-phase` reported), worked out by the lead and marked on its pane
+ * (`@pi-child-step`). `reading`: the lead's run that took the report is going (or the report is on its way to it);
+ * `waiting`: that run ended and the child got nothing since: nobody acts, the user decides; `queued`: a message from the lead is on
+ * its way to it; `local`: the user typed a turn in its pane since (A2-25), it is theirs.
+ */
+export type ReportedStep = "reading" | "waiting" | "queued" | "local";
+
+/** Swatches of the reported steps that differ from `reported` (`local` keeps it, calm). */
+export const REPORTED_PALETTE: Record<Exclude<ReportedStep, "local">, Swatch> = {
+  reading: { tmux: "colour33", ansi: fg(33), glyph: "◇", word: "lead reading", meaning: "the lead's run is reading its report; nothing for you yet" },
+  waiting: { ...PALETTE.reported, word: "waiting for next step", meaning: "reported, and the lead's run ended without a reply: send an order, close it, or ask the lead (n)" },
+  queued: { tmux: "colour39", ansi: fg(39), glyph: "◈", word: "next order queued", meaning: "the lead's next message is on its way to it" },
+};
+
+/**
  * What a reviewer's check of a child's work stands at; "review" only ever means a reviewer agent's session.
  * `decision`: the user decides (counts as attention); `lead`: the lead decides (auto); `reviewing`: a reviewer runs;
  * `ok`, `block` (BLOCK or any P0/P1), `failed` (failed, lost or no verdict), `skipped` (by the user or the lead).

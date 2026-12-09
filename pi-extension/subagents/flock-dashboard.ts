@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
-import { ACCENT, PALETTE, paintReviewMode, RESET, REVIEW_PALETTE, type StatePhase } from "./palette.ts";
+import { ACCENT, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, type StatePhase } from "./palette.ts";
 import { displayPath, hangingWrap, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
@@ -54,6 +54,8 @@ export type DashboardChild = {
   reminded: boolean;
   /** Set when the child needs the user: asking, reported, failed or stalled, or ready to close. */
   attention?: Attention;
+  /** RX-1: it reported and the lead's run ended without a reply: `reported partial on order 3` and the report's gist. */
+  waiting?: { head: string; gist?: string };
 };
 /**
  * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
@@ -76,7 +78,7 @@ export type DashboardView = {
 };
 
 /** `decide`: Enter on a child whose done work waits for your review decision; `verdict`: Enter on a finished review line. */
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide" | "verdict";
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide" | "verdict";
 /** `review`: the review line Enter was pressed on. */
 export type DashboardPick = { action: DashboardAction; name?: string; review?: string };
 
@@ -88,6 +90,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
+  { key: "n", label: "n", action: "askLead", text: "ask the lead for the next step of a child waiting for one (once per lead run)" },
   { key: "r", label: "r", action: "reviewNow", text: "review now: a reviewer checks the commit of the child's last report (else its checkout's HEAD), in any review mode" },
   { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
@@ -100,7 +103,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"] | "decide" | "verdict", string> = {
-  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", reviewNow: "review", worktrees: "worktrees",
+  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review", worktrees: "worktrees",
   goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", help: "keys",
   decide: "decide", verdict: "verdict",
 };
@@ -163,7 +166,9 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; 
   { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
   { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "Enter → decide whether a reviewer checks it" },
   { phase: "failed", glyph: REVIEW_PALETTE.block.glyph, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
-  { phase: "reported", when: PALETTE.reported.word, todo: "Enter → read the report in its pane; m sends the next order" },
+  { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, Enter reads its pane, n asks the lead" },
+  { phase: "working", glyph: REPORTED_PALETTE.reading.glyph, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
+  { phase: "working", glyph: REPORTED_PALETTE.queued.glyph, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
   { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },
@@ -201,6 +206,7 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
     case "cancel": return cancelTargets(child).length > 0;
+    case "askLead": return !!child?.waiting && !child.closed;
     case "reviewNow": return !!child && !child.closed && !!child.cwd;
     case "spawn": case "autospawn": case "review": return view.flockOn;
     default: return true;
@@ -405,6 +411,23 @@ export function questionBanner(q: DashboardQuestion, width: number): string[] {
   ];
 }
 
+/** RX-1: the dashboard keys that move a child waiting for its next step. */
+export const WAITING_ACTIONS = "m send order · c close · Enter open pane · n ask lead";
+
+/** RX-1: boxed banner for a child waiting for its next step: what it reported, its gist, and the keys that move it. */
+export function waitingBanner(name: string, waiting: NonNullable<DashboardChild["waiting"]>, width: number): string[] {
+  const colour = PALETTE.reported.ansi;
+  const w = Math.max(16, width);
+  const title = ` ✋ ${name} ${waiting.head} — the lead didn't reply `;
+  const row = (text: string) => `${colour}│${RESET} ${text}${" ".repeat(Math.max(0, w - 4 - visibleWidth(text)))} ${colour}│${RESET}`;
+  return [
+    `${colour}╭─${BOLD}${truncateToWidth(title, w - 3)}${RESET}${colour}${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}╮${RESET}`,
+    ...(waiting.gist ? wrapTextWithAnsi(oneLine(waiting.gist), w - 4).slice(0, 3).map(row) : []),
+    row(`${colour}${BOLD}${truncateToWidth(WAITING_ACTIONS, w - 4, "…")}${RESET}`),
+    `${colour}╰${"─".repeat(w - 2)}╯${RESET}`,
+  ];
+}
+
 /** The Reviews section: one line per round (the selected one marked), the latest P0/P1 headlines under them. */
 function reviewLines(child: DashboardChild, selected: string | undefined): string[] {
   if (!child.reviews?.length) return [];
@@ -423,7 +446,7 @@ function detailLines(child: DashboardChild, width: number, selectedReview?: stri
   const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
   const asked = firstQuestion(child.questions);
   const lines = [
-    ...(asked ? [...questionBanner(asked, width), ""] : []),
+    ...(asked ? [...questionBanner(asked, width), ""] : child.waiting ? [...waitingBanner(child.name, child.waiting, width), ""] : []),
     `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
     "",
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),

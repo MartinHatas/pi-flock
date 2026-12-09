@@ -103,8 +103,9 @@ export interface RunningSubagent {
   /**
    * A2-32: why autoclose holds this child's latest report. `lead-run`: the lead's run that took it
    * hasn't ended. `message`: the lead (or the user) sent the child something since; the next report decides.
+   * `local` (RX-1): after a non-done report, the user typed a turn in its pane; that turn is theirs, the lead owes no reply.
    */
-  autoCloseWait?: "lead-run" | "message";
+  autoCloseWait?: "lead-run" | "message" | "local";
   /** Spawner artifact dir whose name registry holds this child's v2 id counters. */
   registryDir?: string;
   /** Protocol v2 orders by id; loaded lazily from `${sessionFile}.orders.json`. */

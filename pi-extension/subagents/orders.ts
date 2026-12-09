@@ -2,8 +2,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.ts";
-import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
+import { formatInboxMessage, inboxPending, queueInboxMessage, scanInbox } from "./child-inbox.ts";
+import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.ts";
+import type { ReportedStep } from "./palette.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
@@ -450,6 +451,41 @@ function reportsInFlight(sessionFile: string): Set<string> {
     }
   } catch {}
   return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile), ...queued]);
+}
+
+/**
+ * RX-1: who acts next on a child whose pane says `reported`. `reading`: the lead's run that took its report is going
+ * (A2-32 `lead-run`), or a report of it is on its way to the lead; `local`: the user typed a turn in its pane since;
+ * `queued`: a message for it is queued (a done report shows `reported` only then); else `waiting`: nobody acts.
+ */
+export function reportedStep(running: RunningSubagent): ReportedStep {
+  if (running.autoCloseWait === "lead-run" || reportsInFlight(running.sessionFile).size) return "reading";
+  if (running.autoCloseWait === "local") return "local";
+  if (openOrders(running).queued.length || running.lastReport?.status === "done" || inboxPending(running.sessionFile)) return "queued";
+  return "waiting";
+}
+
+/** `"api" waits for your next step on wo-3 (partial: <gist>). …`: what dashboard `n` sends the lead. */
+export function askLeadText(running: Pick<RunningSubagent, "name" | "lastReport">): string {
+  const report = running.lastReport;
+  const gist = report && reportGist(report.text);
+  const about = report ? ` (${report.status}${gist ? `: ${oneLine(gist).slice(0, 200)}` : ""})` : "";
+  return `"${running.name}" waits for your next step${report?.re ? ` on ${report.re}` : ""}${about}. Reply with an order, answer, or close it.`;
+}
+
+/**
+ * RX-1 dashboard `n`: ask the lead for the next step of a child waiting for it. It reads `lead reading` until the run
+ * that takes the message settles, so a second press sends nothing. False when the child isn't waiting.
+ */
+export function askLeadFor(running: RunningSubagent, phase: string | undefined): boolean {
+  if (phase !== "reported" || reportedStep(running) !== "waiting" || !live.pi) return false;
+  running.autoCloseWait = "lead-run";
+  live.pi.sendMessage(
+    { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } },
+    { triggerTurn: true, deliverAs: "steer" },
+  );
+  updateWidget();
+  return true;
 }
 
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */

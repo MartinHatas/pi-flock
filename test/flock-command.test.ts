@@ -568,7 +568,9 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(text, /What to do when a child…/);
     assert.match(text, /\? asking you +Enter → answer the dialog in its pane/);
     assert.match(text, /\? asking the lead +nothing: the lead answers; a answers it yourself/);
-    assert.match(text, /● reported +Enter → read the report in its pane/);
+    assert.match(text, /● waiting for next step the lead didn't reply: m sends an order, c closes it/);
+    assert.match(text, /◇ lead reading +nothing: the lead's run has its report/);
+    assert.match(text, /◈ next order queued nothing: the lead's next message is on its way/);
     assert.match(text, /✓ ready to close +c → close it/);
     assert.match(text, /Keys · unlit keys/);
     // The toggles' lead shortcuts sit next to o/u/d; a taller terminal shows the whole help.

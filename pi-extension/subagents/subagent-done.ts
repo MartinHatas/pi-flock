@@ -29,9 +29,9 @@ import {
   type UserQuestionNote,
   type ReportStatus,
 } from "./reports.ts";
-import { focusLeadPane, paneBadge, readChildReviewMark, ringBell } from "./tmux.ts";
+import { focusLeadPane, paneBadge, readChildReviewMark, readChildStepMark, ringBell } from "./tmux.ts";
 import { askInPane } from "./question-dialog.ts";
-import { PALETTE, reducedMotion, type ReviewPhase } from "./palette.ts";
+import { PALETTE, reducedMotion, type ReportedStep, type ReviewPhase } from "./palette.ts";
 import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
@@ -147,6 +147,7 @@ export default function (pi: ExtensionAPI) {
   let reviewMark: { phase: ReviewPhase; text: string } | undefined;
   let reviewMarkKey = "";
   let reviewCheckedAt = 0;
+  let stepMark: ReportedStep | undefined;
   const checkReviewMark = () => {
     const pane = process.env.TMUX_PANE;
     if (!pane || Date.now() - reviewCheckedAt < 2000) return;
@@ -156,6 +157,12 @@ export default function (pi: ExtensionAPI) {
       if (key === reviewMarkKey) return;
       reviewMarkKey = key;
       reviewMark = mark;
+      refreshProgress();
+    });
+    // RX-1: who acts next on this pane's report, marked by the lead.
+    readChildStepMark(pane, (step) => {
+      if (step === stepMark) return;
+      stepMark = step;
       refreshProgress();
     });
   };
@@ -174,7 +181,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0),
+      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0, stepMark),
     };
     // Under review, BLOCK or waiting for a review decision: not ready to close yet.
     const review = goalState === "done" ? reviewCard(reviewMark) : undefined;

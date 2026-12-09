@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PALETTE, REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { readPhase, UNMERGED_TITLE } from "./child-phase.ts";
 
 const execFileAsync = promisify(execFile);
@@ -530,6 +530,26 @@ export function readChildReviewMark(pane: string, done: (mark: { phase: ReviewPh
   execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-review}\t#{@pi-child-review-text}"], { timeout: 2000 }, (error, stdout) => {
     const [phase, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
     done(!error && phase in REVIEW_PALETTE ? { phase: phase as ReviewPhase, text } : undefined);
+  });
+}
+
+const REPORTED_STEPS: readonly ReportedStep[] = ["reading", "waiting", "queued", "local"];
+/** What the lead last wrote as each child pane's reported step. */
+const stepMarks = new Map<string, string>();
+
+/** RX-1: the lead marks a reported child's pane with who acts next (`@pi-child-step`) for its card; undefined clears it. Async, best effort. */
+export function setChildStepMark(surface: string, step: ReportedStep | undefined): void {
+  if (!/^%\d+$/.test(surface) || (stepMarks.get(surface) ?? "") === (step ?? "") || !isTmuxAvailable()) return;
+  stepMarks.set(surface, step ?? "");
+  const args = step ? ["set-option", "-p", "-t", surface, "@pi-child-step", step] : ["set-option", "-p", "-u", "-t", surface, "@pi-child-step"];
+  execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) stepMarks.delete(surface); });
+}
+
+/** A child reads its own pane's step mark; undefined when none, unknown or unreadable. */
+export function readChildStepMark(pane: string, done: (step: ReportedStep | undefined) => void): void {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-step}"], { timeout: 2000 }, (error, stdout) => {
+    const step = String(stdout ?? "").trim();
+    done(!error && (REPORTED_STEPS as readonly string[]).includes(step) ? step as ReportedStep : undefined);
   });
 }
 
