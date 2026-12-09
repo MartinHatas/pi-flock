@@ -68,6 +68,13 @@ export function withMockedNow<T>(now: number, fn: () => T): T {
 /** Lets pending promise chains run: ten turns of the event loop. */
 export const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
+/** Polls `check` every 10 ms until it holds; fails naming `what` after `timeoutMs`. For state a timer or I/O sets. */
+export async function until(check: () => boolean, what: string, timeoutMs = 10_000) {
+  for (const end = Date.now() + timeoutMs; !check(); await new Promise((resolve) => setTimeout(resolve, 10))) {
+    if (Date.now() > end) throw new Error(`timed out after ${timeoutMs}ms waiting for ${what}`);
+  }
+}
+
 export function writeAgentFile(
   agentsDir: string,
   name: string,
