@@ -320,6 +320,8 @@ type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string;
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
+/** A child's terminal messages: they reach the lead in the order queued (drainHandoffs). */
+const TERMINAL = new Set(["subagent_report", "subagent_result", "subagent_undelivered", "subagent_review"]);
 /** A send no lead run took up (its run failed to start) counts as lost after this long. */
 const ATTEMPT_TIMEOUT_MS = 30_000;
 let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -361,7 +363,20 @@ function drainHandoffs(): void {
   let waiting = false;
   for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
   let turnBusy = !idle || [...handoffs.values()].some((handoff) => turn(handoff) && inFlight(handoff, idle));
+  // RG-1b: a child's terminal message (report, close note) waits until its earlier ones are in the session; a quiet close
+  // note would otherwise pass reports a busy lead can't take yet.
+  const terminalAhead = new Set<string>();
+  const behind = (handoff: Handoff) => {
+    if (!TERMINAL.has(handoff.message.customType)) return false;
+    if (terminalAhead.has(handoff.sessionFile)) return true;
+    if (handoff.sends < HANDOFF_SENDS || inFlight(handoff, idle)) terminalAhead.add(handoff.sessionFile); // one given up never lands
+    return false;
+  };
   for (const [envelope, handoff] of handoffs) {
+    if (behind(handoff)) {
+      waiting = true;
+      continue;
+    }
     if (inFlight(handoff, idle)) {
       waiting = true;
       continue;
@@ -389,7 +404,8 @@ function drainHandoffs(): void {
     handoff.sends++;
     handoff.attempt = { settles, at: Date.now() };
     live.pi?.sendMessage(handoff.message, handoff.options);
-    confirmHandoff(envelope, handoff);
+    // In the session at once: what follows it from the same child may go now.
+    if (confirmHandoff(envelope, handoff)) terminalAhead.delete(handoff.sessionFile);
   }
   // Watcher ticks drain too, but a child that ended while the lead was away has none.
   if (waiting && !drainTimer) {

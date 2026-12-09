@@ -45,6 +45,26 @@ describe("finding 1: a held report keeps its place", () => {
     assert.match(contents()[0], /Review skipped by user\.$/);
     assert.equal(api.lastReport.re, "wo-2");
   });
+
+  it("RG-1b: released while the lead is busy, the saved quiet close note still lands after the held reports", async () => {
+    const { contents, dialogs, keys, lead: session } = lead({ ui: true });
+    const { cwd, base, sha } = repo();
+    const api = child("api", cwd, base);
+    setOrderState(api, "wo-2", "accepted", "Goal: next");
+    reviewGate.mode = "ask";
+    queueReport(api.sessionFile, report(sha, "done", "wo-1"));
+    queueReport(api.sessionFile, report(sha, "partial", "wo-2"));
+    deliverPendingReport(api);
+    await until(() => dialogs.length === 1, "the dialog for wo-1");
+    sendFinal(api.sessionFile, userClosedNote(api, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 })!);
+    session.start(); // the lead is busy when the user decides
+    keys.push("s");
+    await wait(100);
+    assert.deepEqual(contents(), [], "the quiet close note does not overtake the reports a busy lead can't take yet");
+    session.settle();
+    await until(() => session.entries.length === 3, "all three in the lead session");
+    assert.deepEqual(session.entries.map((entry) => String(entry.content).match(/reports on (wo-\d)|closed by the user/)?.[0]), ["reports on wo-1", "reports on wo-2", "closed by the user"]);
+  });
 });
 
 describe("finding 2: one review per commit", () => {
