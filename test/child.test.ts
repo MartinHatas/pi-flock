@@ -8,6 +8,7 @@ import {
   fakeTmux,
   piRun,
   tmuxIdle,
+  until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
@@ -798,7 +799,8 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       const resumed = await bootChild("repo", { pane: "%44" });
       resumed.fire("session_start");
       assert.match(resumed.progressLines()[0], /^◆44 svc-a · ✓ READY TO CLOSE/);
-      assert.equal(readFileSync(log, "utf8"), "");
+      // Nothing written; only its review mark is read (RG-2).
+      assert.doesNotMatch(readFileSync(log, "utf8"), /set-option/);
       resumed.fire("agent_start");
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase working ; /m);
       // Stop its border spinner before PATH points back at the real tmux.
@@ -812,6 +814,30 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.match(old.progressLines()[0], /^◆45 svc-a · ● REPORTED/);
       assert.match(readFileSync(log, "utf8"), /@pi-child-phase reported ; /m);
       old.fire("session_shutdown");
+
+      // RG-2: the lead's review mark on this pane: not READY TO CLOSE while under review or after BLOCK.
+      let mark = "reviewing\trv-2";
+      tmux.write((LOG_ARGS) => `case "$1" in display-message) cat '${join(tmux.dir, "mark")}' ;; *) ${LOG_ARGS} ;; esac`);
+      writeFileSync(join(tmux.dir, "mark"), `${mark}\n`);
+      const reviewed = await bootChild("repo", { pane: "%46" });
+      reviewed.fire("session_start");
+      reviewed.turn("[orchestrator order] Goal: x", "Status: done", "extension");
+      await until(() => /UNDER REVIEW rv-2/.test(reviewed.progressLines()[0]), "the review mark");
+      // Re-rendered by the async read, outside the fake pane env: no badge here.
+      assert.match(reviewed.progressLines()[0], /svc-a · ◉ UNDER REVIEW rv-2 ─/);
+      assert.ok(reviewed.rawProgressLines(120, { terminal: { rows: 40 } })[0].includes(`${paletteModule.REVIEW_PALETTE.reviewing.ansi}◉ UNDER REVIEW rv-2`), "teal");
+      assert.equal(reviewed.progressLines(120, { terminal: { rows: 40 } })[3], "↪ Under review rv-2 · a reviewer checks this work; wait for its verdict");
+      mark = "block\tBLOCK 1·P0";
+      writeFileSync(join(tmux.dir, "mark"), `${mark}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      reviewed.fire("session_tree");
+      await until(() => /✗ BLOCK/.test(reviewed.progressLines()[0]), "BLOCK");
+      assert.equal(reviewed.progressLines(120, { terminal: { rows: 40 } })[3], "↪ BLOCK — fix order expected (BLOCK 1·P0)");
+      writeFileSync(join(tmux.dir, "mark"), "ok\tOK\n");
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      reviewed.fire("session_tree");
+      await until(() => /READY TO CLOSE/.test(reviewed.progressLines()[0]), "OK: ready to close");
+      reviewed.fire("session_shutdown");
 
       // A work order already waiting in the inbox means the pane is not closable yet.
       const waiting = await bootChild("repo", { pane: "%43" });

@@ -298,6 +298,15 @@ describe("tmux pane chrome", () => {
     const unmerged = renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-unmerged": "1", mouse: "" });
     assert.equal(plain(unmerged).trim(), "◆5 api · ✓ DONE · NOT MERGED");
     assert.ok(unmerged.includes(`#[fg=${PALETTE.done.tmux}]`));
+    // RG-2: a done child under review, BLOCKed, with a failed review or a decision pending is not READY TO CLOSE.
+    const { REVIEW_PALETTE } = await import("../pi-extension/subagents/palette.ts");
+    const reviewWords: Record<string, string> = { reviewing: "◉ REVIEWING", block: "✗ BLOCK", decision: "◆ REVIEW?", lead: "◇ LEAD DECIDING", failed: "! REVIEW FAILED", ok: "✓ READY TO CLOSE", skipped: "✓ READY TO CLOSE" };
+    for (const [mark, word] of Object.entries(reviewWords)) {
+      const out = renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-review": mark, mouse: "" });
+      assert.equal(plain(out).trim(), `◆5 api · ${word}`, mark);
+    }
+    assert.ok(renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-review": "reviewing" }).includes(`#[fg=${REVIEW_PALETTE.reviewing.tmux}]◉ REVIEWING`));
+    assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", "@pi-child-review": "block", mouse: "" })).trim(), "◆5 api · working", "fixing: its own phase");
     // No spinner yet: no stray space before the word.
     assert.equal(plain(renderBorder(format, { ...child, "@pi-child-phase": "working", mouse: "" })).trim(), "◆5 api · working");
     // Phase-less children are no longer supported: the old attention flag does nothing.

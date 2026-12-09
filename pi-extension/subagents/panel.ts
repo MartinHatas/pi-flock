@@ -6,7 +6,7 @@ import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REVIEW_PAL
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, mostUrgent, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
-import { paneBadge, syncLeadAttention } from "./tmux.ts";
+import { paneBadge, setChildReviewMark, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
 import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
@@ -605,6 +605,15 @@ export function closeFinishedChildren(agents: Iterable<RunningSubagent> = runnin
   }
 }
 
+/** RG-2: mark each child's pane with its review state, for its border and card (tmux.ts setChildReviewMark). */
+export function publishReviewMarks(agents: Iterable<RunningSubagent> = runningSubagents.values()): void {
+  for (const agent of agents) {
+    if (agent.review || !agent.surface) continue;
+    const state = reviewState(agent);
+    setChildReviewMark(agent.surface, state && { phase: state.phase, text: state.text });
+  }
+}
+
 export function childWidgetState(agent: RunningSubagent, now: number): WidgetState {
   return widgetState(classifyStatus(agent.statusState, now), live.childPhases.get(agent.surface), worktreeMerged(agent));
 }
@@ -617,6 +626,7 @@ function widgetTick() {
     if (runningSubagents.size) {
       refreshChildPhases();
       refreshMergedChecks(now);
+      publishReviewMarks();
       void refreshRecaps(runningSubagents.values(), now);
       closeFinishedChildren();
     }

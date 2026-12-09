@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PALETTE, type StatePhase } from "./palette.ts";
+import { PALETTE, REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { readPhase, UNMERGED_TITLE } from "./child-phase.ts";
 
 const execFileAsync = promisify(execFile);
@@ -497,13 +497,40 @@ export function ringBell(message: string, pane = process.env.TMUX_PANE): void {
   execFile("tmux", ["display-message", "-t", pane, message.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#", "##")], { timeout: 2000 }, () => {});
 }
 
-export function markChildPane(surface: string, metadata: string, name: string): void {
-  const badge = paneBadge(surface);
-  if (!badge) return;
+/** `badge`: a reviewer's `rv-2 ▸ api` in its subject child's colour, instead of its own `◆12 name`. */
+export function markChildPane(surface: string, metadata: string, name: string, badge?: { label: string; color: string }): void {
+  const own = paneBadge(surface);
+  if (!own) return;
   execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-state", metadata]);
-  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", `${badge.label} ${safeLabel(name)}`]);
-  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-color", badge.color]);
+  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-label", badge ? safeLabel(badge.label) : `${own.label} ${safeLabel(name)}`]);
+  execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-child-color", badge?.color ?? own.color]);
   installBorderFormat(surface, true);
+}
+
+/** What the lead last wrote as each child pane's review mark, so an unchanged one is not written again. */
+const reviewMarks = new Map<string, string>();
+
+/**
+ * The lead marks a child's pane with its review state (`@pi-child-review` = the phase, `@pi-child-review-text` = its
+ * words): the border reads it, and the child's card polls it. Undefined clears it. Async and best effort.
+ */
+export function setChildReviewMark(surface: string, mark: { phase: ReviewPhase; text: string } | undefined): void {
+  const value = mark ? `${mark.phase}\t${mark.text}` : "";
+  if (!/^%\d+$/.test(surface) || reviewMarks.get(surface) === value || !isTmuxAvailable()) return;
+  reviewMarks.set(surface, value);
+  const args = mark
+    ? ["set-option", "-p", "-t", surface, "@pi-child-review", mark.phase, ";", "set-option", "-p", "-t", surface, "@pi-child-review-text", safeLabel(mark.text)]
+    : ["set-option", "-p", "-u", "-t", surface, "@pi-child-review", ";", "set-option", "-p", "-u", "-t", surface, "@pi-child-review-text"];
+  // A failed write is tried again on the next tick.
+  execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) reviewMarks.delete(surface); });
+}
+
+/** A child reads its own pane's review mark (its card); undefined when none or unreadable. */
+export function readChildReviewMark(pane: string, done: (mark: { phase: ReviewPhase; text: string } | undefined) => void): void {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-review}\t#{@pi-child-review-text}"], { timeout: 2000 }, (error, stdout) => {
+    const [phase, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
+    done(!error && phase in REVIEW_PALETTE ? { phase: phase as ReviewPhase, text } : undefined);
+  });
 }
 
 /**
@@ -641,9 +668,18 @@ const phaseWord = (phase: StatePhase): string =>
   : PALETTE[phase].word;
 /** A2-22: a done child whose worktree branch isn't merged sets `@pi-child-unmerged`; its border reads like its card (`✓ DONE · NOT MERGED`). */
 const unmergedWord = (word: string) => `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}`;
+/**
+ * RG-2: a done child whose work waits for a review decision, is under review, got BLOCK or a failed review reads that
+ * (`◉ REVIEWING`, in its review colour) instead of `✓ READY TO CLOSE`, which only an OK, a skip or no review leaves.
+ */
+const REVIEW_HOLDS: ReviewPhase[] = ["decision", "lead", "reviewing", "block", "failed"];
+const reviewWord = (word: string) => REVIEW_HOLDS.reduceRight(
+  (rest, phase) => `#{?#{==:#{@pi-child-review},${phase}},#[fg=${REVIEW_PALETTE[phase].tmux}]${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.toUpperCase()},${rest}}`,
+  word,
+);
 /** Today's words; a pane still publishing the pre-RG-2 `review` reads `reported` too. */
 const PHASE_WORDS: PhaseWord[] = (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
-  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? unmergedWord(phaseWord(phase)) : phaseWord(phase)];
+  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase))) : phaseWord(phase)];
   return phase === "reported" ? [word, ["review", PALETTE.reported.tmux, PALETTE.reported.word]] : [word];
 });
 /** RG-1's phases (the human phase `reported` was published as `review`), with and before A2-22's unmerged word. */

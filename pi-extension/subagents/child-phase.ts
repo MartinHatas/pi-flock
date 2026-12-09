@@ -1,6 +1,6 @@
 /** Lifecycle phase a child shows on its card and publishes on its tmux pane. */
 import { execFile } from "node:child_process";
-import { PALETTE } from "./palette.ts";
+import { PALETTE, REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
@@ -94,6 +94,25 @@ export function nextStep(phase: ChildPhase, dialogOpen = false): { full: string;
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
   return PHASE_NEXT_STEPS[phase];
 }
+/**
+ * RG-2: a done child's card while the lead's review mark (`@pi-child-review`) holds its close: title, next step and the
+ * review swatch. Undefined for OK, a skip, or no mark: the card reads READY TO CLOSE.
+ */
+export function reviewCard(mark: { phase: ReviewPhase; text: string } | undefined): { title: string; next: { full: string; short: string }; swatch: { glyph: string; ansi: string } } | undefined {
+  if (!mark) return;
+  const swatch = REVIEW_PALETTE[mark.phase];
+  const id = mark.text.replace(/^reviewing /, "");
+  const cards: Partial<Record<ReviewPhase, { title: string; next: { full: string; short: string } }>> = {
+    decision: { title: "REVIEW?", next: { full: "Review? · the user decides in the lead whether a reviewer checks this work", short: "review? · decided in the lead" } },
+    lead: { title: "LEAD DECIDING", next: { full: "Lead deciding · the lead decides whether a reviewer checks this work", short: "the lead decides on a review" } },
+    reviewing: { title: `UNDER REVIEW ${id}`, next: { full: `Under review ${id} · a reviewer checks this work; wait for its verdict`, short: `under review ${id}` } },
+    block: { title: "BLOCK", next: { full: `BLOCK — fix order expected (${mark.text})`, short: "BLOCK — fix order expected" } },
+    failed: { title: "REVIEW FAILED", next: { full: "Review failed · the lead can start another with /flock review", short: "review failed" } },
+  };
+  const card = cards[mark.phase];
+  return card && { ...card, swatch };
+}
+
 /** Card title per phase: the palette word, upper-cased. */
 export const cardTitle = (phase: ChildPhase) => PALETTE[phase].word.toUpperCase();
 /** A2-21: `done` in a flock worktree whose branch isn't merged yet; the lead's row says the same (`done · not merged`). */

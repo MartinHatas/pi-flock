@@ -254,6 +254,8 @@ describe("the reviewer launch", () => {
       assert.match(script, /PI_SUBAGENT_AGENT='?reviewer/);
       // Its pane metadata carries the review, so a reloaded lead still tags its result.
       assert.ok(fixture.tmux.calls().some((line) => line.includes('"review":{"id":"rv-1"')), "pane metadata");
+      // RG-2: its badge names the review and its child.
+      assert.ok(fixture.tmux.calls().some((line) => line.endsWith("@pi-child-label rv-1 ▸ api")), fixture.tmux.text());
       reviewer.abortController?.abort();
     } finally {
       for (const running of runningSubagents.values()) running.abortController?.abort();
