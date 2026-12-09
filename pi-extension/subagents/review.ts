@@ -19,7 +19,7 @@ import { askReview, type ReviewChoice } from "./approval.ts";
 import { loadAgentDefaults } from "./agents.ts";
 import { parseReportFields } from "./child-report.ts";
 import { humanIds, oneLine } from "./display.ts";
-import { childOrders } from "./orders.ts";
+import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
@@ -75,13 +75,9 @@ export function setGateMode(mode: ReviewMode): void {
   let changed = false;
   if (mode !== "auto") {
     for (const [registryDir, reviews] of stores) {
-      const dropped = Object.values(reviews.decisions).filter((decision) => decision.lead === "pending" && !decision.delegated);
-      for (const decision of dropped) {
-        Object.assign(decision, { lead: "none", at: Date.now() });
-        delete decision.delivered;
-      }
-      if (dropped.length) save(registryDir || undefined);
-      changed ||= dropped.length > 0;
+      if (!endAutoPending(reviews, mode)) continue;
+      save(registryDir || undefined);
+      changed = true;
     }
   }
   reviewGate.leadTool();
@@ -108,13 +104,13 @@ type Stat = { commits: number; files: number; added: number; deleted: number };
  * to ask, or the dialog failed with `error`). `lead`: the lead decides (auto): `pending` until it calls subagent_review
  * (`review`, `skip` with `reason`) or its run settles without a decision (`none`). `delivered`: the report reached the
  * lead, so the next settled run without a decision is `none`. `delegated`: the user handed it to the lead with the
- * dialog's `l`, so it stays the lead's in any mode. `contractChanges`: the report's, for the reviewer's task. `at`: when it
+ * dialog's `l`, so it stays the lead's in any mode. `left`: a `none` because the gate left auto (to this mode) first. `contractChanges`: the report's, for the reviewer's task. `at`: when it
  * was decided (ms).
  */
 type Decision = {
   child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string;
   lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; contractChanges?: string; stat?: Stat;
-  delivered?: boolean; delegated?: boolean; at?: number;
+  delivered?: boolean; delegated?: boolean; left?: ReviewMode; at?: number;
 };
 type Store = { seq: number; reviews: Record<string, ReviewRecord>; decisions: Record<string, Decision> };
 
@@ -133,7 +129,23 @@ function store(registryDir: string | undefined): Store {
     } catch {} // None yet, or unreadable: start empty.
   }
   stores.set(key, found);
+  // Decisions read from disk follow today's mode, as a mode change does: auto's pending ones end outside auto, and
+  // subagent_review is offered for a report the user handed over with `l`.
+  if (registryDir) {
+    if (reviewGate.mode !== "auto" && endAutoPending(found, reviewGate.mode)) save(registryDir);
+    reviewGate.leadTool();
+  }
   return found;
+}
+
+/** Record the pending decisions auto left to the lead (not `l` ones) as `lead: no review`, `left` for mode `mode`. True when any changed. */
+function endAutoPending(reviews: Store, mode: ReviewMode): boolean {
+  const dropped = Object.values(reviews.decisions).filter((decision) => decision.lead === "pending" && !decision.delegated);
+  for (const decision of dropped) {
+    Object.assign(decision, { lead: "none", left: mode, at: Date.now() });
+    delete decision.delivered;
+  }
+  return dropped.length > 0;
 }
 
 /** Save the store; a failure is shown, never thrown: the review goes on, only a restart would ask again. */
@@ -333,7 +345,9 @@ function trailerChip(registryDir: string | undefined, decision: Decision): Revie
 function trailer(registryDir: string | undefined, decision: Decision): string {
   if (decision.lead === "pending") return autoHint(decision.child, decision.sha, decision.stat);
   if (decision.lead === "skip") return `Review skipped by the lead: ${oneLine(decision.reason ?? "")}`;
-  if (decision.lead === "none") return "Review not started: the lead's run ended without a review decision (lead: no review).";
+  if (decision.lead === "none") return decision.left
+    ? `Review not started: the review gate switched from auto to ${decision.left} before the lead decided (lead: no review).`
+    : "Review not started: the lead's run ended without a review decision (lead: no review).";
   if (decision.skipped === "headless") return `Review skipped: no UI to ask. /flock review ${decision.child} starts one.`;
   if (decision.skipped === "error") return `Review not decided: the review dialog failed${decision.error ? ` (${oneLine(decision.error)})` : ""}. /flock review ${decision.child} starts one.`;
   if (decision.skipped) return "Review skipped by user.";
@@ -346,6 +360,16 @@ function trailer(registryDir: string | undefined, decision: Decision): string {
 
 /** A decided report: its trailer line for the lead, and the chip it renders as. */
 const gated = (registryDir: string | undefined, decision: Decision) => ({ trailer: trailer(registryDir, decision), chip: trailerChip(registryDir, decision) });
+
+/**
+ * A delivered report's review line as its decision reads now (orders.ts rebuilds a queued report before each send);
+ * `fallback`: what the gate said, when no decision is stored for it.
+ */
+export function gateTrailer(child: Pick<RunningSubagent, "name" | "registryDir">, file: string, fallback: { trailer?: string; chip?: ReviewChip }): [string | undefined, ReviewChip | undefined] {
+  const decision = store(child.registryDir).decisions[`${child.name}/${basename(file)}`];
+  const now = decision ? gated(child.registryDir, decision) : fallback;
+  return [now.trailer, now.chip];
+}
 
 /**
  * The gate for one terminal report (deliverPendingReport). `{ hold: true }`: keep the file, nothing is sent; `redeliver`
@@ -629,8 +653,12 @@ export type LeadReviewResult = { ok: boolean; text: string; details: Record<stri
 export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string; sha?: string }): Promise<LeadReviewResult> {
   const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
   if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
+  // A report already in the lead's session counts as received, even if its handoff wasn't confirmed yet.
+  confirmHandoffs();
   const pending = leadPending(child.registryDir, child.name);
   const seen = pending.filter(([, decision]) => decision.delivered);
+  // Its report hasn't reached the lead yet: nothing to decide, and no review of some other commit (HEAD) instead.
+  if (!seen.length && pending.length) return refuse(`The report of "${child.name}" @${short(pending.at(-1)![1].sha)} that waits for a review decision hasn't reached you yet; decide once it arrives.`);
   if (!seen.length && reviewGate.mode !== "auto") return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
   const wanted = params.sha?.trim();
   const commits = [...new Map(seen.map(([, decision]) => [decision.sha, decision])).values()];

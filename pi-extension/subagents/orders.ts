@@ -6,7 +6,7 @@ import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.
 import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
+import { gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -309,7 +309,8 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
  * HANDOFF_SENDS times in all. After a lead restart the files are read again:
  * one already in the session takes effect without a resend.
  */
-type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; settled?: () => ParentMessage | undefined; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
+/** `rebuild`: the message as it reads now, made again before every send (a report's review line follows its decision). */
+type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; settled?: () => ParentMessage | undefined; rebuild?: () => ParentMessage; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
@@ -371,6 +372,11 @@ function drainHandoffs(): void {
       handoff.options = settled.options;
       handoff.settled = undefined;
     }
+    const now = handoff.rebuild?.();
+    if (now) {
+      handoff.message = { ...now.message, details: { ...now.message.details, envelope } };
+      handoff.options = now.options;
+    }
     waiting = true;
     if (turn(handoff) && turnBusy) continue;
     if (turn(handoff)) turnBusy = true;
@@ -395,11 +401,11 @@ function drainHandoffs(): void {
  * `settled`: what to send instead once the message no longer needs the lead (checked before every send).
  * Returns false: the file stays until then.
  */
-function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string; settled?: Handoff["settled"] }): false {
+function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string; settled?: Handoff["settled"]; rebuild?: Handoff["rebuild"] }): false {
   const envelope = basename(file);
   if (!handoffs.has(envelope)) {
-    const { message, options, apply = () => {}, re, settled } = build();
-    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, settled, sends: 0 });
+    const { message, options, apply = () => {}, re, settled, rebuild } = build();
+    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, settled, rebuild, sends: 0 });
   }
   drainHandoffs();
   return false;
@@ -412,9 +418,14 @@ function handOff(file: string, sessionFile: string, build: () => ParentMessage &
 export function settleHandoffs(confirmed: () => void = () => {}): void {
   settles++;
   for (const running of runningSubagents.values()) if (running.autoCloseWait === "lead-run") running.autoCloseWait = undefined;
-  for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
+  confirmHandoffs();
   confirmed();
   drainHandoffs();
+}
+
+/** Take effect for every message already in the lead's session (subagent_review must see what the lead has). Sends nothing. */
+export function confirmHandoffs(): void {
+  for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
 }
 
 /** Session shutdown: what is still in flight stays on disk for the next lead session that watches the child. */
@@ -608,9 +619,11 @@ export function deliverPendingReport(running: RunningSubagent): void {
       return false;
     }
     return handOff(file, running.sessionFile, () => {
-      const message = reportMessage(running, payload, gate.trailer, gate.chip);
+      // The review line as the decision reads at each send: one made in auto may have ended since (a mode change).
+      const current = () => reportMessage(running, payload, ...gateTrailer(running, file, gate));
+      const message = current();
       // In auto, the lead's run that took the report decides its review (review.ts).
-      return { ...message, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
+      return { ...message, rebuild: current, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
     });
   });
 }
