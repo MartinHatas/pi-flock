@@ -114,10 +114,12 @@ export interface NameRegistryEntry {
   /** Last protocol v2 ids handed out to this child: `wo-<lastOrder>`, `m-<lastMessage>`. */
   lastOrder?: number;
   lastMessage?: number;
-  /** Latest report's status chip, so the dashboard still shows it once the child is closed. */
-  lastReport?: { re?: string; status: ReportStatus; chip: string };
+  /** Latest report's status chip, so the dashboard still shows it once the child is closed; its commit for a manual review after a reload. */
+  lastReport?: { re?: string; status: ReportStatus; chip: string; commit?: string; branch?: string };
   /** tmux server socket its latest pane was opened on (A2-6): only that server can tell it ended. */
   tmuxSocket?: string;
+  /** Commit its flock worktree was created at: where a review of its work starts (review.ts). */
+  base?: string;
 }
 
 export type NameRegistry = Record<string, NameRegistryEntry>;

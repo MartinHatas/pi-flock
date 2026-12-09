@@ -3,9 +3,10 @@ import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSy
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.ts";
-import { workOrderGoal } from "./child-report.ts";
+import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
+import { gateReport, heldReports, holdsReport } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -34,10 +35,11 @@ export function childOrders(running: OrderTracking): Map<string, OrderRecord> {
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
     for (const [id, value] of Object.entries(saved ?? {})) {
-      // `"accepted"` (older files) or `{ state, goal?, text? }`.
-      const { state, goal, text } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown }) ?? {};
+      // `"accepted"` (older files) or `{ state, goal?, text?, acceptance? }`.
+      const { state, goal, text, acceptance } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown; acceptance?: unknown }) ?? {};
       if (!ORDER_STATES.has(state as string)) continue;
-      running.orders.set(id, { state: state as OrderState, goal: typeof goal === "string" && goal ? goal : undefined, text: typeof text === "string" && text ? text : undefined });
+      const str = (field: unknown) => (typeof field === "string" && field ? field : undefined);
+      running.orders.set(id, { state: state as OrderState, goal: str(goal), text: str(text), ...(str(acceptance) ? { acceptance: str(acceptance) } : {}) });
     }
   } catch {}
   return running.orders;
@@ -62,10 +64,12 @@ export function setOrderState(running: OrderTracking, id: string, state: OrderSt
   if ((current?.state === "reported" || current?.state === "cancelled") && (state === "queued" || state === "accepted")) return;
   const goal = text === undefined ? "" : workOrderGoal(text);
   const first = text === undefined ? "" : orderFirstLine(text);
-  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text });
+  // The Acceptance section feeds a review of the order's work (review.ts).
+  const acceptance = (text === undefined ? "" : workOrderAcceptance(text)) || current?.acceptance;
+  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text, ...(acceptance ? { acceptance } : {}) });
   try {
-    // `{ state, goal?, text? }`, or just the state when it has neither; JSON drops the undefined ones.
-    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text ? record : record.state]));
+    // `{ state, goal?, text?, acceptance? }`, or just the state when it has none; JSON drops the undefined ones.
+    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text || record.acceptance ? record : record.state]));
     writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
 }
@@ -418,9 +422,21 @@ export function dropHandoffs(): void {
   drainTimer = undefined;
 }
 
-/** Orders of a child whose terminal report is on its way to the lead. */
+/**
+ * Orders of a child whose terminal report is on its way to the lead: handed off, held by the review gate, or still queued
+ * in its `.reports/` (e.g. waiting behind a held one). A close must not close them; their reports do.
+ */
 function reportsInFlight(sessionFile: string): Set<string> {
-  return new Set([...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])));
+  const queued: string[] = [];
+  try {
+    for (const file of queuedFiles(`${sessionFile}.reports`)) {
+      try {
+        const payload = JSON.parse(readFileSync(file, "utf8"));
+        if (payload?.v === 2 && payload.state === "report" && typeof payload.re === "string" && payload.status !== "unknown-order") queued.push(payload.re);
+      } catch {} // Unreadable or gone meanwhile: not counted.
+    }
+  } catch {}
+  return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile), ...queued]);
 }
 
 /** P-10: the human took over a child mid-order. Display-only; the order stays open. */
@@ -568,6 +584,9 @@ function relayCandidates(provider: RunningSubagent) {
  */
 export function deliverPendingReport(running: RunningSubagent): void {
   if (!live.pi) return;
+  // A terminal message held by the review gate keeps its place: later reports and the close note of this child wait
+  // behind it (the lead gets them in order, lastReport stays the newest), while acks and notes go on.
+  let behindHeld = false;
   deliverReports(running.sessionFile, (payload, file) => {
     // Acks only move the order to accepted: no message, no turn.
     if (isOrderAck(payload)) {
@@ -578,21 +597,33 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
     if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
     if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    if (behindHeld) return false;
     if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
-    return handOff(file, running.sessionFile, () => reportMessage(running, payload));
+    // The review gate may hold a done report until the user decides; the file stays until then.
+    const gate = gateReport(running, payload, file, isLateReport(running, payload), () => deliverPendingReport(running));
+    if ("hold" in gate) {
+      behindHeld = true;
+      return false;
+    }
+    return handOff(file, running.sessionFile, () => reportMessage(running, payload, gate.trailer));
   });
 }
 
-/** A terminal report for the lead; `apply` closes its order and records it as the latest report. */
-function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMessage & { apply?: () => void; re?: string } {
+/**
+ * One report per order: an order already closed (by a close note or an earlier report) is final, so a
+ * late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
+ * A2-25: a follow-up the human's turn produced after a non-done report replaces that report.
+ */
+function isLateReport(running: RunningSubagent, { re, status, followUp }: OrderReport): boolean {
+  const current = re ? childOrders(running).get(re)?.state : undefined;
+  return !followUp && status !== "unknown-order" && (current === "reported" || current === "cancelled");
+}
+
+/** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line. */
+function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
   const { aborted, re, status, fields, followUp } = payload;
-  // One report per order: an order already closed (by a close note or an earlier report) is final, so a
-  // late report (e.g. an aborted one queued as the pane died, delivered after reopen) is display-only.
-  // A2-25: a follow-up the human's turn produced after a non-done report replaces that report.
-  const current = re ? childOrders(running).get(re)?.state : undefined;
-  const late = !followUp && status !== "unknown-order" && (current === "reported" || current === "cancelled");
-  if (late) {
+  if (isLateReport(running, payload)) {
     return {
       message: {
         customType: "subagent_report",
@@ -612,9 +643,9 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
     message: {
       customType: "subagent_report",
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
-        (consumers ? `\n\n${contractRelayNote(consumers)}` : ""),
+        (consumers ? `\n\n${contractRelayNote(consumers)}` : "") + (trailer ? `\n\n${trailer}` : ""),
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}), ...(trailer ? { review: trailer } : {}) },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
     ...(re && status !== "unknown-order" ? { re } : {}),
@@ -622,7 +653,8 @@ function reportMessage(running: RunningSubagent, payload: OrderReport): ParentMe
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
       running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
-      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip });
+      // The commit lets a manual review find it after a lead reload (review.ts).
+      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
     },
   };
 }
@@ -839,6 +871,8 @@ export function sendFinal(sessionFile: string, final: FinalMessage): void {
       file = saveFinal(sessionFile, message);
     } catch {}
   }
+  // Saved behind a report the review gate holds: that report's release delivers it, in order (deliverPendingReport).
+  if (file && holdsReport(sessionFile)) return;
   // Unsaved: kept in memory and retried like a saved one for this lead session.
   handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, () => ({ ...message, apply: onConfirm }));
 }

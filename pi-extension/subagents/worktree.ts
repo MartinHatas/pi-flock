@@ -49,7 +49,7 @@ export function createIntentWorktree(cwd: string, name: string) {
   const commonDir = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   ensureWorktreesIgnored(root, join(commonDir, "info", "exclude"));
   git("worktree", "add", "-b", branch, "--", path, commit);
-  return { path, cwd: join(path, subdirectory), branch };
+  return { path, cwd: join(path, subdirectory), branch, base: commit };
 }
 
 /**

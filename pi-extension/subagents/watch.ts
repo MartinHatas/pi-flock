@@ -5,6 +5,7 @@ import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSession
 import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransitionLine } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
 import { flockWorktreeAt, leftBehindLines } from "./worktree.ts";
+import { finishReview } from "./review.ts";
 import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, sendFinal, userClosedNote, type FinalMessage, type ParentMessage } from "./orders.ts";
 import {
   CLOSE_ON_SHUTDOWN,
@@ -220,12 +221,15 @@ async function watchSubagent(
 
 /** The ONE terminal message for an exited child: the quiet user-close note or the result card, folded with undelivered work. */
 export function completionMessage(running: RunningSubagent, result: SubagentResult): FinalMessage {
+  // A gate-launched reviewer's result leads with its review's tag and verdict.
+  const review = finishReview(running, result.summary, !!(result.error || result.errorMessage || result.exitCode !== 0));
   return closeNote(running, autoClosedNote(running, userClosedNote(running, result)) ?? {
     message: {
       customType: "subagent_result",
-      content: resolveResultPresentation(result, running.name),
+      content: `${review ? `${review.line}\n\n` : ""}${resolveResultPresentation(result, running.name)}`,
       display: true,
       details: {
+        ...(review ? { review: { id: review.record.id, child: review.record.child, re: review.record.re, sha: review.record.sha, verdict: review.record.verdict, p0: review.record.p0, p1: review.record.p1 } } : {}),
         name: running.name,
         task: running.task,
         agent: running.agent,

@@ -118,6 +118,8 @@ export interface RunningSubagent {
    * `delivered`: the question is in the lead's session (A2-26: only then does its reminder run).
    */
   questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean; delivered?: boolean }>;
+  /** A `reviewer` the review gate launched: the review it runs (review.ts); its result is tagged with it. */
+  review?: ReviewRef;
   /** Latest terminal report, for the dashboard. */
   lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
   /** Current git branch of `cwd` (best-effort, refreshed every 10s). */
@@ -128,9 +130,12 @@ export interface RunningSubagent {
   recapCheckedAt?: number;
 }
 
+/** What a gate-launched reviewer reviews: review id, the writing child, its order and the reviewed commit. */
+export type ReviewRef = { id: string; child: string; re?: string; sha: string };
+
 export type OrderState = "queued" | "accepted" | "reported" | "cancelled";
-/** One order: its state, its `Goal:` line if it had one, and its first line as sent (the dashboard's order list and cancel confirm). */
-export type OrderRecord = { state: OrderState; goal?: string; text?: string };
+/** One order: its state, its `Goal:` line if it had one, its first line as sent (the dashboard's order list and cancel confirm) and its Acceptance section (a review's task). */
+export type OrderRecord = { state: OrderState; goal?: string; text?: string; acceptance?: string };
 
 /** All currently running subagents, keyed by id. */
 export const runningSubagents = new Map<string, RunningSubagent>();

@@ -105,6 +105,26 @@ export function workOrderGoal(text: string): string {
   return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
 }
 
+/** A work-order section heading (`Goal:`, `## Scope`, `**Out of scope**:` …): a `#` heading or the name followed by a colon. */
+const ORDER_SECTION = /^[ \t]*(#{1,6}[ \t]+)?(?:\*\*)?(goal|context|contract|scope|out of scope|acceptance)\b(?:\*\*)?[ \t]*(:)?(?:\*\*)?[ \t]*(.*)$/i;
+const orderSection = (line: string) => {
+  const match = ORDER_SECTION.exec(line);
+  return match && (match[1] || match[3]) ? { name: match[2].toLowerCase(), rest: match[4] } : undefined;
+};
+
+/** The work order's Acceptance section (the heading line's remainder and the lines up to the next section), at most 1500 characters. */
+export function workOrderAcceptance(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => orderSection(line)?.name === "acceptance");
+  if (start < 0) return "";
+  const body = [orderSection(lines[start])!.rest];
+  for (const line of lines.slice(start + 1)) {
+    if (orderSection(line)) break;
+    body.push(line);
+  }
+  return body.join("\n").trim().slice(0, 1500);
+}
+
 // Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
 const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
 const NONE_VALUES = new Set(["none", "n/a", "na"]);

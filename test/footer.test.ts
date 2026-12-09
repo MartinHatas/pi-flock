@@ -107,7 +107,7 @@ describe("flock footer", () => {
       assert.equal(visibleWidth(only), width);
       return strip(only);
     };
-    assert.match(line(true, 120), /^🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · \/flock +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
+    assert.match(line(true, 131), /^🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review off · \/flock +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
     assert.match(line(false, 80), /^🦆 flock off · \/flock +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
     assert.match(line(false, 30), /^🦆 flock off · \/fl… 40\.7%\/1\.0M$/);
     assert.deepEqual(renderFlockPanelLines([], 40, new Map(), { flockOn: false, autoSpawn: false }).map(strip), ["🦆 flock off · /flock"], "no bits, no padding");

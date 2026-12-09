@@ -307,9 +307,12 @@ export async function closeOrphanOnThrow<T>(
   }
 }
 
-type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
-/** `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel. */
-type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel };
+type LaunchContext = { sessionManager: { getSessionFile(): string | null | undefined; getSessionId(): string; getSessionDir(): string }; cwd: string };
+/**
+ * `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel.
+ * `signal`: aborted before the command is sent (e.g. a lead reload during the shell-ready delay), the launch fails and its pane is closed.
+ */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -463,6 +466,7 @@ async function launchInPane(
   if (!surfacePreCreated) {
     await new Promise<void>((resolve) => setTimeout(resolve, getShellReadyDelayMs()));
   }
+  options?.signal?.throwIfAborted();
 
   // Build the task message: wrapper instructions around the task, handed off as an artifact.
   const modeHint = agentDefs?.autoExit
@@ -537,9 +541,9 @@ export function childPaneLabel({ name, persistent, intent }: RunningSubagent): s
 }
 
 export function labelChild(running: RunningSubagent, owner: string): void {
-  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent, interactive } = running;
+  const { id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent, interactive, review } = running;
   try {
-    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive }), childPaneLabel(running));
+    markChildPane(running.surface, JSON.stringify({ owner, id, name, agent, startTime, cwd, sourceCwd, intent, sessionFile, activityFile, exitFile, errorFile, persistent: !!persistent, interactive, ...(review ? { review } : {}) }), childPaneLabel(running));
   } catch {
     live.ctx?.ui.notify(`Could not label or persist pane ${running.surface}`, "warning");
   }

@@ -6,6 +6,7 @@ import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers } from "./reports.ts";
+import { nextReviewMode, REVIEW_MODES, type ReviewMode } from "./review.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -15,6 +16,7 @@ export const TOGGLE_SHORTCUTS = {
   flock: { key: "ctrl+alt+d", description: "Toggle delegate (flock mode)" },
   autospawn: { key: "ctrl+alt+s", description: "Toggle autospawn" },
   autoclose: { key: "ctrl+alt+c", description: "Toggle autoclose" },
+  review: { key: "ctrl+alt+r", description: "Cycle the review gate: off → ask → auto" },
 } as const;
 export type FlockToggle = keyof typeof TOGGLE_SHORTCUTS;
 
@@ -28,6 +30,8 @@ export type FlockState = {
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
+  /** Review gate mode in effect (off while flock mode is off). */
+  reviewMode?: ReviewMode;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -62,6 +66,10 @@ export type FlockHost = {
   setAutoSpawn(ctx: ExtensionContext, on: boolean): void;
   /** Close finished children (last report done, nothing open) by themselves. */
   setAutoClose(ctx: ExtensionContext, on: boolean): void;
+  /** Review gate mode: whether a reviewer checks a child's done work with new commits before the lead sees it. */
+  setReview(ctx: ExtensionContext, mode: ReviewMode): void;
+  /** Review the commit of the child's last report now, in any mode. */
+  reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -89,6 +97,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "off", description: "Flock mode off" },
   { name: "autospawn", description: "Autospawn on|off: launch without the approval preview", args: true },
   { name: "autoclose", description: "Autoclose on|off: close finished children", args: true },
+  { name: "review", description: "Review gate off|ask|auto, or review <child>'s last reported commit now", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
@@ -153,8 +162,15 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (action === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
   if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
+  if (action === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
   return null;
 }
+
+const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
+  off: "Done reports go straight to the lead",
+  ask: "Ask before reviewing a child's done work with new commits",
+  auto: "Review a child's done work with new commits without asking",
+};
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
 export async function runFlock(args: string, ctx: ExtensionContext, host: FlockHost): Promise<void> {
@@ -196,6 +212,11 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
       break;
     case "autoclose":
       if (arg === "on" || arg === "off") return host.setAutoClose(ctx, arg === "on");
+      break;
+    case "review":
+      if ((REVIEW_MODES as readonly string[]).includes(arg)) return host.setReview(ctx, arg as ReviewMode);
+      if (arg) return host.reviewChild(ctx, arg);
+      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto, or /flock review <child> to review its last reported commit now.`, "info");
   }
   return dashboard(ctx, host);
 }
@@ -232,7 +253,8 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
     case "spawn": return void (await spawnFlow(ctx, host));
     case "legend": return host.legend(ctx);
     case "worktrees": return worktreesFlow(ctx, host);
-    case "flock": case "autospawn": case "autoclose": return toggleFlock(ctx, host, action);
+    case "flock": case "autospawn": case "autoclose": case "review": return toggleFlock(ctx, host, action);
+    case "reviewNow": return host.reviewChild(ctx, name);
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];
@@ -279,11 +301,12 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, { action,
   }
 }
 
-/** Dashboard o/u/d and their shortcuts: flip one switch; delegate off asks first like `o`. */
+/** Dashboard o/u/d/v and their shortcuts: flip one switch (cycle the review gate); delegate off asks first like `o`. */
 export async function toggleFlock(ctx: ExtensionContext, host: FlockHost, toggle: FlockToggle): Promise<void> {
   const state = host.state(ctx);
   if (toggle === "autospawn") return host.setAutoSpawn(ctx, !state.autoSpawn);
   if (toggle === "autoclose") return host.setAutoClose(ctx, !state.autoClose);
+  if (toggle === "review") return host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
   if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
   host.setFlock(ctx, !state.flockOn);
 }
