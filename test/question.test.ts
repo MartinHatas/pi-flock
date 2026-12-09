@@ -1,5 +1,5 @@
 // User questions in the child's own pane (U-8): question-dialog.ts, child-question.ts.
-import { setEnv, settle, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
+import { setEnv, settle, until, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -9,7 +9,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
-import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
+import { approvePane } from "../pi-extension/subagents/approval.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { deliverPendingReport, sendDueReminders, deliverPendingQuestion, handleSubagentSteer } from "../pi-extension/subagents/orders.ts";
 import { renderFlockPanelLines, dashboardView } from "../pi-extension/subagents/panel.ts";
@@ -212,6 +212,8 @@ describe("user questions in the child's own pane (U-8)", () => {
         reports: () => { const out: any[] = []; deliverReports(process.env.PI_SUBAGENT_SESSION!, (p) => out.push(p)); return out; },
         askDir: () => join(dir, "child.jsonl.ask.d"),
         cleanup: () => {
+          // A test that failed with a dialog open would hold the module's one-at-a-time dialog and approval queues.
+          for (const { resolve } of dialogs) resolve(undefined);
           fire("session_shutdown");
           restoreEnv();
           tmux.restore();
@@ -288,7 +290,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       const child = await bootUiChild();
       try {
         const pending = approvePane(child.ctx as any, undefined, "Launch scout", ["Profile: scout"], "Goal: look", false, child.events);
-        await new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
+        await until(() => child.dialogs.length > 0, "the approval dialog (opens when the batch window closes)");
         assert.equal(child.dialogs.length, 1, "dialog open in the pane");
         assert.deepEqual(child.phases(), ["ready", "working", "approval"]);
         assert.match(child.card(), /◆ NEEDS APPROVAL · order 7/);
@@ -477,6 +479,9 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.equal(mostUrgent(view.children)?.name, "api", "the dashboard opens on the question, not web's report");
       } finally {
         fire("session_shutdown", { reason: "reload" });
+        // The reconnected children's watchers drop their ids from the running map once their tmux poll returns: let them, before the next test.
+        await tmuxIdle();
+        await settle();
         runningMap.clear();
         tmux.restore();
       }
