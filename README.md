@@ -125,6 +125,26 @@ The lead's model has `ask_user_question` in every top-level session, flock mode 
 
 It replaces a standalone `ask_user_question` extension: remove that one, so only one extension registers the tool name.
 
+### Recap
+
+A recap is one sentence (at most 400 characters) that tells you where a session stands when you come back to it: the goal, confirmed progress, and the next step or blocker. It covers the lead and every child.
+
+- **When:** once the session has been idle for 60 s after a finished turn (or after you open or resume it), pi-flock asks the model for a recap. Idle means no agent run, no queued messages, no open dialog and an empty editor. Any key you type, a `!` command, a model or thinking change, `/tree`, compaction or a dialog cancels a pending recap and restarts the wait. A conversation that hasn't changed since the last attempt is not recapped again. An aborted or failed turn arms none.
+- **What it reads:** your messages and the model's replies (no tool calls, tool output, thinking or images), compaction and branch summaries, child reports and questions, and the pinned goal; at most 12000 characters, the middle cut out of a long session. It is one request with no tools, cut off after 30 s; it never starts a turn and never enters the model's context. The model is told not to invent passing checks and to attribute child-reported results to the child.
+- **Where it shows:** the lead's [panel](#flock-panel) shows `↳ recap · 3m: <text>` on one line under the goal line; a child's [card](#child-card) shows it under its goal. The [dashboard](#flock-dashboard) and `/flock progress` show it too. With flock mode off, the lead's panel is the one dim `🦆 flock off` line, so recaps are still written but show only in `/flock progress`.
+- **Which sessions:** automatic recaps run in the lead and in `repo` children; other children write one only on `/flock recap`. `PI_RECAP_AUTO=on|off` overrides that.
+- **Commands:** `/flock recap` writes one now (the agent must be idle and the editor empty). `/flock recap on|off` turns automatic recaps on or off for this session, `/flock recap delay <seconds>` sets the idle delay (1–86400), and `/flock recap status` shows both and the model. Each works in the lead and in a child's pane.
+- **Config:** `~/.pi/agent/recap.local.json`, read at session start (`/reload` after a change):
+
+  ```json
+  { "model": "provider/model-id", "idleDelaySeconds": 60 }
+  ```
+
+  `model` picks the recap model (omit it or use `null` for the session's own model, with its thinking level); an unknown model is an error, never a silent fallback. `idleDelaySeconds` is the idle delay; `PI_RECAP_DELAY_SECONDS` overrides it. An invalid file turns recaps off with a warning until you fix it and `/reload`.
+- Each recap is saved in the session as an `ac-recap` entry, so the latest one is there after a reload or resume.
+
+It replaces a standalone recap extension: remove that one, or you get two recaps and a second recap line above the editor.
+
 ### Review in the child pane
 
 Focus the child (`/flock focus <name>`, or click the pane) and review its work there. Inspect the diff, ask for changes, run `/diff-review` or MR-comment tooling if you have them installed. Pi starts the child in its checkout or worktree, so those tools see the child's changes.
@@ -213,11 +233,12 @@ The lead shows one panel above its editor:
 
 - **Header:** `🦆 FLOCK`, the goal state (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`), the child count per state and three switches. `delegate` is flock mode (`/flock on|off`, dashboard `o`): on, the lead has the spawning tools and its delegating [role](#lead-role); off, it is a plain Pi session. It starts on in top-level sessions and Pi remembers your choice per session. `autospawn` skips the launch approval preview. `autoclose` closes finished children (see [Close](#close)). A green `●` is on, a dim `○` off. While any child works, the duck waddles (`🦆` `🦆·` `🦆··`). When the header doesn't fit, it drops `🦆 FLOCK` or shortens the counts to glyphs like `2⠋ 1?`, then drops the goal state.
 - **Goal line:** the objective and how many acceptance checks you accepted, e.g. `◎ Ship odds-api v2 · 2/5 checks` (`no checks` without any). No goal, no line.
+- **Recap line:** the lead's latest [recap](#recap) and its age, cut to one line: `↳ recap · 3m: <text>`, under the goal line (under the header without a goal). No recap, no line.
 - **One row per child:** state glyph, elapsed time, badge and name, open orders (`order 7 +2 queued`), the intent for persistent children (or the profile name if it isn't `repo`), the profile name for others (no path, so each child stays on one line; the checkout is on the child's own card and in the dashboard, with paths under your home shown as `~/…`; the lead model always gets absolute paths), and a status label on the right. A question row lists its questions (`question 2`) and `→ YOU` when the child asked for your decision. With up to 6 children, the child's latest assistant text (`↳`, up to 120 characters) follows the name when it fits, or gets its own line. Ready-to-close rows sort to the bottom.
-- **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
+- **Height:** the panel takes at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). The recap line goes first when lines run short, before any child row loses a line. When the rows don't fit, each child gets one line, the most urgent one keeps its `↳` line, the most urgent children stay (a question for you or an approval, then a report, a failure, a close), attention rows come first, and the rest collapse into one line such as `+5 more · 3 working · 2 asking · /flock`.
 - **Next step:** a child that needs you says what to do. A question gets an amber `↳ asks YOU in its pane: "<question>" · /flock → Enter to answer there` line (`↳ asks the lead: "<question>"` when the lead answers it; `↳ asks YOU: … · /flock → a to answer` for a child without a UI), a report gets `↳ reported on order N · /flock → Enter to review its pane`, and a ready-to-close row ends in `· /flock → c to close`. The bottom line names the single most urgent step, bold in its state colour: a question for you, then a report to review, then a failed or stalled child (`api failed · /flock then p`, `api is stalled · /flock then p`), then a child to close, else `/flock to open the dashboard`. A question from a child without a UI also shows a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
 - **Bottom right:** what Pi's footer showed: the git branch, the model and thinking level, the session cost and the context use, e.g. `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k` (see [Pi's footer](#pis-footer)).
-- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`. With flock mode off it is one dim line: `🦆 flock off · /flock`. Both end in the same footer bits, right-aligned.
+- With no children and no goal the panel is one line: `🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock`, plus a dim, unframed `↳ recap · 3m: <text>` line under it once there is a recap. With flock mode off it is one dim line: `🦆 flock off · /flock`, with no recap line. Both end in the same footer bits, right-aligned.
 
 Children don't show the panel; they keep their own [card](#child-card). A `worker` child that runs helpers of its own shows the panel while they run.
 
@@ -240,10 +261,10 @@ Each state has one word, from `palette.ts`, on every surface: panel, dashboard, 
 
 `/flock` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live while open.
 
-- **Top:** the goal with `2/5 checks`, its numbered acceptance checks (`✓` accepted, `•` open; a long check wraps under its text, up to 3 rows, and keeps its own line breaks), what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the latest recap from the companion Recap extension (or `No recap yet · /recap to write one`).
+- **Top:** the goal with `2/5 checks`, its numbered acceptance checks (`✓` accepted, `•` open; a long check wraps under its text, up to 3 rows, and keeps its own line breaks), what the [lead may also](#lead-role) do, `lead edits: <repo> N` once the lead changed a repo itself, and the lead's latest [recap](#recap) with its age (or `No recap yet · /flock recap to write one`).
 - **Left:** the children; move with ↑/↓. Children closed in this lead session follow the live ones, dimmed (`○ api`), as long as their session can still be reopened.
 - **Opens on** the child that most needs you, in the panel's order: a question for you, a report, a failed or stalled child, a child to close; else the first child.
-- **Right:** an open question comes first in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, its open orders one per line (`orders   7 · working · <first line>`, then `8 · queued · <first line>`; an earlier order the child accepted but never reported is listed first as `6 · accepted · <first line>`, and `x` can't cancel it; the first line is stored with each order in `orders.json`, so orders sent before that show the number and state only), its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest Recap entry with its age, read from its session file every 10 s), latest text, open questions with their first line (`question 2 on order 7  <first line>`), the last report's status chip (status, `branch <name>@<commit>`) and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.` When its checkout is gone (a pruned worktree), it says `checkout removed; spawn a fresh child` instead and `m` is dim; a `subagent_message` to it fails with `Cannot reopen "api": its checkout <path> was removed. Spawn a fresh child instead.`
+- **Right:** an open question comes first in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`), the full question and the key: `Press Enter to answer in its pane` for a dialog in the child's pane, `Press a to answer` otherwise. Then the selected child: state, badge and name, checkout and branch, its open orders one per line (`orders   7 · working · <first line>`, then `8 · queued · <first line>`; an earlier order the child accepted but never reported is listed first as `6 · accepted · <first line>`, and `x` can't cancel it; the first line is stored with each order in `orders.json`, so orders sent before that show the number and state only), its `goal` (the `Goal:` line of its latest started order) and `recap` (its latest [recap](#recap) with its age, read from its session file every 10 s), latest text, open questions with their first line (`question 2 on order 7  <first line>`), the last report's status chip (status, `branch <name>@<commit>`) and its first lines, and `⏰` when a reminder went out. With no children it shows the goal and `Spawn agent (s)`. A closed child shows `○ api  closed`, its `cwd`, `profile`, `intent` and last `report` chip, and `m reopens it in a new pane: same session, name and cwd.` When its checkout is gone (a pruned worktree), it says `checkout removed; spawn a fresh child` instead and `m` is dim; a `subagent_message` to it fails with `Cannot reopen "api": its checkout <path> was removed. Spawn a fresh child instead.`
 - **Scrolling:** when the details or the `?` help are taller than the dashboard, Page Up/Page Down scroll them without changing the selected child; the bottom edge reads `↑↓ select · PgUp/Dn scroll 1–8 of 31 · Esc close`. Another child, or `?`, starts at the top.
 - **Key bar:** the key that is the selected child's next step is highlighted in its state colour (`a`, `Enter`, `p` for a failed or stalled child, or `c`); keys that don't apply to the selection are dim and do nothing.
 
@@ -295,7 +316,7 @@ Each child shows its own card above its editor, in the same frame as the lead's 
 ╰ /flock → Tools list ─────────────────────── claude-opus-5.5 • high · $0.84 · 8.1%/1.0M ╯
 ```
 
-The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), the latest recap from the Recap extension with its age (or `No recap yet · /recap`), and the next step when the child needs you. The bottom edge names that next step, with `/flock → Tools list` on the right; with no next step, `/flock → Tools list` alone. Its right end shows the model and thinking level, the session cost and the context use (see [Pi's footer](#pis-footer)); `/flock → Tools list` beside a next step goes first when they don't fit.
+The header holds the badge and name, the phase badge in its state colour, the current order and the checkout. Below it: the scoped goal (from the work order's `Goal:` line; no goal, no line), its latest [recap](#recap) with its age (or `No recap yet · /flock recap`), and the next step when the child needs you. The bottom edge names that next step, with `/flock → Tools list` on the right; with no next step, `/flock → Tools list` alone. Its right end shows the model and thinking level, the session cost and the context use (see [Pi's footer](#pis-footer)); `/flock → Tools list` beside a next step goes first when they don't fit.
 
 | Badge | Phase |
 | --- | --- |
@@ -405,6 +426,9 @@ The spawning tools are active only in orchestrator mode.
 | --- | --- |
 | `/flock` | Open the [Flock dashboard](#flock-dashboard). `Ctrl+Alt+F` opens it too. |
 | `/flock progress` | Scrollable text view of the goal (`2/5 checks`, numbered checks), each child's status and open orders (the same as the dashboard's) and the recap. |
+| `/flock recap` | Write a [recap](#recap) of this session now. |
+| `/flock recap on\|off\|status` | Turn automatic recaps on or off for this session, or show whether they are on, the idle delay and the model. |
+| `/flock recap delay <seconds>` | Idle seconds before an automatic recap (1–86400) for this session. |
 | `/flock legend` | What each state colour, glyph and mark means. |
 | `/flock focus\|peek [name]` | Focus a child pane, or show its screen in a popup. |
 | `/flock close [name]` | Kill a child pane after a confirmation. The lead gets the usual close note. |
@@ -421,7 +445,7 @@ The spawning tools are active only in orchestrator mode.
 | `/flock autospawn on\|off` | Skip or restore launch approval. `Ctrl+Alt+S` toggles it, like dashboard `u`. |
 | `/flock autoclose on\|off` | Close finished children by themselves (see [Close](#close)). Off at session start. `Ctrl+Alt+C` toggles it, like dashboard `d`. |
 
-Tab completes actions, child names, goal subcommands, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`). `Ctrl+Alt+D`, `Ctrl+Alt+S` and `Ctrl+Alt+C` work only in the lead.
+Tab completes actions, child names, goal subcommands, recap settings, profiles and `on`/`off`. A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn. In a child pane, `/flock` (or `Ctrl+Alt+F`) offers only **Back to lead** (first, so `Enter` takes it; also `/flock lead`: focuses the lead's pane), **Progress** (persistent children) and **Tools list** (same as `Ctrl+Alt+O`); `/flock recap` works there too. `Ctrl+Alt+D`, `Ctrl+Alt+S` and `Ctrl+Alt+C` work only in the lead.
 
 ### Profiles
 
@@ -471,6 +495,8 @@ Set these before you start the lead.
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind once when a child's question waits longer than this: the lead's model for a question to the lead (counted from when the lead got it), a toast and a bell for a dialog open in a child's pane. Needs status tracking. |
 | `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order longer than this. Needs status tracking. |
+| `PI_RECAP_AUTO` | unset | `on` or `off` forces automatic [recaps](#recap) on or off; unset, they run in the lead and in `repo` children. |
+| `PI_RECAP_DELAY_SECONDS` | unset | Idle seconds before an automatic recap (1–86400); overrides `idleDelaySeconds` in `recap.local.json`. |
 | `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the panel duck; glyphs stay static. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 

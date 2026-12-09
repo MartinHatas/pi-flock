@@ -644,6 +644,49 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(none[1], /^│ ◎ Ship odds-api v2 contract · no checks +│$/);
   }));
 
+  it("shows the lead's recap as one row under the goal, dim under the one-line panel, never with flock off", withLead((dir) => {
+    const recap = { text: "Contract merged;\n next: consumer tests", timestamp: new Date(1_000_000 - 3 * 60_000).toISOString() };
+    // No children, no goal: the one-line panel and one dim, unframed recap line under it.
+    const bare = renderFlockPanelLines([], 100, new Map(), { ...on, recap });
+    assert.deepEqual(strip(bare), ["🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ · /flock", "↳ recap · 3m: Contract merged; next: consumer tests"]);
+    assert.ok(bare[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
+    assert.equal(strip(renderFlockPanelLines([], 30, new Map(), { ...on, recap }))[1], "↳ recap · 3m: Contract merged…");
+    assert.equal(strip(renderFlockPanelLines([], 100, new Map(), { ...on, recap: { ...recap, timestamp: new Date(1_000_000 - 10_000).toISOString() } }))[1], "↳ recap · <1m: Contract merged; next: consumer tests");
+    // Flock off: the one dim line only.
+    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), { flockOn: false, autoSpawn: false, recap })), ["🦆 flock off · /flock"]);
+    // Framed: right under the goal line, cut to one line.
+    const api = makeChild(dir, "api", "%5");
+    const framed = strip(renderFlockPanelLines([api], 60, new Map([["%5", "working"]]), { ...on, goal, recap: { ...recap, text: "x ".repeat(80) } }));
+    assert.equal(framed.length, 5);
+    assert.match(framed[1], /◎ Ship odds-api v2 contract/);
+    assert.match(framed[2], /^│ ↳ recap · 3m: (x )+x?…│$/);
+    assert.ok(framed.every((line) => visibleWidth(line) === 60));
+    assert.match(framed[3], /◆5 api/);
+    // Children but no goal: right under the header.
+    assert.match(strip(renderFlockPanelLines([api], 100, new Map([["%5", "working"]]), { ...on, recap }))[1], /^│ ↳ recap · 3m: Contract merged; next: consumer tests +│$/);
+  }));
+
+  it("drops the recap row first when the line budget is tight, before any child row (UX2-12)", withLead((dir) => {
+    const recap = { text: "Contract merged", timestamp: new Date(1_000_000).toISOString() };
+    const children = Array.from({ length: 6 }, (_, i) => makeChild(dir, `c${i}`, `%${i + 1}`));
+    const phases = new Map(children.map((c: any) => [c.surface, "working"] as [string, string]));
+    const render = (count: number, rows?: number, withRecap = true) =>
+      strip(renderFlockPanelLines(children.slice(0, count), 120, phases, { ...on, goal, ...(withRecap ? { recap } : {}) }, rows));
+    // Header, goal, recap, 6 rows, hint: 10 lines fit the default budget.
+    const roomy = render(6);
+    assert.equal(roomy.length, 10);
+    assert.match(roomy[2], /↳ recap/);
+    // 9 lines of budget: the 6 rows fit only without the recap, so it goes and every row stays.
+    const tight = render(6, 27);
+    assert.deepEqual(tight, render(6, 27, false));
+    assert.equal(tight.length, 9);
+    assert.ok(!tight.some((line) => line.includes("recap")));
+    assert.ok(!tight.some((line) => /\+\d+ more/.test(line)), "no child is summarised away");
+    // Smallest budget (header, goal, one line, hint): no recap with a child; with no child, it fits.
+    assert.ok(!render(1, 9).some((line) => line.includes("recap")));
+    assert.match(render(0, 9)[2], /↳ recap · <1m: Contract merged/);
+  }));
+
   it("budgets screen lines, not children: 10 at most or a third of the terminal, one urgent guide, the rest summarised (UX2-12)", withLead((dir) => {
     const asking = Array.from({ length: 6 }, (_, i) => makeChild(dir, `ask${i}`, `%${i + 1}`, { questions: new Map([[`q-${i + 1}`, { audience: "user", question: `Pick ${i}?` }]]) }));
     const approving = Array.from({ length: 6 }, (_, i) => makeChild(dir, `app${i}`, `%${i + 11}`));
@@ -1207,7 +1250,7 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
           assert.match(plain[0], new RegExp(`^╭ ◆5 api · \\${PALETTE[phase].glyph} ${phase.toUpperCase()} · order 7 ─+ ~/workspace/api ╮$`), phase);
           assert.ok(full[0].startsWith(`${paletteModule.ACCENT}╭${paletteModule.RESET} `) && full[0].includes(`${PALETTE[phase].ansi}${PALETTE[phase].glyph} ${phase.toUpperCase()}`), `${phase} colour`);
           assert.match(plain[1], /^│ ◎ Ship the frame +│$/);
-          assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/recap +│$/);
+          assert.match(plain[2], withRecap ? /^│ ↳ 5m ago · Frame shared, tests green +│$/ : /^│ ↳ No recap yet · \/flock recap +│$/);
           if (next) assert.match(plain[3], /^│ ↪ Waiting for an answer · type it here +│$/);
           assert.match(plain.at(-1), next ? /^╰ answer here ─+╯$/ : /^╰ \/flock ─+╯$/);
           assert.equal(plain.length, next ? 5 : 4);

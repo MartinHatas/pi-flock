@@ -741,6 +741,11 @@ describe("persistent child reporting (subagent-done.ts)", () => {
       assert.match(readFileSync(log, "utf8"), /^list-panes -s -t %42 /m);
       assert.doesNotMatch(readFileSync(log, "utf8"), /select-pane/);
       assert.deepEqual(notes, ["No lead pane found in this tmux session."]);
+      // Every child has `/flock recap`, and no top-level /recap.
+      assert.ok(!child.commands.has("recap"));
+      notes.length = 0;
+      await child.commands.get("flock").handler("recap status", { ...ctx, mode: "tui" });
+      assert.match(notes[0], /^Automatic recaps (on|off); idle delay 60s; model session model\.$/);
     } finally {
       tmux.restore();
       restoreEnvVar("TMUX_PANE", prevPane);

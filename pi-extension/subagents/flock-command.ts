@@ -62,6 +62,8 @@ export type FlockHost = {
   setAutoSpawn(ctx: ExtensionContext, on: boolean): void;
   /** Close finished children (last report done, nothing open) by themselves. */
   setAutoClose(ctx: ExtensionContext, on: boolean): void;
+  /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
+  recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
   /** Child panes: focus the lead's pane. */
   backToLead?(ctx: ExtensionContext): void;
@@ -75,6 +77,7 @@ type GoalItem = { command: GoalCommand | "toggle"; label: string };
 
 const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "progress", description: "Goal, children and recap" },
+  { name: "recap", description: "Write a recap now; on|off|status|delay <seconds> for automatic ones", args: true },
   { name: "legend", description: "What each colour and mark means" },
   { name: "focus", description: "Jump to a child pane", args: true },
   { name: "peek", description: "Show a child pane without moving", args: true },
@@ -93,8 +96,14 @@ const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
 
-/** `/flock` actions inside a child pane. */
-const CHILD_ACTIONS = [{ name: "lead", description: "Back to the lead's pane" }, ACTIONS[0]];
+/** `/flock` actions inside a child pane; progress only in persistent children. */
+const CHILD_ACTIONS = [{ name: "lead", description: "Back to the lead's pane" }, ACTIONS[1], ACTIONS[0]];
+const RECAP_SETTINGS = [
+  { name: "on", description: "Recap after the idle delay" },
+  { name: "off", description: "Recap only on /flock recap" },
+  { name: "status", description: "Automatic recaps, idle delay and model" },
+  { name: "delay", description: "Idle seconds before a recap (1–86400)" },
+];
 
 /** The `/flock` menu inside a child pane; Back to lead comes first, so Enter takes it. */
 export function childMenuItems(inChild: NonNullable<FlockState["inChild"]>): MenuItem[] {
@@ -131,12 +140,14 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     return hits.length ? hits : null;
   };
   if (!space) {
-    const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 2 : 1) : ACTIONS;
+    const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 3 : 2) : ACTIONS;
     return pick(actions.map((item) => ({ value: item.args ? `${item.name} ` : item.name, label: item.name, description: item.description })), action);
   }
-  if (state.inChild || rest.includes(" ")) return null;
+  if (rest.includes(" ")) return null;
   const sub = (names: Array<{ name: string; description?: string }>) =>
     pick(names.map(({ name, description }) => ({ value: `${action} ${name}`, label: name, ...(description ? { description } : {}) })), rest);
+  if (action === "recap") return sub(RECAP_SETTINGS);
+  if (state.inChild) return null;
   if (action === "focus" || action === "peek" || action === "close") return sub(state.children.map(({ name, label }) => ({ name, description: label })));
   if (action === "goal") return sub(GOAL_COMMANDS.map((name) => ({ name, description: GOAL_DESCRIPTIONS[name] })));
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
@@ -152,10 +163,12 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   if (state.inChild) {
     if (action === "lead") return host.backToLead?.(ctx);
     if (action === "progress" && state.inChild.persistent) return host.progress(ctx);
+    if (action === "recap") return host.recap(ctx, arg);
     return childMenu(ctx, host, state.inChild);
   }
   switch (action) {
     case "progress": return host.progress(ctx);
+    case "recap": return host.recap(ctx, arg);
     case "legend": return host.legend(ctx);
     case "worktrees": return worktreesFlow(ctx, host);
     case "focus": case "peek": case "close": {

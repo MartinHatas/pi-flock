@@ -62,6 +62,7 @@ describe("/flock command (flock-command.ts)", async () => {
       dashboard: () => data,
       profiles: () => profiles,
       progress: async () => { calls.push("progress"); },
+      recap: async (_: any, args: string) => { calls.push(`recap${args ? ` ${args}` : ""}`); },
       legend: async () => { calls.push("legend"); },
       focus: (_: any, name: string) => calls.push(`focus ${name}`),
       peek: async (_: any, name: string) => { calls.push(`peek ${name}`); },
@@ -102,8 +103,8 @@ describe("/flock command (flock-command.ts)", async () => {
 
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
-    for (const args of ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
+    for (const args of ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
+    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
@@ -202,6 +203,10 @@ describe("/flock command (flock-command.ts)", async () => {
     h = harness({ inChild: { persistent: false, toolsShown: false } }, [undefined]);
     await h.run("progress");
     assert.deepEqual(h.calls, ["select:🦆 Flock [Back to lead | Tools list: hidden → show]"]);
+    // Every child, persistent or not, has /flock recap.
+    await h.run("recap");
+    await h.run("recap off");
+    assert.deepEqual(h.calls.slice(1), ["recap", "recap off"]);
     // Back to lead: from the menu (first item, so Enter takes it) or directly.
     h = harness({ inChild: { persistent: true, toolsShown: false } }, ["Back to lead"]);
     await h.run("");
@@ -659,12 +664,18 @@ describe("/flock command (flock-command.ts)", async () => {
     const progress = rendered.join("\n");
     assert.match(progress, /Goal: ship it · 1\/2 checks/);
     assert.match(progress, /• 1\. tests pass\n✓ 2\. docs/);
+
+    // `/flock recap` reaches the lead's recap; there is no top-level /recap.
+    assert.ok(!registeredCommands.some((c: any) => c.name === "recap"));
+    const notices: string[] = [];
+    await registeredCommands.find((c: any) => c.name === "flock").handler("recap status", { ...ctx, mode: "tui", ui: { notify: (text: string) => notices.push(text) } });
+    assert.deepEqual(notices, ["Automatic recaps on; idle delay 60s; model session model."]);
   });
 
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
@@ -677,7 +688,13 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
     assert.equal(complete("on "), null);
-    assert.deepEqual(complete("", { ...state, inChild: { persistent: true, toolsShown: false } }), ["lead|Back to the lead's pane", "progress|Goal, children and recap"]);
-    assert.deepEqual(complete("", { ...state, inChild: { persistent: false, toolsShown: false } }), ["lead|Back to the lead's pane"]);
+    assert.deepEqual(complete("recap ")!.map((item) => item.split("|")[0]), ["recap on", "recap off", "recap status", "recap delay"]);
+    assert.deepEqual(complete("recap s"), ["recap status|Automatic recaps, idle delay and model"]);
+    assert.equal(complete("recap delay 9"), null);
+    const inChild = (persistent: boolean) => ({ ...state, inChild: { persistent, toolsShown: false } });
+    assert.deepEqual(complete("", inChild(true))!.map((item) => item.split("|")[0]), ["lead", "recap ", "progress"]);
+    assert.deepEqual(complete("", inChild(false))!.map((item) => item.split("|")[0]), ["lead", "recap "]);
+    assert.deepEqual(complete("recap o", inChild(false))!.map((item) => item.split("|")[0]), ["recap on", "recap off"]);
+    assert.equal(complete("progress ", inChild(true)), null);
   });
 });

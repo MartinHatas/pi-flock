@@ -102,6 +102,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
+import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
   getArtifactDir,
@@ -214,10 +215,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
     const ctx = live.ctx;
-    const recap = ctx ? latestRecap(ctx) : undefined;
     return {
       goal: ctx ? readGoal(ctx) : undefined,
-      recap: recap && `${recap.age ? `${recap.age} · ` : ""}${recap.text}`,
+      recap: ctx ? latestRecap(ctx) : undefined,
       flockOn: isOrchestrating(),
       autoSpawn,
       autoClose,
@@ -319,6 +319,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool(askUserQuestionTool);
   // The panel shows what Pi's footer did; a child's card does (subagent-done.ts registers its footer).
   if (!process.env.PI_SUBAGENT_SESSION) registerFooter(pi);
+  // A child registers its recap in subagent-done.ts, which every child loads.
+  const recap = process.env.PI_SUBAGENT_SESSION ? undefined : registerRecap(pi);
 
   // UX-1: the lead model asking the user (ask_user_question dialog) marks the lead pane like an approval does.
   const askingUser = new Set<string>();
@@ -872,6 +874,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
     progress: (ctx) => showProgress(ctx, progressState(ctx)),
+    recap: async (ctx, args) => recap?.(args, ctx),
     legend: (ctx) => showScrollView(ctx, (theme) => theme.bold("Legend · what the colours mean"), legendLines()),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
