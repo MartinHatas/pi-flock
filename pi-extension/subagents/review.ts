@@ -305,7 +305,8 @@ export function reviewTrigger(child: RunningSubagent, payload: OrderReport, late
 // ── Holding reports ──
 
 /** A report held for a decision; `leader`: the held report of the same commit whose decision this one shares. */
-type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; sha: string; envelope: string; redeliver: () => void; leader?: string };
+/** `branch`, `contractChanges`: this report's own, so a decision released to several reports keeps each one's. */
+type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; branch?: string; contractChanges?: string; sha: string; envelope: string; redeliver: () => void; leader?: string };
 /** Reports held for a decision, by report file. */
 const held = new Map<string, Held>();
 
@@ -386,7 +387,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   if (reviewGate.mode === "off") return {};
   const found = qualify(child, payload, late);
   if (typeof found === "string") return {};
-  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, sha: found.sha, envelope, redeliver };
+  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, branch: found.branch, contractChanges: found.contractChanges, sha: found.sha, envelope, redeliver };
   const leader = [...held].find(([, other]) => !other.leader && other.child === child.name && other.sha === found.sha)?.[0];
   if (leader) {
     held.set(file, { ...entry, leader });
@@ -493,7 +494,13 @@ function settle(leader: string, decision: Decision): void {
   const released = [...held].filter(([file, entry]) => file === leader || entry.leader === leader);
   // A copy each: whether the lead has seen a report (`delivered`) is per report.
   for (const [file, entry] of released) {
-    store(entry.registryDir).decisions[entry.envelope] = { ...decision };
+    const copy: Decision = { ...decision };
+    // A lead decision (`l`) is per commit, but each report keeps its own order and contract changes.
+    if (decision.lead === "pending") {
+      delete copy.re; delete copy.branch; delete copy.contractChanges;
+      Object.assign(copy, entry.re ? { re: entry.re } : {}, entry.branch ? { branch: entry.branch } : {}, entry.contractChanges ? { contractChanges: entry.contractChanges } : {});
+    }
+    store(entry.registryDir).decisions[entry.envelope] = copy;
     held.delete(file);
   }
   for (const dir of new Set(released.map(([, entry]) => entry.registryDir))) save(dir);
@@ -692,6 +699,10 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
     : manualTarget(child);
   const found = target(child, fields, re, true);
   if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`);
+  // No report waits: the fallback reviews the last reported commit, but not one already settled without a review.
+  const settled = latest ? undefined : Object.values(store(child.registryDir).decisions).find((decision) => decision.child === child.name && decision.sha === found.sha
+    && (decision.lead === "none" || decision.lead === "skip" || decision.skipped === "user" || decision.skipped === "headless"));
+  if (settled) return refuse(`"${child.name}" @${short(found.sha)} was already settled without a review (${skipState(settled)?.text ?? "skipped"}); nothing waits for your decision. The user can still start one with /flock review ${child.name}.`);
   const note = params.note?.trim() || undefined;
   const { record, shared } = await startOrShare(found, note, latest ? (id) => decide({ lead: "review", review: id }) : undefined);
   const details = { name: child.name, id: record.id, re: found.re, sha: found.sha, reviewer: record.reviewer, state: record.state, ...(note ? { note } : {}) };
