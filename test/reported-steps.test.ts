@@ -2,11 +2,11 @@
 import { createMockExtensionApi, createTestDir, fakeTmux, tmuxIdle } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { askLeadFor, askLeadText, deliverPendingReport, dropHandoffs, handleSubagentSteer, reportedStep, restoreReply, sendUserMessage, setOrderState } from "../pi-extension/subagents/orders.ts";
-import { queueReport } from "../pi-extension/subagents/reports.ts";
+import { queueReport, queuedFiles, readReportSeq } from "../pi-extension/subagents/reports.ts";
 import { drainInbox } from "../pi-extension/subagents/child-inbox.ts";
 import { reportGist, parseReportFields } from "../pi-extension/subagents/child-report.ts";
 import { dashboardView, legendLines, markReportedSteps, panelLineBudget, renderFlockPanelLines, widgetIcon, widgetState } from "../pi-extension/subagents/panel.ts";
@@ -273,21 +273,28 @@ describe("reported steps (RX-1)", () => {
     assert.equal(reportedStep(web), "queued");
   });
 
-  it("parked survives a lead reload from the lead's branch: the info after the last non-done report", () => {
-    const report = (name: string, status: string) => ({ type: "custom_message", customType: "subagent_report", details: { name, fields: { status } } });
+  it("parked survives a lead reload from the lead's branch: the sends stamped with the latest report's number", () => {
+    const report = (name: string, status: string, seq: number) => ({ type: "custom_message", customType: "subagent_report", content: `Sub-agent "${name}" reports on wo-1 [${status}]:\n\nStatus: ${status}`, details: { name, re: "wo-1", fields: { status }, seq } });
     const call = (id: string, message: string) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent_message", arguments: { name: "api", message, kind: "info" } }] } });
     const result = (id: string, details: any) => ({ type: "message", message: { role: "toolResult", toolCallId: id, toolName: "subagent_message", details: { name: "api", ...details } } });
     const restored = (branch: unknown[]) => {
-      const api: any = { name: "api" };
+      const api: any = { name: "api", sessionFile: join(dir, "api.jsonl") };
       restoreReply(api, branch);
-      return [api.reply?.kind, api.reply?.text, api.autoCloseWait];
+      return [api.reply?.kind, api.reply?.text, api.unsure, api.autoCloseWait];
     };
-    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "don't run it" })]), ["info", "don't run it", undefined], "autoclose untouched");
-    assert.deepEqual(restored([report("api", "blocked"), call("t1", "older lead: no text in details\nsecond"), result("t1", { kind: "info" })]), ["info", "older lead: no text in details", undefined]);
-    assert.deepEqual(restored([report("api", "blocked"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", text: "from the dashboard" } }]), ["info", "from the dashboard", undefined]);
-    assert.deepEqual(restored([report("api", "blocked"), result("t1", { kind: "info", text: "x" }), result("t2", { kind: "order" })]), ["turn", undefined, undefined], "an order since");
-    assert.deepEqual(restored([result("t1", { kind: "info", text: "x" }), report("api", "partial")]), [undefined, undefined, undefined], "a report since");
-    assert.deepEqual(restored([report("web", "blocked"), result("t1", { kind: "info", text: "x" })].map((e: any) => e.customType ? e : { ...e, message: { ...e.message, details: { ...e.message.details, name: "web" } } })), [undefined, undefined, undefined], "another child");
+    assert.deepEqual(restored([report("api", "blocked", 1), result("t1", { kind: "info", text: "don't run it", seq: 1 })]), ["info", "don't run it", undefined, undefined], "autoclose untouched");
+    assert.deepEqual(restored([report("api", "blocked", 1), call("t1", "older lead: no text in details\nsecond"), result("t1", { kind: "info", seq: 1 })]), ["info", "older lead: no text in details", undefined, undefined]);
+    assert.deepEqual(restored([report("api", "blocked", 1), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", text: "from the dashboard", seq: 1 } }]), ["info", "from the dashboard", undefined, undefined]);
+    assert.deepEqual(restored([report("api", "blocked", 1), result("t1", { kind: "info", text: "x", seq: 1 }), result("t2", { kind: "order", seq: 1 })]), ["turn", undefined, undefined, undefined], "an order since");
+    assert.deepEqual(restored([result("t1", { kind: "info", text: "x", seq: 0 }), report("api", "partial", 1)]), [undefined, undefined, true, undefined], "a report since: nothing established, calm");
+    assert.deepEqual(restored([report("api", "blocked", 1), result("t1", { kind: "info", text: "x" })]), [undefined, undefined, true, undefined], "a send without a number proves nothing");
+    assert.deepEqual(restored([report("web", "blocked", 1), result("t1", { kind: "info", text: "x", seq: 1 })].map((e: any) => e.customType ? e : { ...e, message: { ...e.message, details: { ...e.message.details, name: "web" } } })), [undefined, undefined, true, undefined], "another child");
+    // The report itself comes back (not a done one: autoclose stays as before a reload).
+    const api: any = { name: "api", sessionFile: join(dir, "api.jsonl") };
+    restoreReply(api, [report("api", "blocked", 1)]);
+    assert.deepEqual([api.lastReport?.status, api.lastReport?.re, api.lastReport?.text, api.reportSeq], ["blocked", "wo-1", "Status: blocked", 1]);
+    restoreReply(api, [report("api", "done", 2)]);
+    assert.equal(api.lastReport, undefined);
   });
 
   it("the card says `Parked by the lead · <info>`, calm; the legend lists parked", () => {
@@ -437,6 +444,110 @@ describe("reported steps (RX-1)", () => {
       pi.lead.settle();
       assert.equal(reportedStep(api), "local");
       assert.equal(row(api).attention, undefined);
+    });
+  });
+
+  describe("rv-8: a causal report number decides which report a reply answers", () => {
+    const childReads = (agent: any) => drainInbox(agent.sessionFile, () => {});
+    /** A child's report while the lead is busy: it waits, then goes out while agent_settled runs and lands after it, unconfirmed. */
+    function reportSeenNotConfirmed(agent: any, text: string, re = "wo-1") {
+      pi.lead.start();
+      queueReport(agent.sessionFile, { v: 2, re, state: "report", report: text, aborted: false, fields: parseReportFields(text), ...(re === "wo-1" ? { followUp: true } : {}) } as any);
+      deliverPendingReport(agent);
+      pi.lead.settleAsync()();
+    }
+    /** The lead reloads: the child comes back as a fresh record, rebuilt from the lead's session branch. */
+    function reconnect(agent: any): any {
+      const back: any = { id: agent.id, name: agent.name, agent: "repo", task: "", surface: agent.surface, startTime: 0, interactive: true, persistent: true, sessionFile: agent.sessionFile, statusState: createStatusState({ startTimeMs: 0 }), idSeq: agent.idSeq };
+      restoreReply(back, pi.lead.entries);
+      runningMap.set(back.id, back);
+      return back;
+    }
+
+    it("a child numbers its terminal reports 1, 2, … in a file that outlives it; acks and notes carry none", () => {
+      const file = join(dir, "numbered.jsonl");
+      assert.equal(readReportSeq(file), 0);
+      queueReport(file, { v: 2, re: "wo-1", state: "accepted" } as any);
+      queueReport(file, { v: 2, re: "wo-1", state: "report", report: "Status: partial", aborted: false } as any);
+      queueReport(file, { v: 2, re: "wo-1", state: "takeover", report: "x" } as any);
+      queueReport(file, { v: 2, re: "wo-2", state: "report", report: "Status: done", aborted: false } as any);
+      const payloads = queuedFiles(`${file}.reports`).map((path) => JSON.parse(readFileSync(path, "utf8")));
+      assert.deepEqual(payloads.map((payload) => payload.seq), [undefined, 1, undefined, 2]);
+      assert.equal(readReportSeq(file), 2, "a restarted child goes on from here");
+    });
+
+    it("1: an info to the next report is not hidden by the order the previous report got", () => {
+      const ops = child();
+      report(ops, "Status: partial");
+      pi.lead.settle();
+      handleSubagentSteer({ name: ops.name, kind: "order", message: "Goal: try 0.0.70" });
+      childReads(ops);
+      reportSeenNotConfirmed(ops, "Status: blocked\nOpen questions: stale?", "wo-2");
+      handleSubagentSteer({ name: ops.name, kind: "info", message: "Correct call, don't run it." });
+      childReads(ops);
+      pi.lead.settle();
+      assert.equal(ops.lastReport.status, "blocked");
+      assert.equal(reportedStep(ops), "parked");
+    });
+
+    it("2: a reload keeps an info that reached the child before its follow-up report was handed off", () => {
+      const ops = child();
+      report(ops, "Status: partial");
+      pi.lead.settle();
+      pi.lead.start(); // busy: the follow-up waits on disk
+      const blocked = "Status: blocked\nOpen questions: stale?";
+      queueReport(ops.sessionFile, { v: 2, re: "wo-1", state: "report", report: blocked, aborted: false, fields: parseReportFields(blocked), followUp: true } as any);
+      deliverPendingReport(ops);
+      sendUserMessage({ name: ops.name, kind: "info", message: "hold on until 08:00" });
+      childReads(ops);
+      pi.lead.settle(); // the info note lands, then the report goes out
+      pi.lead.settle(); // the run that took it ends: confirmed
+      assert.equal(ops.lastReport.status, "blocked");
+      assert.equal(reportedStep(ops), "parked", "live");
+      const back = reconnect(ops);
+      assert.equal(reportedStep(back), "parked", "after a reload");
+      assert.equal(back.reply?.text, "hold on until 08:00");
+    });
+
+    it("3: after a reload with nothing established, a reported child is calm until a lead run settles; then a typed turn is local", () => {
+      const api = child();
+      report(api);
+      pi.lead.settle();
+      const back = reconnect(api);
+      assert.notEqual(reportedStep(back), "waiting", "calm before any lead run settled");
+      assert.equal(row(back).attention, undefined);
+      assert.equal(back.lastReport?.status, "partial", "the report is restored from the lead's record");
+      pi.lead.settle();
+      assert.equal(reportedStep(back), "waiting");
+      markReportedSteps([back], new Map([[back.surface, "working"]]));
+      markReportedSteps([back], reported(back));
+      assert.equal(reportedStep(back), "local");
+    });
+
+    it("4: a clock stepped backwards doesn't erase a newer reply", () => {
+      const ops = child();
+      report(ops, "Status: partial");
+      pi.lead.settle();
+      reportSeenNotConfirmed(ops, "Status: blocked");
+      skew -= 60_000;
+      handleSubagentSteer({ name: ops.name, kind: "info", message: "hold on" });
+      childReads(ops);
+      pi.lead.settle();
+      assert.equal(ops.lastReport.status, "blocked");
+      assert.equal(reportedStep(ops), "parked");
+    });
+
+    it("5: an `n` unresolved at a reload stays calm, and `n` works on that calm state", () => {
+      const api = child();
+      report(api);
+      pi.lead.settle();
+      pi.lead.holdRuns();
+      assert.equal(askLeadFor(api, "reported"), true);
+      const back = reconnect(api);
+      assert.notEqual(reportedStep(back), "waiting");
+      assert.equal(row(back).attention, undefined);
+      assert.equal(askLeadFor(back, "reported"), true, "the user may ask again");
+      assert.equal(reportedStep(back), "reading");
     });
   });
 });

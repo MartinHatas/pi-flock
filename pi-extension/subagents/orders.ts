@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { formatInboxMessage, inboxPending, queueInboxMessage, scanInbox } from "./child-inbox.ts";
 import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import type { ReportedStep } from "./palette.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
@@ -205,7 +205,9 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
   if (kind === "order") setOrderState(running, messageId, "queued", message);
   running.autoCloseWait = "message";
   const info = kind === "info" ? orderFirstLine(message) : undefined;
-  recordReply(running, info === undefined ? "turn" : "info", now, info);
+  // Read after the send: a report the child wrote meanwhile counts as answered (calm), never the other way round.
+  const seq = childReportSeq(running);
+  recordReply(running, info === undefined ? "turn" : "info", seq, info);
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -217,7 +219,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
 
   return {
     content: [{ type: "text" as const, text: queuedMessageText(running.name, messageId, kind, re) }],
-    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}), ...(info !== undefined ? { text: info } : {}) },
+    details: { id: running.id, name: running.name, status: "steered", messageId, kind, ...(re ? { re } : {}), ...(info !== undefined ? { text: info } : {}), seq },
   };
 }
 
@@ -228,21 +230,22 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
  */
 export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string }) {
   const result = handleSubagentSteer(params);
-  const details = result.details as { error?: string; name?: string; messageId?: string };
+  const details = result.details as { error?: string; name?: string; messageId?: string; seq?: number };
   if (details.error) return result;
-  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message });
+  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message, seq: details.seq });
   return result;
 }
 
 /** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn. */
-export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean }) {
-  const { name, kind, id, re, reopened } = note;
+/** `seq`: the report it answers (RX-1), so a lead reload can tell. */
+export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number }) {
+  const { name, kind, id, re, reopened, seq } = note;
   const firstLine = note.text.trim().split("\n")[0];
   live.pi?.sendMessage({
     customType: "flock_user_message",
     content: `${reopened ? `You reopened "${name}" with order ${id}` : `You sent ${kind} ${id}${re ? ` re ${re}` : ""} to "${name}"`}${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
-    details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine },
+    details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(seq !== undefined ? { seq } : {}) },
   }, { triggerTurn: false });
 }
 
@@ -420,7 +423,11 @@ function handOff(file: string, sessionFile: string, build: () => ParentMessage &
  */
 export function settleHandoffs(confirmed: () => void = () => {}): void {
   settles++;
-  for (const running of runningSubagents.values()) if (running.autoCloseWait === "lead-run") running.autoCloseWait = undefined;
+  for (const running of runningSubagents.values()) {
+    if (running.autoCloseWait === "lead-run") running.autoCloseWait = undefined;
+    // RX-1: a lead run settled since the reconnect: from now on no reply means waiting.
+    running.unsure = undefined;
+  }
   confirmHandoffs();
   confirmed();
   drainHandoffs();
@@ -455,10 +462,19 @@ function reportsInFlight(sessionFile: string): Set<string> {
   return new Set([...[...handoffs.values()].flatMap((handoff) => (handoff.sessionFile === sessionFile && handoff.re ? [handoff.re] : [])), ...heldReports(sessionFile), ...queued]);
 }
 
-/** RX-1: something reached the child since its report; an info never replaces a turn (an order still on its way wins). */
-export function recordReply(running: Pick<RunningSubagent, "reply">, kind: NonNullable<RunningSubagent["reply"]>["kind"], at: number, text?: string): void {
-  if (kind === "info" && running.reply?.kind === "turn") return;
-  running.reply = { kind, at, ...(text !== undefined ? { text } : {}) };
+/** RX-1: the number of the latest report the child wrote: its own counter, or the latest the lead took if higher. */
+export function childReportSeq(running: Pick<RunningSubagent, "sessionFile" | "reportSeq">): number {
+  return Math.max(readReportSeq(running.sessionFile), running.reportSeq ?? 0);
+}
+
+/**
+ * RX-1: something reached the child after its report `seq`. A reply to a later report replaces one to an earlier report;
+ * among replies to the same report an info never replaces a turn (an order still on its way wins).
+ */
+export function recordReply(running: Pick<RunningSubagent, "reply">, kind: NonNullable<RunningSubagent["reply"]>["kind"], seq: number, text?: string): void {
+  const current = running.reply;
+  if (current && (current.seq > seq || (current.seq === seq && kind === "info" && current.kind === "turn"))) return;
+  running.reply = { kind, seq, ...(text !== undefined ? { text } : {}) };
 }
 
 /** Dashboard `n` is out until a lead run settles after it, or no run took it up within ATTEMPT_TIMEOUT_MS while the lead was idle (as inFlight). */
@@ -470,7 +486,8 @@ const askingLead = ({ askedLead }: Pick<RunningSubagent, "askedLead">) =>
  * (A2-32 `lead-run`), a report of it is on its way to the lead, or `n` asked the lead. Then from what reached it since
  * the report (`reply`): `parked` an info; an order, answer or cancel `queued` until the child took it, then `local`
  * (calm, like a turn the user typed). Nothing: `queued` while its inbox has something (a done report shows `reported`
- * only then), else `waiting`: the lead's run ended and nothing at all reached the child.
+ * only then); after a lead reload with nothing established, `local` (calm) until a lead run settles; else `waiting`: the
+ * lead's run ended and nothing at all reached the child.
  */
 export function reportedStep(running: RunningSubagent): ReportedStep {
   if (running.autoCloseWait === "lead-run" || askingLead(running) || reportsInFlight(running.sessionFile).size) return "reading";
@@ -478,7 +495,14 @@ export function reportedStep(running: RunningSubagent): ReportedStep {
   if (running.reply?.kind === "info") return "parked";
   if (running.reply?.kind === "turn") return pending() ? "queued" : "local";
   if (running.reply?.kind === "local") return "local";
-  return running.lastReport?.status === "done" || pending() ? "queued" : "waiting";
+  if (running.lastReport?.status === "done" || pending()) return "queued";
+  return running.unsure ? "local" : "waiting";
+}
+
+/** Dashboard `n` applies: the child waits for its next step, or (after a lead reload) nothing is known to have reached it. */
+export function canAskLead(running: RunningSubagent): boolean {
+  const step = reportedStep(running);
+  return step === "waiting" || (step === "local" && !!running.unsure && !running.reply);
 }
 
 /** `"api" waits for your next step on wo-3 (partial: <gist>). …`: what dashboard `n` sends the lead. */
@@ -494,7 +518,7 @@ export function askLeadText(running: Pick<RunningSubagent, "name" | "lastReport"
  * settles after it, so a second press sends nothing; a send no run took up frees it after 30 s idle. False when the child isn't waiting.
  */
 export function askLeadFor(running: RunningSubagent, phase: string | undefined): boolean {
-  if (phase !== "reported" || reportedStep(running) !== "waiting" || !live.pi) return false;
+  if (phase !== "reported" || !live.pi || !canAskLead(running)) return false;
   running.askedLead = { settles, at: Date.now() };
   live.pi.sendMessage(
     { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } },
@@ -551,25 +575,35 @@ export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "qu
 }
 
 /**
- * RX-1: a reconnected child's `reply`, replayed from the lead's branch with the live rules (recordReply): the sends after its
- * last report (subagent_message results, notes of dashboard sends). Not recorded there, so lost on a reload: a turn the
- * user typed in its pane, and the lead's settle.
+ * RX-1: a reconnected child, from the lead's branch: its latest report (`lastReport`, `reportSeq`) and the replies stamped
+ * with a report number (subagent_message results, notes of dashboard sends), kept by number as live (recordReply), not by
+ * entry order. Without a reply to the child's latest written report it is `unsure`: calm until a lead run settles. Not in
+ * the branch: a turn the user typed in its pane, an `n` the lead never answered, and sends from before report numbers.
  */
-export function restoreReply(running: Pick<RunningSubagent, "name" | "reply">, branch: readonly unknown[]): void {
+export function restoreReply(running: Pick<RunningSubagent, "name" | "sessionFile" | "reply" | "reportSeq" | "lastReport" | "unsure">, branch: readonly unknown[]): void {
   const args = new Map<string, any>();
-  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any; timestamp?: string }>) {
+  for (const entry of branch as Array<{ type?: string; customType?: string; content?: unknown; details?: any; message?: any }>) {
     const message = entry?.type === "message" ? entry.message : undefined;
     if (message?.role === "assistant") for (const part of message.content ?? []) if (part?.type === "toolCall") args.set(part.id, part.arguments);
     const details = entry?.type === "custom_message" ? entry.details : message?.role === "toolResult" && message.toolName === "subagent_message" ? message.details : undefined;
     if (details?.name !== running.name || details.error) continue;
-    if ((entry.customType === "subagent_report" && !details.late) || entry.customType === "subagent_result") running.reply = undefined;
-    else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string") {
-      const at = Date.parse(entry.timestamp ?? "") || message?.timestamp || 0;
+    if (entry.customType === "subagent_result") {
+      running.reply = running.lastReport = running.reportSeq = undefined;
+    } else if (entry.customType === "subagent_report" && !details.late) {
+      const { fields, status, re } = details;
+      const content = typeof entry.content === "string" ? entry.content : "";
+      // A done report isn't restored: autoclose stays as before a reload (A2-32 holds aren't persisted).
+      running.lastReport = (fields?.status ?? status) === "done" ? undefined : { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: content.slice(content.indexOf(":\n\n") + 3) };
+      if (typeof details.seq === "number") running.reportSeq = Math.max(running.reportSeq ?? 0, details.seq);
+    } else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string" && typeof details.seq === "number") {
       // Older results carry no `text`: the info is the call's `message` argument.
-      if (details.kind === "info") recordReply(running, "info", at, orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")));
-      else recordReply(running, "turn", at);
+      if (details.kind === "info") recordReply(running, "info", details.seq, orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")));
+      else recordReply(running, "turn", details.seq);
     }
   }
+  const latest = childReportSeq(running);
+  if (running.reply && running.reply.seq < latest) running.reply = undefined;
+  running.unsure = !running.reply || undefined;
 }
 
 /**
@@ -694,7 +728,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
     }
     return handOff(file, running.sessionFile, () => {
       // The review line as the decision reads at each send: one made in auto may have ended since (a mode change).
-      const current = () => reportMessage(running, payload, queuedAt(file), ...gateTrailer(running, file, gate));
+      const current = () => reportMessage(running, payload, ...gateTrailer(running, file, gate));
       const message = current();
       // In auto, the lead's run that took the report decides its review (review.ts).
       return { ...message, rebuild: current, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
@@ -713,11 +747,7 @@ function isLateReport(running: RunningSubagent, { re, status, followUp }: OrderR
 }
 
 /** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line, rendered as `reviewChip`. */
-/** When a child queued a report: the time its file name starts with (reports.ts enqueue). */
-const queuedAt = (file: string) => Number(basename(file).split("-")[0]) || 0;
-
-/** `queuedAt`: when the child queued it; what reached the child since outlives it (RX-1 reply). */
-function reportMessage(running: RunningSubagent, payload: OrderReport, queuedAt: number, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
+function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
   const { aborted, re, status, fields, followUp } = payload;
   if (isLateReport(running, payload)) {
@@ -742,7 +772,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, queuedAt:
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
         (consumers ? `\n\n${contractRelayNote(consumers)}` : "") + (trailer ? `\n\n${trailer}` : ""),
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}), ...(trailer ? { review: trailer } : {}), ...(reviewChip ? { reviewChip } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}), ...(trailer ? { review: trailer } : {}), ...(reviewChip ? { reviewChip } : {}), ...(payload.seq !== undefined ? { seq: payload.seq } : {}) },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
     ...(re && status !== "unknown-order" ? { re } : {}),
@@ -750,8 +780,11 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, queuedAt:
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
       running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
-      // rv-7: a reply the lead sent once it saw this report, before the report was confirmed, is newer than it and stays.
-      if (running.reply && running.reply.at < queuedAt) running.reply = undefined;
+      // RX-1: a reply stamped with this report's number or later (sent once the child had written it) stays; an older child
+      // without numbers starts over.
+      if (running.reply && (payload.seq === undefined || running.reply.seq < payload.seq)) running.reply = undefined;
+      if (payload.seq !== undefined) running.reportSeq = Math.max(running.reportSeq ?? 0, payload.seq);
+      running.unsure = undefined;
       // The commit lets a manual review find it after a lead reload (review.ts).
       if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
     },

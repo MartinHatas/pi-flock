@@ -11,7 +11,7 @@ import { humanIds, oneLine } from "./display.ts";
 import { reportGist } from "./child-report.ts";
 import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
-import { currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
+import { canAskLead, childReportSeq, currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
 import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
@@ -532,6 +532,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         attention,
         ...(state === "reported" ? { waiting: { head: reportHead(report), gist: report && reportGist(report.text) } } : {}),
         ...(state === "parked" ? { parked: parkedLine(agent.reply?.text, 200) } : {}),
+        ...(REPORTED_STATES.has(state) && canAskLead(agent) ? { askLead: true } : {}),
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
@@ -665,7 +666,11 @@ export function markReportedSteps(agents: Iterable<RunningSubagent> = runningSub
     // shortcut: a typed turn shorter than one slow tick (1 s) goes unseen and the child reads waiting again; have the child note it if that shows up.
     // Whatever the lead is doing: a lead run reading the report doesn't hide the typed turn (rv-7). An info starts no
     // turn, so a turn after one is typed too; after an order, answer or cancel it is theirs.
-    if (phase && phase !== "reported" && agent.reply?.kind !== "turn" && agent.reply?.kind !== "local" && agent.lastReport && agent.lastReport.status !== "done") recordReply(agent, "local", Date.now());
+    if (phase && phase !== "reported" && agent.lastReport && agent.lastReport.status !== "done") {
+      const seq = childReportSeq(agent);
+      const reply = agent.reply;
+      if (!reply || reply.seq < seq || reply.kind === "info") recordReply(agent, "local", seq);
+    }
     const step = phase === "reported" ? reportedStep(agent) : undefined;
     if (!agent.review && agent.surface) setChildStepMark(agent.surface, step, step === "parked" ? agent.reply?.text : undefined);
   }

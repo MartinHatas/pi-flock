@@ -58,6 +58,8 @@ export type DashboardChild = {
   waiting?: { head: string; gist?: string };
   /** RX-1: parked by the lead's info: `↳ parked by lead: "<its first line>"`. */
   parked?: string;
+  /** RX-1: `n` applies: it waits for its next step, or nothing is known to have reached it since a lead reload. */
+  askLead?: boolean;
 };
 /**
  * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
@@ -209,7 +211,7 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
     case "cancel": return cancelTargets(child).length > 0;
-    case "askLead": return !!child?.waiting && !child.closed;
+    case "askLead": return !!child?.askLead && !child.closed;
     case "reviewNow": return !!child && !child.closed && !!child.cwd;
     case "spawn": case "autospawn": case "review": return view.flockOn;
     default: return true;

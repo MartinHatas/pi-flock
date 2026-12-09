@@ -91,7 +91,7 @@ describe("subagent interruption", () => {
 
     it("still steers a running child by exact name", () => {
       const result = handleSubagentSteer({ name: "svc-y", message: "go" });
-      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered", messageId: "wo-1", kind: "order" });
+      assert.deepEqual(result.details, { id: "y1", name: "svc-y", status: "steered", messageId: "wo-1", kind: "order", seq: 0 });
       assert.deepEqual(inboxLines(), [JSON.stringify({ v: 2, id: "wo-1", kind: "order", text: "go" })]);
     });
   });
@@ -226,7 +226,7 @@ describe("subagent interruption", () => {
 
       assert.deepEqual(queuedInbox(sessionFile).map((message) => message.text), ["keep going"]);
       assert.match(result.content[0].text, /^Order wo-1 queued for "Worker"\./);
-      assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered", messageId: "wo-1", kind: "order" });
+      assert.deepEqual(result.details, { id: "a1", name: "Worker", status: "steered", messageId: "wo-1", kind: "order", seq: 0 });
       const snapshot = classifyStatus(runningMap.get("a1").statusState, 20_000);
       assert.equal(snapshot.kind, "waiting");
       assert.equal(runningMap.has("a1"), true);
