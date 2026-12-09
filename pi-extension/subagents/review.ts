@@ -51,7 +51,14 @@ export const reviewGate = {
   /** The dialog's `a` always: switch to always and persist it. */
   always: () => {},
   launch: (_spec: ReviewLaunch): Promise<string> => Promise.reject(new Error("no reviewer launcher")),
+  /** The set of reports waiting for the lead's decision changed: subagent_review is active in auto, or while any waits. */
+  leadTool: () => {},
 };
+
+/** Some report waits for the lead's review decision (auto, or the dialog's `l`). */
+export function leadDeciding(): boolean {
+  return [...stores.values()].some((reviews) => Object.values(reviews.decisions).some((decision) => decision.lead === "pending"));
+}
 
 export type ReviewVerdict = "OK" | "OK with notes" | "BLOCK" | "unknown";
 export type ReviewRecord = {
@@ -352,12 +359,28 @@ function leadDecision(found: ReviewTarget): Decision {
 
 /** The dialog's summary of a review target. */
 export function reviewSummary(found: ReviewTarget): string[] {
+  const commits = git(found.cwd, "log", "--oneline", "--no-decorate", "-6", `${found.base}..${found.sha}`)?.split("\n").filter(Boolean) ?? [];
   return [
     `${found.branch ? `${found.branch}@` : ""}${short(found.sha)} · ${plural(found.commits, "commit")} · ${plural(found.files, "file")} +${found.added} −${found.deleted}`,
     `Goal: ${found.goal ?? "(no Goal line in the order)"}`,
-    ...(found.round > 1 ? [`Round ${found.round}${found.previous ? ` · previous ${verdictLine(found.previous)}` : ""}`] : []),
+    ...(commits.length ? ["", ...commits.slice(0, 5).map((line) => `  ${line}`), ...(found.commits > 5 ? [`  … ${found.commits - 5} more`] : [])] : []),
   ];
 }
+
+/** The dialog title: `<child> · <wo-N> · round N (last: <verdict>)`, and `· <mode> paused` past the round cap. */
+export function reviewTitle(found: ReviewTarget, paused?: string): string {
+  const last = found.previous ? ` (last: ${recordState(found.previous).text})` : "";
+  return `${found.child}${found.re ? ` · ${found.re}` : ""} · round ${found.round}${last}${paused ? ` · ${paused} paused` : ""}`;
+}
+
+/** The `d` view: the diff's stat, then its patch, cut at REVIEW_DIFF_LINES. */
+function reviewDiff(found: ReviewTarget): string[] {
+  const stat = git(found.cwd, "diff", "--stat", found.base, found.sha)?.split("\n") ?? [];
+  const patch = git(found.cwd, "diff", found.base, found.sha)?.split("\n") ?? ["(the diff could not be read)"];
+  const lines = [...stat, "", ...patch];
+  return lines.length > REVIEW_DIFF_LINES ? [...lines.slice(0, REVIEW_DIFF_LINES), `… ${lines.length - REVIEW_DIFF_LINES} more lines: git diff ${short(found.base)} ${short(found.sha)} in ${found.cwd}`] : lines;
+}
+const REVIEW_DIFF_LINES = 5000;
 
 /**
  * Decide a held report: auto, or the user's answer. Session shutdown (`signal`) decides nothing: the report file stays
@@ -370,11 +393,13 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
   try {
     const always = reviewGate.mode === "always" && found.round <= AUTO_REVIEW_ROUNDS;
     const paused = (reviewGate.mode === "always" || reviewGate.mode === "auto") && !always;
-    const title = `${found.child}${found.re ? ` · ${found.re}` : ""}${paused ? ` · round ${found.round}, ${reviewGate.mode} paused` : ""}`;
-    const choice: ReviewChoice = always ? { action: "review" } : await askReview(live.ctx ?? { hasUI: false } as any, { title, lines: reviewSummary(found) }, live.pi?.events, signal);
+    const ask = { title: reviewTitle(found, paused ? reviewGate.mode : undefined), lines: reviewSummary(found), diff: () => reviewDiff(found), mode: reviewGate.mode };
+    const choice: ReviewChoice = always ? { action: "review" } : await askReview(live.ctx ?? { hasUI: false } as any, ask, live.pi?.events, signal);
     if (signal.aborted || choice.aborted) return;
     if (choice.action === "always") reviewGate.always();
     if (choice.action === "skip") decision = { ...base, skipped: choice.headless ? "headless" : "user", at: Date.now() };
+    // `l`: this report goes the auto path; subagent_review accepts it whatever the mode.
+    else if (choice.action === "lead") decision = leadDecision(found);
     else {
       // Saved with the review's id, before the launch: a lead that stops meanwhile still delivers the report with its review.
       const decisions = store(found.registryDir).decisions;
@@ -396,6 +421,7 @@ function settle(leader: string, decision: Decision): void {
     held.delete(file);
   }
   for (const dir of new Set(released.map(([, entry]) => entry.registryDir))) save(dir);
+  if (decision.lead) reviewGate.leadTool();
   updateWidget();
   for (const [, entry] of released) entry.redeliver();
 }
@@ -537,6 +563,7 @@ export function leadRunSettled(): void {
     }
     if (changed) save(registryDir || undefined);
   }
+  reviewGate.leadTool();
   updateWidget();
 }
 
@@ -549,14 +576,16 @@ export type LeadReviewResult = { ok: boolean; text: string; details: Record<stri
  */
 export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string }): Promise<LeadReviewResult> {
   const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
-  if (reviewGate.mode !== "auto") return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
-  if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
   const pending = leadPending(child.registryDir, child.name);
+  // Outside auto, only a report the user handed to the lead (dialog `l`) is the lead's to decide.
+  if (reviewGate.mode !== "auto" && !pending.length) return refuse(`subagent_review works only with the review gate on auto; it is ${reviewGate.mode}${reviewGate.mode === "off" ? "" : reviewGate.mode === "ask" ? " (the user decides each review)" : " (every review starts by itself)"}.`);
+  if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`);
   const latest = pending.at(-1)?.[1];
   // Every report of the same commit shares the decision.
   const decide = (decision: Omit<Decision, "child" | "sha">) => {
     for (const [, entry] of pending) if (entry.sha === latest!.sha) Object.assign(entry, decision, { at: Date.now() });
     save(child.registryDir);
+    reviewGate.leadTool();
     updateWidget();
   };
   if (params.skip) {

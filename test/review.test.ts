@@ -88,10 +88,12 @@ describe("ask and auto", () => {
     const quiet = userClosedNote(api, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 });
     assert.equal(closeNote(api, quiet), quiet);
     const [frame] = dialogs;
-    assert.match(frame[0], /^╭ ◆ REVIEW · api · wo-1 ─+╮$/);
+    assert.match(frame[0], /^╭ ◆ REVIEW\? · api · wo-1 · round 1 ─+╮$/);
     assert.ok(frame.some((line) => new RegExp(`pi-intent/x@${sha.slice(0, 7)} · 2 commits · 2 files \\+2 −0`).test(line)), frame.join("\n"));
     assert.ok(frame.some((line) => line.includes("Goal: ship the odds endpoint")));
-    assert.match(frame.at(-1)!, /Enter review · e note · s skip · a always/);
+    assert.match(frame.at(-1)!, /Enter review · e note · d diff · l lead(?: decides)? · s skip · a always.* mode ask ╯$/);
+    // Up to 5 commits, one line each.
+    assert.ok(frame.some((line) => / {2}\w{7} b\.ts/.test(line)) && frame.some((line) => / {2}\w{7} a\.ts/.test(line)), frame.join("\n"));
     keys.push("s");
     await until(() => contents().length === 1, "the report after the decision");
     assert.match(contents()[0], /\n\nReview skipped by user\.$/);
@@ -140,8 +142,8 @@ describe("ask and auto", () => {
     keys.push("\r");
     await until(() => contents().length === 2, "both reports");
     assert.equal(dialogs.length, 1);
-    assert.match(dialogs[0][0], /^╭ ◆ REVIEW · 2 finished children ─+╮$/);
-    assert.match(dialogs[0].at(-1)!, /Enter review all · R one by one · s skip all · a always/);
+    assert.match(dialogs[0][0], /^╭ ◆ REVIEW\? · 2 finished children ─+╮$/);
+    assert.match(dialogs[0].at(-1)!, /Enter (review )?all · R (one by one|each) · l lead( decides)? · s skip all · a always/);
     assert.deepEqual(launches.map((spec) => spec.name).sort(), ["review-api", "review-web"]);
     assert.deepEqual(contents().map((text) => text.match(/Review rv-\d started \((review-\w+)\)/)?.[1]).sort(), ["review-api", "review-web"]);
   });

@@ -141,7 +141,7 @@ describe("auto: the lead decides", () => {
     setOrderState(t.api, "wo-4", "accepted", "Goal: fix");
     await t.deliver(fourth, "wo-4");
     await until(() => t.dialogs.length === 1, "round 4 asks the user");
-    assert.match(t.dialogs[0][0], /api · wo-4 · round 4, auto paused/);
+    assert.match(t.dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: BLOCK 1·P1\) · auto paused/);
     t.keys.push("s");
     await until(() => t.contents().length === 4, "report 4");
     assert.match(t.contents()[3], /Review skipped by user\.$/);

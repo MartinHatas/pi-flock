@@ -70,8 +70,7 @@ describe("no recursion, rounds, verdicts", () => {
     queueReport(api.sessionFile, report(fourth, "done", "wo-4"));
     deliverPendingReport(api);
     await until(() => dialogs.length === 1, "round 4 asks");
-    assert.match(dialogs[0][0], /REVIEW · api · wo-4 · round 4, always paused/);
-    assert.ok(dialogs[0].some((line) => line.includes("Round 4 · previous OK with notes · 0 P0 · 1 P1")));
+    assert.match(dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: OK with notes 1·P1\) · always paused/);
     keys.push("\r");
     await until(() => contents().length === 4, "report 4");
     assert.equal(launches.length, 4);

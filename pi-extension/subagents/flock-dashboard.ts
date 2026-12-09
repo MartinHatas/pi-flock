@@ -495,13 +495,15 @@ function helpLines(): string[] {
       const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
       return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;
     }),
-    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`,
     "",
     `${BOLD}Review gate${RESET} ${dim("· v cycles off → ask → auto → always; a review is always a reviewer agent's session")}`,
     `${ACCENT}${"off".padEnd(8)}${RESET} no gate; r still reviews by hand`,
     `${ACCENT}${"ask".padEnd(8)}${RESET} done work with new commits waits for your decision (${REVIEW_PALETTE.decision.glyph} ${REVIEW_PALETTE.decision.word})`,
     `${ACCENT}${"auto".padEnd(8)}${RESET} the report goes on; the lead decides with subagent_review (${REVIEW_PALETTE.lead.glyph} ${REVIEW_PALETTE.lead.word})`,
-    `${ACCENT}${"always".padEnd(8)}${RESET} a reviewer starts by itself; after 3 rounds of one child it asks you again`
+    `${ACCENT}${"always".padEnd(8)}${RESET} a reviewer starts by itself; after 3 rounds of one child it asks you again`,
+    dim("REVIEW? dialog: Enter review · e note · d diff · l lead decides · s skip · a always · Esc skip"),
+    "",
+    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`
   ];
 }
 

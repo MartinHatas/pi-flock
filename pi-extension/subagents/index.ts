@@ -102,7 +102,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, reconcileReviews, reviewGate, reviewNow, savedReviewMode, verdictLines, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, leadDeciding, leadReview, leadRunSettled, reconcileReviews, reviewGate, reviewNow, savedReviewMode, verdictLines, type ReviewMode } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -228,12 +228,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   // The gate is the top lead's: a child running helpers of its own never reviews them.
-  // subagent_review (and its guidelines) is active only in auto: the lead decides nothing in the other modes.
+  // subagent_review (and its guidelines) is active only in auto, or while a report the user handed to the lead (`l`) waits.
+  const syncReviewTool = () => {
+    if (process.env.PI_SUBAGENT_SESSION) return;
+    const want = reviewGate.mode === "auto" || (reviewGate.mode !== "off" && leadDeciding());
+    const active = pi.getActiveTools();
+    if (want !== active.includes(REVIEW_TOOL)) pi.setActiveTools(want ? [...active, REVIEW_TOOL] : active.filter((tool) => tool !== REVIEW_TOOL));
+  };
+  reviewGate.leadTool = syncReviewTool;
   const applyReviewMode = () => {
     reviewGate.mode = !process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off";
-    if (process.env.PI_SUBAGENT_SESSION) return;
-    const active = pi.getActiveTools();
-    if ((reviewGate.mode === "auto") !== active.includes(REVIEW_TOOL)) pi.setActiveTools(reviewGate.mode === "auto" ? [...active, REVIEW_TOOL] : active.filter((tool) => tool !== REVIEW_TOOL));
+    syncReviewTool();
   };
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
