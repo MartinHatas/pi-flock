@@ -195,32 +195,40 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
 
 /** One finished child turn that may be reviewed: the dialog title (`<child> · <wo-N>`) and its summary lines. */
 export type ReviewAsk = { title: string; lines: string[] };
-/** The user's review decision; `always` also switches the review gate to auto. `headless`: no UI could ask. */
-export type ReviewChoice = { action: "review" | "skip" | "always"; note?: string; headless?: boolean };
+/**
+ * The user's review decision; `always` also switches the review gate to auto. `headless`: no UI could ask. `aborted`:
+ * the lead session ended (or its review work was aborted) before the user decided; nothing was decided.
+ */
+export type ReviewChoice = { action: "review" | "skip" | "always"; note?: string; headless?: boolean; aborted?: boolean };
 type ReviewAction = "review" | "note" | "skip" | "always" | "each";
-type ReviewRequest = ReviewAsk & { resolve: (choice: ReviewChoice) => void; reject: (error: unknown) => void };
+type ReviewRequest = ReviewAsk & { signal?: AbortSignal; resolve: (choice: ReviewChoice) => void; reject: (error: unknown) => void };
 /** Reports reach the lead on each child's 1 s watcher tick: done reports a tick or so apart share one dialog. */
 export const REVIEW_BATCH_WINDOW_MS = 1500;
 let pendingReviews: { ctx: ApprovalContext; events?: Events; requests: ReviewRequest[]; timer?: ReturnType<typeof setTimeout> } | undefined;
+const ABORTED: ReviewChoice = { action: "skip", aborted: true };
 
 const reviewBody = ({ lines }: ReviewAsk, note: string | undefined, inner: number) => [
   ...wrapTextWithAnsi(displayText(lines.join("\n")), inner),
   ...(note ? ["", `${BOLD}Focus note${RESET}`, ...wrapTextWithAnsi(displayText(note), inner)] : []),
 ];
 
-/** One review: Enter review, e focus note (then decide again), s skip, a always (auto from now on); Esc skips. */
-async function decideOne(ctx: ApprovalContext, events: Events | undefined, request: ReviewAsk): Promise<ReviewChoice> {
+/** One review: Enter review, e focus note (then decide again), s skip, a always (auto from now on); Esc skips. An abort closes it undecided. */
+async function decideOne(ctx: ApprovalContext, events: Events | undefined, request: ReviewAsk & { signal?: AbortSignal }): Promise<ReviewChoice> {
+  const { signal } = request;
+  if (signal?.aborted) return ABORTED;
   let note: string | undefined;
   attention(events, true, `Review ${request.title}`);
   try {
     for (;;) {
-      const action = await framedDialog<ReviewAction>(ctx, undefined, "REVIEW", request.title, (inner) => reviewBody(request, note, inner), {
+      const action = await framedDialog<ReviewAction>(ctx, signal, "REVIEW", request.title, (inner) => reviewBody(request, note, inner), {
         hints: [["Enter review", "e note", "s skip", "a always", "Esc skip"], ["Enter review", "e note", "s skip", "a always"]],
         keys: [["enter", "review"], ["e", "note"], ["s", "skip"], ["a", "always"]],
         escape: "skip",
       });
+      if (signal?.aborted) return ABORTED;
       if (action === "note") {
-        const edited = await editTask(ctx, undefined, note ?? "", "Focus note for the reviewer");
+        const edited = await editTask(ctx, signal, note ?? "", "Focus note for the reviewer");
+        if (signal?.aborted) return ABORTED;
         if (edited !== undefined) note = edited.trim() || undefined;
         continue;
       }
@@ -232,17 +240,23 @@ async function decideOne(ctx: ApprovalContext, events: Events | undefined, reque
   }
 }
 
-/** Several: Enter review all, a always (review all, auto from now on), R one by one, s or Esc skip all. */
+/** Several: Enter review all, a always (review all, auto from now on), R one by one, s or Esc skip all. Aborted ones decide nothing. */
 async function decideBatch(ctx: ApprovalContext, events: Events | undefined, requests: ReviewRequest[]): Promise<void> {
-  if (requests.length < 2) {
-    for (const request of requests) request.resolve(await decideOne(ctx, events, request));
+  const open = requests.filter((request) => !request.signal?.aborted);
+  for (const request of requests) if (!open.includes(request)) request.resolve(ABORTED);
+  if (open.length < 2) {
+    for (const request of open) request.resolve(await decideOne(ctx, events, request));
     return;
   }
-  const title = `${requests.length} finished children`;
+  // The dialog closes once every request in it was aborted (one lead session asks them all).
+  const allAborted = new AbortController();
+  const onAbort = () => { if (open.every((request) => request.signal?.aborted)) allAborted.abort(); };
+  for (const request of open) request.signal?.addEventListener("abort", onAbort, { once: true });
+  const title = `${open.length} finished children`;
   let action: ReviewAction | undefined;
   attention(events, true, `Review ${title}`);
   try {
-    action = await framedDialog<ReviewAction>(ctx, undefined, "REVIEW", title, (inner) => requests.flatMap((request, i) => [
+    action = await framedDialog<ReviewAction>(ctx, allAborted.signal, "REVIEW", title, (inner) => open.flatMap((request, i) => [
       ...(i ? [""] : []),
       `${BOLD}${AMBER}${i + 1}. ${displayText(request.title)}${RESET}`,
       ...reviewBody(request, undefined, inner),
@@ -253,9 +267,11 @@ async function decideBatch(ctx: ApprovalContext, events: Events | undefined, req
     });
   } finally {
     attention(events, false, `Review ${title}`);
+    for (const request of open) request.signal?.removeEventListener("abort", onAbort);
   }
-  for (const request of requests) {
-    if (action === "each") request.resolve(await decideOne(ctx, events, request));
+  for (const request of open) {
+    if (request.signal?.aborted) request.resolve(ABORTED);
+    else if (action === "each") request.resolve(await decideOne(ctx, events, request));
     else request.resolve({ action: action === "review" || action === "always" ? action : "skip" });
   }
 }
@@ -263,20 +279,32 @@ async function decideBatch(ctx: ApprovalContext, events: Events | undefined, req
 /**
  * Ask the user whether to review a child's finished work. Asks arriving within REVIEW_BATCH_WINDOW_MS of each other
  * share one dialog; review and launch dialogs never overlap. Without a UI nobody can answer: skipped (`headless`).
+ * `signal` (the lead session's review work): aborted, the ask leaves its batch at once, or its open dialog closes, undecided.
  */
-export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Events): Promise<ReviewChoice> {
+export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Events, signal?: AbortSignal): Promise<ReviewChoice> {
+  if (signal?.aborted) return Promise.resolve(ABORTED);
   if (!ctx.hasUI) return Promise.resolve({ action: "skip", headless: true });
   return new Promise((resolve, reject) => {
-    pendingReviews ??= { ctx, events, requests: [] };
-    pendingReviews.requests.push({ ...request, resolve, reject });
-    clearTimeout(pendingReviews.timer);
-    pendingReviews.timer = setTimeout(() => {
-      const batch = pendingReviews!;
+    const entry: ReviewRequest = { ...request, signal, resolve, reject };
+    const batch = (pendingReviews ??= { ctx, events, requests: [] });
+    batch.requests.push(entry);
+    // Not dispatched yet: an abort takes it out, and an empty batch never opens a dialog with a stale context.
+    signal?.addEventListener("abort", () => {
+      if (pendingReviews !== batch) return;
+      batch.requests = batch.requests.filter((other) => other !== entry);
+      if (!batch.requests.length) {
+        clearTimeout(batch.timer);
+        pendingReviews = undefined;
+      }
+      resolve(ABORTED);
+    }, { once: true });
+    clearTimeout(batch.timer);
+    batch.timer = setTimeout(() => {
       pendingReviews = undefined;
       approvalQueue = approvalQueue.then(() => decideBatch(batch.ctx, batch.events, batch.requests)).catch((error) => {
-        for (const request of batch.requests) request.reject(error);
+        for (const other of batch.requests) other.reject(error);
       });
     }, REVIEW_BATCH_WINDOW_MS);
-    pendingReviews.timer.unref?.();
+    batch.timer.unref?.();
   });
 }

@@ -102,7 +102,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { forgetReviewStores, reconcileReviews, REVIEW_MODES, reviewGate, reviewNow, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, reconcileReviews, REVIEW_MODES, reviewGate, reviewNow, type ReviewMode } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -340,6 +340,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     runningSubagents.clear();
     dropHandoffs();
+    // Open and pending review dialogs close undecided; their held reports stay on disk for the next session.
+    abortReviews();
   });
 
   // The lead asks the user in flock's question dialog, flock mode on or off; children have ask_question.
@@ -1020,6 +1022,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (!isTmuxAvailable()) throw new Error(`tmux not available. ${TMUX_SETUP_HINT}`);
     const defs = loadAgentDefaults("reviewer");
     if (!defs) throw new Error('no "reviewer" agent profile');
+    // An overridden profile must still be a one-shot read-only reviewer: no writes, no plain bash, no spawning.
+    const tools = (defs.tools ?? "").split(",").map((tool) => tool.trim()).filter(Boolean);
+    const writes = tools.filter((tool) => ["edit", "write", "bash"].includes(tool));
+    if (!defs.autoExit || !tools.length || writes.length || defs.subagentAgents?.length) {
+      throw new Error(`the "reviewer" profile must be auto-exit and read-only (a tools list without edit, write or bash, no subagent_agents)${writes.length ? `; it has ${writes.join(", ")}` : !tools.length ? "; it has no tools list" : !defs.autoExit ? "; it is not auto-exit" : "; it can spawn agents"}`);
+    }
     const model = resolveLaunchModel(ctx, { model: defs.model ?? null, thinking: defs.thinking ?? null, explicit: false });
     if ("error" in model) throw new Error(model.error);
     const registryDir = getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId());

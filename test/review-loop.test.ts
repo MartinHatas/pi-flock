@@ -182,8 +182,6 @@ describe("mode switch and manual review", () => {
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
     runningSubagents.set("api", api);
-    await pi.flock("review api");
-    assert.match(pi.notes.at(-1)!, /api has no report to review yet/);
     // Status partial and a commit already reviewed don't matter here: only a commit is needed.
     api.lastReport = { re: "wo-1", status: "partial", chip: "partial", text: report(sha, "partial").report };
     await pi.flock("review api");
@@ -194,14 +192,15 @@ describe("mode switch and manual review", () => {
     assert.equal(reviewStatus(api), "reviewing");
   });
 
-  it("dashboard: v cycles the gate (flock on), r reviews the selected live child with a report", async () => {
+  it("dashboard: v cycles the gate (flock on), r reviews the selected live child with a checkout", async () => {
     const view: any = { flockOn: true, autoSpawn: false, children: [] };
     const reported = { name: "api", queued: [], questions: [], reminded: false, glyph: "", identity: "", status: "", report: { chip: "", text: "Status: done" } };
     assert.equal(keyEnabled("review", view, undefined), true);
     assert.equal(keyEnabled("review", { ...view, flockOn: false }, undefined), false);
-    assert.equal(keyEnabled("reviewNow", view, reported), true);
-    assert.equal(keyEnabled("reviewNow", view, { ...reported, report: undefined }), false);
-    assert.equal(keyEnabled("reviewNow", view, { ...reported, closed: true }), false);
+    assert.equal(keyEnabled("reviewNow", view, { ...reported, cwd: "/r/api" }), true);
+    assert.equal(keyEnabled("reviewNow", view, { ...reported, cwd: "/r/api", report: undefined }), true, "the checkout's HEAD will do");
+    assert.equal(keyEnabled("reviewNow", view, reported), false, "no checkout");
+    assert.equal(keyEnabled("reviewNow", view, { ...reported, cwd: "/r/api", closed: true }), false);
     const calls: string[] = [];
     const host: any = {
       state: () => ({ children: [], flockOn: true, autoSpawn: false, reviewMode: "ask" }),

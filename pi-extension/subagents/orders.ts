@@ -6,7 +6,7 @@ import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.
 import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, heldReports } from "./review.ts";
+import { gateReport, heldReports, holdsReport } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -572,6 +572,9 @@ function relayCandidates(provider: RunningSubagent) {
  */
 export function deliverPendingReport(running: RunningSubagent): void {
   if (!live.pi) return;
+  // A terminal message held by the review gate keeps its place: later reports and the close note of this child wait
+  // behind it (the lead gets them in order, lastReport stays the newest), while acks and notes go on.
+  let behindHeld = false;
   deliverReports(running.sessionFile, (payload, file) => {
     // Acks only move the order to accepted: no message, no turn.
     if (isOrderAck(payload)) {
@@ -582,10 +585,14 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
     if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
     if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    if (behindHeld) return false;
     if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
     // The review gate may hold a done report until the user decides; the file stays until then.
     const gate = gateReport(running, payload, file, isLateReport(running, payload), () => deliverPendingReport(running));
-    if ("hold" in gate) return false;
+    if ("hold" in gate) {
+      behindHeld = true;
+      return false;
+    }
     return handOff(file, running.sessionFile, () => reportMessage(running, payload, gate.trailer));
   });
 }
@@ -634,7 +641,8 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
       if (re && status !== "unknown-order") setOrderState(running, re, status === "cancelled" ? "cancelled" : "reported");
       running.lastReport = lastReport;
       running.autoCloseWait = live.ctx && !live.ctx.isIdle() ? "lead-run" : undefined;
-      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip });
+      // The commit lets a manual review find it after a lead reload (review.ts).
+      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
     },
   };
 }
@@ -851,6 +859,8 @@ export function sendFinal(sessionFile: string, final: FinalMessage): void {
       file = saveFinal(sessionFile, message);
     } catch {}
   }
+  // Saved behind a report the review gate holds: that report's release delivers it, in order (deliverPendingReport).
+  if (file && holdsReport(sessionFile)) return;
   // Unsaved: kept in memory and retried like a saved one for this lead session.
   handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, () => ({ ...message, apply: onConfirm }));
 }

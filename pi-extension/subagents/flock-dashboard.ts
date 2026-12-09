@@ -79,7 +79,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
   { key: "x", label: "x", action: "cancel", text: "cancel the current order (asks first)" },
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
-  { key: "r", label: "r", action: "reviewNow", text: "review the commit of the child's last report now, in any review mode" },
+  { key: "r", label: "r", action: "reviewNow", text: "review the commit of the child's last report (else its checkout's HEAD) now, in any review mode" },
   { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
   { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
@@ -178,7 +178,7 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
     case "focus": case "peek": case "message": case "close": return !!child;
     case "answer": return !!child && answerable(child.questions).length > 0;
     case "cancel": return cancelTargets(child).length > 0;
-    case "reviewNow": return !!child && !child.closed && !!child.report;
+    case "reviewNow": return !!child && !child.closed && !!child.cwd;
     case "spawn": case "autospawn": case "review": return view.flockOn;
     default: return true;
   }

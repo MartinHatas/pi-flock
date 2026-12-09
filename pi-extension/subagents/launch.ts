@@ -307,7 +307,7 @@ export async function closeOrphanOnThrow<T>(
   }
 }
 
-type LaunchContext = { sessionManager: { getSessionFile(): string | null; getSessionId(): string; getSessionDir(): string }; cwd: string };
+type LaunchContext = { sessionManager: { getSessionFile(): string | null | undefined; getSessionId(): string; getSessionDir(): string }; cwd: string };
 /** `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel. */
 type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel };
 

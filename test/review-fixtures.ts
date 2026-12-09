@@ -59,7 +59,7 @@ export const report = (sha: string, status = "done", re = "wo-1") => {
 };
 
 /** The lead with flock's extension loaded; reviewer launches recorded, not run. */
-export function lead(opts: { ui?: boolean } = {}) {
+export function lead(opts: { ui?: boolean; failUi?: boolean } = {}) {
   const pi = createMockExtensionApi();
   (subagentsModule as any).default(pi.api);
   pi.startSession();
@@ -71,12 +71,15 @@ export function lead(opts: { ui?: boolean } = {}) {
   const keys: string[] = [];
   if (opts.ui) {
     pi.lead.ctx.hasUI = true;
-    (pi.lead.ctx.ui as any).custom = (factory: Function) => new Promise((done) => {
+    (pi.lead.ctx.ui as any).custom = (factory: Function) => new Promise((resolve, reject) => {
+      if (opts.failUi) return reject(new Error("terminal gone"));
+      let closed = false;
+      const done = (value: unknown) => { closed = true; resolve(value); };
       const component = factory({ terminal: { rows: 60 }, requestRender() {} }, {}, {}, done);
       if (component instanceof ExtensionEditorComponent) return done(keys.shift());
       dialogs.push(component.render(90).map(strip));
-      // A key the test hasn't queued yet: wait for it.
-      const press = () => (keys.length ? component.handleInput(keys.shift()!) : setTimeout(press, 10));
+      // A key the test hasn't queued yet: wait for it, until the dialog closes (an abort closes it too).
+      const press = () => closed || (keys.length ? component.handleInput(keys.shift()!) : setTimeout(press, 10));
       press();
     });
   }
