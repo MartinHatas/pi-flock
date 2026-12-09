@@ -79,7 +79,7 @@ export type InboxNote = { v: 2; state: "maybe-delivered" | "pre-upgrade"; ids: s
  * A closed child's terminal message (close note or result card), written by the lead before the close consumes
  * its inbox and orders, or before it is first sent (A2-6), so it outlives a lost send. Only these two types load back.
  */
-export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result"; triggerTurn: boolean; report: string; details: Record<string, unknown>; cleanup?: ClosePlan };
+export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undelivered" | "subagent_result" | "subagent_review"; triggerTurn: boolean; report: string; details: Record<string, unknown>; cleanup?: ClosePlan };
 /**
  * What a close does once its message is saved (A2-6): move the inbox `files` (their raw `lines`) to
  * `undelivered`, mark `archives` listed, close `orders`. Every step can run again; a later close skips what it names.
@@ -218,7 +218,7 @@ export function isUserQuestionNote(payload: ReportPayload): payload is UserQuest
 
 export function isCloseEnvelope(payload: ReportPayload): payload is CloseEnvelope {
   const { state, details, customType } = payload as CloseEnvelope;
-  return state === "closed" && (customType === "subagent_undelivered" || customType === "subagent_result") && !!details && typeof details === "object";
+  return state === "closed" && (customType === "subagent_undelivered" || customType === "subagent_result" || customType === "subagent_review") && !!details && typeof details === "object";
 }
 
 /**

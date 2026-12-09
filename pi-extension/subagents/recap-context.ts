@@ -51,6 +51,7 @@ const childEvents = new Map([
   ["subagent_report", "Child-reported progress"],
   ["subagent_question", "Child question"],
   ["subagent_result", "Child exit result"],
+  ["subagent_review", "Reviewer verdict"],
 ]);
 
 /** User and assistant text, summaries, child reports and questions and the pinned goal; no tools, thinking or images. */

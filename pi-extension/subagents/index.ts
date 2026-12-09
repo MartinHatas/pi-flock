@@ -63,6 +63,7 @@ import {
 
 import {
   registerMessageRenderers,
+  reviewChipText,
 } from "./renderers.ts";
 
 import {
@@ -905,6 +906,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }),
     renderCall(args, theme) {
       return new Text(`◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`, 0, 0);
+    },
+    // `◉ rv-2 started` / `– review skipped: <reason>` chips; a refusal stays dim text.
+    renderResult(result, _opts, theme) {
+      const details = (result.details ?? {}) as { id?: string; skipped?: boolean; reason?: string; state?: string; error?: string };
+      const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+      if (details.skipped) return new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0);
+      if (details.id && !details.error) return new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0);
+      return new Text(theme.fg("dim", text), 0, 0);
     },
     async execute(_toolCallId, params) {
       const child = [...runningSubagents.values()].find((item) => item.name === params.name);

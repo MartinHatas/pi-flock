@@ -132,7 +132,7 @@ describe("dashboard", () => {
     completionMessage(t.rv, { name: t.rv.name, task: "", summary: "## Review\nAll good.\n- Finding: P2, naming\n- Merge verdict: OK", exitCode: 0, elapsed: 1 });
     const { verdictLines } = await import("../pi-extension/subagents/review.ts");
     const verdict = verdictLines(registryDir(), "rv-1")!;
-    assert.match(verdict.title, /^Review rv-1 of api order 1 @\w{7} · round 1 · ✓ OK \+1 notes$/);
+    assert.match(verdict.title, /^Review rv-1 of api wo-1 @\w{7} · round 1 · ✓ OK \+1 notes$/);
     assert.ok(verdict.lines.includes("All good."));
   });
 });

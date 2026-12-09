@@ -285,6 +285,19 @@ export function autoHint(child: string, sha: string, stat: Stat | undefined): st
   return `Review gate auto: ${size}@${short(sha)}; call subagent_review({name:"${child}"}) to review, or subagent_review({name:"${child}", skip:true, reason:"…"}).`;
 }
 
+/** The chip a report's trailer renders as: `◇ lead deciding`, `◉ rv-2 started`, `– review skipped`, `! rv-2 could not start`. */
+export type ReviewChip = { phase: ReviewPhase; text: string };
+function trailerChip(registryDir: string | undefined, decision: Decision): ReviewChip {
+  if (decision.lead === "pending") return { phase: "lead", text: REVIEW_PALETTE.lead.word };
+  const skip = skipState(decision);
+  if (skip) return decision.skipped === "error" ? { phase: "failed", text: "review not decided" } : skip;
+  const record = decision.review ? store(registryDir).reviews[decision.review] : undefined;
+  if (!record || record.state === "failed") return { phase: "failed", text: `${decision.review ?? "review"} could not start` };
+  if (record.state === "lost") return { phase: "failed", text: `${record.id} lost` };
+  if (record.state === "done") return recordState(record);
+  return { phase: "reviewing", text: `${record.id} started` };
+}
+
 function trailer(registryDir: string | undefined, decision: Decision): string {
   if (decision.lead === "pending") return autoHint(decision.child, decision.sha, decision.stat);
   if (decision.lead === "skip") return `Review skipped by the lead: ${oneLine(decision.reason ?? "")}`;
@@ -299,18 +312,21 @@ function trailer(registryDir: string | undefined, decision: Decision): string {
   return `Review ${record.id} started (${record.reviewer}); wait for its verdict before merging.`;
 }
 
+/** A decided report: its trailer line for the lead, and the chip it renders as. */
+const gated = (registryDir: string | undefined, decision: Decision) => ({ trailer: trailer(registryDir, decision), chip: trailerChip(registryDir, decision) });
+
 /**
  * The gate for one terminal report (deliverPendingReport). `{ hold: true }`: keep the file, nothing is sent; `redeliver`
  * runs once the decision is saved. Otherwise deliver now, with `trailer` when a decision applies. A report on a commit
  * already decided, or being decided, for this child shares that decision: one review, its id on every such report.
  */
-export function gateReport(child: RunningSubagent, payload: OrderReport, file: string, late: boolean, redeliver: () => void): { hold: true } | { trailer?: string } {
+export function gateReport(child: RunningSubagent, payload: OrderReport, file: string, late: boolean, redeliver: () => void): { hold: true } | { trailer?: string; chip?: ReviewChip } {
   // Held: its decision (or the reviewer launch after it) is still running.
   if (held.has(file)) return { hold: true };
   const envelope = `${child.name}/${basename(file)}`;
   const reviews = store(child.registryDir);
   const decision = reviews.decisions[envelope];
-  if (decision) return { trailer: trailer(child.registryDir, decision) };
+  if (decision) return gated(child.registryDir, decision);
   if (reviewGate.mode === "off") return {};
   const found = qualify(child, payload, late);
   if (typeof found === "string") return {};
@@ -333,7 +349,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   if (prior) {
     reviews.decisions[envelope] = prior;
     save(child.registryDir);
-    return { trailer: trailer(child.registryDir, prior) };
+    return gated(child.registryDir, prior);
   }
   // Auto: the report goes on now, and the lead decides; past the round cap the user does.
   if (reviewGate.mode === "auto" && found.round <= AUTO_REVIEW_ROUNDS) {
@@ -341,7 +357,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     reviews.decisions[envelope] = decision;
     save(child.registryDir);
     updateWidget();
-    return { trailer: trailer(child.registryDir, decision) };
+    return gated(child.registryDir, decision);
   }
   held.set(file, entry);
   updateWidget();
@@ -665,7 +681,7 @@ export function verdictLines(registryDir: string | undefined, id: string): { tit
   if (!record) return;
   const state = recordState(record);
   return {
-    title: `Review ${record.id} of ${record.child}${record.re ? ` ${humanIds(record.re)}` : ""} @${short(record.sha)} · round ${record.round} · ${REVIEW_PALETTE[state.phase].glyph} ${state.text}`,
+    title: `Review ${record.id} of ${record.child}${record.re ? ` ${record.re}` : ""} @${short(record.sha)} · round ${record.round} · ${REVIEW_PALETTE[state.phase].glyph} ${state.text}`,
     lines: [
       `Range ${short(record.base)}..${short(record.sha)}${record.branch ? ` (${record.branch})` : ""}${record.reviewer ? ` · reviewer ${record.reviewer}` : ""}${record.note ? ` · focus: ${record.note}` : ""}`,
       ...(record.error ? [`Error: ${record.error}`] : []),
@@ -673,6 +689,12 @@ export function verdictLines(registryDir: string | undefined, id: string): { tit
       ...(record.text ? record.text.split("\n") : record.findings?.length ? record.findings : ["(the reviewer's output was not kept)"]),
     ],
   };
+}
+
+/** What a review message's renderer needs: ids, verdict counts, its chip and its P0/P1 headlines. */
+export function reviewDetails(record: ReviewRecord) {
+  const { phase, text } = recordState(record);
+  return { id: record.id, child: record.child, re: record.re, sha: record.sha, round: record.round, verdict: record.verdict, p0: record.p0, p1: record.p1, p2: record.p2, phase, text, findings: record.findings ?? [] };
 }
 
 /** Lead start: a review whose reviewer is not running (it ended while the lead was away) never reports; mark it lost. */

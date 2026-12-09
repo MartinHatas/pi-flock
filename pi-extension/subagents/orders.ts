@@ -6,7 +6,7 @@ import { formatInboxMessage, queueInboxMessage, scanInbox } from "./child-inbox.
 import { workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, heldReports, holdsReport, reviewDelivered } from "./review.ts";
+import { gateReport, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -480,7 +480,7 @@ export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "qu
   for (const entry of branch as Array<{ type?: string; customType?: string; details?: any }>) {
     const details = entry?.type === "custom_message" ? entry.details : undefined;
     if (details?.name !== running.name) continue;
-    if (entry.customType === "subagent_result" || entry.customType === "subagent_undelivered") running.questions?.clear();
+    if (entry.customType === "subagent_result" || entry.customType === "subagent_review" || entry.customType === "subagent_undelivered") running.questions?.clear();
     else if (entry.customType === "subagent_user_question" && typeof details.id === "string") trackUserQuestion(running, details);
   }
 }
@@ -606,7 +606,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
       return false;
     }
     return handOff(file, running.sessionFile, () => {
-      const message = reportMessage(running, payload, gate.trailer);
+      const message = reportMessage(running, payload, gate.trailer, gate.chip);
       // In auto, the lead's run that took the report decides its review (review.ts).
       return { ...message, apply: () => { message.apply?.(); reviewDelivered(running, file); } };
     });
@@ -623,8 +623,8 @@ function isLateReport(running: RunningSubagent, { re, status, followUp }: OrderR
   return !followUp && status !== "unknown-order" && (current === "reported" || current === "cancelled");
 }
 
-/** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line. */
-function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string): ParentMessage & { apply?: () => void; re?: string } {
+/** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line, rendered as `reviewChip`. */
+function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
   const { aborted, re, status, fields, followUp } = payload;
   if (isLateReport(running, payload)) {
@@ -649,7 +649,7 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
       content: `Sub-agent "${name}"${intent ? ` (${intent})` : ""}${cwd ? ` [${cwd}]` : ""} reports${re ? ` on ${re}` : ""}${flags ? ` (${flags})` : ""}${chip}:\n\n${payload.report}` +
         (consumers ? `\n\n${contractRelayNote(consumers)}` : "") + (trailer ? `\n\n${trailer}` : ""),
       display: true,
-      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}), ...(trailer ? { review: trailer } : {}) },
+      details: { name, agent, cwd, intent, aborted, ...(re ? { re } : {}), ...(status ? { status } : {}), ...(fields ? { fields } : {}), ...(followUp ? { followUp } : {}), ...(consumers ? { consumers: consumers.map((child) => child.name) } : {}), ...(trailer ? { review: trailer } : {}), ...(reviewChip ? { reviewChip } : {}) },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
     ...(re && status !== "unknown-order" ? { re } : {}),
@@ -850,7 +850,7 @@ export function closeNote(
 /** Save a terminal message in the child's `.reports/` (CloseEnvelope), with its close's plan; returns its file. Throws when it can't. */
 function saveFinal(sessionFile: string, final: ParentMessage, cleanup?: ClosePlan): string {
   const { customType, content, details = {} } = final.message;
-  if (customType !== "subagent_undelivered" && customType !== "subagent_result") throw new Error(`not a terminal message: ${customType}`);
+  if (customType !== "subagent_undelivered" && customType !== "subagent_result" && customType !== "subagent_review") throw new Error(`not a terminal message: ${customType}`);
   return enqueue(`${sessionFile}.reports`, { v: 2, state: "closed", customType, triggerTurn: !!final.options.triggerTurn, report: content, details, ...(cleanup ? { cleanup } : {}) } satisfies CloseEnvelope);
 }
 
