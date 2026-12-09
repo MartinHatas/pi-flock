@@ -403,9 +403,11 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     return { hold: true };
   }
   if (prior) {
-    reviews.decisions[envelope] = prior;
+    // A pending lead decision is shared by commit, but each report keeps its own order and contract changes.
+    const decision = prior.lead === "pending" ? { ...leadDecision(found, !!prior.delegated), at: prior.at } : prior;
+    reviews.decisions[envelope] = decision;
     save(child.registryDir);
-    return gated(child.registryDir, prior);
+    return gated(child.registryDir, decision);
   }
   // Auto: the report goes on now, and the lead decides; past the round cap the user does.
   if (reviewGate.mode === "auto" && found.round <= AUTO_REVIEW_ROUNDS) {
@@ -628,9 +630,12 @@ export function reviewDelivered(child: Pick<RunningSubagent, "name" | "registryD
 /** The lead's run settled: each delivered report it left undecided is recorded as `lead: no review`. */
 export function leadRunSettled(): void {
   for (const [registryDir, reviews] of stores) {
+    const decisions = Object.values(reviews.decisions);
+    // The decision is per commit: a report of the same commit still queued shares `lead: no review`.
+    const undecided = new Set(decisions.filter((decision) => decision.lead === "pending" && decision.delivered).map((decision) => `${decision.child}\0${decision.sha}`));
     let changed = false;
-    for (const decision of Object.values(reviews.decisions)) {
-      if (decision.lead !== "pending" || !decision.delivered) continue;
+    for (const decision of decisions) {
+      if (decision.lead !== "pending" || !undecided.has(`${decision.child}\0${decision.sha}`)) continue;
       Object.assign(decision, { lead: "none", at: Date.now() });
       delete decision.delivered;
       changed = true;
