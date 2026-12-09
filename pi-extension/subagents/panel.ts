@@ -190,8 +190,8 @@ const FLOCK_PANEL = "flock-panel";
 const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
-/** What the panel and dashboard need beyond the children: goal, recap (dashboard only) and the three switches. */
-type PanelState = { goal?: Goal; recap?: string; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; leadEdits?: string };
+/** What the panel and dashboard need beyond the children: goal, the lead's latest recap and the three switches. */
+type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
@@ -343,8 +343,12 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   if (width <= 0) return [];
   if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 flock off · /flock${RST}`, stats, width)];
   const now = Date.now();
+  // `↳ recap · 3m: …` on one line; the age is worked out on every render.
+  const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    return [lineWithBits(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, stats, width)];
+    const line = lineWithBits(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, stats, width);
+    // Unframed and dim, like the one-line panel it sits under.
+    return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
   const rows = childRows(agents, phases, now);
   const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
@@ -356,11 +360,13 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
 
   // UX2-12: budget screen lines, not children. Rows first get their snippet and guide lines; over budget each row
   // gets one line, the most urgent keeps its guide, and the least urgent collapse into one summary line.
+  // The recap row goes first when the budget is tight, before any child row loses a line.
   const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
   const room = panelLineBudget(termRows) - lines.length - 1;
   const ordered = sortWidgetRows(rows, false);
   const full = ordered.flatMap((row) => panelRowLines(row, width, now, detailed ? "detailed" : "full"));
-  if (full.length <= room) lines.push(...full);
+  if (recap && full.length + 1 <= room) lines.push(frameRow(` ${ICON_DIM}${recap}${RST} `, "", width), ...full);
+  else if (full.length <= room) lines.push(...full);
   else {
     const byUrgency = [...ordered].sort((a, b) => rowUrgency(b) - rowUrgency(a));
     const guided = byUrgency[0] && rowUrgency(byUrgency[0]) > 0 && rowGuide(byUrgency[0].agent, byUrgency[0].state, width) ? byUrgency[0] : undefined;
@@ -383,11 +389,12 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
 /** Dashboard data: the same rows, colours and labels as the panel, plus each child's details; `closed` children follow the live ones. */
 export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases, closed: ClosedChild[] = []): DashboardView {
   const now = Date.now();
+  const recapAt = panel.recap && recapAge(panel.recap.timestamp, now);
   const rows = sortWidgetRows(childRows(agents, phases, now), false);
   return {
     title: panelTitle(rows.map((row) => row.state), now, panel),
     goal: panel.goal,
-    recap: panel.recap,
+    recap: panel.recap && `${recapAt ? `${recapAt} · ` : ""}${panel.recap.text}`,
     leadEdits: panel.leadEdits,
     flockOn: panel.flockOn,
     autoSpawn: panel.autoSpawn,

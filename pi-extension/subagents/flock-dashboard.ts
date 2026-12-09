@@ -277,7 +277,7 @@ export class FlockDashboard {
     ].map((line) => truncateToWidth(line, width));
   }
 
-  /** Goal, its criteria and the latest recap; the recap lives here, not in the panel. */
+  /** Goal, its criteria and the latest recap. */
   private goalLines(view: DashboardView, inner: number): string[] {
     const lines = view.goal
       ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · ${goalChecks(view.goal)}`)}`,
@@ -290,7 +290,7 @@ export class FlockDashboard {
         ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];
     if (view.leadEdits) lines.push(`${PALETTE.question.ansi} ✎ ${view.leadEdits}${RESET}`);
-    lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /recap to write one"));
+    lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /flock recap to write one"));
     return lines.map((line) => truncateToWidth(line, inner, "…"));
   }
 

@@ -42,6 +42,7 @@ import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-ques
 import { APPROVAL_DIALOG } from "./approval.ts";
 import { flockWorktreeRoot, isWorktreeMerged } from "./worktree.ts";
 import { footerBits, registerFooter } from "./footer.ts";
+import { registerRecap } from "./recap.ts";
 
 /** Turn state a child hands to its next instance across `/reload` (A2-7). */
 const RELOAD_STATE = Symbol.for("pi-flock/child-reload-state");
@@ -161,6 +162,7 @@ export default function (pi: ExtensionAPI) {
   };
   // Pi's footer is replaced; the card's bottom edge shows model, cost and context % (the checkout is on the card already).
   registerFooter(pi);
+  const recap = registerRecap(pi);
   const refreshProgress = registerProgress(pi, progressState, { hint: "/flock → Tools list", focused: paneFocused, stats: (ctx) => footerBits(ctx) });
 
   function renderWidget(ctx: { ui: { setWidget: Function } }, _theme: any) {
@@ -566,9 +568,10 @@ export default function (pi: ExtensionAPI) {
 
   // /flock in a child pane: an `inChild` state makes runFlock use only these host methods.
   const childState = () => ({ inChild: { persistent: !autoExit, toolsShown: expanded }, children: [], flockOn: false, autoSpawn: false });
-  const flockHost: Pick<FlockHost, "state" | "progress" | "toggleTools" | "backToLead"> = {
+  const flockHost: Pick<FlockHost, "state" | "progress" | "recap" | "toggleTools" | "backToLead"> = {
     state: childState,
     progress: (ctx) => showProgress(ctx, progressState()),
+    recap: (ctx, args) => recap(args, ctx),
     toggleTools,
     backToLead: (ctx) => {
       if (!focusLeadPane()) ctx.ui.notify("No lead pane found in this tmux session.", "warning");
@@ -576,7 +579,7 @@ export default function (pi: ExtensionAPI) {
   };
   const openFlock = (args: string, ctx: ExtensionContext) => runFlock(args, ctx, flockHost as FlockHost);
   pi.registerCommand("flock", {
-    description: "Flock menu: back to lead, progress, tools list",
+    description: "Flock menu: back to lead, progress, recap, tools list",
     getArgumentCompletions: (prefix) => flockCompletions(prefix, childState(), () => []),
     handler: openFlock,
   });

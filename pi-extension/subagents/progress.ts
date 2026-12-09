@@ -65,7 +65,7 @@ export function recapAge(timestamp: string, now = Date.now()): string {
 export function latestRecap(ctx: ExtensionContext) {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === "ac-recap" && typeof item.data?.text === "string");
   if (entry?.type !== "custom") return;
-  return { text: clean(entry.data.text), age: recapAge(entry.timestamp) };
+  return { text: clean(entry.data.text), age: recapAge(entry.timestamp), timestamp: entry.timestamp };
 }
 
 /** Where a session file was read up to, and the latest `ac-recap` entry seen so far. */
@@ -161,7 +161,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         const right = location && visibleWidth(title) + visibleWidth(location) + 6 <= width ? location : "";
         const body = [
           ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
-          ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /recap")}`,
+          ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /flock recap")}`,
           ...(state.next ? [stateFg(state.phase, ` ↪ ${state.next.full}`)] : []),
         ];
         // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
@@ -185,7 +185,7 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
 export async function showProgress(ctx: ExtensionContext, state: ProgressState): Promise<void> {
   if (!ctx.hasUI) return;
   const recap = latestRecap(ctx);
-  const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /recap to write one."]
+  const content = [state.summary, state.objective && `Goal: ${state.objective}`, ...(state.details ?? []), "", recap ? `Recap${recap.age ? ` · ${recap.age}` : ""}: ${recap.text}` : "No saved recap. Use /flock recap to write one."]
     .filter((line): line is string => typeof line === "string").map(clean);
   const title = `Progress · ${state.title}`;
   await showScrollView(ctx, (theme) => theme.bold(state.phase ? stateFg(state.phase, title) : theme.fg(state.color, title)), content);
