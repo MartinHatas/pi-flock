@@ -404,8 +404,9 @@ function drainHandoffs(): void {
     handoff.sends++;
     handoff.attempt = { settles, at: Date.now() };
     live.pi?.sendMessage(handoff.message, handoff.options);
-    // In the session at once: what follows it from the same child may go now.
-    if (confirmHandoff(envelope, handoff)) terminalAhead.delete(handoff.sessionFile);
+    // A terminal message in the session at once: what follows it from the same child may go now. Only a terminal one
+    // set the barrier; a question or note confirming leaves it.
+    if (confirmHandoff(envelope, handoff) && TERMINAL.has(handoff.message.customType)) terminalAhead.delete(handoff.sessionFile);
   }
   // Watcher ticks drain too, but a child that ended while the lead was away has none.
   if (waiting && !drainTimer) {

@@ -1117,6 +1117,33 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("RG-1b rv-9: a settled question confirmed during agent_settled doesn't let the child's close note pass its deferred report", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-settle-order-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir);
+      runningMap.set("c1", child);
+      setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: partial", aborted: false });
+      deliverPendingReport(child);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      deliverPendingQuestion(child);
+      sendFinal(child.sessionFile, userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 })!);
+      child.questions.delete("q-1"); // answered (dashboard a) before it reached the lead: it goes as a quiet record
+      const finish = lead.settleAsync(); // the report is sent and deferred; the quiet record is in at once
+      finish();
+      deliverPendingReport(child);
+      assert.deepEqual(lead.entries.map((entry) => entry.customType), ["subagent_question", "subagent_report", "subagent_result"], "the close note after the report");
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("A2-4 review 2: a late report of an earlier launch keeps the orders a reopen added", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-late-ledger-");
