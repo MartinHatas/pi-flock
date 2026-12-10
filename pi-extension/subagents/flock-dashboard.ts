@@ -314,6 +314,9 @@ export class FlockDashboard {
     const view = this.view();
     const child = this.current(view);
     const detail = this.focus === "detail";
+    // Item 15 (rv-17): the overlay has the keyboard, so Pi's Alt+N shortcuts never fire here; same focus as `f`'s pane.
+    const numbered = view.children.find((item) => item.key && matchesKey(data, `alt+${item.key}` as KeyId));
+    if (numbered) return this.done({ action: "focus", name: numbered.name });
     if (detail && (matchesKey(data, "escape") || matchesKey(data, "left"))) {
       this.focus = "list";
       return this.tui.requestRender();

@@ -311,7 +311,7 @@ Children don't show the panel; they keep their own [card](#child-card). A `worke
 
 #### Focus a child: Alt+1…9
 
-In the lead, `Alt+N` focuses the pane of the child numbered `N›` on its panel row and in the dashboard list: the panel's order (ready-to-close rows last), live children only, the first nine. A reviewer nested under its child has no number. When the panel overflows it reorders and hides rows, but each row keeps its number. `Alt+N` past the last child does nothing. Child panes have no Alt keys. Some terminals send Option/Alt as a character, not Meta (Warp by default); there `Alt+N` does nothing until you turn on "Option as Meta" (see [Troubleshooting](#troubleshooting)). The dashboard works everywhere: `/fl`, select the child, `f`.
+In the lead, `Alt+N` focuses the pane of the child numbered `N›` on its panel row and in the dashboard list: the panel's order (ready-to-close rows last), live children only, the first nine. A reviewer nested under its child has no number. When the panel overflows it reorders and hides rows, but each row keeps its number. It works while the dashboard is open too (from the list or the details). `Alt+N` past the last child does nothing. Child panes have no Alt keys. Some terminals send Option/Alt as a character, not Meta (Warp by default); there `Alt+N` does nothing until you turn on "Option as Meta" (see [Troubleshooting](#troubleshooting)). The dashboard works everywhere: `/fl`, select the child, `f`.
 
 | Glyph | State | Meaning |
 | --- | --- | --- |
