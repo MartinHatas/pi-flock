@@ -238,7 +238,7 @@ export function recordLastReport(artifactDir: string, name: string, lastReport: 
 }
 
 /** `checkoutRemoved`: its saved cwd is gone (a pruned worktree), so it can't be reopened. */
-export type ClosedChild = { name: string; agent?: string; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"]; checkoutRemoved?: boolean };
+export type ClosedChild = { name: string; sessionFile: string; agent?: string; autoExit: boolean; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"]; checkoutRemoved?: boolean };
 
 /**
  * Children of this spawner session that are not running: registered, with
@@ -249,7 +249,7 @@ export function closedChildren(artifactDir: string, running: ReadonlySet<string>
     if (running.has(name) || typeof entry?.sessionFile !== "string" || !existsSync(entry.sessionFile)) return [];
     const loadout = readSubagentLoadout(entry.sessionFile);
     if (!loadout) return [];
-    return [{ name, agent: loadout.agent ?? undefined, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport, ...(loadout.cwd && !existsSync(loadout.cwd) ? { checkoutRemoved: true } : {}) }];
+    return [{ name, sessionFile: entry.sessionFile, agent: loadout.agent ?? undefined, autoExit: !!loadout.autoExit, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport, ...(loadout.cwd && !existsSync(loadout.cwd) ? { checkoutRemoved: true } : {}) }];
   });
 }
 

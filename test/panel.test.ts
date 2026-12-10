@@ -956,7 +956,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     registerChild(dir, sessionDir, "lead", "old");
     registerChild(dir, sessionDir, "other", "stranger");
     rmSync(registerChild(dir, sessionDir, "lead", "gone"));
-    assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", agent: "repo", cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
+    assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", sessionFile: join(dir, "old.jsonl"), agent: "repo", autoExit: false, cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
     assert.deepEqual(closedChildren(join(sessionDir, "artifacts", "nobody"), new Set()), []);
   }));
 

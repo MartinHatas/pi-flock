@@ -5,7 +5,7 @@ import { answerable, cancelTargets, orderLine, showDashboard, type DashboardPick
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
-import { contractConsumers } from "./reports.ts";
+import { contractConsumers, isInternalContract } from "./reports.ts";
 import { nextReviewMode, REVIEW_MODES, type ReviewMode } from "./review.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
@@ -334,11 +334,11 @@ async function confirmFlockOff(ctx: ExtensionContext, { children, autoSpawn }: F
 
 export type ContractRelay = { from: string; re?: string; text: string };
 
-/** Latest contract changes of the live children in other repos than `target`: what `m` can relay to it. */
+/** Latest contract changes of the live children in other repos than `target` that cross repos (RL-1): what `m` can relay to it. */
 export function contractRelays(children: DashboardView["children"], target: { name: string; cwd?: string }): ContractRelay[] {
   return children.flatMap((child) => {
     const text = child.report?.text ? parseReportFields(child.report.text).contractChanges : undefined;
-    return text && contractConsumers(child, [target]).length ? [{ from: child.name, re: child.report!.re, text }] : [];
+    return text && !isInternalContract(text) && contractConsumers(child, [target]).length ? [{ from: child.name, re: child.report!.re, text }] : [];
   });
 }
 

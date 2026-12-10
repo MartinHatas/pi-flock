@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { closeSurface, pollForExit } from "./tmux.ts";
-import { findLastAssistantMessage, getNewEntries, getSessionId, summarizeSessionStats } from "./session.ts";
+import { findLastAssistantMessage, getNewEntries, getSessionId, readNameRegistry, summarizeSessionStats } from "./session.ts";
 import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransitionLine } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
 import { flockWorktreeAt, leftBehindLines } from "./worktree.ts";
@@ -243,7 +243,7 @@ export function completionMessage(running: RunningSubagent, result: SubagentResu
       },
     },
     options: { triggerTurn: true, deliverAs: "steer" },
-  }, Date.now(), (note) => withLeftBehind(running.cwd, note));
+  }, Date.now(), (note) => withLeftBehind(running, note));
 }
 
 /** A child `/flock autoclose` closed: the same quiet note, saying why. */
@@ -253,11 +253,20 @@ function autoClosedNote(running: RunningSubagent, note: ParentMessage | undefine
   return { ...note, message: { ...note.message, content: `Auto-closed "${running.name}": ${reason}.`, details: { ...note.message.details, autoClosed: reason } } };
 }
 
-/** UX-9: a child that ran in a flock-made worktree: the note names the worktree, branch and state, and points to `/flock worktrees`. */
-function withLeftBehind(cwd: string | undefined, final: ParentMessage): ParentMessage {
-  const worktree = cwd ? flockWorktreeAt(cwd) : undefined;
-  if (!worktree) return final;
-  const leftBehind = leftBehindLines(worktree);
+/**
+ * UX-9: the flock-made worktree a child created and left: its lines name the worktree, branch and state, and point to
+ * `/flock worktrees`. RG-1c: only its creator (a registry entry with the worktree's `base`) lists it; a child that
+ * borrowed it via cwd (a gate-launched reviewer, a spawn given its path) never owned it.
+ */
+export function leftBehindOf(running: Pick<RunningSubagent, "name" | "cwd" | "registryDir">): string[] {
+  if (!running.cwd || !running.registryDir || !readNameRegistry(running.registryDir)[running.name]?.base) return [];
+  const worktree = flockWorktreeAt(running.cwd);
+  return worktree ? leftBehindLines(worktree) : [];
+}
+
+function withLeftBehind(running: RunningSubagent, final: ParentMessage): ParentMessage {
+  const leftBehind = leftBehindOf(running);
+  if (!leftBehind.length) return final;
   return { ...final, message: { ...final.message, content: `${final.message.content}\n\n${leftBehind.join("\n")}`, details: { ...final.message.details, leftBehind } } };
 }
 

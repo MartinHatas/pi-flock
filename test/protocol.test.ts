@@ -1117,6 +1117,33 @@ describe("protocol v2 parent order tracking (P-1, P-2)", () => {
     }
   });
 
+  it("RG-1b rv-9: a settled question confirmed during agent_settled doesn't let the child's close note pass its deferred report", async () => {
+    const { queueReport, queueQuestion } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-v2-settle-order-");
+    const { api, startSession, lead } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    try {
+      const child = makeChild(dir);
+      runningMap.set("c1", child);
+      setOrderState(child, "wo-1", "accepted");
+      lead.start();
+      queueReport(child.sessionFile, { v: 2, re: "wo-1", state: "report", report: "Status: partial", aborted: false });
+      deliverPendingReport(child);
+      queueQuestion(child.sessionFile, { v: 2, id: "q-1", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Port?" });
+      deliverPendingQuestion(child);
+      sendFinal(child.sessionFile, userClosedNote(child, { name: "api", task: "", summary: "", exitCode: 0, elapsed: 1 })!);
+      child.questions.delete("q-1"); // answered (dashboard a) before it reached the lead: it goes as a quiet record
+      const finish = lead.settleAsync(); // the report is sent and deferred; the quiet record is in at once
+      finish();
+      deliverPendingReport(child);
+      assert.deepEqual(lead.entries.map((entry) => entry.customType), ["subagent_question", "subagent_report", "subagent_result"], "the close note after the report");
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("A2-4 review 2: a late report of an earlier launch keeps the orders a reopen added", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-v2-late-ledger-");
@@ -1830,6 +1857,72 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     }
   }));
 
+  it("RL-1: `internal:` and legacy prefixes add no note; only persistent writing children in other repos are candidates", withFakeTmux(async (dir) => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const { writeSubagentLoadout } = await import("../pi-extension/subagents/session.ts");
+    const runningMap = runningSubagents as Map<string, any>;
+    const { api, sentMessages, registeredMessageRenderers, startSession } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    startSession();
+    const { renderer } = registeredMessageRenderers.find((entry: any) => entry.name === "subagent_report");
+    const provider = { ...makeChild(dir), cwd: join(dir, "api") };
+    const webRepo = join(dir, "web");
+    for (const path of [provider.cwd, webRepo]) mkdirSync(path);
+    const loadout = (name: string, agent: string, autoExit: boolean, toolAllowlist: string | null) => {
+      const file = join(dir, `${name}.jsonl`);
+      writeFileSync(file, JSON.stringify({ type: "session", id: `${name}-session` }) + "\n");
+      writeSubagentLoadout(file, { agent, toolAllowlist, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit, cwd: webRepo, agentDir: null } as any);
+      return file;
+    };
+    const live = (name: string, agent: string, persistent: boolean, toolAllowlist: string | null, extra: Record<string, unknown> = {}) =>
+      runningMap.set(name, { ...makeChild(dir), id: name, name, agent, persistent, cwd: webRepo, sessionFile: loadout(name, agent, !persistent, toolAllowlist), ...extra });
+    const closed = (name: string, agent: string, autoExit: boolean, toolAllowlist: string | null) =>
+      registerName(provider.registryDir, name, { sessionFile: loadout(name, agent, autoExit, toolAllowlist), sessionId: `${name}-session`, lastOrder: 1 });
+    runningMap.set("api", provider);
+    live("web", "repo", true, null);
+    live("review-web", "reviewer", false, "read,grep,find,ls,safe_bash", { review: { id: "rv-1", child: "web", sha: "abc" } });
+    live("helper-web", "helper", false, null);
+    live("look-web", "scout", true, "read,grep,find,ls");
+    closed("deploy", "ops", false, null);
+    closed("review-deploy", "reviewer", true, "read,grep,find,ls,safe_bash");
+    closed("worker-web", "worker", true, null);
+    try {
+      const reports = [
+        "Status: done\nContract changes: internal: subagent_review gets an optional sha param; no other repo acts",
+        "Status: done\nContract changes: none outside this repo",
+        "Status: done\nContract changes: No change crosses the repo boundary",
+        "Status: done\nContract changes: GET /v2/odds now returns `price` as a string",
+        "Status: done\nContract changes: InternalOddsV2 event drops the price field; app repo must remove its parser dependency.",
+      ];
+      reports.forEach((report, i) => queueReport(provider.sessionFile, { v: 2, re: `wo-${i + 1}`, state: "report", report, aborted: false, fields: parseReportFields(report) }));
+      deliverPendingReport(provider);
+      const messages = sentMessages.map(({ message }) => message);
+      assert.equal(messages.length, 5);
+      assert.deepEqual(messages.map((message) => !!message.details.fields.contractChanges), [true, false, true, true, true]);
+      for (const message of messages.slice(0, 3)) {
+        assert.doesNotMatch(message.content, /Candidate consumers/, message.content);
+        assert.equal(message.details.consumers, undefined);
+        // The card still shows what changed, without a relay prompt.
+        const card = plain(renderer(message, { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+        assert.ok(!card.some((line) => /⇄|relay verbatim/.test(line)), card.join("\n"));
+        // `none outside …` is dropped as `none` when parsed: no contract block at all.
+        const contract = message.details.fields.contractChanges;
+        if (contract) assert.equal(card[card.indexOf("Contract changes · internal, nothing to relay") + 1], contract, card.join("\n"));
+      }
+      assert.deepEqual(messages[3].details.consumers, ["web", "deploy"], "not a reviewer, an auto-exit or a read-only child");
+      const card = plain(renderer(messages[3], { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+      assert.equal(card[card.indexOf("⇄ Contract changes · relay verbatim to web, deploy") + 1], "GET /v2/odds now returns `price` as a string");
+      // rv-9: an identifier that starts with "Internal" is a cross-repo change: note and relay prompt.
+      assert.deepEqual(messages[4].details.consumers, ["web", "deploy"]);
+      assert.match(messages[4].content, /Candidate consumers \(other repos, this session\): web/);
+      const odds = plain(renderer(messages[4], { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+      assert.equal(odds[odds.indexOf("⇄ Contract changes · relay verbatim to web, deploy") + 1], "InternalOddsV2 event drops the price field; app repo must remove its parser dependency.");
+      assert.match(messages[3].content, new RegExp(`Candidate consumers \\(other repos, this session\\): web \\(live, ${webRepo}\\), deploy \\(closed, ${webRepo}\\)\\.`));
+    } finally {
+      runningMap.clear();
+    }
+  }));
+
   it("adds no relay note when the contract change says it stays internal", withFakeTmux(async (dir) => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const { parseReportFields } = await import("../pi-extension/subagents/child-report.ts");
@@ -1859,7 +1952,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const note = contractRelayNote(consumers).split("\n");
     assert.equal(note.length, 3);
     assert.equal(note[1], "Candidate consumers (other repos, this session): c0 (live, /src/c0), c1 (live, /src/c1), c2 (live, /src/c2), c3 (live, /src/c3), c4 (live, /src/c4), +2 more.");
-    for (const text of ["none outside this repo", "Internal only: renamed a private type", "No change crosses the repo boundary"]) assert.ok(isInternalContract(text), text);
-    for (const text of ["GET /v2/odds now returns price as a string", "Added an internal field to the public API"]) assert.ok(!isInternalContract(text), text);
+    for (const text of ["internal: renamed a private type", "INTERNAL : renamed it", "none outside this repo", "Internal only: renamed a private type", "internal changes to the parser", "internal, no API change", "internal.", "No change crosses the repo boundary"]) assert.ok(isInternalContract(text), text);
+    for (const text of ["GET /v2/odds now returns price as a string", "Added an internal field to the public API", "InternalOddsV2 event drops the price field; app repo must remove its parser dependency.", "internal_api renamed `odds` to `price`", "internal-events topic drops `v`", "internal.OddsEvent drops `price`", "internals of /odds changed", "none outsiders", "no change crossesX"]) assert.ok(!isInternalContract(text), text);
   });
 });

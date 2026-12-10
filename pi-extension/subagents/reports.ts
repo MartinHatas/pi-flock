@@ -144,8 +144,12 @@ export function contractConsumers(provider: { name: string; cwd?: string }, chil
   return candidates.filter((child) => !repo || repoOf(child.cwd!) !== repo);
 }
 
-/** A `Contract changes:` value that says nothing crosses the repo (`none outside …`, `internal …`, `no change crosses …`). */
-export const isInternalContract = (text: string) => /^(none outside|internal|no change crosses)/i.test(text.trim());
+/**
+ * A `Contract changes:` value that says nothing crosses the repo: `internal: …` (repo/ops profiles), or from older children
+ * `internal only …`, `none outside …`, `no change crosses …`. A marker is a whole word: `InternalOddsV2 …`, `internal_api …`,
+ * `internal-events …` or `internal.OddsEvent …` name a contract and do cross (RL-1 rv-9).
+ */
+export const isInternalContract = (text: string) => /^(internal|none outside|no change crosses)(?![\w/-]|\.\w)/i.test(text.trim());
 
 const MAX_LISTED_CONSUMERS = 5;
 

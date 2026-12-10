@@ -7,7 +7,7 @@ import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.t
 import type { ReportedStep } from "./palette.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
+import { canWrite, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -320,6 +320,8 @@ type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string;
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
+/** A child's terminal messages: they reach the lead in the order queued (drainHandoffs). */
+const TERMINAL = new Set(["subagent_report", "subagent_result", "subagent_undelivered", "subagent_review"]);
 /** A send no lead run took up (its run failed to start) counts as lost after this long. */
 const ATTEMPT_TIMEOUT_MS = 30_000;
 let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -361,7 +363,20 @@ function drainHandoffs(): void {
   let waiting = false;
   for (const [envelope, handoff] of handoffs) confirmHandoff(envelope, handoff);
   let turnBusy = !idle || [...handoffs.values()].some((handoff) => turn(handoff) && inFlight(handoff, idle));
+  // RG-1b: a child's terminal message (report, close note) waits until its earlier ones are in the session; a quiet close
+  // note would otherwise pass reports a busy lead can't take yet.
+  const terminalAhead = new Set<string>();
+  const behind = (handoff: Handoff) => {
+    if (!TERMINAL.has(handoff.message.customType)) return false;
+    if (terminalAhead.has(handoff.sessionFile)) return true;
+    if (handoff.sends < HANDOFF_SENDS || inFlight(handoff, idle)) terminalAhead.add(handoff.sessionFile); // one given up never lands
+    return false;
+  };
   for (const [envelope, handoff] of handoffs) {
+    if (behind(handoff)) {
+      waiting = true;
+      continue;
+    }
     if (inFlight(handoff, idle)) {
       waiting = true;
       continue;
@@ -389,7 +404,9 @@ function drainHandoffs(): void {
     handoff.sends++;
     handoff.attempt = { settles, at: Date.now() };
     live.pi?.sendMessage(handoff.message, handoff.options);
-    confirmHandoff(envelope, handoff);
+    // A terminal message in the session at once: what follows it from the same child may go now. Only a terminal one
+    // set the barrier; a question or note confirming leaves it.
+    if (confirmHandoff(envelope, handoff) && TERMINAL.has(handoff.message.customType)) terminalAhead.delete(handoff.sessionFile);
   }
   // Watcher ticks drain too, but a child that ended while the lead was away has none.
   if (waiting && !drainTimer) {
@@ -692,11 +709,15 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
   }));
 }
 
-/** Candidate consumers of a provider's contract change: the session's live and closed children in other repos. */
+/**
+ * Candidate consumers of a provider's contract change: the session's live and closed children in other repos that can act
+ * on it (RL-1): persistent and writing (repo/ops-like). Never an auto-exit or read-only child, nor a gate-launched reviewer.
+ */
 function relayCandidates(provider: RunningSubagent) {
-  const open = [...runningSubagents.values()];
-  const closed = provider.registryDir ? closedChildren(provider.registryDir, new Set(open.map((child) => child.name))) : [];
-  return contractConsumers(provider, [...open.map(({ name, cwd }) => ({ name, cwd })), ...closed.map(({ name, cwd }) => ({ name, cwd, closed: true }))]);
+  const open = [...runningSubagents.values()].filter((child) => child.persistent && !child.review && canWrite(child));
+  const closed = provider.registryDir ? closedChildren(provider.registryDir, new Set([...runningSubagents.values()].map((child) => child.name))) : [];
+  const consumers = closed.filter((child) => !child.autoExit && canWrite(child));
+  return contractConsumers(provider, [...open.map(({ name, cwd }) => ({ name, cwd })), ...consumers.map(({ name, cwd }) => ({ name, cwd, closed: true }))]);
 }
 
 /**
