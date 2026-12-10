@@ -107,10 +107,12 @@ describe("flock footer", () => {
       assert.equal(visibleWidth(only), width);
       return strip(only);
     };
-    assert.match(line(true, 131), /^🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review off · \/flock +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
-    assert.match(line(false, 80), /^🦆 flock off · \/flock +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
-    assert.match(line(false, 30), /^🦆 flock off · \/fl… 40\.7%\/1\.0M$/);
-    assert.deepEqual(renderFlockPanelLines([], 40, new Map(), { flockOn: false, autoSpawn: false }).map(strip), ["🦆 flock off · /flock"], "no bits, no padding");
+    assert.match(line(true, 131), /^🦆 ● flock · no children · ○ autospawn \| ○ autoclose \| review off · \/fl +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
+    assert.match(line(false, 80), /^🦆 ○ flock · \/fl +claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M$/);
+    assert.match(line(false, 30), /^🦆 ○ flock · \/fl +40\.7%\/1\.0M$/);
+    assert.match(line(false, 24), /^🦆 ○ flock ·… 40\.7%\/1\.0M$/);
+    assert.match(line(true, 40), /^🦆 ● flock · no children · ○… 40\.7%\/1\.0M$/);
+    assert.deepEqual(renderFlockPanelLines([], 40, new Map(), { flockOn: false, autoSpawn: false }).map(strip), ["🦆 ○ flock · /fl"], "no bits, no padding");
   });
 
   it("child card: bits on the bottom edge of the full and the compact card; the options hint beside a next step drops first", () => {

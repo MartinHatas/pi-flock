@@ -20,7 +20,7 @@ describe("/flock command (flock-command.ts)", async () => {
   const profiles = [{ name: "repo", description: "Per-repo agent" }, { name: "scout", description: "Read-only recon" }];
   /** Dashboard data for the two children: api works on wo-7 (wo-8 queued), web asks q-2 for the user. */
   const dashboardData = (over: any = {}) => ({
-    title: "🦆 FLOCK · 1 active · 1 asking", flockOn: true, autoSpawn: false,
+    title: "🦆 ● flock · 1 active · 1 asking", flockOn: true, autoSpawn: false,
     children: [
       { name: "api", glyph: "⠋", identity: "◆5 api", status: "active · bash 12s", cwd: "/r/api", branch: "pi-intent/api-1", order: "wo-7", queued: ["wo-8"], snippet: "running npm test", questions: [], reminded: false },
       { name: "web", glyph: "?", identity: "◆6 web", status: "asking 2m · q-2 → YOU", cwd: "/r/web", queued: [], questions: [{ id: "q-2", re: "wo-3", audience: "user", question: "v1 or v2?" }], reminded: true, report: { re: "wo-2", chip: "◐ partial", text: "Status: partial\nChanges: x" } },
@@ -395,7 +395,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ review off · , settings ╮$/);
+    assert.match(lines[0], /^╭ 🦆 ● flock · 1 active · 1 asking ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);

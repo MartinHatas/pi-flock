@@ -168,9 +168,9 @@ describe("subagents widget rendering", () => {
       const agents = [child(1, now, activeTool(now)), child(2, now)];
       const lines = renderFlockPanelLines(agents, 50);
       const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
-      // The switches take 12 more columns than the word counts leave at 61: words from 73, glyphs below.
-      assert.match(renderFlockPanelLines(agents, 61)[0].replace(/\x1b\[[0-9;]*m/g, ""), /^╭ 1⠋ 1◌ ─+ delegate/);
-      assert.match(renderFlockPanelLines(agents, 73)[0].replace(/\x1b\[[0-9;]*m/g, ""), /1 working · 1 starting/);
+      // Word counts (without the name) from 66 columns, glyph counts (with it) below.
+      assert.match(renderFlockPanelLines(agents, 65)[0].replace(/\x1b\[[0-9;]*m/g, ""), /^╭ 🦆 +● flock · 1⠋ 1◌ ─+ ○ autospawn/);
+      assert.match(renderFlockPanelLines(agents, 66)[0].replace(/\x1b\[[0-9;]*m/g, ""), /1 working · 1 starting/);
       assert.match(plain[1], /⠋ 00:30  child-number-1/);
       assert.match(plain[2], /↳ working · bash 5s/);
       assert.ok(lines.every((line: string) => visibleWidth(line) === 50));
@@ -534,12 +534,12 @@ describe("subagent display helpers", () => {
       const states = ["waiting", "asking", "waiting", "stalled", "ready"];
       const panel = { flockOn: true, autoSpawn: false, goal: { objective: "x", criteria: [], status: "active" } };
       const header = (width: number) => strip(panelHeader(states, width, 0, panel));
-      assert.match(header(139), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-      assert.match(header(121), /^╭ ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-      assert.match(header(91), /^╭ 🦆 FLOCK · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-      assert.match(header(79), /^╭ 🦆 FLOCK · 1\? 2○ 1✗ 1✓ ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-      assert.match(header(65), /^╭ 1\? 2○ 1✗ 1✓ ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-      for (const width of [139, 121, 91, 79, 65, 24, 12, 3]) assert.equal(visibleWidth(panelHeader(states, width, 0, panel)), width);
+      assert.match(header(139), /^╭ 🦆 ● flock · ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(120), /^╭ ◉ IN PROGRESS · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(91), /^╭ 🦆 ● flock · ◉ IN PROGRESS · 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(79), /^╭ 🦆 ● flock · 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(65), /^╭ 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      for (const width of [139, 120, 91, 79, 65, 24, 12, 3]) assert.equal(visibleWidth(panelHeader(states, width, 0, panel)), width);
     });
   });
 });
@@ -621,18 +621,21 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   }
 
   it("is one line with no children and no goal, one dim line with flock mode off", () => {
-    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), on)), ["🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review off · /flock"]);
-    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoSpawn: true })), ["🦆 FLOCK · no children · delegate ● autospawn ● autoclose ○ review off · /flock"]);
+    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), on)), ["🦆 ● flock · no children · ○ autospawn | ○ autoclose | review off · /fl"]);
+    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), { flockOn: true, autoSpawn: true })), ["🦆 ● flock · no children · ● autospawn | ○ autoclose | review off · /fl"]);
+    const all = { flockOn: true, autoSpawn: true, autoClose: true, reviewMode: "auto", reviewRounds: 1 };
+    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), all)), ["🦆 ● flock · no children · ● autospawn | ● autoclose | review auto ×1 · /fl"]);
+    assert.equal(strip(renderFlockPanelLines([], 60, new Map(), all))[0], "🦆 ● flock · no children · ● autospawn | ● autoclose | revi…");
     const off = renderFlockPanelLines([makeChild("/tmp", "api", "%1")], 100, new Map(), { flockOn: false, autoSpawn: false });
-    assert.deepEqual(strip(off), ["🦆 flock off · /flock"]);
+    assert.deepEqual(strip(off), ["🦆 ○ flock · /fl"]);
     assert.ok(off[0].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
-    assert.equal(strip(renderFlockPanelLines([], 20, new Map(), on))[0], "🦆 FLOCK · no child…");
+    assert.equal(strip(renderFlockPanelLines([], 20, new Map(), on))[0], "🦆 ● flock · no chi…");
   });
 
   it("shows the goal badge and a goal line with the check count, with or without children", withLead(() => {
     const lines = strip(renderFlockPanelLines([], 91, new Map(), { ...on, goal }));
     assert.equal(lines.length, 3);
-    assert.match(lines[0], /^╭ 🦆 FLOCK · ◉ IN PROGRESS · no children ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆 ● flock · ◉ IN PROGRESS · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · 0\/2 checks +│$/, "an old session without accepted states shows 0/total");
     assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
     const paused = strip(renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
@@ -650,12 +653,12 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const recap = { text: "Contract merged;\n next: consumer tests", timestamp: new Date(1_000_000 - 3 * 60_000).toISOString() };
     // No children, no goal: the one-line panel and one dim, unframed recap line under it.
     const bare = renderFlockPanelLines([], 100, new Map(), { ...on, recap });
-    assert.deepEqual(strip(bare), ["🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review off · /flock", "↳ recap · 3m: Contract merged; next: consumer tests"]);
+    assert.deepEqual(strip(bare), ["🦆 ● flock · no children · ○ autospawn | ○ autoclose | review off · /fl", "↳ recap · 3m: Contract merged; next: consumer tests"]);
     assert.ok(bare[1].startsWith(paletteModule.PALETTE.ready.ansi), "dim");
     assert.equal(strip(renderFlockPanelLines([], 30, new Map(), { ...on, recap }))[1], "↳ recap · 3m: Contract merged…");
     assert.equal(strip(renderFlockPanelLines([], 100, new Map(), { ...on, recap: { ...recap, timestamp: new Date(1_000_000 - 10_000).toISOString() } }))[1], "↳ recap · <1m: Contract merged; next: consumer tests");
     // Flock off: the one dim line only.
-    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), { flockOn: false, autoSpawn: false, recap })), ["🦆 flock off · /flock"]);
+    assert.deepEqual(strip(renderFlockPanelLines([], 100, new Map(), { flockOn: false, autoSpawn: false, recap })), ["🦆 ○ flock · /fl"]);
     // Framed: right under the goal line, cut to one line.
     const api = makeChild(dir, "api", "%5");
     const framed = strip(renderFlockPanelLines([api], 60, new Map([["%5", "working"]]), { ...on, goal, recap: { ...recap, text: "x ".repeat(80) } }));
@@ -720,7 +723,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const panel = (now: number, width = 120) => { Date.now = () => now; return renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
     const lines = strip(panel(1_000_000));
     assert.equal(lines.length, 7);
-    assert.match(lines[0], /^╭ 🦆.. FLOCK · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆.. ● flock · ◉ IN PROGRESS · 1 working · 1 asking · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /◎ Ship odds-api v2 contract · 0\/2 checks/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api order 7 \(\/|◆5 api order 7 /);
@@ -733,11 +736,11 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
     assert.notEqual(duck(1_000_000), duck(1_000_400));
     process.env.PI_FLOCK_REDUCED_MOTION = "1";
-    assert.match(strip(panel(1_000_400))[0], /^╭ 🦆 FLOCK ·/);
+    assert.match(strip(panel(1_000_400))[0], /^╭ 🦆 ● flock ·/);
     assert.equal(duck(1_000_000), duck(1_000_400));
     // No one working: the duck sits still.
     delete process.env.PI_FLOCK_REDUCED_MOTION;
-    assert.match(strip(renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 FLOCK · 1 ready to close/);
+    assert.match(strip(renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 ● flock · 1 ready to close/);
   }));
 
   it("tells the user the next step under each attention row and in the hint, most urgent first (U-4)", withLead((dir) => {
@@ -808,8 +811,8 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       const lines = renderFlockPanelLines(children, width, new Map(), { ...on, goal });
       assert.ok(lines.every((line: string) => visibleWidth(line) === width), `width ${width}`);
     }
-    assert.match(strip(renderFlockPanelLines(children, 62, new Map(), on))[0], /^╭ 3 starting ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
-    assert.match(strip(renderFlockPanelLines(children, 58, new Map(), on))[0], /^╭ 3◌ ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
+    assert.match(strip(renderFlockPanelLines(children, 62, new Map(), on))[0], /^╭ 3 starting ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+    assert.match(strip(renderFlockPanelLines(children, 53, new Map(), on))[0], /^╭ 3◌ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
   }));
 
   it("sends dashboard messages through the subagent_message path and leaves the lead a quiet note", withLead((dir) => {
@@ -888,6 +891,14 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(screens, /question 3 → YOU/);
     assert.match(screens, /QUESTION 3 FOR YOU/);
     assert.doesNotMatch(screens, /\bm-\d/);
+  }));
+
+  it("dashboard header: flock mode's dot in the title, the same switches without delegate", withLead(async (dir) => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const child = makeChild(dir, "api", "%5");
+    const top = (panel: any) => strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], panel, new Map()), () => {}).render(100))[0];
+    assert.match(top({ ...on, autoClose: true, reviewMode: "ask", reviewRounds: 1 }), /^╭ 🦆 ● flock · 1 starting ─+ ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
+    assert.match(top({ flockOn: false, autoSpawn: false }), /^╭ 🦆 ○ flock · 1 starting ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
   }));
 
   it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
@@ -1433,14 +1444,14 @@ describe("/flock autoclose", () => {
       const tick = (phases: Record<string, string>) => closeFinishedChildren(runningMap.values(), new Map(Object.entries(phases)));
 
       pi.fire("session_start", {}, ctx);
-      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask ×1 · /flock"), true, header());
+      assert.equal(header().endsWith("○ autospawn | ○ autoclose | review ask ×1 · /fl"), true, header());
       const finished = child();
       tick({ "%1": "done" });
       assert.deepEqual(killed(), [], "off by default");
 
       await flock.handler("autoclose on", ctx);
       assert.equal(notes.at(-1), "Autoclose on: a child closes once it reports done.");
-      assert.match(header(), /delegate ● autospawn ○ autoclose ● review ask ×1 ╮$/);
+      assert.match(header(), /○ autospawn \| ● autoclose \| review ask ×1 ╮$/);
       const unmerged = child({ merged: false });
       const plain = child({ cwd: join(dir, "plain"), sourceCwd: join(dir, "plain"), merged: undefined });
       const asking = child({ questions: new Map([["q-1", { question: "?" }]]) });
@@ -1467,7 +1478,7 @@ describe("/flock autoclose", () => {
       // A new session starts with autoclose off.
       runningMap.clear();
       pi.fire("session_start", {}, ctx);
-      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask ×1 · /flock"), true, header());
+      assert.equal(header().endsWith("○ autospawn | ○ autoclose | review ask ×1 · /fl"), true, header());
       const later = child();
       tick({ [later.surface]: "done" });
       assert.deepEqual(killed(), [finished.surface, unmerged.surface, plain.surface]);

@@ -243,7 +243,7 @@ describe("detail pane (flock-dashboard.ts)", () => {
     const run = timelineGit.run;
     timelineGit.run = (cwd, args) => (runs.push(args), run(cwd, args));
     const view: DashboardView = {
-      title: "🦆 FLOCK", flockOn: true, autoSpawn: false, stamp: "leaf-1",
+      title: "🦆 ● flock", flockOn: true, autoSpawn: false, stamp: "leaf-1",
       children: [
         child("api", { reviews: [{ id: "rv-1", line: "rv-1 r1 ✗ BLOCK", findings: [] }, { id: "rv-2", line: "rv-2 r2 ✓ OK", findings: [] }] }),
         child("web"),

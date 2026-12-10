@@ -36,7 +36,7 @@ function lead(state: any = {}, keys: string[][] = [], answers: unknown[] = []) {
   } };
   const host: any = {
     state: () => s,
-    dashboard: () => ({ title: "🦆 FLOCK", flockOn: s.flockOn, autoSpawn: s.autoSpawn, autoClose: s.autoClose, reviewMode: s.reviewMode, reviewRounds: s.reviewRounds, children: [] }),
+    dashboard: () => ({ title: "🦆 ● flock", flockOn: s.flockOn, autoSpawn: s.autoSpawn, autoClose: s.autoClose, reviewMode: s.reviewMode, reviewRounds: s.reviewRounds, children: [] }),
     setFlock: (_: any, on: boolean) => { s.flockOn = on; if (!on) s.autoSpawn = false; calls.push(`delegate ${on}`); },
     setAutoSpawn: (_: any, on: boolean) => { s.autoSpawn = on; calls.push(`autospawn ${on}`); },
     setAutoClose: (_: any, on: boolean) => { s.autoClose = on; calls.push(`autoclose ${on}`); },
@@ -214,7 +214,7 @@ describe("the settings panel", () => {
     await h.run("");
     // Delegate off with autospawn on asks first: only then the dashboard closes for the dialog, and reopens after it.
     assert.deepEqual(h.calls, ["overlay", "autospawn true", "autoclose true", "review auto", "review always", "confirm:Turn flock mode off?", "delegate false", "overlay"]);
-    assert.match(h.screens[0][0], /delegate ● autospawn ● autoclose ● review always ×1/, "redrawn in place with the new values");
+    assert.match(h.screens[0][0], /● autospawn \| ● autoclose \| review always ×1/, "redrawn in place with the new values");
   });
 
   it("steps rounds 1…9 → unlimited → 1 and the review mode either way", () => {
