@@ -80,15 +80,15 @@ describe("panel", () => {
     await until(() => pi.dialogs.length === 1, "the dialog");
     const phases = new Map([[api.surface, "working"]]);
     const raw = renderFlockPanelLines([api], 120, phases, panel);
-    assert.match(strip(raw.at(-1)!), /^╰ ◆ api waits for your review decision · \/flock then Enter ─+╯$/);
+    assert.match(strip(raw.at(-1)!), /^╰ ◆ api waits for your review decision · \/fl then f ─+╯$/);
     assert.ok(raw.join("").includes(`${REVIEW_PALETTE.decision.ansi}◆ review?`));
     const view = dashboardView([api], panel as any, phases);
     assert.equal(view.children[0].attention, "decision");
-    // Enter on it: the decision dialog (which waits under the dashboard).
+    // f on it: the decision dialog (which waits under the dashboard).
     const picks: any[] = [];
     const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick));
-    assert.ok(dash.render(120).some((line) => line.includes(`${PALETTE.question.ansi}\x1b[1;7m Enter decide `)), "Enter is the next step");
-    dash.handleInput("\r");
+    assert.ok(dash.render(120).some((line) => line.includes(`${PALETTE.question.ansi}\x1b[1;7m f decide `)), "f is the next step");
+    dash.handleInput("f");
     assert.deepEqual(picks, [{ action: "decide", name: "api" }]);
   });
 });
@@ -110,7 +110,7 @@ describe("dashboard", () => {
     dash.handleInput("\x1b[B"); // ↓ onto rv-1
     screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => /│ +› ↳ rv-1 r1/.test(line)), screen.join("\n"));
-    assert.ok(screen.some((line) => line.includes("Enter reviewer")));
+    assert.ok(screen.some((line) => line.includes("Enter reviewer pane")));
     dash.handleInput("\r");
     assert.deepEqual(picks.at(-1), { action: "focus", name: "review-api" });
 
@@ -118,12 +118,13 @@ describe("dashboard", () => {
     view = dashboardView([t.api], panel as any, phases);
     assert.match(strip(view.children[0].reviews![0].line), /^rv-1 r1 @\w{7} ✗ BLOCK 1·P1 · 0s$/);
     screen = dash.render(140).map(strip);
-    assert.ok(screen.some((line) => line.includes("Enter show")));
+    assert.ok(screen.some((line) => line.includes("Enter details")));
     dash.handleInput("\r");
     assert.deepEqual(picks.at(-1), { action: "focus", name: "review-api" }, "no pick: the details scroll instead");
     screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ✗ BLOCK 1·P1 · P0 0 · P1 1 · review-api/.test(line)), screen.join("\n"));
     assert.ok(screen.some((line) => line.includes("Finding: P1, missing test")), "the reviewer's findings");
+    dash.handleInput("\x1b[D"); // ← back to the list
     dash.handleInput("\x1b[A"); // back on the child
     dash.handleInput("r");
     assert.deepEqual(picks.at(-1), { action: "reviewNow", name: "api" });

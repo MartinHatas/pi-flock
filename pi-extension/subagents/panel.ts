@@ -306,7 +306,7 @@ function reportHead(report: RunningSubagent["lastReport"]): string {
   return report.status === "unknown" ? `reported${on} · no status line` : `reported ${report.status}${on}`;
 }
 /** RX-1: WAITING_ACTIONS, short for the panel. */
-const WAITING_KEYS = "m order · c close · Enter pane · n ask lead";
+const WAITING_KEYS = "m order · c close · f pane · n ask lead";
 /** RX-1: `↳ parked by lead: "<first line of the info>"`, the info cut to `room`. */
 const parkedLine = (info: string | undefined, room: number) => `↳ parked by lead${info ? `: "${truncateToWidth(info, Math.max(8, room), "…")}"` : ""}`;
 const PARKED_KEYS = "m order · c close";
@@ -316,7 +316,7 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
   if (state === "reported") {
     // Cut the report's gist first, then the keys.
     const head = `   ↳ ✋ ${reportHead(agent.lastReport)}, the lead didn't reply`;
-    const tail = ` · /flock → ${WAITING_KEYS}`;
+    const tail = ` · /fl → ${WAITING_KEYS}`;
     const gist = agent.lastReport && reportGist(agent.lastReport.text);
     const room = width - 2 - visibleWidth(head) - visibleWidth(tail) - 5;
     const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
@@ -326,11 +326,11 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
     const tail = ` · /flock → ${PARKED_KEYS}`;
     return paint("ready", `   ${parkedLine(agent.reply?.text, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
   }
-  if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /flock → Enter to approve there ");
+  if (state === "approval") return paint("approval", "   ↳ asks YOU to approve a launch in its pane · /fl → f to approve there ");
   const q = state === "asking" ? firstQuestion(rowQuestions(agent)) : undefined;
   if (!q) return;
   const head = `   ↳ ${q.inPane ? "asks YOU in its pane" : q.audience === "user" ? "asks YOU" : "asks the lead"}`;
-  const tail = q.inPane ? " · /flock → Enter to answer there" : q.audience === "user" ? " · /flock → a to answer" : "";
+  const tail = q.inPane ? " · /fl → f to answer there" : q.audience === "user" ? " · /flock → a to answer" : "";
   // Cut the question, not the instruction after it.
   const room = Math.max(8, width - 2 - visibleWidth(head) - visibleWidth(tail) - 5);
   const text = q.question ? `: "${truncateToWidth(oneLine(q.question), room, "…")}"` : "";
@@ -343,11 +343,11 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
   if (!urgent?.attention) return `${ICON_DIM}${PANEL_HINT}${RST}`;
   const { name, lastReport } = urgent.agent;
   const text = {
-    decision: `${name} waits for your review decision · /flock then Enter`,
+    decision: `${name} waits for your review decision · /fl then f`,
     block: `${name} review ${urgent.review?.text ?? "BLOCK"} · send the findings: /flock then m`,
-    question: `${name} needs your answer · /flock then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "Enter" : "a"}`,
-    approval: `${name} waits for your approval · /flock then Enter`,
-    reported: `${name} ${reportHead(lastReport)} — the lead didn't reply · /flock: ${WAITING_KEYS}`,
+    question: `${name} needs your answer · /fl then ${firstQuestion(rowQuestions(urgent.agent))?.inPane ? "f" : "a"}`,
+    approval: `${name} waits for your approval · /fl then f`,
+    reported: `${name} ${reportHead(lastReport)} — the lead didn't reply · /fl: ${WAITING_KEYS}`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
     done: `${name} is ${PALETTE.done.word} · /flock then c`,
   }[urgent.attention];

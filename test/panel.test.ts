@@ -215,13 +215,13 @@ describe("subagents widget rendering", () => {
       assert.match(plain[1], /child-number-2 .* working · bash 5s/);
       assert.match(plain[2], /\? .*child-number-3 .* asking/);
       assert.match(plain[3], /● .*child-number-4 .* waiting for next step/);
-      assert.match(plain[4], /^│   ↳ ✋ reported, the lead didn't reply · \/flock → m order · c close · Enter …│$/);
+      assert.match(plain[4], /^│   ↳ ✋ reported, the lead didn't reply · \/fl → m order · c close · f pane · …│$/);
       assert.match(plain[5], /✓ .*child-number-1 .* ready to close · \/flock → c to close │/);
       // Too wide for one line at 80 columns: the status moves to its own line.
       assert.match(plain[6], /✓ .*child-number-5 \(worker\) +│$/);
       assert.match(plain[7], /^│   ↳ ready to close · merged · \/flock → c to close +│$/);
       // No question for the user: the report is the most urgent next step.
-      assert.match(plain[8], /^╰ ✋ child-number-4 reported — the lead didn't reply · \/flock: m order · c clo…╯$/);
+      assert.match(plain[8], /^╰ ✋ child-number-4 reported — the lead didn't reply · \/fl: m order · c close …╯$/);
       const raw = (t: number) => { Date.now = () => t; return renderFlockPanelLines(agents, 80, phases); };
       assert.notEqual(raw(now)[3], raw(now + 500)[3], "review pulses");
       assert.equal(raw(now)[5], raw(now + 500)[5], "ready to close is calm");
@@ -239,7 +239,7 @@ describe("subagents widget rendering", () => {
       const stalled = { ...child(3, now), statusState: { ...createStatusState({ startTimeMs: 0 }), firstObservationAtMs: 0 } };
       assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "done"], ["s2", "failed"]])), /^╰ ✗ child-number-2 failed · \/flock then p ─+╯$/);
       assert.match(hint([child(1, now), stalled], new Map([["s1", "done"]])), /^╰ ✗ child-number-3 is stalled · \/flock then p ─+╯$/);
-      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "reported"], ["s2", "failed"]])), /^╰ ✋ child-number-1 reported — the lead didn't reply · \/flock: m order · c clo…╯$/);
+      assert.match(hint([child(1, now), child(2, now)], new Map([["s1", "reported"], ["s2", "failed"]])), /^╰ ✋ child-number-1 reported — the lead didn't reply · \/fl: m order · c close …╯$/);
     } finally {
       Date.now = originalNow;
     }
@@ -702,7 +702,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       const lines = render(rows);
       assert.equal(lines.length, budget, `rows ${rows}`);
       assert.match(lines[1], /◎ Ship odds-api v2 contract/);
-      assert.match(lines.at(-1)!, /^╰ \? ask0 needs your answer · \/flock then a ─+╯$/, "the hint stays");
+      assert.match(lines.at(-1)!, /^╰ \? ask0 needs your answer · \/fl then a ─+╯$/, "the hint stays");
     }
     const lines = render();
     // Header, goal, the most urgent row and its guide, 4 more rows, the summary, the hint.
@@ -731,7 +731,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(lines[3], /\? .*◆6 web .* asking · question 2 → YOU │$/);
     assert.match(lines[4], /^│   ↳ asks YOU: "v1\?" · \/flock → a to answer +│$/);
     assert.match(lines[5], /✓ .*◆7 docs .* ready to close · merged · \/flock → c to close │$/);
-    assert.match(lines[6], /^╰ \? web needs your answer · \/flock then a ─+╯$/);
+    assert.match(lines[6], /^╰ \? web needs your answer · \/fl then a ─+╯$/);
     // The duck waddles one frame per 400ms while a child works and stays still under reduced motion.
     const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
     assert.notEqual(duck(1_000_000), duck(1_000_400));
@@ -760,16 +760,16 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(userGuide, /^│   ↳ asks YOU: "Use the dev stack or nonprod\? .*…" · \/flock → a to answer │$/);
     assert.ok(all.some((line: string) => /^│   ↳ asks the lead: "Which port\?" +│$/.test(line)), "lead questions say who answers, no key");
     // RX-1: who acts next, the report's gist (Open questions first) and the keys; the gist goes first when narrow.
-    assert.ok(text([review], 150).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply: "Which schema\?" · \/flock → m order · c close · Enter pane · n ask lead +│$/.test(line)));
-    assert.ok(text([review], 120).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply · \/flock → m order · c close · Enter pane · n ask lead +│$/.test(line)));
+    assert.ok(text([review], 150).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply: "Which schema\?" · \/fl → m order · c close · f pane · n ask lead +│$/.test(line)));
+    assert.ok(text([review], 120).some((line: string) => /^│   ↳ ✋ reported partial on order 4, the lead didn't reply · \/fl → m order · c close · f pane · n ask lead +│$/.test(line)));
     assert.ok(all.some((line: string) => /docs .* ready to close · \/flock → c to close │$/.test(line)));
     assert.ok(render([userQ]).some((line: string) => line.includes(`${PALETTE.question.ansi}   ↳ asks YOU`)), "question guide is amber");
     assert.ok(render([review]).some((line: string) => line.includes(`${PALETTE.reported.ansi}   ↳ ✋ reported`)), "the waiting guide is in the reported colour");
 
     // Hint priority: question for you > review > ready to close > generic. A lead question is not the user's step.
     const hint = (agents: any[]) => text(agents).at(-1);
-    assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/flock then a ─+╯$/);
-    assert.match(text([idle, done, leadQ, review], 130).at(-1)!, /^╰ ✋ web reported partial on order 4 — the lead didn't reply · \/flock: m order · c close · Enter pane · n ask lead ─+╯$/);
+    assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/fl then a ─+╯$/);
+    assert.match(text([idle, done, leadQ, review], 130).at(-1)!, /^╰ ✋ web reported partial on order 4 — the lead didn't reply · \/fl: m order · c close · f pane · n ask lead ─+╯$/);
     assert.match(hint([idle, leadQ, done])!, /^╰ ✓ docs is ready to close · \/flock then c ─+╯$/);
     assert.match(hint([idle, leadQ])!, /^╰ \/flock to open the dashboard ─+╯$/);
     // Bold, in the state's colour.
@@ -794,9 +794,9 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     // A done report shows `reported` only while a message for it is queued: its next order, not your step.
     assert.match(lines[0], /· 1 needs approval · 1 next order queued/);
     assert.ok(lines.some((line: string) => /◆ .*◆5 api order 2 .* needs approval │$/.test(line)), lines.join("\n"));
-    assert.ok(lines.some((line: string) => /^│   ↳ asks YOU to approve a launch in its pane · \/flock → Enter to approve there +│$/.test(line)));
+    assert.ok(lines.some((line: string) => /^│   ↳ asks YOU to approve a launch in its pane · \/fl → f to approve there +│$/.test(line)));
     // It blocks the child like a question for you: it leads the hint, in amber.
-    assert.match(lines.at(-1)!, /^╰ ◆ api waits for your approval · \/flock then Enter ─+╯$/);
+    assert.match(lines.at(-1)!, /^╰ ◆ api waits for your approval · \/fl then f ─+╯$/);
     assert.ok(render().at(-1)!.includes(`\x1b[1m${PALETTE.approval.ansi}◆ api waits`));
     const view = dashboardView([review, repo], on, phases);
     const api = view.children.find((c: any) => c.name === "api");
