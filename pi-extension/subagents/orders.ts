@@ -236,7 +236,7 @@ export function sendUserMessage(params: { name: string; kind: MessageKind; messa
   return result;
 }
 
-/** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn. */
+/** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn; `full` keeps the whole text for the dashboard timeline. */
 /** `seq`: the report it answers (RX-1), so a lead reload can tell. */
 export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number }) {
   const { name, kind, id, re, reopened, seq } = note;
@@ -245,7 +245,7 @@ export function noteUserMessage(note: { name: string; kind: MessageKind; id: str
     customType: "flock_user_message",
     content: `${reopened ? `You reopened "${name}" with order ${id}` : `You sent ${kind} ${id}${re ? ` re ${re}` : ""} to "${name}"`}${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
-    details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(seq !== undefined ? { seq } : {}) },
+    details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(note.text.trim() !== firstLine ? { full: note.text.trim() } : {}), ...(seq !== undefined ? { seq } : {}) },
   }, { triggerTurn: false });
 }
 

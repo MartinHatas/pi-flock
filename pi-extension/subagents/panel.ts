@@ -16,6 +16,7 @@ import { inboxPending } from "./child-inbox.ts";
 import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
+import { childTimeline } from "./timeline.ts";
 import {
   live,
   refreshChildPhases,
@@ -504,6 +505,9 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
     reviewMode: panel.reviewMode ?? "off",
+    // DT-1: the dashboard builds a child's timeline when its selection or this stamp changes.
+    timeline: (name) => childTimeline(name, closed),
+    stamp: live.ctx?.sessionManager.getLeafId?.() ?? undefined,
     children: [...rows.map(({ agent, state, label, review, attention, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);

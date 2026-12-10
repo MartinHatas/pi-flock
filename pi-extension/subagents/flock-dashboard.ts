@@ -6,12 +6,14 @@ import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
 // Cyclic with flock-command.ts: TOGGLE_SHORTCUTS is read only at render time, never at module load.
 import { TOGGLE_SHORTCUTS } from "./flock-command.ts";
+import { headerFields, timelineGit, timelineLines, type Timeline } from "./timeline.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
  * selected child's details on the right, the goal on top and a key bar below.
  * It only picks an action; flock-command.ts runs it (and its sub-dialogs), then
- * reopens the dashboard on the same child.
+ * reopens the dashboard on the same child. DT-1: the details end in the child's timeline (timeline.ts), built once per
+ * selection or change, never per frame.
  */
 
 /** `inPane`: the child asks the user in a dialog in its own pane (U-8); answer there, not with `a`. */
@@ -79,16 +81,19 @@ export type DashboardView = {
   /** Review gate mode in effect. */
   reviewMode?: string;
   children: DashboardChild[];
+  /** DT-1: a child's timeline from its records (timeline.ts childTimeline). */
+  timeline?: (name: string) => Timeline | undefined;
+  /** Changes whenever the lead session gains an entry (its leaf id): a timeline built before it may be stale. */
+  stamp?: string;
 };
 
-/** `decide`: Enter on a child whose done work waits for your review decision; `verdict`: Enter on a finished review line. */
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide" | "verdict";
-/** `review`: the review line Enter was pressed on. */
-export type DashboardPick = { action: DashboardAction; name?: string; review?: string };
+/** `decide`: Enter on a child whose done work waits for your review decision. */
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide";
+export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
 export const DASHBOARD_KEYS: Key[] = [
-  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane; on a review? child, its review decision; on a review line, its reviewer's pane (running) or full verdict (done)" },
+  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane; on a review? child, its review decision; on a review line, its reviewer's pane (running) or its verdict in the timeline (done)" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
   { key: "m", label: "m", action: "message", text: "send an order or info; reopens a closed child" },
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
@@ -106,10 +111,10 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always)" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
-const ACTION_WORDS: Record<Key["action"] | "decide" | "verdict", string> = {
+const ACTION_WORDS: Record<Key["action"] | "decide", string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review", worktrees: "worktrees",
   goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", help: "keys",
-  decide: "decide", verdict: "verdict",
+  decide: "decide",
 };
 
 /**
@@ -218,6 +223,12 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
   }
 }
 
+/** Below this width the dashboard drops the child list for the details (DT-1). */
+const NARROW_WIDTH = 70;
+
+/** Lines wrapped to `width`; an empty line stays one. */
+const wrapAll = (lines: string[], width: number) => lines.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
+
 /** A list entry: a child, or one of the selected child's reviews nested under it. */
 type ListItem = { child: DashboardChild; review?: DashboardReview };
 
@@ -226,10 +237,16 @@ export class FlockDashboard {
   /** A review line of the selected child, picked with ↑↓ below it. */
   private selectedReview: string | undefined;
   private help = false;
-  /** UX2-08: the details/help column scrolls on its own (PgUp/PgDn); a new child or the help starts at the top. */
+  /** UX2-08: the details/help column scrolls on its own (PgUp/PgDn, ⇧↑↓, Home/End); a new child or the help starts at the top. */
   private detailOffset = 0;
   private detailPage = 1;
   private detailKey: string | undefined;
+  /** DT-1: Enter on a finished review line scrolls the details to its timeline entry on the next render. */
+  private jump: string | undefined;
+  /** The selected child's timeline, built when its key (child, lead session leaf, open orders, report, reviews) changes. */
+  private built: { key: string; timeline?: Timeline } | undefined;
+  /** Its rendered lines, per width and finished git reads. */
+  private rendered: { key: string; lines: string[]; anchors: Map<string, number> } | undefined;
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
@@ -244,6 +261,8 @@ export class FlockDashboard {
     this.view = view;
     this.done = done;
     this.selected = selected;
+    // A commit range read in the background repaints the open dashboard.
+    timelineGit.changed = () => tui.requestRender();
   }
 
   invalidate() {}
@@ -267,15 +286,18 @@ export class FlockDashboard {
     const view = this.view();
     const child = this.current(view);
     if (matchesKey(data, "escape")) return this.done(undefined);
-    if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
-      this.detailOffset += matchesKey(data, "pageUp") ? -this.detailPage : this.detailPage;
+    const scroll = matchesKey(data, "pageUp") ? -this.detailPage : matchesKey(data, "pageDown") ? this.detailPage
+      : matchesKey(data, "shift+up") ? -1 : matchesKey(data, "shift+down") ? 1
+      : matchesKey(data, "home") ? -Infinity : matchesKey(data, "end") ? Infinity : 0;
+    if (scroll) {
+      this.detailOffset = Math.max(0, this.detailOffset + scroll);
       return this.tui.requestRender();
     }
-    if (matchesKey(data, "up") || matchesKey(data, "down")) {
+    if (matchesKey(data, "up") || matchesKey(data, "down") || data === "k" || data === "j") {
       const items = this.items(view, child);
       const review = this.currentReview(child);
       const index = items.findIndex((item) => item.child === child && item.review === review);
-      const next = items[Math.max(0, Math.min(items.length - 1, index + (matchesKey(data, "up") ? -1 : 1)))];
+      const next = items[Math.max(0, Math.min(items.length - 1, index + (matchesKey(data, "up") || data === "k" ? -1 : 1)))];
       this.selected = next?.child.name;
       this.selectedReview = next?.review?.id;
       return this.tui.requestRender();
@@ -287,9 +309,13 @@ export class FlockDashboard {
       return this.tui.requestRender();
     }
     if (key.action === "focus" && child) {
-      // A review line: its reviewer's pane while it runs, else its full verdict. A held decision: its dialog.
+      // A review line: its reviewer's pane while it runs, else its entry in the timeline. A held decision: its dialog.
       const review = this.currentReview(child);
-      if (review) return this.done(review.running ? { action: "focus", name: review.running } : { action: "verdict", name: child.name, review: review.id });
+      if (review?.running) return this.done({ action: "focus", name: review.running });
+      if (review) {
+        this.jump = review.id;
+        return this.tui.requestRender();
+      }
       if (child.attention === "decision") return this.done({ action: "decide", name: child.name });
     }
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
@@ -311,35 +337,60 @@ export class FlockDashboard {
 
     const head = this.goalLines(view, inner).map(row);
     const keys = packKeys(this.keyBar(view, child), inner - 1).map((line) => row(` ${line}`));
+    // DT-1: under 70 columns the list collapses (↑↓ still select) so the timeline keeps the width.
+    const narrow = width < NARROW_WIDTH;
     // The list takes 12–32 columns, but always leaves the details at least 2.
-    const leftWidth = Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
-    const rightWidth = inner - leftWidth - 1;
+    const leftWidth = narrow ? 0 : Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
+    const rightWidth = narrow ? inner : inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
-    const details = (this.help ? helpLines() : child?.closed ? closedLines(child) : child ? detailLines(child, rightWidth - 2, this.currentReview(child)?.id) : emptyLines(view))
-      .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, rightWidth - 1)) : [""]));
+    const detailWidth = Math.max(1, rightWidth - 1);
+    const { lines: details, anchors } = this.help ? { lines: wrapAll(helpLines(), detailWidth), anchors: new Map<string, number>() } : this.details(view, child, detailWidth);
     const detailKey = this.help ? "?" : child?.name;
     if (detailKey !== this.detailKey) this.detailOffset = 0;
     this.detailKey = detailKey;
+    const jumped = this.jump && !this.help ? anchors.get(this.jump) : undefined;
+    if (jumped !== undefined) this.detailOffset = jumped;
+    this.jump = undefined;
     this.detailPage = bodyHeight;
     this.detailOffset = Math.max(0, Math.min(this.detailOffset, details.length - bodyHeight));
     const right = details.slice(this.detailOffset, this.detailOffset + bodyHeight);
-    const body = Array.from({ length: bodyHeight }, (_, i) =>
-      `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
+    const body = Array.from({ length: bodyHeight }, (_, i) => narrow
+      ? `${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`
+      : `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
     const scroll = details.length > bodyHeight
-      ? `PgUp/Dn scroll ${this.detailOffset + 1}–${this.detailOffset + right.length} of ${details.length} · `
+      ? `${narrow ? "" : "PgUp/Dn ⇧↑↓ Home/End "}scroll ${this.detailOffset + 1}–${this.detailOffset + right.length} of ${details.length} · `
       : "";
-    const bottom = frameEdge(dim(`↑↓ select · ${scroll}Esc close`), "", width, "╰╯");
+    const position = narrow && child ? `${view.children.indexOf(child) + 1}/${view.children.length} ` : "";
+    const bottom = frameEdge(dim(`↑↓ select ${position}· ${scroll}Esc close`), "", width, "╰╯");
 
     return [
       top,
       ...head,
-      rule("├", "┬", "┤", leftWidth),
+      narrow ? rule("├", "─", "┤", 0) : rule("├", "┬", "┤", leftWidth),
       ...body,
-      rule("├", "┴", "┤", leftWidth),
+      narrow ? rule("├", "─", "┤", 0) : rule("├", "┴", "┤", leftWidth),
       ...keys,
       bottom,
     ].map((line) => truncateToWidth(line, width));
+  }
+
+  /** The selected child's details: its header and live state, then its timeline (cached; anchors shifted under the header). */
+  private details(view: DashboardView, child: DashboardChild | undefined, width: number): { lines: string[]; anchors: Map<string, number> } {
+    if (!child) return { lines: wrapAll(emptyLines(view), width), anchors: new Map() };
+    const key = [child.name, child.closed ? "closed" : "", view.stamp ?? "", openOrderIds(child).join(","), child.report?.chip ?? "",
+      (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}`).join(",")].join("|");
+    if (this.built?.key !== key) this.built = { key, timeline: view.timeline?.(child.name) };
+    const timeline = this.built.timeline;
+    const head = wrapAll(child.closed ? closedLines(child, timeline) : detailLines(child, width - 1, timeline), width);
+    if (!timeline) return { lines: head, anchors: new Map() };
+    const renderKey = `${key}\0${width}\0${timelineGit.version}`;
+    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width) };
+    const top = head.length + 2;
+    return {
+      lines: [...head, "", `${BOLD}Timeline${RESET} ${dim("· oldest first")}`, ...this.rendered.lines],
+      anchors: new Map([...this.rendered.anchors].map(([id, at]) => [id, at + top])),
+    };
   }
 
   /** Goal, its criteria and the latest recap. */
@@ -378,7 +429,7 @@ export class FlockDashboard {
     const next = review ? { action: "focus" as const, phase: "working" as const } : recommendedKey(child);
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
       const word = action === "message" && child?.closed ? "reopen"
-        : action === "focus" && review ? (review.running ? "reviewer" : "verdict")
+        : action === "focus" && review ? (review.running ? "reviewer" : "show")
         : action === "focus" && child?.attention === "decision" ? "decide"
         : ACTION_WORDS[action];
       // The next step stands out: inverse in its state colour.
@@ -433,31 +484,25 @@ export function waitingBanner(name: string, waiting: NonNullable<DashboardChild[
   ];
 }
 
-/** The Reviews section: one line per round (the selected one marked), the latest P0/P1 headlines under them. */
-function reviewLines(child: DashboardChild, selected: string | undefined): string[] {
-  if (!child.reviews?.length) return [];
-  const latest = child.reviews.at(-1)!;
+const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+
+/** DT-1 header fields from the timeline (branch@sha, worktree, model, times), else the live branch. */
+function headerLines(child: DashboardChild, timeline: Timeline | undefined): string[] {
   return [
-    "",
-    `${BOLD}Reviews${RESET}${child.reviewChip ? `  ${child.reviewChip}` : ""}`,
-    ...child.reviews.map((review) => `${review.id === selected ? `${ACCENT}${BOLD}›${RESET}` : " "} ${review.line}`),
-    ...latest.findings.slice(0, 5).map((finding) => `${REVIEW_PALETTE.block.ansi}   ${oneLine(finding)}${RESET}`),
-    ...(latest.findings.length > 5 ? [dim(`   … ${latest.findings.length - 5} more`)] : []),
-    dim(" ↓ to a review line, Enter: its reviewer's pane or full verdict"),
+    ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
+    ...(timeline ? headerFields({ ...timeline.header, branch: timeline.header.branch ?? child.branch }).map(([name, value]) => field(name, value)) : child.branch ? [field("branch", child.branch)] : []),
   ];
 }
 
-function detailLines(child: DashboardChild, width: number, selectedReview?: string): string[] {
-  const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+function detailLines(child: DashboardChild, width: number, timeline?: Timeline): string[] {
   const asked = firstQuestion(child.questions);
   const lines = [
     ...(asked ? [...questionBanner(asked, width), ""] : child.waiting ? [...waitingBanner(child.name, child.waiting, width), ""] : []),
-    `${child.glyph} ${child.identity}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
+    `${child.glyph} ${child.identity}${child.agent ? dim(` ${child.agent}`) : ""}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
     ...(child.parked ? [dim(`${child.parked} · m send order · c close`)] : []),
     "",
-    ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
-    ...(child.branch ? [field("branch", child.branch)] : []),
-    ...(child.intent ? [field("intent", child.intent)] : child.agent && child.agent !== "repo" ? [field("profile", child.agent)] : []),
+    ...headerLines(child, timeline),
+    ...(child.intent ? [field("intent", child.intent)] : []),
   ];
   // One line per open order, cut to the pane so the list stays compact.
   const open = openOrderIds(child);
@@ -475,25 +520,16 @@ function detailLines(child: DashboardChild, width: number, selectedReview?: stri
       lines.push(` ${PALETTE.question.ansi}${humanIds(q.id)}${RESET}${q.re ? dim(` on ${humanIds(q.re)}`) : ""}${to}${first ? `  ${oneLine(first)}` : ""}`);
     }
   }
-  if (child.report) {
-    const prose = child.report.text.split("\n").filter((line) => line.trim());
-    lines.push("", `${BOLD}Report${RESET}${child.report.re ? dim(` on ${humanIds(child.report.re)}`) : ""}  ${child.report.chip}`);
-    lines.push(...prose.slice(0, 6).map((line) => dim(` ${oneLine(line)}`)), ...(prose.length > 6 ? [dim(` … ${prose.length - 6} more lines`)] : []));
-  }
-  lines.push(...reviewLines(child, selectedReview));
   return lines;
 }
 
-/** A closed child: what it was, its last report chip, and how `m` reopens it. */
-function closedLines(child: DashboardChild): string[] {
-  const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
+/** A closed child: what it was, its header, and how `m` reopens it; its timeline follows. */
+function closedLines(child: DashboardChild, timeline?: Timeline): string[] {
   return [
-    dim(`${child.glyph} ${child.identity}  closed`),
+    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}`,
     "",
-    ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
-    ...(child.agent ? [field("profile", child.agent)] : []),
+    ...headerLines(child, timeline),
     ...(child.intent ? [field("intent", child.intent)] : []),
-    field("report", child.report ? `${child.report.re ? dim(`on ${humanIds(child.report.re)} `) : ""}${child.report.chip}` : dim("none")),
     "",
     child.checkoutRemoved ? dim("checkout removed; spawn a fresh child") : `${ACCENT}${BOLD}m${RESET} reopens it in a new pane: same session, name and cwd.`,
   ];
@@ -518,8 +554,8 @@ function helpLines(): string[] {
     "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
     "",
-    `${ACCENT}↑ ↓${RESET}      select a child`,
-    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help`,
+    `${ACCENT}↑ ↓ j k${RESET}  select a child`,
+    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help; ⇧↑↓ a line, Home/End to the top or bottom`,
     ...DASHBOARD_KEYS.map(({ label, action, text }) => {
       const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
       return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;

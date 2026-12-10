@@ -112,18 +112,21 @@ const orderSection = (line: string) => {
   return match && (match[1] || match[3]) ? { name: match[2].toLowerCase(), rest: match[4] } : undefined;
 };
 
-/** The work order's Acceptance section (the heading line's remainder and the lines up to the next section), at most 1500 characters. */
-export function workOrderAcceptance(text: string): string {
+/** A work order's section `name` (`goal`, `acceptance`, …): the heading line's remainder and the lines up to the next section, at most `max` characters. */
+export function workOrderSection(text: string, name: string, max = 1500): string {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => orderSection(line)?.name === "acceptance");
+  const start = lines.findIndex((line) => orderSection(line)?.name === name);
   if (start < 0) return "";
   const body = [orderSection(lines[start])!.rest];
   for (const line of lines.slice(start + 1)) {
     if (orderSection(line)) break;
     body.push(line);
   }
-  return body.join("\n").trim().slice(0, 1500);
+  return body.join("\n").trim().slice(0, max);
 }
+
+/** The work order's Acceptance section, at most 1500 characters. */
+export const workOrderAcceptance = (text: string): string => workOrderSection(text, "acceptance");
 
 // Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
 const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;

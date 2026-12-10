@@ -72,8 +72,6 @@ export type FlockHost = {
   setReview(ctx: ExtensionContext, mode: ReviewMode): void;
   /** Review the commit of the child's last report now, in any mode. */
   reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
-  /** A finished review's full verdict (dashboard Enter on its line). */
-  verdict(ctx: ExtensionContext, name: string, review: string): Promise<void>;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -264,7 +262,6 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
     case "worktrees": return worktreesFlow(ctx, host);
     case "flock": case "autospawn": case "autoclose": case "review": return toggleFlock(ctx, host, action);
     case "reviewNow": return host.reviewChild(ctx, name);
-    case "verdict": return host.verdict(ctx, name, pick.review ?? "");
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];

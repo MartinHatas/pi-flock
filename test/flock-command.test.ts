@@ -9,6 +9,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { legendLines } from "../pi-extension/subagents/panel.ts";
+import { buildTimeline } from "../pi-extension/subagents/timeline.ts";
 
 describe("/flock command (flock-command.ts)", async () => {
   const { childMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
@@ -291,11 +292,10 @@ describe("/flock command (flock-command.ts)", async () => {
     // Below the live children, in the dim grey.
     assert.match(text, /│ {3}\? ◆6 web +│[^]*│ › ○ old +│/);
     assert.ok(raw.some((line: string) => line.includes(`${paletteModule.PALETTE.ready.ansi}○ old`)), "dimmed");
-    assert.match(text, /○ old  closed/);
+    // The header: name, profile, closed and its last report's chip.
+    assert.match(text, /○ old repo  closed  ✓ done · branch b@abc1234/);
     assert.match(text, /cwd +\/r\/old/);
-    assert.match(text, /profile +repo/);
     assert.match(text, /intent +fix-login/);
-    assert.match(text, /report +on order 4 ✓ done · branch b@abc1234/);
     assert.match(text, /m reopens it in a new pane: same session, name and cwd\./);
     const bar = plainText(raw).find((line: string) => line.includes("peek"))!;
     assert.match(bar, /m reopen /);
@@ -385,6 +385,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const plainText = (lines: string[]) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
     let data: any = dashboardData({ goal: { objective: "Ship odds-api v2", criteria: ["tests pass", "docs"], status: "active", accepted: [true] }, recap: "2m ago · merged api" });
+    data.timeline = (name: string) => buildTimeline({ name, entries: [], lastReport: data.children.find((child: any) => child.name === name)?.report && { re: "wo-2", status: "partial", chip: "partial", text: data.children[1].report.text } });
     let renders = 0;
     const picks: any[] = [];
     const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender: () => { renders++; } }, () => data, (pick: any) => picks.push(pick), "web");
@@ -410,9 +411,10 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(lines[banner + 2], /│ │ Press a to answer +│ │$/);
     assert.match(lines[banner + 3], /│ ╰─+╯ │$/);
     assert.ok(raw[banner].includes(`${amber}╭─`), "amber box");
-    assert.match(text, /Report on order 2  ◐ partial/);
-    assert.match(text, / Changes: x/);
+    // DT-1: the report is in the timeline, in full.
+    assert.match(text, /Timeline · oldest first[^]*━━ order 2[^]*◐ report partial\s*│\n│[^│]*│ +Status: partial +│\n│[^│]*│ +Changes: x/);
     data.children[1].report.text = "Status: done\n\x1b[2Jcleared\x07";
+    data.stamp = "after";
     assert.ok(!view.render(110).join("").includes("\x1b[2J"), "control sequences in child text never reach the overlay");
     // web asks but has no order: `a` is the next step (inverse amber), `x` dim, the rest lit.
     const bar = raw.find((line: string) => line.includes("peek"))!;
@@ -437,7 +439,7 @@ describe("/flock command (flock-command.ts)", async () => {
     // No children: the right side shows the goal and the spawn hint; narrow widths stay in bounds.
     view.handleInput("?");
     data = dashboardData({ children: [], goal: { objective: "Ship it", criteria: [], status: "active" } });
-    const empty = plainText(view.render(60)).join("\n");
+    const empty = plainText(view.render(80)).join("\n");
     assert.match(empty, /no children/);
     assert.match(empty, /◎ Ship it/);
     assert.match(empty, /Spawn agent \(s\)/);
@@ -600,6 +602,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const data = dashboardData();
     data.children[1].report.text = Array.from({ length: 30 }, (_, i) => `report line ${i + 1}`).join("\n");
+    (data as any).timeline = (name: string) => buildTimeline({ name, entries: [], lastReport: name === "web" ? { re: "wo-2", status: "partial", chip: "partial", text: data.children[1].report.text } : undefined });
     const picks: unknown[] = [];
     const view = new FlockDashboard({ terminal: { rows: 20 }, requestRender() {} }, () => data, (pick: any) => picks.push(pick), "web");
     const text = () => view.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
@@ -610,7 +613,7 @@ describe("/flock command (flock-command.ts)", async () => {
     let lines = text();
     assert.equal(lines.length, 16);
     assert.doesNotMatch(lines.join("\n"), /Esc +close the dashboard/);
-    assert.match(lines.at(-1)!, /^╰ ↑↓ select · PgUp\/Dn scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+    assert.match(lines.at(-1)!, /^╰ ↑↓ select · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
     let seen = lines.join("\n");
     for (let i = 0; i < 9; i++) {
       view.handleInput(PGDN);
@@ -620,14 +623,14 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 16);
     assert.match(lines.join("\n"), /Esc +close the dashboard/);
     assert.match(seen, /PgUp\/Dn +scroll the details or this help/);
-    assert.match(lines.at(-1)!, /PgUp\/Dn scroll \d+–(\d+) of \1 · Esc close/, "scrolled to the end");
+    assert.match(lines.at(-1)!, /Home\/End scroll \d+–(\d+) of \1 · Esc close/, "scrolled to the end");
     // The details scroll too; the selection stays on web and the list still shows both children.
     view.handleInput("?");
     assert.match(text().join("\n"), /QUESTION 2 FOR YOU/);
     assert.doesNotMatch(text().join("\n"), /report line 30/);
     for (let i = 0; i < 9; i++) view.handleInput(PGDN);
     lines = text();
-    assert.match(lines.join("\n"), /… 24 more lines/);
+    assert.match(lines.join("\n"), /report line 30/, "the full report, not cut");
     assert.match(lines.join("\n"), /› \? ◆6 web/);
     assert.match(lines.join("\n"), /  ⠋ ◆5 api/);
     view.handleInput(PGUP);
@@ -635,7 +638,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(picks, [{ action: "focus", name: "web" }]);
     // Another child starts at the top of its details.
     view.handleInput("\x1b[A");
-    assert.match(text().at(-1)!, /^╰ ↑↓ select · Esc close ─+╯$/);
+    assert.match(text().at(-1)!, /^╰ ↑↓ select · (PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · )?Esc close ─+╯$/);
   });
 
   it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {

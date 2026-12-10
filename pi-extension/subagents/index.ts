@@ -106,7 +106,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, reconcileReviews, reviewGate, reviewNow, savedReviewMode, setGateMode, verdictLines, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, reconcileReviews, reviewGate, reviewNow, savedReviewMode, setGateMode, type ReviewMode } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -1061,12 +1061,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       if (!child) return;
       const { ok, text } = await reviewNow(child);
       ctx.ui.notify(text, ok ? "info" : "warning");
-    },
-    verdict: async (ctx, name, id) => {
-      const child = findChild(ctx, name);
-      const verdict = child && verdictLines(child.registryDir, id);
-      if (!verdict) return void (child && ctx.ui.notify(`No review ${id} of ${name}.`, "warning"));
-      await showScrollView(ctx, (theme) => theme.bold(verdict.title), verdict.lines);
     },
   };
   const REVIEW_NOTES: Record<ReviewMode, string> = {
