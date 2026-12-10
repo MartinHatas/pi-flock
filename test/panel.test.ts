@@ -14,7 +14,7 @@ import { frameRow } from "../pi-extension/subagents/frame.ts";
 import { renderFlockPanelLines, widgetTickMs, widgetState, widgetIcon, WIDGET_PHASE, formatStateCounts, widgetRowLabel, panelHeader, legendLines, widgetGlyph, dashboardView, refreshRecaps, closeFinishedChildren, sortWidgetRows } from "../pi-extension/subagents/panel.ts";
 import { isWorktreeMerged } from "../pi-extension/subagents/worktree.ts";
 import { formatTokens, contextWindowFor, formatContextUsage, formatUsageSegments } from "../pi-extension/subagents/renderers.ts";
-import { runningSubagents } from "../pi-extension/subagents/state.ts";
+import { live, runningSubagents } from "../pi-extension/subagents/state.ts";
 import { sendUserMessage, steerSubagent, closeNote, userClosedNote, deliverPendingQuestion, deliverPendingReport, setOrderState, handleOccupiedSpawn, childOrders } from "../pi-extension/subagents/orders.ts";
 import { childPaneLabel } from "../pi-extension/subagents/launch.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
@@ -282,7 +282,7 @@ describe("subagents widget rendering", () => {
       const phases = new Map([["s1", "working"], ["s2", "working"]]);
       const lines = renderFlockPanelLines([quiet(6 * 60_000, 1), quiet(5 * 60_000 - 1000, 2)], 100, phases)
         .map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, ""));
-      assert.match(lines[1], /^│ ⠋ 00:30  child-number-1 \(worker\) +working · bash 6m silent · \/flock → p │$/, lines.join("\n"));
+      assert.match(lines[1], /^│ 1› ⠋ 00:30  child-number-1 \(worker\) +working · bash 6m silent · \/flock → p │$/, lines.join("\n"));
       assert.match(lines[2], /child-number-2 \(worker\) +working · bash 4m │$/);
       assert.match(lines[0], /2 working/, "not counted as stalled or failed");
       assert.match(lines.at(-1)!, /\/flock to open the dashboard/);
@@ -403,11 +403,36 @@ describe("subagent display helpers", () => {
   });
 
   describe("contextWindowFor", () => {
-    it("maps known model families and returns undefined otherwise", () => {
-      assert.equal(contextWindowFor("claude-sonnet-4-6"), 200_000);
-      assert.equal(contextWindowFor("gemini-2.5-pro"), 1_000_000);
-      assert.equal(contextWindowFor("some-unknown-model"), undefined);
-      assert.equal(contextWindowFor(null), undefined);
+    // 17: a fake of Pi's ctx.modelRegistry, keyed `provider/id`.
+    const registry = (models: Record<string, number>) => ({
+      lookups: [] as string[],
+      find(provider: string, id: string) {
+        this.lookups.push(`${provider}/${id}`);
+        const contextWindow = models[`${provider}/${id}`];
+        return contextWindow ? { contextWindow } : undefined;
+      },
+    });
+
+    it("takes the window from the model registry for the child's provider/model", () => {
+      const models = registry({ "github-copilot/claude-opus-5.5": 128_000, "acme/house-model": 64_000 });
+      // The registry beats the family guess (claude → 200k) and knows models the guess doesn't.
+      assert.equal(contextWindowFor("github-copilot", "claude-opus-5.5", models), 128_000);
+      assert.equal(contextWindowFor("acme", "house-model", models), 64_000);
+      assert.deepEqual(models.lookups, ["github-copilot/claude-opus-5.5", "acme/house-model"]);
+      assert.equal(formatContextUsage(32_000, contextWindowFor("acme", "house-model", models)), "50.0%/64k");
+    });
+
+    it("falls back to the family guess when the registry has no entry, no provider or fails", () => {
+      const models = registry({});
+      assert.equal(contextWindowFor("anthropic", "claude-sonnet-4-6", models), 200_000);
+      assert.equal(contextWindowFor("google", "gemini-2.5-pro", models), 1_000_000);
+      assert.equal(contextWindowFor("acme", "some-unknown-model", models), undefined);
+      // Stats saved before item 17 carry no provider: no lookup.
+      assert.equal(contextWindowFor(undefined, "claude-sonnet-4-6", models), 200_000);
+      assert.equal(models.lookups.length, 3);
+      assert.equal(contextWindowFor("anthropic", "claude-sonnet-4-6", { find() { throw new Error("registry gone"); } }), 200_000);
+      assert.equal(contextWindowFor("anthropic", "claude-sonnet-4-6"), 200_000);
+      assert.equal(contextWindowFor("anthropic", null, models), undefined);
     });
   });
 
@@ -1074,6 +1099,50 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.deepEqual(picks, []);
   }));
 
+  it("Alt+N focuses the Nth child in panel order, numbered on panel and dashboard rows; nothing past the last (15)", async () => {
+    const tmux = fakeTmux({ pane: null });
+    const prev = { now: Date.now, motion: process.env.PI_FLOCK_REDUCED_MOTION };
+    process.env.PI_FLOCK_REDUCED_MOTION = "1";
+    Date.now = () => 1_000_000;
+    try {
+      const { api, registeredShortcuts } = createMockExtensionApi();
+      (subagentsModule as any).default(api);
+      // `api` is done, so it sinks below the working ones: panel order is web, db, api.
+      for (const [name, surface] of [["api", "%3"], ["web", "%4"], ["db", "%5"]]) runningMap.set(name, makeChild(tmux.dir, name, surface, { registryDir: undefined }));
+      const phases = new Map([["%3", "done"], ["%4", "working"], ["%5", "working"]]);
+      for (const [surface, phase] of phases) live.childPhases.set(surface, phase);
+
+      const panel = strip(renderFlockPanelLines([...runningMap.values()], 100, phases, on));
+      assert.deepEqual(panel.slice(1, 4).map((line) => line.match(/^│ (\d)› \S+ \S+  ◆\d (\w+)/)?.slice(1).join(" ")), ["1 web", "2 db", "3 api"], panel.join("\n"));
+      const view = dashboardView([...runningMap.values()], on, phases);
+      assert.deepEqual(view.children.map((child: any) => `${child.key} ${child.name}`), ["1 web", "2 db", "3 api"]);
+
+      const notes: string[] = [];
+      const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text) } };
+      const press = (n: number) => registeredShortcuts.get(`alt+${n}`).handler(ctx);
+      await press(1);
+      await press(3);
+      await press(4);
+      await press(9);
+      assert.deepEqual(tmux.calls(), ["select-pane -t %4", "select-pane -t %3"], "4 and 9: no such child, nothing happens");
+      assert.deepEqual(notes, []);
+
+      // A child's own panel (it runs children of its own) has no Alt keys, so no numbers.
+      const restoreChild = setEnv({ PI_SUBAGENT_SESSION: "/tmp/child.jsonl" });
+      try {
+        assert.match(strip(renderFlockPanelLines([...runningMap.values()], 100, phases, on))[1], /^│ \S+ 00:30  ◆4 web/);
+      } finally {
+        restoreChild();
+      }
+    } finally {
+      runningMap.clear();
+      live.childPhases.clear();
+      Date.now = prev.now;
+      tmux.restore();
+      restoreEnvVar("PI_FLOCK_REDUCED_MOTION", prev.motion);
+    }
+  });
+
   it("/flock lists a closed child after close, m reopens it live in a new pane, and it leaves the closed list (U-3c)", async () => {
     const tmux = fakeTmux({ pane: null, tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => `${LOG_ARGS}\n[ "$1" = split-window ] && echo %9\nexit 0` });
     const restoreEnv = setEnv({ PI_SUBAGENT_SHELL_READY_DELAY_MS: "0", PI_FLOCK_REDUCED_MOTION: "1" });
@@ -1135,7 +1204,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       assert.equal(readNameRegistry(leadDir).svc.lastOrder, 2);
       assert.equal(readNameRegistry(leadDir).svc.tmuxSocket, "/tmp/fake", "its server, for reconciliation (A2-6)");
       assert.match(tmux.text(), /split-window -d -c \S+ -h/);
-      assert.match(screens[2], /│ › \S+ ◆9 svc/);
+      assert.match(screens[2], /│ › 1› \S+ ◆9 svc/);
       assert.doesNotMatch(screens[2], /closed/);
       assert.deepEqual(closedChildren(leadDir, new Set(["svc"])), []);
       assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
