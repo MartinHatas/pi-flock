@@ -7,6 +7,8 @@ import { goalChecks, type Goal } from "./goal.ts";
 // Cyclic with flock-command.ts: TOGGLE_SHORTCUTS is read only at render time, never at module load.
 import { TOGGLE_SHORTCUTS } from "./flock-command.ts";
 import { headerFields, timelineGit, timelineLines, type Timeline } from "./timeline.ts";
+import type { FlockEvent } from "./events.ts";
+import { FlockFeed, type FeedSource } from "./feed.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
@@ -67,6 +69,8 @@ export type DashboardChild = {
   parked?: string;
   /** RX-1: `n` applies: it waits for its next step, or nothing is known to have reached it since a lead reload. */
   askLead?: boolean;
+  /** DX-3: it has events newer than the user last looked at it: `•` before its name. */
+  unread?: boolean;
 };
 /**
  * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
@@ -94,6 +98,12 @@ export type DashboardView = {
   timeline?: (name: string) => Timeline | undefined;
   /** Changes whenever the lead session gains an entry (its leaf id): a timeline built before it may be stale. */
   stamp?: string;
+  /** DX-2: the flock event log (events.ts flockEvents), oldest first; `eventsSince`: when it started, if the branch has older flock messages. */
+  events?: () => readonly FlockEvent[];
+  eventsSince?: number;
+  /** DX-3: when the user last looked at a child, and marking it seen now. */
+  seen?: (child: string) => number | undefined;
+  markSeen?: (child: string) => void;
 };
 
 /** `ask ×1`, `always ×∞`: the review switch, its round cap after a gate that is on. */
@@ -106,7 +116,7 @@ export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel"
 export type DashboardToggle = (toggle: "flock" | "autospawn" | "autoclose" | "review") => boolean;
 export type DashboardPick = { action: DashboardAction; name?: string };
 
-type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
+type Key = { key: KeyId; label: string; action: DashboardAction | "help" | "feed"; text: string };
 export const DASHBOARD_KEYS: Key[] = [
   { key: "f", label: "f", action: "focus", text: "focus the child's pane, from the list or the details; on a review? child, its review decision" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
@@ -125,11 +135,12 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always); ×N on the switches line: reviews per fix loop, set with /flock review rounds <n|unlimited>" },
   { key: ",", label: ",", action: "settings", text: "settings panel: delegate, autospawn, autoclose, review, rounds and recap; ←→ change the review mode either way and the rounds" },
+  { key: "e", label: "e", action: "feed", text: "feed: every flock event, newest at the bottom (unseen in bold); c filters by child, k by kind, Enter opens the event's timeline entry or its full text; e or Esc back" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"] | "decide", string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", settings: "settings", help: "keys",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", settings: "settings", feed: "feed", help: "keys",
   decide: "decide",
 };
 
@@ -246,6 +257,9 @@ export function keyEnabled(action: Key["action"], view: DashboardView, child: Da
 /** Below this width the dashboard drops the child list for the details (DT-1). */
 const NARROW_WIDTH = 70;
 
+/** DX-3: a child's details in focus this long count as seen. */
+export const SEEN_MS = 1000;
+
 /** Lines wrapped to `width`; an empty line stays one. */
 const wrapAll = (lines: string[], width: number) => lines.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
 
@@ -272,6 +286,12 @@ export class FlockDashboard {
   private built: { key: string; timeline?: Timeline } | undefined;
   /** Its rendered lines, per width and finished git reads. */
   private rendered: { key: string; lines: string[]; anchors: Map<string, number> } | undefined;
+  /** DX-2: the Feed, while `e` shows it instead of the list and details. */
+  private feed: FlockFeed | undefined;
+  /** DX-3: the child whose details are in focus, and the timer that marks it seen after SEEN_MS. */
+  private viewing: { name: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  /** DX-3: each child's lastSeen when its details first showed in this dashboard: where its `── new ──` rule goes. */
+  private readonly seenAt = new Map<string, number | undefined>();
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
@@ -286,7 +306,11 @@ export class FlockDashboard {
   ) {
     this.tui = tui;
     this.view = view;
-    this.done = done;
+    // A child shown for less than SEEN_MS when the dashboard closes isn't seen.
+    this.done = (pick) => {
+      this.watchSeen(undefined, undefined);
+      done(pick);
+    };
     this.selected = selected;
     this.toggle = toggle;
     // A commit range read in the background repaints the open dashboard.
@@ -317,6 +341,7 @@ export class FlockDashboard {
     // Item 15 (rv-17): the overlay has the keyboard, so Pi's Alt+N shortcuts never fire here; same focus as `f`'s pane.
     const numbered = view.children.find((item) => item.key && matchesKey(data, `alt+${item.key}` as KeyId));
     if (numbered) return this.done({ action: "focus", name: numbered.name });
+    if (this.feed) return this.feedInput(view, data);
     if (detail && (matchesKey(data, "escape") || matchesKey(data, "left"))) {
       this.focus = "list";
       return this.tui.requestRender();
@@ -350,6 +375,10 @@ export class FlockDashboard {
     }
     const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
     if (!key || !keyEnabled(key.action, view, child)) return;
+    if (key.action === "feed") {
+      this.feed = new FlockFeed();
+      return this.tui.requestRender();
+    }
     if (key.action === "help") {
       this.help = !this.help;
       if (this.help) this.offsets.delete("?");
@@ -363,13 +392,53 @@ export class FlockDashboard {
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
   }
 
+  /** The Feed's keys: `e`/Esc back to the children; Enter on an event of a child with an id opens its timeline there. */
+  private feedInput(view: DashboardView, data: string) {
+    if (matchesKey(data, "escape") || data === "e") {
+      this.feed = undefined;
+      return this.tui.requestRender();
+    }
+    const jump = this.feed?.handleInput(feedSource(view), data)?.jump;
+    if (jump) {
+      this.feed = undefined;
+      this.selected = jump.child;
+      this.selectedReview = undefined;
+      this.focus = "detail";
+      this.jump = jump.kind === "report" ? `report:${jump.re}` : jump.re;
+      // The rule stays where it was before this visit.
+      if (!this.seenAt.has(jump.child)) this.seenAt.set(jump.child, view.seen?.(jump.child));
+      view.markSeen?.(jump.child);
+    }
+    this.tui.requestRender();
+  }
+
+  /** DX-3: `name`'s details are in focus: seen after SEEN_MS, unless the focus moves first. */
+  private watchSeen(view: DashboardView | undefined, name: string | undefined) {
+    if (name === this.viewing?.name) return;
+    if (this.viewing) clearTimeout(this.viewing.timer);
+    this.viewing = undefined;
+    if (!name || !view?.markSeen) return;
+    const markSeen = view.markSeen;
+    const timer = setTimeout(() => {
+      markSeen(name);
+      this.tui.requestRender();
+    }, SEEN_MS);
+    timer.unref?.();
+    this.viewing = { name, timer };
+  }
+
   render(width: number): string[] {
     if (width < 4) return [];
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
     const view = this.view();
+    if (this.feed) {
+      this.watchSeen(view, undefined);
+      return this.renderFeed(view, this.feed, width);
+    }
     const child = this.current(view);
     this.selected = child?.name;
+    this.watchSeen(view, this.focus === "detail" && !this.help ? child?.name : undefined);
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
     const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
@@ -397,7 +466,7 @@ export class FlockDashboard {
     const detailWidth = Math.max(1, rightWidth - 1);
     const { lines: details, anchors } = this.help ? { lines: wrapAll(helpLines(), detailWidth), anchors: new Map<string, number>() } : this.details(view, child, detailWidth);
     this.detailKey = this.help ? "?" : child?.name ?? "";
-    const jumped = this.jump && !this.help ? anchors.get(this.jump) : undefined;
+    const jumped = this.jump && !this.help ? anchors.get(this.jump) ?? anchors.get(this.jump.replace(/^report:/, "")) : undefined;
     this.jump = undefined;
     this.detailPage = bodyHeight;
     const offset = Math.max(0, Math.min(jumped ?? this.offsets.get(this.detailKey) ?? 0, details.length - bodyHeight));
@@ -435,6 +504,29 @@ export class FlockDashboard {
     ].map((line) => truncateToWidth(line, width));
   }
 
+  /** DX-2: the frame, goal and switches as always, the Feed for a body, its keys below. */
+  private renderFeed(view: DashboardView, feed: FlockFeed, width: number): string[] {
+    const inner = width - 2;
+    const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
+    const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
+    const switches = `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
+    const head = this.goalLines(view, inner).map(row);
+    const key = (label: string, word: string) => `${ACCENT}${BOLD}${label}${RESET} ${word}`;
+    const keys = packKeys([key("c", `child: ${feed.child ?? "all"}`), key("k", `kind: ${feed.kind}`), key("Enter", "open"), key("e", "back"), key("Esc", "back")], inner - 1).map((line) => row(` ${line}`));
+    const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
+    const body = feed.render(feedSource(view), inner - 1, bodyHeight);
+    const title = feed.title();
+    return [
+      frameEdge(view.title, switches, width, "╭╮"),
+      ...head,
+      `${ACCENT}├─ ${BOLD}${truncateToWidth(title, Math.max(0, inner - 3), "…")}${RESET}${ACCENT} ${"─".repeat(Math.max(0, inner - 3 - visibleWidth(title)))}┤${RESET}`,
+      ...Array.from({ length: bodyHeight }, (_, i) => row(` ${body[i] ?? ""}`)),
+      `${ACCENT}├${"─".repeat(inner)}┤${RESET}`,
+      ...keys,
+      frameEdge(dim(feed.hint()), "", width, "╰╯"),
+    ].map((line) => truncateToWidth(line, width));
+  }
+
   /** The selected child's details: its header and live state, then its timeline (cached; anchors shifted under the header). */
   private details(view: DashboardView, child: DashboardChild | undefined, width: number): { lines: string[]; anchors: Map<string, number> } {
     if (!child) return { lines: wrapAll(emptyLines(view), width), anchors: new Map() };
@@ -444,8 +536,10 @@ export class FlockDashboard {
     const timeline = this.built.timeline;
     const head = wrapAll(child.closed ? closedLines(child, timeline) : detailLines(child, width - 1, timeline), width);
     if (!timeline) return { lines: head, anchors: new Map() };
-    const renderKey = `${key}\0${width}\0${timelineGit.version}`;
-    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width) };
+    if (!this.seenAt.has(child.name)) this.seenAt.set(child.name, view.seen?.(child.name));
+    const seen = this.seenAt.get(child.name);
+    const renderKey = `${key}\0${width}\0${timelineGit.version}\0${seen ?? ""}`;
+    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, undefined, seen) };
     const top = head.length + 2;
     return {
       lines: [...head, "", `${BOLD}Timeline${RESET} ${dim("· oldest first")}`, ...this.rendered.lines],
@@ -479,10 +573,13 @@ export class FlockDashboard {
     const offset = Math.max(0, Math.min(index - height + 1, items.length - height));
     // Unnumbered rows (closed, past 9) line up with the numbered ones.
     const keyed = view.children.some((item) => item.key);
+    // DX-3: names line up whether or not a row has the unread `•`.
+    const marks = view.children.some((item) => item.unread);
     return items.slice(offset, offset + height).map((item) => {
       const mark = item.child === child && item.review === review ? `${this.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
       if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
-      const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? dim(`${item.child.glyph} ${item.child.identity}`) : `${item.child.glyph} ${item.child.identity}`}`;
+      const unread = item.child.unread ? `${BOLD}•${RESET} ` : marks ? "  " : "";
+      const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? (unread ? `${dim(item.child.glyph)} ${unread}${dim(item.child.identity)}` : dim(`${item.child.glyph} ${item.child.identity}`)) : `${item.child.glyph} ${unread}${item.child.identity}`}`;
       return truncateToWidth(` ${mark} ${label}`, width, "…");
     });
   }
@@ -500,6 +597,14 @@ export class FlockDashboard {
     return [...items, `${ACCENT}${BOLD}Esc${RESET} ${this.focus === "list" ? "close" : "back"}`];
   }
 }
+
+/** What the Feed reads, from this frame's view. */
+const feedSource = (view: DashboardView): FeedSource => ({
+  events: view.events ?? (() => []),
+  children: () => view.children.map((child) => child.name),
+  seen: (child) => view.seen?.(child),
+  since: view.eventsSince,
+});
 
 /** Key bar items packed into lines; an item never breaks across lines. */
 function packKeys(items: string[], width: number): string[] {

@@ -6,6 +6,7 @@ import { advanceStatusState, capStatusLines, formatStatusAggregate, formatTransi
 import { formatElapsed } from "./renderers.ts";
 import { flockWorktreeAt, leftBehindLines } from "./worktree.ts";
 import { finishReview, reviewDetails } from "./review.ts";
+import { recordMessage } from "./events.ts";
 import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, sendFinal, userClosedNote, type FinalMessage, type ParentMessage } from "./orders.ts";
 import {
   CLOSE_ON_SHUTDOWN,
@@ -73,6 +74,7 @@ export function startStatusRefresh(pi: ExtensionAPI) {
     }
 
     const transitionLines: string[] = [];
+    const transitioned = new Set<string>();
     const now = Date.now();
     let shouldRefreshWidget = false;
 
@@ -90,6 +92,7 @@ export function startStatusRefresh(pi: ExtensionAPI) {
       // orchestrator turn on a no-op "still waiting" ping. Widget still updates.
       if (transition && !running.interactive) {
         transitionLines.push(formatTransitionLine(running.name, snapshot, transition));
+        transitioned.add(running.name);
       }
     }
 
@@ -103,15 +106,14 @@ export function startStatusRefresh(pi: ExtensionAPI) {
 
     if (transitionLines.length > 0) {
       const capped = capStatusLines(transitionLines, statusConfig.lineLimit);
-      pi.sendMessage(
-        {
-          customType: "subagent_status",
-          content: formatStatusAggregate(transitionLines, statusConfig.lineLimit),
-          display: true,
-          details: { lines: capped.visibleLines, overflow: capped.overflow },
-        },
-        { triggerTurn: true, deliverAs: "steer" },
-      );
+      const message = {
+        customType: "subagent_status",
+        content: formatStatusAggregate(transitionLines, statusConfig.lineLimit),
+        display: true,
+        details: { lines: capped.visibleLines, overflow: capped.overflow },
+      };
+      pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
+      recordMessage(message, transitioned.size === 1 ? { child: [...transitioned][0] } : {});
     }
   }, 1000);
   statusInterval.unref?.(); // Pi's TUI keeps the process alive; a script or test that never stops it still exits.

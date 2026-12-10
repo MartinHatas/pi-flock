@@ -112,6 +112,7 @@ import {
 import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
+import { loadEvents, recordEvent, toolEvent } from "./events.ts";
 import {
   FIRST_ORDER,
   getArtifactDir,
@@ -309,7 +310,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
   // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
   pi.events?.on(PROGRESS_CHANGED, () => updateWidget());
-  pi.on("session_tree", () => updateWidget());
+  pi.on("session_tree", (_event, ctx) => {
+    loadEvents(ctx.sessionManager.getBranch());
+    updateWidget();
+  });
   const setOrchestrating = (on: boolean, refresh?: boolean) => {
     const active = new Set(pi.getActiveTools());
     for (const tool of SPAWNING_TOOLS) on ? active.add(tool) : active.delete(tool);
@@ -322,6 +326,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Capture the UI context for widget updates
   pi.on("session_start", (_event, ctx) => {
     live.ctx = ctx;
+    // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
+    loadEvents(ctx.sessionManager.getBranch());
     // Handoffs belong to the session that sent them; their files are read again for this one.
     dropHandoffs();
     // Review decisions and verdicts are read again from this session's reviews.json.
@@ -439,8 +445,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // by which extensions are loaded into the child (default-deny --no-extensions
   // + explicit -e). See launchSubagent().
 
+  /** DX-1: the lead's sends through a tool (spawn, subagent_message, subagent_review) are feed events. */
+  const recorded = <T extends { name: string; execute: (...args: any[]) => Promise<any> }>(tool: T): T => ({
+    ...tool,
+    execute: async (...args: any[]) => {
+      const result = await tool.execute(...args);
+      const event = toolEvent(tool.name, args[1], result?.details);
+      if (event) recordEvent(event);
+      return result;
+    },
+  });
+
   // ── subagent tool ──
-  pi.registerTool({
+  pi.registerTool(recorded({
       name: "subagent",
       label: "Subagent",
       defaultActive: false,
@@ -773,7 +790,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
         return new Text(theme.fg("dim", text), 0, 0);
       },
-    });
+    }));
 
   // ── subagents_list tool ──
   pi.registerTool({
@@ -864,7 +881,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   }
 
   // ── subagent_message tool ──
-  pi.registerTool({
+  pi.registerTool(recorded({
       name: "subagent_message",
       defaultActive: false,
       label: "Message Subagent",
@@ -953,10 +970,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
 
       execute: (_toolCallId, params, signal, _onUpdate, ctx) => messageChild(ctx, params, signal),
-    });
+    }));
 
   // ── subagent_review tool (review gate auto: the lead decides each review) ──
-  if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool({
+  if (!process.env.PI_SUBAGENT_SESSION) pi.registerTool(recorded({
     name: REVIEW_TOOL,
     defaultActive: false,
     label: "Review Subagent Work",
@@ -999,7 +1016,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         : { ok: false, text: `"${params.name}" is not running; subagent_review needs a live child.`, details: { name: params.name, error: "not running" } };
       return { content: [{ type: "text" as const, text: result.text }], details: result.details };
     },
-  });
+  }));
 
   // /flock — the single user command (menu, direct form, completions); children register their own.
   const findChild = (ctx: ExtensionContext, name: string) => {
