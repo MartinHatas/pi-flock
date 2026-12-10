@@ -227,3 +227,121 @@ describe("DX-6 tool rows", () => {
     setTranscriptMode("compact");
   });
 });
+
+describe("rv-19 fixes", () => {
+  const ALL_TYPES = ["subagent_report", "subagent_result", "subagent_review", "flock_review", "subagent_question", "subagent_user_question", "subagent_status", "subagent_undelivered", "subagent_takeover", "subagent_inbox_note", "flock_user_message", "flock_ask_lead"];
+  /** A renderer's lines in compact (collapsed) and in full, or undefined when it leaves the message to Pi. */
+  const both = (t: ReturnType<typeof leadPi>, message: any) => {
+    const render = (mode: "compact" | "full") => {
+      setTranscriptMode(mode);
+      return t.renderer(message.customType)(message, { expanded: false }, theme)?.render(100).map(strip);
+    };
+    const out = { compact: render("compact"), full: render("full") };
+    setTranscriptMode("compact");
+    return out;
+  };
+
+  it("1: any \\n, \\r or \\t in a message's text renders exactly one row, in every type", () => {
+    const t = leadPi();
+    const nasty = ["Which\nport?", "a\r\nb", "tab\there", "x\ry", "\n\nlead\n", "multi\n\nline\tand\rmore\n"];
+    const shapes = (text: string): any[] => [
+      { customType: "subagent_report", content: `Sub-agent "api" reports:\n\n${text}`, details: { name: "api", re: "wo-1", fields: { status: "done", branch: text, commit: SHA } } },
+      { customType: "subagent_result", content: `${text}\n${text}`, details: { name: "api", task: text, exitCode: 0, elapsed: 1 } },
+      { customType: "subagent_result", content: text, details: { name: "api", exitCode: 1, errorMessage: text, elapsed: 1 } },
+      { customType: "subagent_review", content: `Review rv-1 of api ${text}`, details: { review: { id: "rv-1", child: "api", phase: "block" } } },
+      { customType: "flock_review", content: text, details: { id: "rv-1", child: "api", reviewer: text } },
+      { customType: "subagent_question", content: text, details: { name: "api", id: "q-1", question: text } },
+      { customType: "subagent_question", content: text, details: { name: "api", id: "q-1", question: text, audience: "user" } },
+      { customType: "subagent_user_question", content: `Sub-agent "api": ${text}`, details: { name: "api", id: "q-1", state: "asked-user", question: text } },
+      { customType: "subagent_status", content: text, details: { lines: [text, text] } },
+      { customType: "subagent_undelivered", content: text, details: { name: "api", messages: [text] } },
+      { customType: "subagent_takeover", content: `Sub-agent "api": ${text}`, details: { name: "api" } },
+      { customType: "subagent_inbox_note", content: `Sub-agent "api": ${text}`, details: { name: "api" } },
+      { customType: "flock_user_message", content: text, details: { name: "api", kind: "order", id: "wo-2", text } },
+      { customType: "flock_ask_lead", content: text, details: { name: "api", re: "wo-1" } },
+    ];
+    for (const text of nasty) {
+      for (const message of shapes(text)) {
+        for (const width of [40, 80, 120]) {
+          const rows = t.renderer(message.customType)(message, { expanded: false }, theme).render(width);
+          assert.equal(rows.length, 1, `${message.customType} ${JSON.stringify(text)}`);
+          assert.doesNotMatch(rows[0], /[\r\n\t]/, `${message.customType} ${JSON.stringify(text)}`);
+          assert.ok(visibleWidth(rows[0]) <= width);
+        }
+      }
+    }
+  });
+
+  it("1: tool rows are one row whatever the args carry", () => {
+    const t = leadPi();
+    const args = { agent: "repo", name: "api\nx", cwd: "/r/a\tb", task: "\n\nGoal:\tship\r\nit", message: "line\r\nnext" };
+    const context: any = { args, state: {}, expanded: false, isPartial: false };
+    for (const [tool, details] of [["subagent", { name: "api\nx", agent: "re\npo", status: "started", worktree: { path: "/r/w\nt", branch: "feat/\tX" } }], ["subagent_message", { name: "api\nx", status: "steered", kind: "order", messageId: "wo-2" }], ["subagent_review", { id: "rv-1", skipped: true, reason: "docs\nonly" }]] as const) {
+      const def = t.tool(tool);
+      const rows = [...def.renderCall(args, theme, { ...context, state: {} }).render(80)];
+      const shared = { ...context, state: {} };
+      def.renderCall(args, theme, shared);
+      const result = def.renderResult({ content: [{ type: "text", text: "ok" }], details }, { expanded: false, isPartial: false }, theme, shared).render(80);
+      for (const row of [...rows, ...result]) assert.doesNotMatch(row, /[\r\n\t]/, `${tool}: ${JSON.stringify(row)}`);
+      assert.equal(result.length, 1, tool);
+    }
+  });
+
+  it("2: legacy shapes render full: a dashboard send without `text` keeps `Fix tests`, an in-pane question without its question keeps `Merge now?`", () => {
+    const t = leadPi();
+    const send = { customType: "flock_user_message", content: 'You sent order wo-2 to "api": Fix tests', details: { name: "api", kind: "order", id: "wo-2" } };
+    const asked = { customType: "subagent_user_question", content: 'Sub-agent "api": asks YOU in its pane q-5 (re wo-1): Merge now?', details: { name: "api", agent: "repo", id: "q-5", re: "wo-1" } };
+    for (const message of [send, asked]) {
+      const { compact, full } = both(t, message);
+      assert.deepEqual(compact, full, message.customType);
+    }
+    assert.match(both(t, send).compact!.join("\n"), /Fix tests/);
+    assert.match(both(t, asked).compact!.join("\n"), /Merge now\?/);
+  });
+
+  it("2: missing details render full, for every type", () => {
+    const t = leadPi();
+    for (const customType of ALL_TYPES) {
+      for (const details of [undefined, {}]) {
+        const message = { customType, content: `Sub-agent "api": the one thing that matters`, details };
+        const { compact, full } = both(t, message);
+        assert.deepEqual(compact, full, `${customType} ${JSON.stringify(details)}`);
+      }
+    }
+    // A question with no question text, a review with no id, a report with no child: full.
+    for (const message of [
+      { customType: "subagent_question", content: "Sub-agent \"web\" asks q-3:\n\nWhich port?", details: { name: "web", id: "q-3" } },
+      { customType: "subagent_review", content: "Review of api: BLOCK", details: { review: { child: "api", phase: "block" } } },
+      { customType: "subagent_report", content: "Sub-agent reports:\n\nStatus: done", details: { re: "wo-1", fields: { status: "done" } } },
+      { customType: "subagent_status", content: "Reminder: x", details: { lines: [] , overflow: 2 } },
+    ]) {
+      const { compact, full } = both(t, message);
+      assert.deepEqual(compact, full, message.customType);
+    }
+  });
+
+  it("3: /fl transcript switches tool rows already on screen in Pi's own tool component, without an invalidate", async () => {
+    const { ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent");
+    const t = leadPi();
+    const rows = (component: any) => component.render(100).map((line: string) => strip(line).trim()).filter(Boolean);
+    const cases: Array<[string, any, any]> = [
+      ["subagent_review", { name: "api" }, { content: [{ type: "text", text: "ok" }], details: { id: "rv-3", state: "running" } }],
+      ["subagent_message", { name: "api", message: "Fix rv-1" }, { content: [{ type: "text", text: "queued" }], details: { name: "api", status: "steered", kind: "order", messageId: "wo-4" } }],
+      ["subagent", { agent: "repo", name: "api", task: "Goal: x" }, { content: [{ type: "text", text: "launched" }], details: { name: "api", agent: "repo", status: "started", messageId: "wo-1" } }],
+    ];
+    for (const [name, args, result] of cases) {
+      setTranscriptMode("compact");
+      const component = new (ToolExecutionComponent as any)(name, `id-${name}`, args, {}, t.tool(name), { requestRender() {} }, "/");
+      component.markExecutionStarted();
+      component.setArgsComplete();
+      component.updateResult({ ...result, isError: false }, false);
+      const compact = rows(component);
+      assert.equal(compact.length, 1, `${name}: ${compact.join(" | ")}`);
+      setTranscriptMode("full");
+      const full = rows(component);
+      assert.ok(full.length > 1, `${name} full: ${full.join(" | ")}`);
+      setTranscriptMode("compact");
+      assert.deepEqual(rows(component), compact, `${name}: back to compact`);
+    }
+  });
+});
