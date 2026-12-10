@@ -3,7 +3,7 @@ import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_I
 import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
 import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
-import { goalBadges, goalChecks, type Goal } from "./goal.ts";
+import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
@@ -235,7 +235,7 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
 /** Header title: duck, flock mode's dot and name, the goal badge and the state counts (glyph counts when `short`). */
 function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean } = {}): string {
   const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
-  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadges[panel.goal.status].label) : "";
+  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
   return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts].filter(Boolean).join(" · ");
 }
 

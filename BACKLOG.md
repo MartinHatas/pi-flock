@@ -145,11 +145,12 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| 18 | Worktree `branch` param (e.g. `feature/ABC-1234`) | todo | work `type/JIRA-ID` |
+| 18 | Worktree `branch` param (e.g. `feature/ABC-1234`) | done (JB-1) | work `type/JIRA-ID` |
 | 19 | `/orchestrate worktrees` list + prune merged | done (fdb9089) | |
-| 20 | Jira key on goal, propagated into work orders, branch, report | todo | |
-| 21 | Optional repo name → path map (repos.md) | todo | |
+| 20 | Jira key on goal, propagated into work orders, branch, report | done (JB-1) | |
+| 21 | Optional repo name → path map (repos.md) | dropped (covered by the user's routing map) | |
 | 22 | Migrate to `@earendil-works/*`, fix `package.json` metadata | done (7a12ac5) | |
+| JB-1 | Items 18 and 20: `subagent` `branch` param for a new worktree (validated before anything is created: `git check-ref-format --branch`, not checked out in any worktree, not an existing local branch, config `worktrees.branchPattern`); launch preview `Branch:` line; flock worktrees recognised by a mark file (`pi-flock-worktree`) in the worktree's git dir, or a `pi-intent/*` branch, plus the `.worktrees/<dir>` path; `/flock goal ticket <KEY>\|none` shown in the goal badge, dashboard goal line, `goal show` and the lead's goal prompt with the `Ticket:` / `branch: "<type>/<KEY>"` guideline | review (jira-branch) | mark file chosen over the registry `base`: the registry is per lead session, the mark lives with the worktree and git deletes it on `worktree remove` |
 
 ## Audit pass 2 (2026-12-07, v0.2.0): bugs, simplify, UX
 

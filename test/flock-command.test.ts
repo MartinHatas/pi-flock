@@ -708,7 +708,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
-    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal uncheck", "goal lead-may", "goal notes", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
+    assert.deepEqual(complete("goal ")!.map((item) => item.split("|")[0]), ["goal set", "goal check", "goal uncheck", "goal lead-may", "goal notes", "goal ticket", "goal show", "goal pause", "goal resume", "goal complete", "goal clear"]);
     assert.deepEqual(complete("goal c"), ["goal check|Add an acceptance check, or accept check <n>", "goal complete|Mark done (asks first)", "goal clear|Remove the goal (asks first)"]);
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("autospawn "), ["autospawn on|Launch without asking", "autospawn off|Ask before each launch"]);

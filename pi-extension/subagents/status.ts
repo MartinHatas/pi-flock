@@ -26,6 +26,8 @@ export interface StatusConfig {
   reviewMaxRounds: number;
   /** `flock.defaults`: the lead's settings in a new session (FS-1); a saved session restores its own. */
   flockDefaults: FlockDefaults;
+  /** `worktrees.branchPattern`: a `branch` passed to a worktree launch must match it; none by default. */
+  branchPattern?: RegExp;
 }
 
 /** Review modes, as review.ts REVIEW_MODES (not imported: review.ts loads state.ts, which loads this config). */
@@ -180,11 +182,24 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
   }
 
+  let branchPattern: RegExp | undefined;
+  if (config.worktrees !== undefined) {
+    const worktrees = requireObject(config.worktrees, source, "worktrees");
+    rejectUnsupportedKeys(worktrees, ["branchPattern"], source, "worktrees");
+    const pattern = worktrees.branchPattern;
+    if (pattern !== undefined) {
+      if (typeof pattern !== "string" || !pattern) invalidStatusConfig(source, "worktrees.branchPattern must be a non-empty regex string");
+      try { branchPattern = new RegExp(pattern); }
+      catch (error) { invalidStatusConfig(source, `worktrees.branchPattern is not a valid regex: ${(error as Error).message}`); }
+    }
+  }
+
   return {
     enabled,
     lineLimit: DEFAULT_STATUS_LINE_LIMIT,
     reviewMaxRounds,
     flockDefaults,
+    ...(branchPattern ? { branchPattern } : {}),
   };
 }
 

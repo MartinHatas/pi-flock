@@ -124,9 +124,9 @@ export const EMPTY_REPO_ORDER =
   "This repository has no commits yet. Commit on a branch, push it and open a Draft MR/PR. " +
   "If `main` doesn't exist yet, ask the user with ask_question (audience: \"user\") before pushing the first commit to `main`.";
 
-/** Detail lines of the launch preview. `model`: the launch's `Model:` line. */
+/** Detail lines of the launch preview. `model`: the launch's `Model:` line; `branch`: the new worktree's branch. */
 export function launchPreviewLines(p: {
-  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; readFirst: readonly string[]; model: string; modelNotes?: readonly string[];
+  agent: string; directory: string; intent?: string; clone?: string; clonePath?: string; empty: boolean; isolate: boolean; branch?: string; readFirst: readonly string[]; model: string; modelNotes?: readonly string[];
 }): string[] {
   return [
     `Profile: ${p.agent}`,
@@ -135,7 +135,7 @@ export function launchPreviewLines(p: {
     ...(p.clone && p.clonePath ? [`Clone: ${p.clone} → ${displayPath(p.clonePath)}`] : []),
     `Directory: ${displayPath(p.directory)}`,
     ...(p.intent ? [`Intent: ${p.intent}`] : []),
-    ...(p.empty ? [EMPTY_REPO_PREVIEW] : p.isolate ? ["Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD."] : []),
+    ...(p.empty ? [EMPTY_REPO_PREVIEW] : p.isolate ? ["Creates a branch and Git worktree under the main checkout’s .worktrees/ from committed HEAD.", ...(p.branch ? [`Branch: ${p.branch}`] : [])] : []),
     ...(p.readFirst.length ? ["Read first:", ...[...new Set(p.readFirst)].map((path) => `  ${displayPath(path)}`)] : []),
   ];
 }

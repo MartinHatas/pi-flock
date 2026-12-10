@@ -10,16 +10,22 @@ export const goalBadges = {
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
-/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). `notes`: the lead's notes file, listed under "Read these first:" in every new work order. `accepted[i]`: the user accepted `criteria[i]` (`/flock goal check <n>`); missing in older sessions. */
-export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[]; notes?: string; accepted?: boolean[] };
+/** `leadMay`: what the user also allows the lead beyond its role (`/flock goal lead-may`). `notes`: the lead's notes file, listed under "Read these first:" in every new work order. `accepted[i]`: the user accepted `criteria[i]` (`/flock goal check <n>`); missing in older sessions. `ticket`: the goal's Jira-style key (`/flock goal ticket`). */
+export type Goal = { objective: string; criteria: string[]; status: "active" | "paused" | "complete"; leadMay?: string[]; notes?: string; accepted?: boolean[]; ticket?: string };
+
+/** A ticket key: `ABC-1234`. */
+export const TICKET_KEY = /^[A-Z][A-Z0-9]+-[0-9]+$/;
+
+/** The goal badge's label, with the ticket when set: `◉ IN PROGRESS · ABC-1234`. */
+export const goalBadgeLabel = (goal: Pick<Goal, "status" | "ticket">) => `${goalBadges[goal.status].label}${goal.ticket ? ` · ${goal.ticket}` : ""}`;
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
   return entry?.type === "custom" ? (entry.data as Goal | null | undefined) ?? undefined : undefined;
 }
 
-export type GoalCommand = "set" | "check" | "uncheck" | "lead-may" | "notes" | "show" | "pause" | "resume" | "complete" | "clear";
-export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "uncheck", "lead-may", "notes", "show", "pause", "resume", "complete", "clear"];
+export type GoalCommand = "set" | "check" | "uncheck" | "lead-may" | "notes" | "ticket" | "show" | "pause" | "resume" | "complete" | "clear";
+export const GOAL_COMMANDS: readonly GoalCommand[] = ["set", "check", "uncheck", "lead-may", "notes", "ticket", "show", "pause", "resume", "complete", "clear"];
 
 /** `2/5 checks` for the panel and dashboard goal lines; `no checks` without any. */
 export const goalChecks = (goal: Pick<Goal, "criteria" | "accepted">) =>
@@ -42,14 +48,14 @@ const refresh = (pi: ExtensionAPI, ctx: ExtensionContext) => {
   if (ctx.hasUI) pi.events?.emit(PROGRESS_CHANGED, {});
 };
 
-/** One goal action; `text` is the objective for `set`, the acceptance check for `check` (a number accepts that check, as for `uncheck`), a comma list (or `none`) for `lead-may` and a file path for `notes`. */
+/** One goal action; `text` is the objective for `set`, the acceptance check for `check` (a number accepts that check, as for `uncheck`), a comma list (or `none`) for `lead-may`, a file path for `notes` and a key (or `none`) for `ticket`. */
 export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: GoalCommand, text = ""): Promise<void> {
   const current = readGoal(ctx);
   if (command === "show") {
     const leadMay = leadMayLine(current);
     // Pi's note pads one column each side; it rewraps (without the indent) only when the terminal gets narrower.
     const width = process.stdout.columns ? process.stdout.columns - 2 : undefined;
-    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${checkLines(current, width).map((line) => `\n${line}`).join("")}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
+    ctx.ui.notify(current ? `Goal (${current.status}) · ${goalChecks(current)}: ${current.objective}${checkLines(current, width).map((line) => `\n${line}`).join("")}${current.ticket ? `\nTicket: ${current.ticket}` : ""}${leadMay ? `\n${leadMay}` : ""}${current.notes ? `\nNotes: ${current.notes}` : ""}` : "No goal. Use /flock goal set <objective>.", "info");
     return;
   }
   let next: Goal | undefined;
@@ -77,6 +83,13 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
     const items = text.trim() === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean);
     if (!text.trim() || items.length > 12 || items.some((item) => item.length > 100)) return ctx.ui.notify("Lead may: up to 12 comma-separated items of 1–100 characters, or none.", "warning");
     next = { ...current, leadMay: items };
+  } else if (command === "ticket") {
+    const key = text.trim();
+    if (key !== "none" && !TICKET_KEY.test(key)) return ctx.ui.notify("Usage: /flock goal ticket <KEY>, a key like ABC-1234 (uppercase), or none.", "warning");
+    next = { ...current };
+    if (key === "none") delete next.ticket;
+    else next.ticket = key;
+    note = next.ticket ? `Goal ticket: ${next.ticket}` : "Goal ticket cleared.";
   } else if (command === "notes") {
     const { files: [notes], error } = checkContextFiles([text]);
     if (!text || error) return ctx.ui.notify("Usage: /flock goal notes <absolute or ~/ path of a readable file>.", "warning");
@@ -91,6 +104,13 @@ export async function runGoal(pi: ExtensionAPI, ctx: ExtensionContext, command: 
   note ??= command === "lead-may" ? (leadMayLine(next) ?? "Lead may: nothing beyond the lead role.") : next ? `Goal ${next.status}: ${next.objective}` : "Goal cleared.";
   ctx.ui.notify(note, "info");
 }
+
+/** The lead's ticket guideline: the key in every work order, and the worktree branch `<type>/<KEY>`. */
+export const ticketGuideline = (key: string) => [
+  `Ticket: ${key}. Put \`Ticket: ${key}\` in every work order's Context.`,
+  `When a child needs a worktree, pass branch: "<type>/${key}" to subagent, with the type inferred from its order: feat, fix, refactor, test, docs, ci or chore. Ask the user when the type is unclear.`,
+  `A branch that already exists is refused: for a second worktree child on ${key}, pick a different valid name or ask the user. The worktree starts from the source checkout's committed HEAD, so make sure that checkout is on an up-to-date default branch first.`,
+];
 
 /** `isOrchestrating`: flock mode is on; off, the goal stays saved but out of the lead's prompt. */
 export function registerGoal(pi: ExtensionAPI, isOrchestrating: () => boolean): void {
@@ -109,6 +129,7 @@ export function registerGoal(pi: ExtensionAPI, isOrchestrating: () => boolean): 
       "User-approved objective and acceptance criteria (JSON data; `accepted`: the user accepted that check):",
       JSON.stringify({ objective: goal.objective, criteria: goal.criteria.map((text, i) => ({ text, accepted: Boolean(goal.accepted?.[i]) })) }),
       "Give each child only its scoped Goal, Context, Contract, Scope, Out of scope, and Acceptance. Child reports are evidence, not approval. The user alone closes the goal. Do not start a continuation loop.",
+      ...(goal.ticket ? ticketGuideline(goal.ticket) : []),
     ].join("\n");
   });
 }

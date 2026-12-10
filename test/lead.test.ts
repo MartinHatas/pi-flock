@@ -345,6 +345,67 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     await runGoal(api, ctx, "clear");
     assert.equal(entries.at(-1).data, null);
   });
+
+  it("JB-1: sets, validates and clears the goal ticket, shows it, and adds the ticket guideline to the lead prompt only while set", async () => {
+    const { runGoal, readGoal, registerGoal, goalBadgeLabel } = await import("../pi-extension/subagents/goal.ts");
+    const entries: any[] = [];
+    const notes: string[] = [];
+    const api: any = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) };
+    const ctx: any = { hasUI: false, sessionManager: { getBranch: () => entries }, ui: { notify: (text: string) => notes.push(text), confirm: async () => true } };
+    await runGoal(api, ctx, "ticket", "ABC-1234");
+    assert.match(notes.at(-1)!, /No goal/);
+    await runGoal(api, ctx, "set", "ship it");
+    const { api: lead, handlers } = createMockExtensionApi();
+    registerGoal(lead, () => true);
+    const prompt = async () => {
+      const options = { sections: {} as Record<string, string> };
+      for (const handler of handlers.get("before_agent_start") ?? []) await handler({ systemPromptOptions: options }, ctx);
+      return options.sections.orchestrator_goal;
+    };
+    assert.doesNotMatch(await prompt(), /Ticket|branch:/);
+
+    const count = entries.length;
+    for (const bad of ["abc-1234", "ABC1234", "A-1", "ABC-12x", "feat/ABC-1", ""]) {
+      await runGoal(api, ctx, "ticket", bad);
+      assert.equal(notes.at(-1), "Usage: /flock goal ticket <KEY>, a key like ABC-1234 (uppercase), or none.", bad);
+    }
+    assert.equal(entries.length, count, "a rejected key writes nothing");
+
+    await runGoal(api, ctx, "ticket", "DISCOIO-1234");
+    assert.equal(notes.at(-1), "Goal ticket: DISCOIO-1234");
+    assert.equal(readGoal(ctx)?.ticket, "DISCOIO-1234");
+    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◉ IN PROGRESS · DISCOIO-1234");
+    await runGoal(api, ctx, "show");
+    assert.equal(notes.at(-1), "Goal (active) · no checks: ship it\nTicket: DISCOIO-1234");
+    const section = await prompt();
+    assert.ok(section.includes("Put `Ticket: DISCOIO-1234` in every work order's Context."), section);
+    assert.ok(section.includes('pass branch: "<type>/DISCOIO-1234" to subagent, with the type inferred from its order: feat, fix, refactor, test, docs, ci or chore. Ask the user when the type is unclear.'), section);
+    assert.match(section, /pick a different valid name or ask the user/);
+    // A new objective keeps the ticket, as it keeps lead-may and notes.
+    await runGoal(api, ctx, "set", "ship more");
+    assert.equal(readGoal(ctx)?.ticket, "DISCOIO-1234");
+
+    await runGoal(api, ctx, "ticket", "none");
+    assert.equal(notes.at(-1), "Goal ticket cleared.");
+    assert.equal("ticket" in readGoal(ctx)!, false);
+    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◉ IN PROGRESS");
+    assert.doesNotMatch(await prompt(), /Ticket|branch:/);
+  });
+
+  it("JB-1: the panel header, dashboard goal line and /flock completion show the goal ticket", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const { panelHeader } = await import("../pi-extension/subagents/panel.ts");
+    const { flockCompletions } = await import("../pi-extension/subagents/flock-command.ts");
+    const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+    const goal = { objective: "ship it", criteria: [], status: "active" as const, ticket: "ABC-1234" };
+    const view = { title: "FLOCK", flockOn: true, autoSpawn: false, children: [], goal };
+    const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(100).map(strip).join("\n");
+    assert.match(lines, /◎ ship it · active · ABC-1234 · no checks/);
+    assert.match(strip(panelHeader([], 120, 0, { goal, flockOn: true, autoSpawn: false })), /◉ IN PROGRESS · ABC-1234/);
+    const state = { children: [], flockOn: true, autoSpawn: false, goal } as any;
+    assert.deepEqual(flockCompletions("goal ti", state, () => [])?.map((item) => item.value), ["goal ticket"]);
+    assert.deepEqual(flockCompletions("goal ticket ", state, () => []), [{ value: "goal ticket none", label: "none", description: "Clear ABC-1234" }]);
+  });
 });
 
 describe("Pi extension loader", () => {

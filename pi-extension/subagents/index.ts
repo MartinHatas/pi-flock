@@ -4,11 +4,11 @@ import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
-import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { checkLines, goalBadgeLabel, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
-import { createIntentWorktree, flockWorktrees, pruneFlockWorktree } from "./worktree.ts";
+import { branchError, createIntentWorktree, flockWorktrees, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -235,7 +235,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const counts = formatStateCounts(rows.map((row) => row.state));
     const badge = goal ? goalBadges[goal.status] : { label: "🦆 flock", color: "accent" } as const;
     return {
-      title: badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
+      title: goal ? goalBadgeLabel(goal) : badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
       spinning: rows.some(({ snapshot }) => snapshot.kind === "active"),
       summary: counts || "No open children",
       details: [
@@ -554,6 +554,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text", text: `A matching child is already launching in ${cwd}. Send a follow-up after launch.` }], details: { error: "directory launch in progress" } };
         }
         let isolate = !empty && Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
+        if (params.branch !== undefined) {
+          if (!isolate) {
+            return fail(`branch names a new worktree's branch, but this launch creates no worktree${empty ? " (the repository has no commits yet)" : ""}. Pass worktree: true, or drop branch. No pane or worktree created.`, "invalid branch");
+          }
+          // A clone that doesn't exist yet has no branches: its name and the pattern are checked now, the rest after cloning.
+          const invalid = branchError(params.branch, clone && !clone.exists ? undefined : cwd, statusConfig.branchPattern);
+          if (invalid) return fail(`${invalid} No pane or worktree created.`, "invalid branch");
+        }
         const launchModel = resolveLaunchModel(ctx, { model: params.model ?? spawnDefs?.model ?? null, thinking: spawnDefs?.thinking ?? null, explicit: !!params.model });
         if ("error" in launchModel) return fail(launchModel.error, "model unavailable");
 
@@ -616,6 +624,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             agent: params.agent,
             directory: cwd ?? resolveSubagentPaths(params, spawnDefs).effectiveCwd ?? ctx.cwd,
             intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
+            branch: params.branch ?? `pi-intent/${worktreeSlug(params.name)}-<id>`,
             model: launchModelLine(launchModel, ctx.model), modelNotes: launchModel.notes,
           }), params.task, launchAutoSpawn(), pi.events);
           if (approvedTask === undefined) {
@@ -629,7 +638,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             if (isolate && hasNoCommits(clone.path)) isolate = false;
           }
           if (isolate && cwd) {
-            worktree = createIntentWorktree(cwd, params.name);
+            worktree = createIntentWorktree(cwd, params.name, { branch: params.branch, pattern: statusConfig.branchPattern });
             params.cwd = worktree.cwd;
             launchCwd = canonicalDir(worktree.cwd);
           }

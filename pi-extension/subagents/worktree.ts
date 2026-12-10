@@ -1,8 +1,8 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { canonicalDir } from "./agents.ts";
 
 function ensureWorktreesIgnored(root: string, exclude: string): void {
@@ -28,32 +28,64 @@ function readExclude(path: string): string {
   }
 }
 
-export function createIntentWorktree(cwd: string, name: string) {
+/** Directory and default-branch slug of a worktree for child `name`. */
+export const worktreeSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "child";
+
+/** Flock's mark in a worktree's own git dir (`<common dir>/worktrees/<id>/`); git deletes it with the worktree. */
+const FLOCK_MARK = "pi-flock-worktree";
+
+/**
+ * Why `branch` can't be a new worktree branch in the repo of `cwd`, or undefined when it can: not a valid branch name,
+ * checked out in a worktree, already a local branch, or not matching `pattern` (config `worktrees.branchPattern`).
+ * `cwd` undefined (a clone that doesn't exist yet): only the name and the pattern are checked.
+ */
+export function branchError(branch: string, cwd: string | undefined, pattern?: RegExp): string | undefined {
+  // `--branch` expands `@{-1}` and the like; only a name that comes back unchanged is literal.
+  const format = spawnSync("git", ["check-ref-format", "--branch", branch], { encoding: "utf8" });
+  if (format.status !== 0 || format.stdout.trim() !== branch) return `"${branch}" is not a valid Git branch name.`;
+  if (pattern && !pattern.test(branch)) return `"${branch}" does not match the configured worktrees.branchPattern ${pattern.source}.`;
+  if (!cwd) return undefined;
+  let entries: ReturnType<typeof worktreeEntries>;
+  try { entries = worktreeEntries(cwd); }
+  catch (error) { return `Could not read the branches of ${cwd}: ${String((error as { stderr?: string }).stderr || (error as Error).message).trim()}`; }
+  const holder = entries.find((entry) => entry.branch === branch);
+  if (holder) return `Branch ${branch} is already checked out in ${holder.path}.`;
+  if (gitOk(cwd, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`)) return `Branch ${branch} already exists.`;
+  return undefined;
+}
+
+/**
+ * A new worktree `<main checkout>/.worktrees/<slug>-<id>` from committed HEAD, on `opts.branch` (checked with branchError
+ * first; nothing is created when it fails) or a new `pi-intent/<slug>-<id>`. Flock's mark goes in the worktree's git dir.
+ */
+export function createIntentWorktree(cwd: string, name: string, opts: { branch?: string; pattern?: RegExp } = {}) {
   const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
   if (git("rev-parse", "--is-inside-work-tree") !== "true") throw new Error("Intent isolation requires a Git checkout.");
   const subdirectory = relative(realpathSync(git("rev-parse", "--show-toplevel")), realpathSync(cwd));
   const commit = git("rev-parse", "--verify", "HEAD^{commit}");
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "child";
-  const id = `${slug}-${randomUUID().slice(0, 8)}`;
+  const id = `${worktreeSlug(name)}-${randomUUID().slice(0, 8)}`;
   // Git lists the main checkout first, including when invoked from a linked worktree.
   const [mainEntry, mainState] = git("worktree", "list", "--porcelain", "-z").split("\0");
   if (!mainEntry.startsWith("worktree ") || mainState === "bare") {
     throw new Error("A non-bare main checkout is required to store .worktrees/.");
   }
+  const invalid = opts.branch === undefined ? undefined : branchError(opts.branch, cwd, opts.pattern);
+  if (invalid) throw new Error(`${invalid} No worktree created.`);
   const root = realpathSync(mainEntry.slice("worktree ".length));
   const destination = join(root, ".worktrees");
   const path = join(destination, id);
-  const branch = `pi-intent/${id}`;
+  const branch = opts.branch ?? `pi-intent/${id}`;
   mkdirSync(destination, { recursive: true });
   if (realpathSync(destination) !== destination) throw new Error(".worktrees/ must not be a symlink.");
   const commonDir = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   ensureWorktreesIgnored(root, join(commonDir, "info", "exclude"));
   git("worktree", "add", "-b", branch, "--", path, commit);
+  writeFileSync(join(gitOut(path, "rev-parse", "--absolute-git-dir"), FLOCK_MARK), `${branch}\n`);
   return { path, cwd: join(path, subdirectory), branch, base: commit };
 }
 
 /**
- * A flock-made worktree (`<main checkout>/.worktrees/<id>` on a `pi-intent/*` branch) and what removing it would lose.
+ * A flock-made worktree (see isFlockEntry) and what removing it would lose.
  * `target`: the main checkout's current branch (`HEAD` when detached); `merged`: the branch is in that HEAD;
  * `dirty`: why it isn't clean (undefined when clean); `live`: a running child works in it.
  */
@@ -130,8 +162,22 @@ function inspectWorktree(root: string, target: string, path: string, branch: str
   return { path, branch, root, target, merged, dirty, live };
 }
 
-/** A flock-made worktree: `<main checkout>/.worktrees/<id>` on a `pi-intent/*` branch. */
-const isFlockEntry = (root: string, { path, branch }: { path: string; branch?: string }) => !!branch?.startsWith("pi-intent/") && dirname(path) === join(root, ".worktrees");
+/** True when the worktree at `path` carries flock's mark in its git dir (its `.git` file names that dir). */
+function hasFlockMark(path: string): boolean {
+  try {
+    const gitDir = readFileSync(join(path, ".git"), "utf8").match(/^gitdir: (.+)$/m)?.[1]?.trim();
+    return !!gitDir && existsSync(join(resolve(path, gitDir), FLOCK_MARK));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A flock-made worktree: `<main checkout>/.worktrees/<dir>` on a branch that is `pi-intent/*` (all flock versions)
+ * or any branch with flock's mark (written since named branches). A user's own worktree has neither.
+ */
+const isFlockEntry = (root: string, { path, branch }: { path: string; branch?: string }) =>
+  !!branch && dirname(path) === join(root, ".worktrees") && (branch.startsWith("pi-intent/") || hasFlockMark(path));
 
 /** Flock-made worktrees of the repos containing `cwds`, once each (only the one holding `within`, if given); repos git can't read are skipped. */
 export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string[] = [], within?: string): FlockWorktree[] {

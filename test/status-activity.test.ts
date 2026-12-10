@@ -2,7 +2,7 @@
 import { createTestDir, withTempDir } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -60,6 +60,21 @@ describe("status.ts", () => {
     assert.throws(() => parse({ review: "sometimes" }), /flock\.defaults\.review must be one of off, ask, auto, always/);
     assert.throws(() => parse({ rounds: 0 }), /flock\.defaults\.rounds must be an integer >= 1 or "unlimited"/);
     assert.throws(() => parse({ recap: true }), /flock\.defaults has unsupported key\(s\): recap/);
+  });
+
+  it("reads worktrees.branchPattern: a regex a named worktree branch must match; none by default (JB-1)", () => {
+    const parse = (worktrees: unknown) => parseStatusConfig({ status: { enabled: true }, worktrees });
+    assert.equal(parseStatusConfig({ status: { enabled: true } }).branchPattern, undefined);
+    assert.equal(parse({}).branchPattern, undefined);
+    const pattern = parse({ branchPattern: "^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$" }).branchPattern!;
+    assert.ok(pattern.test("feat/ABC-1234"));
+    assert.ok(!pattern.test("feat/abc-1234") && !pattern.test("feat/ABC-1234-summary"));
+    assert.throws(() => parse({ branchPattern: "(" }), /worktrees\.branchPattern is not a valid regex/);
+    for (const bad of ["", 3]) assert.throws(() => parse({ branchPattern: bad }), /worktrees\.branchPattern must be a non-empty regex string/);
+    assert.throws(() => parse({ pattern: "x" }), /worktrees has unsupported key\(s\): pattern/);
+    // The example's commented pattern is valid.
+    const example = JSON.parse(readFileSync(fileURLToPath(new URL("../config.json.example", import.meta.url)), "utf8"))["//"];
+    assert.ok(parse(JSON.parse(`{${example.slice(example.indexOf('"worktrees"'))}}`).worktrees).branchPattern!.test("fix/DISCOIO-1"));
   });
 
   it("loads a valid config file", () => {

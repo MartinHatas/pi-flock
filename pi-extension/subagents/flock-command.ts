@@ -29,7 +29,7 @@ export type FlockState = {
   /** Set inside a child pane: only child items are offered. */
   inChild?: { persistent: boolean; toolsShown: boolean };
   children: FlockChild[];
-  goal?: Pick<Goal, "status" | "criteria" | "leadMay" | "accepted">;
+  goal?: Pick<Goal, "status" | "criteria" | "leadMay" | "accepted" | "ticket">;
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
@@ -131,7 +131,7 @@ function settingActions(state: FlockState): typeof ACTIONS {
 }
 const SETTING_SHORTCUTS = "Ctrl+Alt+D/S/C/R";
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
-  set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
+  set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", ticket: "Ticket key (e.g. ABC-1234) for work orders and worktree branches, or none", show: "Show the goal",
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
 };
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
@@ -190,6 +190,10 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   const rounds = kind === "review" && rest.match(/^rounds\s+(\S*)$/)?.[1];
   if (typeof rounds === "string") {
     return pick(REVIEW_ROUNDS.map(({ name, description }) => ({ value: `${action} rounds ${name}`, label: name, description })), rounds);
+  }
+  const ticket = action === "goal" && rest.match(/^ticket\s+(\S*)$/)?.[1];
+  if (typeof ticket === "string") {
+    return pick([{ value: `${action} ticket none`, label: "none", description: state.goal?.ticket ? `Clear ${state.goal.ticket}` : "No ticket" }], ticket);
   }
   if (rest.includes(" ")) return null;
   const sub = (names: Array<{ name: string; description?: string }>) =>
