@@ -206,7 +206,7 @@ export const TAB_KEYS: Record<DashboardTab, TabKey[]> = {
     ...NAV("select a check"),
     { key: "a", label: "a", text: "add an acceptance check" },
     { key: "space", label: "Space", text: "accept the selected check, or uncheck it" },
-    { key: "s", label: "s", text: "set a new objective (its checks start over)" },
+    { key: "s", label: "s", text: "set a new objective; its checks start over, so it asks first when there are some" },
     { key: "t", label: "t", text: "set the ticket key (ABC-1234), or none" },
     { key: "p", label: "p", text: "pause the goal, or resume it" },
     { key: "C", label: "C", text: "complete the goal (asks first)" },
@@ -415,6 +415,8 @@ export class FlockDashboard {
   private settings: FlockSettings | undefined;
   /** DX-3: the child whose details are in focus, and the timer that marks it seen after SEEN_MS. */
   private viewing: { name: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  /** pi-tui's Focusable flag: undefined until the TUI first focuses the overlay, false while something else has the keyboard. */
+  private keyboard: boolean | undefined;
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
@@ -442,6 +444,23 @@ export class FlockDashboard {
   }
 
   invalidate() {}
+
+  get focused(): boolean {
+    return this.keyboard !== false;
+  }
+
+  /**
+   * wo-2: any dialog that takes the keyboard while the dashboard is open (a flock dialog, another extension's, Pi's)
+   * mounts and is focused with `tui.setFocus`; pi-tui then sets this false. The dashboard steps aside: it draws nothing,
+   * so the dialog it would cover is what the user sees and what Esc acts on. When the dialog closes, pi-tui's overlay
+   * focus restore sets it true again and the dashboard is back as it was. It never takes the focus itself.
+   */
+  set focused(value: boolean) {
+    if (this.keyboard === value) return;
+    this.keyboard = value;
+    if (!value) this.watchSeen(undefined, undefined);
+    this.tui.requestRender();
+  }
 
   /** Pi can drop the overlay without `done` (reload, session switch): a pending seen timer goes with it. */
   dispose() {
@@ -694,7 +713,8 @@ export class FlockDashboard {
   }
 
   render(width: number): string[] {
-    if (width < 4) return [];
+    // Stepped aside: an overlay takes no layout space, so drawing nothing leaves the screen under it as it is.
+    if (width < 4 || this.keyboard === false) return [];
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
     const view = this.view();

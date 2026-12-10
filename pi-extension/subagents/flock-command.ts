@@ -339,7 +339,12 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
       return pruneWorktrees(ctx, host, action === "prune" ? one : shown);
     }
     case "goalCheck": return void (await goalPrompt(ctx, host, "check"));
-    case "goalSet": return void (await goalPrompt(ctx, host, "set"));
+    case "goalSet": {
+      // A new objective starts the checks over (goal.ts set): ask first when there are some.
+      const checks = host.state(ctx).goal?.criteria.length ?? 0;
+      if (checks && !(await ctx.ui.confirm("Replace the objective?", `Its ${checks} check${checks === 1 ? "" : "s"} start${checks === 1 ? "s" : ""} over.`))) return;
+      return void (await goalPrompt(ctx, host, "set"));
+    }
     case "goalTicket": {
       const ticket = host.state(ctx).goal?.ticket;
       const text = await ctx.ui.input(`Ticket key, or none${ticket ? ` (now ${ticket})` : ""}`, "e.g. ABC-1234");

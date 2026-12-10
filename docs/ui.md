@@ -105,6 +105,8 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 
 **Back where you were.** A key that needs a dialog (`m`, `a`, `x`, `c`, `r`, `n`, `p`, `s`, a review decision, the Goal tab's editors, a prune confirmation, delegate off) closes the dashboard for it. Afterwards the dashboard reopens on the same tab, the same child (or Home), the same side (list or details) and the same scroll position of each child and each tab; the Feed keeps its filters and selection. When the selected child is gone, the row now in its place is selected. `Esc` forgets all that: the next `/fl` opens fresh.
 
+**A dialog arriving while it is open.** A question, review decision, launch approval or any other dialog that comes up while the dashboard is open (flock's own, another extension's or Pi's) takes the keyboard, and the dashboard steps aside: it draws nothing, so you see the dialog and `Esc` acts on it. Once the dialog is done, the dashboard is back where it was. How: Pi mounts each dialog and focuses it with `tui.setFocus`; pi-tui then clears the dashboard overlay's `focused` flag, and its overlay focus restore sets it again when the dialog closes. The dashboard never takes the focus back itself, so a dashboard closed meanwhile stays closed. The one gap is a dialog that never takes the keyboard (Pi's dialogs all do): the dashboard stays drawn over it and keeps the keyboard. Close the dashboard to see it: `Esc` (twice from the details).
+
 ### Children
 
 **Layout.**
@@ -250,7 +252,7 @@ The feed starts with this version: a session with flock messages from before it 
 | `↑` / `↓`, `k` / `j` | Select a check | |
 | `a` | Add an acceptance check (an input opens) | active |
 | `Space` | Accept the selected check, or uncheck an accepted one | active, with checks |
-| `s` | Set a new objective (an editor opens); its checks start over, the ticket and `lead-may` stay | always |
+| `s` | Set a new objective (an editor opens); its checks start over, so with checks it asks first (`Replace the objective? Its 2 checks start over.`); the ticket and `lead-may` stay | always |
 | `t` | Set the ticket key, or `none` | with a goal |
 | `p` | Pause, or resume a paused goal | active or paused |
 | `C` | Complete (asks first) | active |

@@ -59,12 +59,14 @@ function open(view: any = data(), place: DashboardPlace = dashboardPlace(), deps
 function harness(keys: string[][], answers: unknown[] = [], view: any = data(), host: any = {}) {
   const calls: string[] = [];
   const screens: string[][] = [];
+  /** The confirm dialogs' messages, in order. */
+  const confirms: string[] = [];
   const next = (kind: string, title: string) => { calls.push(`${kind}:${title}`); return answers.shift(); };
   const ctx = { ui: {
     select: async (title: string) => next("select", title),
     input: async (title: string) => next("input", title),
     editor: async (title: string) => next("editor", title),
-    confirm: async (title: string) => next("confirm", title),
+    confirm: async (title: string, message: string) => { confirms.push(message); return next("confirm", title); },
     notify: (text: string) => { calls.push(`notify:${text}`); },
     custom: (factory: Function) => new Promise((resolve) => {
       calls.push("dashboard");
@@ -102,7 +104,7 @@ function harness(keys: string[][], answers: unknown[] = [], view: any = data(), 
     reviewDialogs: async () => { calls.push("dialogs"); },
     ...host,
   };
-  return { calls, screens, run: (args = "") => runFlock(args, ctx, fake as any) };
+  return { calls, screens, confirms, run: (args = "") => runFlock(args, ctx, fake as any) };
 }
 
 /** The selected list row's name (`Home` for ⌂ Home), from a screen. */
@@ -293,14 +295,21 @@ describe("DX-7: Goal tab", () => {
     const run = async (keys: string[], answers: unknown[] = [], over: any = {}) => {
       const h = harness([keys, []], answers, data(over));
       await h.run("goal");
-      return { calls: h.calls, back: h.screens[1] && tabOf(h.screens[1]), row: h.screens[1]?.find((line) => /│ +› /.test(line)) };
+      return { calls: h.calls, confirms: h.confirms, back: h.screens[1] && tabOf(h.screens[1]), row: h.screens[1]?.find((line) => /│ +› /.test(line)) };
     };
     assert.deepEqual((await run(["a"], ["e2e green"])).calls, ["dashboard", "input:Acceptance check (max 500 chars)", "goal check e2e green", "dashboard"]);
     const toggled = await run([DOWN, " "]);
     assert.deepEqual(toggled.calls, ["dashboard", "goal check 2", "dashboard"], "Space accepts check 2");
     assert.match(toggled.row!, /› • 2\. docs/, "DX-9: still on check 2");
     assert.deepEqual((await run([" "])).calls, ["dashboard", "goal uncheck 1", "dashboard"], "Space unchecks an accepted one");
-    assert.deepEqual((await run(["s"], ["New aim"])).calls, ["dashboard", "editor:Goal objective (max 2000 chars)", "goal set New aim", "dashboard"]);
+    // s on a goal with checks asks first, since they start over; no, and nothing changes; without checks, no question.
+    assert.deepEqual((await run(["s"], [true, "New aim"])).calls, ["dashboard", "confirm:Replace the objective?", "editor:Goal objective (max 2000 chars)", "goal set New aim", "dashboard"]);
+    const refused = await run(["s"], [false]);
+    assert.deepEqual(refused.calls, ["dashboard", "confirm:Replace the objective?", "dashboard"]);
+    assert.deepEqual(refused.confirms, ["Its 2 checks start over."]);
+    assert.deepEqual((await run(["s"], [false], { goal: { ...goal, criteria: ["one"], accepted: [] } })).confirms, ["Its 1 check starts over."]);
+    assert.deepEqual((await run(["s"], ["New aim"], { goal: { ...goal, criteria: [], accepted: [] } })).calls, ["dashboard", "editor:Goal objective (max 2000 chars)", "goal set New aim", "dashboard"]);
+    assert.deepEqual((await run(["s"], ["First aim"], { goal: undefined })).calls, ["dashboard", "editor:Goal objective (max 2000 chars)", "goal set First aim", "dashboard"]);
     assert.deepEqual((await run(["t"], ["ABC-13"])).calls, ["dashboard", "input:Ticket key, or none (now ABC-12)", "goal ticket ABC-13", "dashboard"]);
     assert.deepEqual((await run(["t"], [undefined])).calls, ["dashboard", "input:Ticket key, or none (now ABC-12)", "dashboard"]);
     assert.deepEqual((await run(["p"])).calls, ["dashboard", "goal pause", "dashboard"]);
