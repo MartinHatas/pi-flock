@@ -269,6 +269,33 @@ The feed starts with this version: a session with flock messages from before it 
 
 Each runs the same `/fl goal` command. `lead-may` and `notes` are set with `/fl goal lead-may …` and `/fl goal notes …`.
 
+### Filter and copy
+
+`/` on the Children, Feed or Worktrees tab opens a filter line in place of the key bar; on Goal, Settings and Legend it does nothing.
+
+```
+├────────────────────────────────┴───────────────────────────────────────────────────────────────────────────┤
+│ /port                                                                                                      │
+╰ type to filter · Enter keep · Esc clear ───────────────────────────────────────────────────────────────────╯
+```
+
+- Typing filters the tab as you go, case-insensitive. Children: a child's name, intent, profile, branch, the current order's goal or its last report. Feed: the event's line and its full text, together with the `c` and `k` filters. Worktrees: the path and the branch.
+- `Enter` keeps the filter and gives the keys back to the tab; `Esc` in the line clears it. All other keys go to the line while it is open. `/` again edits the kept text.
+- A kept filter shows after its tab's name in the title, `[Children /port]`, and stays with that tab while the dashboard is open, also across the dialogs of other keys. `Esc` on a tab with a kept filter clears it before anything else.
+- Children: `⌂ Home` always stays, and the `N›` numbers keep the panel's meaning, so `Alt+N` focuses the same child whether or not the filter shows it. When the selected child is filtered out, the first match is selected; a child key pressed before that shows says `api no longer matches the filter` instead of acting on the match. The Feed's `Enter` on a child the filter hides clears the filter. Worktrees: `p` still prunes every prunable worktree, shown or not.
+- The line is part of the dashboard, not a dialog: the dashboard keeps the keyboard and shows the terminal cursor in the line.
+
+```
+╭ 🦆 ● flock · [Children /port] · 3 working ──────────── ○ autospawn | ○ autoclose | review off · , settings ╮
+│ No goal · g to set one                                                                                     │
+│ ↳ No recap yet · /flock recap to write one                                                                 │
+├─ Children ─────────────────────┬─ Details ─────────────────────────────────────────────────────────────────┤
+│      ⌂ Home                    │ ● web frontend  working                                                   │
+│ › 2› ● web                     │                                                                           │
+```
+
+`y` copies the selected thing's full text: on Children, in the list the child's last report, in the details the timeline entry at the top of the view (when the header is at the top, the first entry with text in view), in Home's details the selected event; on the Feed the selected event's full text, else its line; on Worktrees the selected path; on Goal the objective and the checks as a markdown list (`- [x] tests pass`). It sends the text to the terminal with OSC 52 (inside tmux wrapped in its passthrough, which needs `set -g allow-passthrough on`) and also pipes it into `pbcopy`, `wl-copy` (under Wayland) or `xclip` when one is on `PATH`. The bottom edge says `copied 1.2 kB`; at most 100 kB are copied (`copied first 100 kB`); `nothing to copy` when there is nothing.
+
 ### Unread
 
 A child has unread events when something happened with it after you last looked at it: you look at it when its details have the focus for a second, or when `Enter` in the feed opens it. Your own sends from the dashboard count as seen.

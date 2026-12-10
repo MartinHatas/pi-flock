@@ -37,6 +37,8 @@ export type TimelineHeader = {
   cwd?: string; branch?: string; commit?: string; model?: string; worktree?: string;
   opened?: number; closed?: number; ran?: number; since?: number;
 };
+/** DX-11: where an order or event starts in timelineLines, and its full text. */
+export type TimelineEntry = { line: number; text: string };
 export type Timeline = { header: TimelineHeader; orders: TimelineOrder[]; cwd?: string };
 
 /** What buildTimeline reads; `entries` is the lead session's branch. */
@@ -376,11 +378,13 @@ const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|
  * The timeline as lines `width` wide, oldest order first, everything expanded; `anchors`: the first line of each order
  * (`wo-N`), review (`rv-N`), question (`q-N`) and an order's latest report (`report:wo-N`), for jumping there. `fixes`
  * reads a range's commits (fixesLines). DX-3 `seen`: a `── new ──` rule before the first entry after it, when an entry
- * before it was seen.
+ * before it was seen. DX-11 `entries`: each order's and event's first line and its full text, for `y`.
  */
-export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: string | undefined, from: string, to: string) => string[] = fixesLines, now = Date.now(), seen?: number): { lines: string[]; anchors: Map<string, number> } {
+export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: string | undefined, from: string, to: string) => string[] = fixesLines, now = Date.now(), seen?: number): { lines: string[]; anchors: Map<string, number>; entries: TimelineEntry[] } {
   const lines: string[] = [];
   const anchors = new Map<string, number>();
+  const entries: TimelineEntry[] = [];
+  const entry = (text: string) => entries.push({ line: lines.length, text });
   const w = Math.max(8, width);
   let ruled = seen === undefined;
   let seenAny = false;
@@ -403,7 +407,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
   /** A first line (marker, time, summary), continued under the summary. */
   const head = (text: string, indent = 2) => lines.push(...wrapTextWithAnsi(text, Math.max(4, w - indent)).map((row, i) => `${" ".repeat(i ? indent + 2 : indent)}${row}`));
 
-  if (!timeline.orders.length) return { lines: [dim("No orders yet.")], anchors };
+  if (!timeline.orders.length) return { lines: [dim("No orders yet.")], anchors, entries };
   for (const order of timeline.orders) {
     const full = order.text ?? "";
     const acceptance = workOrderSection(full, "acceptance", 4000) || order.record?.acceptance || "";
@@ -413,6 +417,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
     rule(order.at);
     if (lines.length) lines.push("");
     if (order.id) anchors.set(order.id, lines.length);
+    entry(full || order.record?.text || "");
     const title = order.id ? `${humanIds(order.id)}${first ? ` · ${first}` : ""}` : "before any order";
     const clipped = visibleWidth(`━━ ${title}`) > w;
     lines.push(`${ACCENT}${BOLD}${truncateToWidth(`━━ ${title}`, w, "…")}${RESET}`);
@@ -433,7 +438,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
     }
     for (const event of order.events) renderEvent(event);
   }
-  return { lines, anchors };
+  return { lines, anchors, entries };
 
   function renderEvent(event: TimelineEvent) {
     const time = event.at !== undefined ? `${clock(event.at, now)} ` : "";
@@ -447,6 +452,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         // Each report by its handoff envelope (the feed's Enter); `report:wo-N` is the order's latest.
         if (event.envelope) anchors.set(`report:${event.envelope}`, lines.length);
         if (event.re) anchors.set(`report:${event.re}`, lines.length);
+        entry(event.text);
         head(`${paint(badge.phase, `${badge.glyph} ${time}report ${event.chip}`)}${ref}${flags ? ` · ${flags}` : ""}`);
         if (event.fixes) {
           head(`${REVIEW_PALETTE.ok.ansi}↻ fixes ${event.fixes.review}${RESET} ${dim(`· ${short(event.fixes.from)}..${short(event.fixes.to)}`)}`, 4);
@@ -472,6 +478,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         const meta = [counts, record?.reviewer ?? "", took].filter(Boolean).join(" · ");
         lines.push("");
         anchors.set(event.id, lines.length);
+        entry(event.text ?? "");
         head(`${BOLD}◆ ${time}${event.id}${record ? ` round ${record.round}` : ""}${RESET} ${chip}${meta ? ` ${dim(`· ${meta}`)}` : ""}`);
         if (record?.note) head(dim(`focus: ${record.note}`), 4);
         if (record?.error) head(`${REVIEW_PALETTE.failed.ansi}${record.error}${RESET}`, 4);
@@ -482,11 +489,13 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         return;
       }
       case "gate":
+        entry(event.text);
         return head(`${REVIEW_PALETTE.lead.ansi}◇ ${time}gate${RESET} ${dim("·")} ${oneLine(event.text)}`);
       case "question": {
         const to = event.audience === "user" ? `${BOLD}for YOU${RESET}${AMBER}` : "for the lead";
         lines.push("");
         anchors.set(event.id, lines.length);
+        entry([event.text ?? "", ...event.answers.map((answer) => `${answer.who} answered:\n${answer.text}`)].join("\n\n"));
         head(`${AMBER}? ${time}${humanIds(event.id)} ${to}${RESET}`);
         block(event.text ?? "(not recorded)", 4);
         for (const answer of event.answers) {
@@ -498,12 +507,14 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         return;
       }
       case "info":
+        entry(event.text);
         head(`${dim(`◌ ${time}`)}${event.who === "lead" ? "parked by lead" : "info from you"}:`);
         return block(event.text, 4, () => DIM);
       case "cancel":
         return head(dim(`⊘ ${time}${event.re ? humanIds(event.re) : "order"} cancelled by ${event.who === "lead" ? "the lead" : "you"}`));
       case "close":
         lines.push("");
+        entry(event.text);
         head(`${dim(`○ ${time}`)}${BOLD}closed${RESET}`);
         return block(event.text, 4, () => DIM);
     }

@@ -156,6 +156,8 @@ The round cap (default 1) limits reviews per fix loop. `/fl review <child>` or d
 | `/fl settings` | `,` | Settings tab |
 | `/fl feed` | `e` | Feed tab: every flock event of every child, newest at the bottom ([details](docs/ui.md#feed)) |
 | `/fl legend` | `l` / `?` | Legend tab: what each colour and glyph means / the current tab's keys |
+| | `/` | Filter the Children, Feed or Worktrees tab as you type; `Enter` keeps it, `Esc` clears it ([details](docs/ui.md#filter-and-copy)) |
+| | `y` | Copy the selected report, timeline entry, event, worktree path or goal to the clipboard |
 
 `x` cancels an order, `s` spawns a profile. All commands and keys: [docs/reference.md](docs/reference.md#commands).
 

@@ -175,7 +175,8 @@ describe("DX-7: tabs", () => {
       assert.deepEqual(keys.filter((key, i) => keys.indexOf(key) !== i), [], `${tab}: a key twice`);
       assert.deepEqual(keys.filter((key) => globals.includes(key)), [], `${tab}: a tab key is global`);
       for (const key of keys) {
-        const t = open(data(), dashboardPlace({ tab, selected: "api" }), { worktrees: () => [worktree("a")] });
+        // An event without a timeline entry: the Feed's Enter opens its text, not Children.
+        const t = open(data({ events: () => [event(1, { detail: "more" })] }), dashboardPlace({ tab, selected: "api" }), { worktrees: () => [worktree("a")], copy: () => "copied" });
         t.keys(typed(key));
         assert.equal(t.place.tab, tab, `${key} in ${tab}`);
       }
@@ -183,7 +184,7 @@ describe("DX-7: tabs", () => {
   });
 
   it("? shows the current tab's keys, then the global ones", () => {
-    const t = open(data(), dashboardPlace({ tab: "goal" }));
+    const t = open(data(), dashboardPlace({ tab: "goal" }), {}, 50);
     t.keys("?");
     const help = t.screen(160).join("\n");
     assert.match(help, /├─ Goal · keys/);

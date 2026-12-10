@@ -219,11 +219,11 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | DX-4 | Compact transcript: flock messages one line in the main pane, full text in the dashboard, LLM context byte-identical, setting `transcript: compact\|full` | done (f783652) | P0 M |
 | DX-5 | Toasts to feed: info/status notifies become events; toasts only for errors, refusals and key confirmations | done (f783652) | P1 S |
 | DX-6 | Compact tool boxes: subagent / subagent_message / subagent_review call+result one line | done (f783652) | P1 S |
-| DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | review (pi-intent/dash-tabs-f41c4519) | P1 L |
-| DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | review (pi-intent/dash-tabs-f41c4519) | P1 M |
-| DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | review (pi-intent/dash-tabs-f41c4519) | P1 S |
-| DX-10 | `/` filter for the children list and feed | todo | P2 S |
-| DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | todo | P3 S |
+| DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | done (6442977) | P1 L |
+| DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | done (6442977) | P1 M |
+| DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | done (6442977) | P1 S |
+| DX-10 | `/` filter for the children list and feed | review (pi-intent/dash-find-ca48f201) | P2 S |
+| DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | review (pi-intent/dash-find-ca48f201) | P3 S |
 
 ## Log
 
