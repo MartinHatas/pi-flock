@@ -519,6 +519,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         status: `${paintState(state, label.trim(), now)}${review ? ` ${reviewChip(review)}` : ""}`,
         cwd: agent.cwd,
         branch: agent.branch,
+        merged: agent.merged,
         intent: agent.intent,
         agent: agent.agent,
         // The child runs the latest accepted order; earlier ones stay listed, but only it and the queued ones can be cancelled.

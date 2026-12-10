@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
-import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { parseReportFields, workOrderSection } from "./child-report.ts";
 import { humanIds, oneLine } from "./display.ts";
 import { childOrders } from "./orders.ts";
@@ -22,7 +22,7 @@ import { live, runningSubagents, type OrderRecord, type RunningSubagent } from "
 
 type Who = "lead" | "you";
 export type TimelineEvent = { at?: number; re?: string } & (
-  | { kind: "report"; status: ReportStatus; chip: string; text: string; fields?: ReportFields; followUp?: boolean; late?: boolean; aborted?: boolean; fixes?: { review: string; from: string; to: string } }
+  | { kind: "report"; envelope?: string; status: ReportStatus; chip: string; text: string; fields?: ReportFields; followUp?: boolean; late?: boolean; aborted?: boolean; fixes?: { review: string; from: string; to: string } }
   | { kind: "review"; id: string; record?: ReviewRecord; text?: string }
   | { kind: "gate"; text: string; sha?: string }
   | { kind: "question"; id: string; audience?: string; text?: string; settled?: boolean; answers: Array<{ at?: number; who: string; text: string }> }
@@ -45,7 +45,8 @@ export type TimelineSource = {
   entries: readonly unknown[];
   orders?: ReadonlyMap<string, OrderRecord>;
   reviews?: ReviewRecord[];
-  decisions?: Decision[];
+  /** `envelope`: the `<child>/<report file>` key reviews.json keeps each decision under (childDecisions). */
+  decisions?: Array<Decision & { envelope?: string }>;
   registry?: NameRegistryEntry;
   /** The child's latest report in memory: shown when the lead session has none (no entry for it yet). */
   lastReport?: { re?: string; status: ReportStatus; chip: string; text: string };
@@ -132,7 +133,7 @@ export function buildTimeline(src: TimelineSource): Timeline {
         // The gate's trailer shows as its own gate entry.
         if (typeof details.review === "string" && text.endsWith(`\n\n${details.review}`)) text = text.slice(0, -details.review.length - 2);
         const status: ReportStatus = fields?.status ?? (details.status === "cancelled" ? "cancelled" : "unknown");
-        events.push({ kind: "report", at, re: details.re, status, chip: fields ? reportChip(fields) : details.status ?? "reported", text, fields, followUp: !!details.followUp, late: !!details.late, aborted: !!details.aborted });
+        events.push({ kind: "report", at, re: details.re, envelope: details.envelope, status, chip: fields ? reportChip(fields) : details.status ?? "reported", text, fields, followUp: !!details.followUp, late: !!details.late, aborted: !!details.aborted });
         break;
       }
       case "subagent_review":
@@ -178,7 +179,9 @@ export function buildTimeline(src: TimelineSource): Timeline {
   const seen = new Set<string>();
   for (const decision of src.decisions ?? []) {
     const record = decision.review ? reviews.find((review) => review.id === decision.review) : undefined;
-    const re = decision.re ?? record?.re ?? reports.find((report) => report.fields?.commit && sameSha(report.fields.commit, decision.sha))?.re;
+    // Its own report first: a decision reused for another report of the same commit carries the first report's order.
+    const own = decision.envelope ? reports.find((report) => report.envelope && `${name}/${report.envelope}` === decision.envelope) : undefined;
+    const re = own?.re ?? decision.re ?? record?.re ?? reports.find((report) => report.fields?.commit && sameSha(report.fields.commit, decision.sha))?.re;
     const at = decision.at ?? record?.at;
     const text = gateText(decision, at ? modes.filter((mode) => mode.at <= at).at(-1)?.mode : undefined);
     // Reports of one commit share one decision: show it once per order.
@@ -398,12 +401,14 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
     if (lines.length) lines.push("");
     if (order.id) anchors.set(order.id, lines.length);
     const title = order.id ? `${humanIds(order.id)}${first ? ` · ${first}` : ""}` : "before any order";
+    const clipped = visibleWidth(`━━ ${title}`) > w;
     lines.push(`${ACCENT}${BOLD}${truncateToWidth(`━━ ${title}`, w, "…")}${RESET}`);
     const meta = [order.from ? `sent by ${order.from}` : "", clock(order.at, now), order.record?.state ?? ""].filter(Boolean).join(" · ");
     if (meta) lines.push(dim(`   ${meta}`));
     if (order.id) {
       const goalRest = goal.split("\n").map(clean).filter(Boolean);
-      if (goalRest.length > 1 || (goalRest[0] && oneLine(goalRest[0]) !== first)) {
+      // The whole Goal under the title, unless the title shows all of it.
+      if (goalRest.length > 1 || (goalRest[0] && (clipped || oneLine(goalRest[0]) !== first))) {
         lines.push(dim("   Goal"));
         block(goal, 5);
       }

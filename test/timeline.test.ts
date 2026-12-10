@@ -188,6 +188,32 @@ describe("timeline (timeline.ts)", () => {
     assert.doesNotMatch(lines, /Review cap reached/, "the trailer shows as the gate entry");
   });
 
+  it("rv-12 P1: a gate decision shared by two orders on one commit shows under each, matched by its report's envelope", () => {
+    const sha = "d".repeat(40);
+    const text = `Status: done\nBranch/commit: x@${sha}`;
+    const report = (re: string, envelope: string, minutes: number) => ({ type: "custom_message", customType: "subagent_report", timestamp: at(minutes), content: `Sub-agent "api" reports on ${re}:\n\n${text}`, details: { name: "api", re, envelope, fields: parseReportFields(text) } });
+    const timeline = buildTimeline({
+      name: "api",
+      entries: [report("wo-1", "e1.json", 5), report("wo-2", "e2.json", 8)],
+      orders: new Map([["wo-1", { state: "reported" as const }], ["wo-2", { state: "reported" as const }]]),
+      reviews: [{ id: "rv-1", child: "api", re: "wo-1", sha, base: "", round: 1, state: "done", verdict: "OK", p0: 0, p1: 0, at: ms(6), doneAt: ms(7), text: "Merge verdict: OK" }],
+      // The second report reuses the first one's decision, without its order.
+      decisions: [{ child: "api", sha, review: "rv-1", re: "wo-1", envelope: "api/e1.json" }, { child: "api", sha, review: "rv-1", envelope: "api/e2.json" }],
+    });
+    const blocks = timeline.orders.map((order) => [order.id, order.events.filter((event) => event.kind === "gate").length]);
+    assert.deepEqual(blocks, [["wo-1", 1], ["wo-2", 1]]);
+  });
+
+  it("rv-12 P1: a single-line Goal longer than the title row shows in full under it", () => {
+    const goal = "Rename every odds route to the v2 naming scheme and keep redirects from the old paths for one release.";
+    const timeline = buildTimeline({ name: "api", entries: [], orders: new Map([["wo-1", { state: "accepted" as const, goal }]]) });
+    const text = timelineLines(timeline, 50).lines.map(strip).join("\n");
+    assert.match(text, /━━ order 1 · Rename every odds route to the v2 na…\n {3}accepted\n {3}Goal\n/);
+    assert.ok(text.replace(/\n +/g, " ").includes(goal), text);
+    // One that fits stays only in the title.
+    assert.doesNotMatch(timelineLines(buildTimeline({ name: "api", entries: [], orders: new Map([["wo-1", { state: "accepted" as const, goal: "Short." }]]) }), 50).lines.map(strip).join("\n"), /Goal/);
+  });
+
   it("legacy records: an order without Goal, a report whose text the registry never kept, an order sent from the dashboard with its full text", () => {
     const timeline = buildTimeline({
       name: "api",
@@ -225,8 +251,9 @@ describe("detail pane (flock-dashboard.ts)", () => {
       timeline: (name) => (builds.push(name), name === "api" ? buildTimeline(src) : undefined),
     };
     const renders: number[] = [];
-    const dash = new FlockDashboard({ terminal: { rows }, requestRender: () => renders.push(1) }, () => view, () => {}, "api");
-    return { dash, view, builds, runs, renders, restore: () => { timelineGit.run = run; } };
+    const picks: unknown[] = [];
+    const dash = new FlockDashboard({ terminal: { rows }, requestRender: () => renders.push(1) }, () => view, (pick) => picks.push(pick), "api");
+    return { dash, view, builds, runs, renders, picks, restore: () => { timelineGit.run = run; } };
   }
   const screen = (dash: FlockDashboard, width = 120) => dash.render(width).map(strip);
   const position = (lines: string[]) => lines.at(-1)!.match(/scroll (\d+)–(\d+) of (\d+)/)!.slice(1).map(Number);
@@ -324,6 +351,44 @@ describe("detail pane (flock-dashboard.ts)", () => {
       }
       const joined = all.join("\n").replace(/│\n│ +/g, " ");
       assert.ok(joined.replace(/\s+/g, " ").includes(LONG), "the long report line, wrapped whole");
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("rv-12 P1: under 70 columns ↑↓ skip the hidden review rows and Enter acts on the shown child", () => {
+    const t = dashboard(source(), 60);
+    try {
+      t.dash.render(60);
+      t.dash.handleInput(DOWN);
+      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ select 2\/2/, "↓ goes to web, not api's rv-1");
+      t.dash.handleInput("\x1b[A");
+      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ select 1\/2/);
+      t.dash.handleInput("\r");
+      assert.deepEqual(t.picks, [{ action: "focus", name: "api" }], "Enter focuses the child, not a review");
+      // A review line picked wide is not acted on once the list is hidden.
+      t.dash.render(120);
+      t.dash.handleInput(DOWN);
+      assert.ok(screen(t.dash, 60).some((line) => line.includes("Enter focus")), "the key bar names the child's Enter, not show");
+      t.dash.handleInput("\r");
+      assert.deepEqual(t.picks.at(-1), { action: "focus", name: "api" });
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("rv-12 P1: the header's live fields (merge state, branch) follow the live child each frame; the cached history isn't rebuilt", () => {
+    const t = dashboard(source());
+    try {
+      const api = t.view.children[0] as any;
+      Object.assign(api, { merged: false, branch: "feat/odds" });
+      assert.match(screen(t.dash).join("\n"), /worktree unmerged/);
+      api.merged = true;
+      assert.match(screen(t.dash).join("\n"), /worktree merged/);
+      api.branch = "feat/odds-2";
+      const text = screen(t.dash).join("\n");
+      assert.match(text, /branch +feat\/odds-2 /, "the live branch; the reported sha is another branch's");
+      assert.deepEqual(t.builds, ["api"], "built once");
     } finally {
       t.restore();
     }

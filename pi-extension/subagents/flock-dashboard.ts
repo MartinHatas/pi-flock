@@ -32,6 +32,8 @@ export type DashboardChild = {
   status: string;
   cwd?: string;
   branch?: string;
+  /** A worktree child's branch is merged (panel.ts refreshes it every 10 s); live, so not taken from the cached timeline. */
+  merged?: boolean;
   intent?: string;
   agent?: string;
   /** Current order (the latest accepted one), and the queued ones: what `x` can cancel. */
@@ -247,6 +249,8 @@ export class FlockDashboard {
   private detailOffset = 0;
   private detailPage = 1;
   private detailKey: string | undefined;
+  /** The last render was under NARROW_WIDTH: the list, its review rows included, is hidden. */
+  private narrow = false;
   /** DT-1: Enter on a finished review line scrolls the details to its timeline entry on the next render. */
   private jump: string | undefined;
   /** The selected child's timeline, built when its key (child, lead session leaf, open orders, report, reviews) changes. */
@@ -278,14 +282,14 @@ export class FlockDashboard {
     return view.children.find((child) => child.name === this.selected) ?? mostUrgent(view.children) ?? view.children[0];
   }
 
-  /** The selected review line of `child`, if one is picked and still there. */
+  /** The selected review line of `child`, if one is picked, still there and shown (not in a collapsed list). */
   private currentReview(child: DashboardChild | undefined): DashboardReview | undefined {
-    return child?.reviews?.find((review) => review.id === this.selectedReview);
+    return this.narrow ? undefined : child?.reviews?.find((review) => review.id === this.selectedReview);
   }
 
-  /** The list: every child, the selected one followed by its reviews. */
+  /** The list: every child, the selected one followed by its reviews; a collapsed list has no review rows to select. */
   private items(view: DashboardView, child: DashboardChild | undefined): ListItem[] {
-    return view.children.flatMap((item) => [{ child: item }, ...(item === child ? (item.reviews ?? []).map((review) => ({ child: item, review })) : [])]);
+    return view.children.flatMap((item) => [{ child: item }, ...(item === child && !this.narrow ? (item.reviews ?? []).map((review) => ({ child: item, review })) : [])]);
   }
 
   handleInput(data: string) {
@@ -329,6 +333,8 @@ export class FlockDashboard {
 
   render(width: number): string[] {
     if (width < 4) return [];
+    // Set first: the key bar and the list read it.
+    this.narrow = width < NARROW_WIDTH;
     const view = this.view();
     const child = this.current(view);
     this.selected = child?.name;
@@ -344,7 +350,7 @@ export class FlockDashboard {
     const head = this.goalLines(view, inner).map(row);
     const keys = packKeys(this.keyBar(view, child), inner - 1).map((line) => row(` ${line}`));
     // DT-1: under 70 columns the list collapses (↑↓ still select) so the timeline keeps the width.
-    const narrow = width < NARROW_WIDTH;
+    const narrow = this.narrow;
     // The list takes 12–32 columns, but always leaves the details at least 2.
     const leftWidth = narrow ? 0 : Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
     const rightWidth = narrow ? inner : inner - leftWidth - 1;
@@ -492,11 +498,20 @@ export function waitingBanner(name: string, waiting: NonNullable<DashboardChild[
 
 const field = (name: string, value: string) => `${dim(name.padEnd(9))}${value}`;
 
-/** DT-1 header fields from the timeline (branch@sha, worktree, model, times), else the live branch. */
+/**
+ * DT-1 header fields: the history (latest reported sha, model, times) from the cached timeline; for a live child its
+ * branch and merge state from this frame's data, with the reported sha only while it is that branch's.
+ */
 function headerLines(child: DashboardChild, timeline: Timeline | undefined): string[] {
+  const header = timeline && !child.closed ? {
+    ...timeline.header,
+    branch: child.branch ?? timeline.header.branch,
+    commit: !child.branch || !timeline.header.branch || child.branch === timeline.header.branch ? timeline.header.commit : undefined,
+    worktree: timeline.header.worktree && (child.merged === undefined ? "checking…" : child.merged ? "merged" : "unmerged"),
+  } : timeline?.header;
   return [
     ...(child.cwd ? [field("cwd", displayPath(child.cwd))] : []),
-    ...(timeline ? headerFields({ ...timeline.header, branch: timeline.header.branch ?? child.branch }).map(([name, value]) => field(name, value)) : child.branch ? [field("branch", child.branch)] : []),
+    ...(header ? headerFields({ ...header, branch: header.branch ?? child.branch }).map(([name, value]) => field(name, value)) : child.branch ? [field("branch", child.branch)] : []),
   ];
 }
 
