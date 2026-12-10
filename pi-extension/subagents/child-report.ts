@@ -190,9 +190,11 @@ export function parseReportFields(report: string): ReportFields {
   const status: ReportStatus = (REPORT_STATUSES as readonly string[]).includes(word ?? "") ? word as ReportStatus : "unknown";
   const contractChanges = get("contractchanges");
   const openQuestions = get("openquestions");
+  const verification = get("verification");
   return {
     status,
     ...(contractChanges ? { contractChanges } : {}),
+    ...(verification ? { verification } : {}),
     ...parseRef(get("branch/commit")),
     ...(openQuestions ? { openQuestions } : {}),
   };

@@ -31,7 +31,18 @@ describe("status.ts", () => {
     assert.deepEqual(disabled, {
       enabled: false,
       lineLimit: 4,
+      reviewMaxRounds: 1,
     });
+  });
+
+  it("reads review.maxRounds: an integer >= 1 or unlimited, default 1 (RB-1)", () => {
+    assert.equal(parseStatusConfig({ status: { enabled: true }, review: { maxRounds: 3 } }).reviewMaxRounds, 3);
+    assert.equal(parseStatusConfig({ status: { enabled: true }, review: { maxRounds: "unlimited" } }).reviewMaxRounds, Infinity);
+    assert.equal(parseStatusConfig({ status: { enabled: true }, review: {} }).reviewMaxRounds, 1);
+    for (const maxRounds of [0, 1.5, "2", null]) {
+      assert.throws(() => parseStatusConfig({ status: { enabled: true }, review: { maxRounds } }), /review\.maxRounds must be an integer >= 1 or "unlimited"/, String(maxRounds));
+    }
+    assert.throws(() => parseStatusConfig({ status: { enabled: true }, review: { rounds: 2 } }), /review has unsupported key\(s\): rounds/);
   });
 
   it("loads a valid config file", () => {
@@ -41,6 +52,7 @@ describe("status.ts", () => {
     assert.deepEqual(config, {
       enabled: true,
       lineLimit: 4,
+      reviewMaxRounds: 1,
     });
   });
 
@@ -57,6 +69,7 @@ describe("status.ts", () => {
       assert.deepEqual(config, {
         enabled: true,
         lineLimit: 4,
+        reviewMaxRounds: 1,
       });
     });
   });

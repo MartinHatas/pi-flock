@@ -6,7 +6,7 @@ import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers, isInternalContract } from "./reports.ts";
-import { nextReviewMode, REVIEW_MODES, type ReviewMode } from "./review.ts";
+import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type ReviewMode, type ReviewRounds } from "./review.ts";
 
 /** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -32,6 +32,8 @@ export type FlockState = {
   autoClose?: boolean;
   /** Review gate mode in effect (off while flock mode is off). */
   reviewMode?: ReviewMode;
+  /** Reviews per fix loop (Infinity: unlimited). */
+  reviewRounds?: ReviewRounds;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -70,6 +72,8 @@ export type FlockHost = {
   setAutoClose(ctx: ExtensionContext, on: boolean): void;
   /** Review gate mode: whether a reviewer checks a child's done work with new commits before the lead sees it. */
   setReview(ctx: ExtensionContext, mode: ReviewMode): void;
+  /** Reviews per fix loop; past it a child's done report goes to the lead unreviewed. */
+  setReviewRounds(ctx: ExtensionContext, rounds: ReviewRounds): void;
   /** Review the commit of the child's last report now, in any mode. */
   reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
   /** A finished review's full verdict (dashboard Enter on its line). */
@@ -101,7 +105,7 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "off", description: "Flock mode off" },
   { name: "autospawn", description: "Autospawn on|off: launch without the approval preview", args: true },
   { name: "autoclose", description: "Autoclose on|off: close finished children", args: true },
-  { name: "review", description: "Review gate off|ask|auto|always, or review <child>'s last reported commit now", args: true },
+  { name: "review", description: "Review gate off|ask|auto|always, rounds <n|unlimited>, or review <child>'s last reported commit now", args: true },
 ];
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
@@ -156,6 +160,10 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 3 : 2) : ACTIONS;
     return pick(actions.map((item) => ({ value: item.args ? `${item.name} ` : item.name, label: item.name, description: item.description })), action);
   }
+  const rounds = action === "review" && rest.match(/^rounds\s+(\S*)$/)?.[1];
+  if (typeof rounds === "string") {
+    return pick(REVIEW_ROUNDS.map(({ name, description }) => ({ value: `review rounds ${name}`, label: name, description })), rounds);
+  }
   if (rest.includes(" ")) return null;
   const sub = (names: Array<{ name: string; description?: string }>) =>
     pick(names.map(({ name, description }) => ({ value: `${action} ${name}`, label: name, ...(description ? { description } : {}) })), rest);
@@ -166,7 +174,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (action === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
   if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
-  if (action === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
+  if (action === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), { name: "rounds", description: `Reviews per fix loop, now ${roundsText(state.reviewRounds ?? 1)}` }, ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
   return null;
 }
 
@@ -176,6 +184,13 @@ const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
   auto: "The lead decides with subagent_review whether a child's done work is reviewed",
   always: "Review a child's done work with new commits without asking",
 };
+
+const REVIEW_ROUNDS = [
+  { name: "1", description: "One review, then fixes go to the lead unreviewed (merge on green tests)" },
+  { name: "2", description: "Review the first fix round too" },
+  { name: "3", description: "Up to three reviews per fix loop" },
+  { name: "unlimited", description: "Review every fix report" },
+];
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
 export async function runFlock(args: string, ctx: ExtensionContext, host: FlockHost): Promise<void> {
@@ -220,8 +235,13 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
       break;
     case "review":
       if ((REVIEW_MODES as readonly string[]).includes(arg)) return host.setReview(ctx, arg as ReviewMode);
+      if (/^rounds\b/.test(arg)) {
+        const rounds = parseReviewRounds(arg.slice(6).trim());
+        if (rounds !== undefined) return host.setReviewRounds(ctx, rounds);
+        return ctx.ui.notify(`Review rounds: ${roundsText(state.reviewRounds ?? 1)}. /flock review rounds <n|unlimited>: reviews per fix loop, n ≥ 1.`, arg.slice(6).trim() ? "warning" : "info");
+      }
       if (arg) return host.reviewChild(ctx, arg);
-      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}. /flock review off|ask|auto|always, or /flock review <child> to review its last reported commit now.`, "info");
+      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}, rounds ${roundsText(state.reviewRounds ?? 1)}. /flock review off|ask|auto|always, /flock review rounds <n|unlimited>, or /flock review <child> to review its last reported commit now.`, "info");
   }
   return dashboard(ctx, host);
 }

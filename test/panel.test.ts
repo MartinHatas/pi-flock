@@ -1431,14 +1431,14 @@ describe("/flock autoclose", () => {
       const tick = (phases: Record<string, string>) => closeFinishedChildren(runningMap.values(), new Map(Object.entries(phases)));
 
       pi.fire("session_start", {}, ctx);
-      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask · /flock"), true, header());
+      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask ×1 · /flock"), true, header());
       const finished = child();
       tick({ "%1": "done" });
       assert.deepEqual(killed(), [], "off by default");
 
       await flock.handler("autoclose on", ctx);
       assert.equal(notes.at(-1), "Autoclose on: a child closes once it reports done.");
-      assert.match(header(), /delegate ● autospawn ○ autoclose ● review ask ╮$/);
+      assert.match(header(), /delegate ● autospawn ○ autoclose ● review ask ×1 ╮$/);
       const unmerged = child({ merged: false });
       const plain = child({ cwd: join(dir, "plain"), sourceCwd: join(dir, "plain"), merged: undefined });
       const asking = child({ questions: new Map([["q-1", { question: "?" }]]) });
@@ -1465,7 +1465,7 @@ describe("/flock autoclose", () => {
       // A new session starts with autoclose off.
       runningMap.clear();
       pi.fire("session_start", {}, ctx);
-      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask · /flock"), true, header());
+      assert.equal(header().endsWith("delegate ● autospawn ○ autoclose ○ review ask ×1 · /flock"), true, header());
       const later = child();
       tick({ [later.surface]: "done" });
       assert.deepEqual(killed(), [finished.surface, unmerged.surface, plain.surface]);
