@@ -36,7 +36,7 @@ import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
-import { findLatestAssistantError, lastAssistantText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
+import { findLatestAssistantError, lastAssistantText, modelErrorText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { cardTitle, childPhase, createBorderSpinner, nextStep, readPhase, reviewCard, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
 import { askQuestionTool, buildQuestion, remainingQuestions } from "./child-question.ts";
 import { APPROVAL_DIALOG } from "./approval.ts";
@@ -58,6 +58,7 @@ type ReloadState = {
   reportedOrder: string | undefined;
   scopedGoal: string;
   goalState: ChildPhase;
+  failedText: string | undefined;
   pendingQuestions: string[];
   takenOver: string[];
 };
@@ -92,6 +93,8 @@ export default function (pi: ExtensionAPI) {
     else borderSpinner.stop();
   };
   // Open user-question dialogs, and the phase to go back to when the last one closes.
+  // The model error that failed the last turn (`model error: …`), for the failed card.
+  let failedText: string | undefined;
   let dialogsOpen = 0;
   let phaseBeforeDialog: ChildPhase = "working";
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
@@ -181,7 +184,7 @@ export default function (pi: ExtensionAPI) {
       order: cardOrder,
       location: displayPath(process.cwd()),
       details: [`Checkout: ${process.cwd()}`],
-      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0, stepMark?.step, stepMark?.text),
+      next: unmerged ? UNMERGED_NEXT_STEP : nextStep(goalState, dialogsOpen > 0, stepMark?.step, goalState === "failed" ? failedText : stepMark?.text),
     };
     // Under review, BLOCK or waiting for a review decision: not ready to close yet.
     const review = goalState === "done" ? reviewCard(reviewMark) : undefined;
@@ -258,7 +261,7 @@ export default function (pi: ExtensionAPI) {
     const reloaded = (globalThis as any)[RELOAD_STATE] as ReloadState | undefined;
     delete (globalThis as any)[RELOAD_STATE];
     if ((event as any)?.reason === "reload" && reloaded) {
-      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState } = reloaded);
+      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, failedText } = reloaded);
       pendingQuestions = new Set(reloaded.pendingQuestions);
       for (const id of reloaded.takenOver) takenOver.add(id);
     }
@@ -485,7 +488,7 @@ export default function (pi: ExtensionAPI) {
       const re = openOrderId;
       openOrderId = cancelRequested = undefined;
       try {
-        const text = lastAssistantText(messages) || "(no assistant text)";
+        const text = lastAssistantText(messages) || (errorInfo ? modelErrorText(errorInfo) : "(no assistant text)");
         const fields = parseReportFields(text);
         if (cancelled) fields.status = "cancelled";
         else if (errorInfo && fields.status === "unknown") fields.status = "failed";
@@ -506,6 +509,7 @@ export default function (pi: ExtensionAPI) {
         } catch {}
       }
     }
+    failedText = errorInfo ? modelErrorText(errorInfo) : undefined;
     goalState = childPhase({
       running: false,
       awaitingAnswer,
@@ -580,7 +584,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (event) => {
     if ((event as any)?.reason === "reload") {
-      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
+      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, failedText, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
       (globalThis as any)[RELOAD_STATE] = state;
     }
     if (inboxTimer) clearInterval(inboxTimer);

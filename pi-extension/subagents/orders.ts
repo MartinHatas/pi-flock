@@ -280,7 +280,9 @@ const reminderConfig = loadReminderConfig();
 export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, string>, config = reminderConfig): void {
   const lines: string[] = [];
   for (const running of runningSubagents.values()) {
-    const order = openOrders(running).accepted.at(-1);
+    const open = openOrders(running).accepted.at(-1);
+    // A2-35: an order whose report is queued or on its way to a busy lead is not idle without a report.
+    const order = open && !reportsInFlight(running.sessionFile).has(open) ? open : undefined;
     const phase = phases.get(running.surface);
     // Settled phases mean the child got its answers (e.g. the human answered in the pane).
     if (phase && phase !== "question" && phase !== "working") running.questions?.clear();

@@ -52,6 +52,7 @@ describe("subagent-done.ts", () => {
       assert.deepEqual(findLatestAssistantError(messages), {
         errorMessage: "Anthropic 529 Overloaded",
         stopReason: "error",
+        attempts: 1,
       });
     });
 
@@ -510,7 +511,7 @@ describe("persistent child reporting (subagent-done.ts)", () => {
     child.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "overloaded", content: [] }] });
     child.fire("agent_settled", { aborted: false });
     assert.match(card()[0], /^svc-a · ✗ FAILED/);
-    assert.equal(card()[3], "↪ Failed · read the error above, retry here, or /flock → Back to lead");
+    assert.equal(card()[3], "↪ Failed · model error: overloaded · retry here, or /flock → Back to lead");
     // The footer key is highlighted: bold in the failed colour, like the other next steps.
     assert.ok(child.rawProgressLines(120, { terminal: { rows: 40 } })[4].includes(`${paletteModule.PALETTE.failed.ansi}see the error · /flock → lead`));
     assert.equal(compact(), "✗ svc-a / see the error · /flock → lead");

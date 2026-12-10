@@ -322,6 +322,19 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
     const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
     return paint("reported", `${head}${text}${tail} `);
   }
+  // A failed report's text (a model error) under the failed row, only while no later order is open: a failure on an
+  // order whose report hasn't arrived (or on none) gets the generic hint, never an older order's error.
+  if (state === "failed") {
+    const report = agent.lastReport;
+    const open = openOrders(agent).accepted.at(-1);
+    if (report?.status !== "failed" || !report.re || (open && open !== report.re)) return paint("failed", "   ↳ ✗ failed · /fl → p peek ");
+    const head = `   ↳ ✗ ${reportHead(report)}`;
+    const tail = " · /fl → p peek";
+    const gist = reportGist(report.text);
+    const room = width - 2 - visibleWidth(head) - visibleWidth(tail) - 5;
+    const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
+    return paint("failed", `${head}${text}${tail} `);
+  }
   if (state === "parked") {
     const tail = ` · /flock → ${PARKED_KEYS}`;
     return paint("ready", `   ${parkedLine(agent.reply?.text, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);
