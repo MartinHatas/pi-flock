@@ -1892,12 +1892,13 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
         "Status: done\nContract changes: none outside this repo",
         "Status: done\nContract changes: No change crosses the repo boundary",
         "Status: done\nContract changes: GET /v2/odds now returns `price` as a string",
+        "Status: done\nContract changes: InternalOddsV2 event drops the price field; app repo must remove its parser dependency.",
       ];
       reports.forEach((report, i) => queueReport(provider.sessionFile, { v: 2, re: `wo-${i + 1}`, state: "report", report, aborted: false, fields: parseReportFields(report) }));
       deliverPendingReport(provider);
       const messages = sentMessages.map(({ message }) => message);
-      assert.equal(messages.length, 4);
-      assert.deepEqual(messages.map((message) => !!message.details.fields.contractChanges), [true, false, true, true]);
+      assert.equal(messages.length, 5);
+      assert.deepEqual(messages.map((message) => !!message.details.fields.contractChanges), [true, false, true, true, true]);
       for (const message of messages.slice(0, 3)) {
         assert.doesNotMatch(message.content, /Candidate consumers/, message.content);
         assert.equal(message.details.consumers, undefined);
@@ -1911,6 +1912,11 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
       assert.deepEqual(messages[3].details.consumers, ["web", "deploy"], "not a reviewer, an auto-exit or a read-only child");
       const card = plain(renderer(messages[3], { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
       assert.equal(card[card.indexOf("⇄ Contract changes · relay verbatim to web, deploy") + 1], "GET /v2/odds now returns `price` as a string");
+      // rv-9: an identifier that starts with "Internal" is a cross-repo change: note and relay prompt.
+      assert.deepEqual(messages[4].details.consumers, ["web", "deploy"]);
+      assert.match(messages[4].content, /Candidate consumers \(other repos, this session\): web/);
+      const odds = plain(renderer(messages[4], { expanded: false }, theme).render(160)).split("\n").map((line) => line.trim());
+      assert.equal(odds[odds.indexOf("⇄ Contract changes · relay verbatim to web, deploy") + 1], "InternalOddsV2 event drops the price field; app repo must remove its parser dependency.");
       assert.match(messages[3].content, new RegExp(`Candidate consumers \\(other repos, this session\\): web \\(live, ${webRepo}\\), deploy \\(closed, ${webRepo}\\)\\.`));
     } finally {
       runningMap.clear();
@@ -1946,7 +1952,7 @@ describe("protocol v2 questions and reports at the parent (P-6, P-7)", () => {
     const note = contractRelayNote(consumers).split("\n");
     assert.equal(note.length, 3);
     assert.equal(note[1], "Candidate consumers (other repos, this session): c0 (live, /src/c0), c1 (live, /src/c1), c2 (live, /src/c2), c3 (live, /src/c3), c4 (live, /src/c4), +2 more.");
-    for (const text of ["internal: renamed a private type", "none outside this repo", "Internal only: renamed a private type", "No change crosses the repo boundary"]) assert.ok(isInternalContract(text), text);
-    for (const text of ["GET /v2/odds now returns price as a string", "Added an internal field to the public API"]) assert.ok(!isInternalContract(text), text);
+    for (const text of ["internal: renamed a private type", "INTERNAL : renamed it", "none outside this repo", "Internal only: renamed a private type", "internal changes to the parser", "internal, no API change", "internal.", "No change crosses the repo boundary"]) assert.ok(isInternalContract(text), text);
+    for (const text of ["GET /v2/odds now returns price as a string", "Added an internal field to the public API", "InternalOddsV2 event drops the price field; app repo must remove its parser dependency.", "internal_api renamed `odds` to `price`", "internal-events topic drops `v`", "internal.OddsEvent drops `price`", "internals of /odds changed", "none outsiders", "no change crossesX"]) assert.ok(!isInternalContract(text), text);
   });
 });

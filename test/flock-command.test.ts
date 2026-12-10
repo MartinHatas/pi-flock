@@ -362,7 +362,9 @@ describe("/flock command (flock-command.ts)", async () => {
     for (const contract of ["internal: renamed a private type", "none outside this repo", "No change crosses the repo boundary"]) {
       assert.deepEqual(contractRelays([web(contract)] as any, target), [], contract);
     }
-    assert.deepEqual(contractRelays([web("GET /v2/odds returns price as a string")] as any, target), [{ from: "web", re: "wo-2", text: "GET /v2/odds returns price as a string" }]);
+    for (const contract of ["GET /v2/odds returns price as a string", "InternalOddsV2 event drops the price field; app repo must remove its parser dependency."]) {
+      assert.deepEqual(contractRelays([web(contract)] as any, target), [{ from: "web", re: "wo-2", text: contract }], contract);
+    }
   });
 
   it("ignores keys that don't apply to the selection, and unknown keys", async () => {
