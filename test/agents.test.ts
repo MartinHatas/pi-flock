@@ -487,7 +487,7 @@ describe("tool registration", () => {
     assert.match(result.content[0].text, /not a known agent/i);
   });
 
-  it("exposes a debloated schema: agent+task required, name/model/cwd/intent/worktree/repo/context_files optional, no override knobs", () => {
+  it("exposes a debloated schema: agent+task required, name/model/cwd/intent/worktree/branch/repo/context_files optional, no override knobs", () => {
     const { api, registeredTools } = createMockExtensionApi();
     (subagentsModule as any).default(api);
 
@@ -497,8 +497,8 @@ describe("tool registration", () => {
     const props = subagentTool.parameters.properties;
     assert.deepEqual(
       Object.keys(props).sort(),
-      ["agent", "context_files", "cwd", "intent", "model", "name", "repo", "task", "worktree"],
-      "only agent/task/name/model/cwd/intent/worktree/repo/context_files should remain",
+      ["agent", "branch", "context_files", "cwd", "intent", "model", "name", "repo", "task", "worktree"],
+      "only agent/task/name/model/cwd/intent/worktree/branch/repo/context_files should remain",
     );
     assert.deepEqual(
       [...(subagentTool.parameters.required ?? [])].sort(),

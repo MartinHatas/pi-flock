@@ -26,6 +26,10 @@ export interface StatusConfig {
   reviewMaxRounds: number;
   /** `flock.defaults`: the lead's settings in a new session (FS-1); a saved session restores its own. */
   flockDefaults: FlockDefaults;
+  /** `worktrees.branchPattern`: a `branch` passed to a worktree launch must match it; none by default. */
+  branchPattern?: RegExp;
+  /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
+  branchPatternError?: string;
 }
 
 /** Review modes, as review.ts REVIEW_MODES (not imported: review.ts loads state.ts, which loads this config). */
@@ -180,11 +184,28 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
   }
 
+  let branchPattern: RegExp | undefined;
+  let branchPatternError: string | undefined;
+  if (config.worktrees !== undefined) {
+    const worktrees = requireObject(config.worktrees, source, "worktrees");
+    rejectUnsupportedKeys(worktrees, ["branchPattern"], source, "worktrees");
+    const pattern = worktrees.branchPattern;
+    if (pattern !== undefined) {
+      if (typeof pattern !== "string" || !pattern) branchPatternError = "worktrees.branchPattern must be a non-empty regex string";
+      else {
+        try { branchPattern = new RegExp(pattern); }
+        catch (error) { branchPatternError = (error as Error).message; }
+      }
+    }
+  }
+
   return {
     enabled,
     lineLimit: DEFAULT_STATUS_LINE_LIMIT,
     reviewMaxRounds,
     flockDefaults,
+    ...(branchPattern ? { branchPattern } : {}),
+    ...(branchPatternError ? { branchPatternError } : {}),
   };
 }
 
@@ -208,6 +229,10 @@ function readStatusConfigFile(configPath: string, examplePath: string): { source
     throw error;
   }
 }
+
+/** The fix-it text for an unusable `worktrees.branchPattern`, or undefined when it is fine or unset. */
+export const branchPatternProblem = (config: Pick<StatusConfig, "branchPatternError">) =>
+  config.branchPatternError && `fix worktrees.branchPattern in config.json: ${config.branchPatternError}`;
 
 export function loadStatusConfig(
   configPath = DEFAULT_STATUS_CONFIG_PATH,

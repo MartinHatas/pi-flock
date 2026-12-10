@@ -74,10 +74,12 @@ export type DashboardReview = { id: string; line: string; running?: string; find
 export type DashboardView = {
   /** Painted title: duck, goal badge, state counts. */
   title: string;
-  goal?: Pick<Goal, "objective" | "criteria" | "leadMay" | "accepted"> & { status: string };
+  goal?: Pick<Goal, "objective" | "criteria" | "leadMay" | "accepted" | "ticket"> & { status: string };
   recap?: string;
   /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
   leadEdits?: string;
+  /** A config.json problem the user must fix (`fix worktrees.branchPattern in config.json: …`). */
+  configError?: string;
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
@@ -445,7 +447,7 @@ export class FlockDashboard {
   /** Goal, its criteria and the latest recap. */
   private goalLines(view: DashboardView, inner: number): string[] {
     const lines = view.goal
-      ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status} · ${goalChecks(view.goal)}`)}`,
+      ? [` ◎ ${oneLine(view.goal.objective)} ${dim(`· ${view.goal.status}${view.goal.ticket ? ` · ${view.goal.ticket}` : ""} · ${goalChecks(view.goal)}`)}`,
         ...view.goal.criteria.slice(0, 4).flatMap((criterion, i) => {
           // At most 3 rows a check, so the goal never squeezes out the child list.
           const rows = hangingWrap(`   ${view.goal?.accepted?.[i] ? `${PALETTE.done.ansi}✓${RESET}` : "•"} ${i + 1}. `, criterion, inner);
@@ -455,6 +457,7 @@ export class FlockDashboard {
         ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];
     if (view.leadEdits) lines.push(`${PALETTE.question.ansi} ✎ ${view.leadEdits}${RESET}`);
+    if (view.configError) lines.push(`${PALETTE.question.ansi} ⚠ ${view.configError}${RESET}`);
     lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /flock recap to write one"));
     return lines.map((line) => truncateToWidth(line, inner, "…"));
   }

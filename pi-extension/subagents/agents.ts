@@ -16,6 +16,12 @@ export const SubagentParams = Type.Object({
   task: Type.String({ description: "Task/prompt for the sub-agent" }),
   intent: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Stable workstream label for persistent children (e.g. repo, ops). Reuse the same intent for follow-ups. A distinct intent targeting an occupied checkout gets a fresh Git worktree from committed HEAD." })),
   worktree: Type.Optional(Type.Boolean({ description: "Create a new Git worktree from committed HEAD before launching a persistent child, even when the checkout is free. For an existing worktree, pass its path as cwd instead." })),
+  branch: Type.Optional(Type.String({
+    description:
+      "Branch for the new worktree (e.g. feat/ABC-1234) instead of pi-intent/<name>-<id>. Only with a worktree launch (worktree: true, or a distinct intent on an occupied checkout). " +
+      "Must be a valid, new local branch not checked out anywhere, matching the configured worktrees.branchPattern if any. " +
+      "The worktree starts from the source checkout's committed HEAD: make sure that checkout is on an up-to-date default branch first.",
+  })),
   name: Type.Optional(
     Type.String({
       description:
