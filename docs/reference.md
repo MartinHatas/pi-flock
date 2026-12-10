@@ -1,0 +1,174 @@
+# Reference
+
+Tools, commands, dashboard keys, configuration, environment variables, profiles and troubleshooting.
+
+- [Tools](#tools)
+- [Commands](#commands)
+- [Dashboard keys](#dashboard-keys)
+- [Lead shortcuts](#lead-shortcuts)
+- [Config file](#config-file)
+- [Environment variables](#environment-variables)
+- [Profiles](#profiles)
+- [Troubleshooting](#troubleshooting)
+
+## Tools
+
+The spawning tools are active only while flock mode is on.
+
+| Tool | Where | Use |
+| --- | --- | --- |
+| `subagent({ agent, task, name?, cwd?, model?, intent?, worktree?, branch?, repo?, context_files? })` | lead | Launch a profile in a new pane. `cwd` sets the directory, `model` overrides the profile's model, `intent` labels a workstream, `worktree` forces a fresh worktree, `branch` names a new worktree's branch, `repo` clones a Git URL, `context_files` lists files to read first. See [delivery.md](delivery.md). |
+| `subagent_message({ name, message, kind?, re? })` | lead | Send an `order`, `answer`, `info` or `cancel`, or reopen a closed child. See [message delivery](delivery.md#message-delivery). |
+| `subagents_list()` | lead | List the profiles this session can spawn. |
+| `subagent_review({ name, note?, skip?, reason?, sha? })` | lead, review gate `auto` | Start the gate's reviewer on a waiting report, or skip it with a `reason`. See [review-gate.md](review-gate.md#auto-the-lead-decides). |
+| `ask_user_question({ question, details?, options?, multiSelect? })` | lead | Ask you in a dialog in the lead pane. `options` are `{ label, description?, value? }`. See [workflow.md](workflow.md#the-lead-asks-you). |
+| `ask_question({ question, audience?, options?, multiSelect? })` | child | Ask for a decision. `audience: "orchestrator"` (default) asks the lead and waits for `answer re q-N`. `"user"` opens a dialog in the child's pane and returns `User answered: …` or `User cancelled the question.`; the answer stays in the child's transcript, so never type secrets. `options`: max 6, `{ label, description? }`; `multiSelect` joins answers with `, `. |
+| `safe_bash` | child with `safe_bash` in `tools` | `bash` that blocks destructive commands (`sudo`, `rm -rf /`, `curl … \| sh` and similar). `scout`, `reviewer` and `oracle` use it. |
+
+## Commands
+
+`/flock` and `/fl` are the same command, in the lead and in child panes. Tab completes actions, child names, goal subcommands, recap settings, profiles and `on`/`off`; each setting shows its current value and shortcut (`as` reads `autospawn — currently ○ off · Ctrl+Alt+S`). A missing child name, goal text or profile opens a picker or editor; an unknown action opens the dashboard. Goal actions don't start an agent turn.
+
+| Command | Use |
+| --- | --- |
+| `/fl` | Open the [dashboard](ui.md#flock-dashboard) (`Ctrl+Alt+F`). |
+| `/fl settings` | The [settings panel](ui.md#settings-panel) (dashboard `,`). |
+| `/fl progress` | Scrollable text view: goal and checks, each child's status and open orders, the recap. |
+| `/fl legend` | What each state colour, glyph and mark means. |
+| `/fl focus [name]` / `peek [name]` | Focus a child's pane, or show its screen in a popup. |
+| `/fl close [name]` | Kill a child's pane after a confirmation. |
+| `/fl worktrees` | List flock worktrees; prune the merged, clean ones (asks first). See [workflow.md](workflow.md#close). |
+| `/fl spawn <profile> [task]` | Ask the lead to spawn a profile; without a task an editor opens. Needs flock mode on. |
+| `/fl goal set\|check\|uncheck\|lead-may\|notes\|ticket\|show\|pause\|resume\|complete\|clear` | The goal. See [workflow.md](workflow.md#goal). |
+| `/fl recap` | Write a recap of this session now. |
+| `/fl recap on\|off\|status` | Automatic recaps on or off for this session, or show them, the idle delay and the model. |
+| `/fl recap delay <seconds>` | Idle seconds before an automatic recap (1–86400). |
+| `/fl on\|off` | Flock (delegate) mode. `off` asks first while children are open or autospawn is on; when already off it changes nothing. |
+| `/fl autospawn [on\|off]` | Skip or restore launch approval; no argument toggles. Short: `/fl as`. |
+| `/fl autoclose [on\|off]` | Close finished children by themselves; no argument toggles. Short: `/fl ac`. |
+| `/fl review [off\|ask\|auto\|always]` | The [review gate](review-gate.md); no argument cycles. Short: `/fl rv [mode]`. |
+| `/fl review rounds <n\|unlimited>` | Reviews per fix loop. Short: `/fl rr <n\|unlimited>`. |
+| `/fl review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
+
+In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so Enter takes it; also `/flock lead`), **Progress** (persistent children) and **Tools list** (`Ctrl+Alt+O`). `/flock recap` works there too.
+
+## Dashboard keys
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓`, `k` / `j` | In the list: select a child or one of its review lines. In the details: scroll a line. |
+| `Enter` / `→` | Move into the details. On a review line: scroll to that review; on a running one, `Enter` focuses its reviewer's pane. |
+| `←` | From the details back to the list. |
+| `PgUp` / `PgDn`, `Shift+↑` / `Shift+↓`, `Home` / `End` | Scroll the details or `?` help, from either side. |
+| `Esc` | In the details: back to the list. In the list: close the dashboard. |
+| `f` | Focus the child's pane (closes the dashboard). On a `review?` child (`f decide`): open the review dialog. |
+| `p` | Peek at the child's screen. |
+| `m` | Message the child: answer (first while a question to the lead is open), new order or info. On a closed child, `m reopen` writes its next order and reopens it after the launch preview. When another live child in a different repo reported cross-repo contract changes, `m` also offers `Relay contract from <child> (order N)`. |
+| `a` | Answer the child's question to the lead; with several, pick one. A dialog in the child's pane is answered there (`f`). |
+| `x` | Cancel an order (asks first: `Cancel order 7 for api? — <first line>`). With several, pick one; the running one is listed first. |
+| `c` | Close the child (asks first). |
+| `n` | Ask the lead for the next step of a child waiting for one; once per lead run. |
+| `r` | Review now: the commit of the child's last report, else its checkout's `HEAD`. |
+| `w` | List flock worktrees and prune the merged, clean ones (asks first). |
+| `g` | Goal: set, add a check, accept or uncheck, lead may also…, show, pause, resume, complete, clear. |
+| `s` | Spawn a profile: pick it, name the child (empty takes the free default such as `repo-2`; a taken name is asked again), write the task. |
+| `l` | Legend. |
+| `o` | Delegate (flock mode) on or off. Turning it off with children open or autospawn on asks first and says open children keep working and can still report. |
+| `u` | Autospawn on or off. |
+| `d` | Autoclose on or off. |
+| `v` | Review gate off → ask → auto → always. |
+| `,` | Settings panel; `Esc` there comes back. |
+| `?` | What to do in each state, and the key help. |
+
+`o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back on the same child.
+
+## Lead shortcuts
+
+| Key | Does | Same as |
+| --- | --- | --- |
+| `Ctrl+Alt+F` | Open the dashboard (in a child: the `/flock` menu) | `/fl` |
+| `Ctrl+Alt+D` | Toggle delegate (flock mode) | `o` |
+| `Ctrl+Alt+S` | Toggle autospawn | `u` |
+| `Ctrl+Alt+C` | Toggle autoclose | `d` |
+| `Ctrl+Alt+R` | Cycle the review gate | `v` |
+| `Ctrl+Alt+O` | Show or hide a child's tools list (child panes) | `/flock` → Tools list |
+| `Ctrl+O` | Expand collapsed result messages | |
+
+`Ctrl+Alt+D/S/C/R` work only in the lead. Some terminals swallow `Ctrl+Alt` keys: see [Troubleshooting](#troubleshooting).
+
+## Config file
+
+Copy [`config.json.example`](../config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example. `status.enabled` is required. An unknown key inside `status`, `flock`, `flock.defaults`, `review` or `worktrees`, or a value of the wrong type, stops pi-flock from loading with `Invalid subagent status config in <file>: …`; only a bad `worktrees.branchPattern` regex is soft.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `status.enabled` | `true` | Live status labels in the panel, and stall/recover notes for non-interactive children. With `false`, rows show `starting…` until a phase applies. |
+| `flock.defaults.delegate` | `true` | Flock mode in a new session. |
+| `flock.defaults.autospawn` | `false` | Autospawn in a new session. Keep it off unless every new session should launch without the approval preview. |
+| `flock.defaults.autoclose` | `false` | Autoclose in a new session. |
+| `flock.defaults.review` | `"ask"` | Review gate mode in a new session: `off`, `ask`, `auto` or `always`. |
+| `flock.defaults.rounds` | `1` | Round cap in a new session: an integer ≥ 1 or `"unlimited"`. |
+| `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
+| `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
+
+A saved session restores its own settings instead (see [ui.md](ui.md#settings-panel)).
+
+## Environment variables
+
+Set these before you start the lead.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `PI_FLOCK_WORKSPACE` | `~/workspace` | Where `subagent({ repo })` clones repositories (`<root>/<repo name>`). |
+| `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
+| `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind once when a child's question waits longer: the lead's model for a question to the lead (counted from when the lead got it), a toast and a bell for a dialog in a child's pane. Needs status tracking. |
+| `PI_FLOCK_ORDER_REMIND_MS` | `900000` (15 min) | Remind the lead once when a child sits idle with an accepted, unreported order. The clock waits while that order's report is queued, held by the gate or on its way. Needs status tracking. |
+| `PI_RECAP_AUTO` | unset | `on` or `off` forces automatic recaps; unset, they run in the lead and `repo` children. |
+| `PI_RECAP_DELAY_SECONDS` | unset | Idle seconds before an automatic recap (1–86400); overrides `recap.local.json`. |
+| `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the panel duck. |
+| `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
+
+pi-flock sets other `PI_SUBAGENT_*` variables on children itself, such as `PI_SUBAGENT_ORDER` (the order id of a spawn or reopen task). Don't set them by hand.
+
+## Profiles
+
+The bundled profiles are in [`agents/`](../agents/); the [README](../README.md#profiles) lists them. Add your own in `.pi/agents/` (one project) or `~/.pi/agent/agents/` (all projects). For duplicate names, project beats global beats bundled.
+
+| Frontmatter | Meaning |
+| --- | --- |
+| `name`, `description` | Identifier, and the description `subagents_list` shows. |
+| `model`, `thinking`, `skills` | Model ID, thinking level, comma-separated skills. |
+| `cwd` | Default directory; a spawn's `cwd` overrides it. |
+| `tools` | Comma-separated tool allowlist. Omit it, as `repo` does, for normal extension and tool discovery. |
+| `subagent_agents` | Profiles this child may spawn. |
+| `system-prompt` | `append` or `replace` uses the body as a system prompt; otherwise the body goes into the task. |
+| `auto-exit` | `true` exits when done; `false` keeps the pane open and reports each work order. |
+| `interactive` | Whether the child is user-driven. Non-interactive children wake the lead when they stall or recover. Defaults to the opposite of `auto-exit`. |
+| `disable-model-invocation` | `true` hides the profile from `subagents_list`. |
+
+- Any persistent profile (`auto-exit: false`, yours included) works like `repo`: intents, worktrees, the work order's goal, the full card.
+- An auto-exit child stays open while it has an unanswered question or running children of its own.
+- A profile with `tools` runs Pi with `--no-extensions` and `--tools`, plus the extensions that provide its allowed tools. That limits what the model sees; it is not an OS sandbox. Other extensions can register their tool's path with `globalThis.__pi_interactive_subagents.registerToolExtension(name, path)`.
+- The helper profiles come from [pi-subagents](https://github.com/nicobailon/pi-subagents/tree/main/agents). Its external-CLI profiles (`claude-code`, `codex-exec`, `cursor-agent` and their `-writer` variants) are left out: pi-flock runs only Pi children.
+
+### Model fallback
+
+At spawn and reopen, pi-flock looks the profile's model up in the lead's Pi model registry.
+
+- Unknown, or no auth for it: the child runs your default model (the lead's current one), with the profile's thinking level when that model supports it, else the preview adds `thinking high not supported by <provider>/<model> → dropped`. The preview, the tool result and the lead's `started` line show `model github-copilot/claude-opus-5.5 unavailable → using your default <provider>/<model>`.
+- A model only a project's `.pi/agent/models.json` defines looks unknown to the lead, so that child gets your default too.
+- The registry lookup fails: the pin is kept, and the preview notes `model … not checked (model registry error: …) → keeping it`.
+- A model you pass as `model` is never swapped: unavailable, the launch fails with `Model … is unavailable (…). It was requested explicitly …`.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
+| New panes open, but the shell eats or garbles the launch command | Slow shell init (direnv, devenv). Raise `PI_SUBAGENT_SHELL_READY_DELAY_MS`, for example `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
+| After a reload, a child is missing from the panel | Reload or resume the same lead session from the same tmux window. Panes started by older versions carry no tag and can't reconnect; finish them by hand. |
+| A close message lists `undelivered message(s)`, `may have been delivered already` or `Orders accepted but never reported` | The child closed with open work. pi-flock keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Messages taken just before it stopped may or may not have run; after a restart the child lists them instead of running them again. Check what ran, then resend with `subagent_message`, which reopens the child. |
+| `model … unavailable → using your default …` | Pi lacks the profile's model or auth for its provider (`github-copilot`, `openai-codex`). Configure it in Pi (a reopen checks again), or copy the profile to `~/.pi/agent/agents/` with a model you have. |
+| `Model … is unavailable (…). It was requested explicitly …` | The spawn's `model` names a model you can't use. Configure it in Pi or spawn without `model`. |
+| `Ctrl+Alt+F`, `Ctrl+Alt+O` or `Ctrl+Alt+D/S/C/R` do nothing | Your terminal sends Option as a character, not Meta. Use `/fl`, `/fl settings` and, in a child, `/flock` → **Tools list**. Or make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
+| Pane border buttons (`[⤢ zoom]`, `[⧉ float]`, `[✕ close]`) ignore clicks | tmux mouse mode is off. Add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on`. |
