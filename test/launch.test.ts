@@ -650,7 +650,7 @@ describe("multi-repo orchestration", () => {
 
     const fresh = boot([]);
     assert.ok(fresh.active.includes("subagent"));
-    assert.deepEqual(fresh.panel(), ["🦆 FLOCK · no children · delegate ● autospawn ○ autoclose ○ review ask ×1 · /flock"]);
+    assert.deepEqual(fresh.panel(), ["🦆 ● flock · no children · ○ autospawn | ○ autoclose | review ask ×1 · /fl"]);
     assert.deepEqual([...fresh.widgets.keys()], ["flock-panel"], "no workflow-progress card, no subagent-status box");
     assert.equal(fresh.status.orchestrator, undefined, "no footer status");
     assert.equal(fresh.status["auto-approve"], undefined);
@@ -658,7 +658,7 @@ describe("multi-repo orchestration", () => {
 
     const off = boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]);
     assert.equal(off.active.includes("subagent"), false);
-    assert.deepEqual(off.panel(), ["🦆 flock off · /flock"]);
+    assert.deepEqual(off.panel(), ["🦆 ○ flock · /fl"]);
 
     const child = boot([], "/tmp/child.jsonl");
     assert.equal(child.active.includes("subagent"), false);

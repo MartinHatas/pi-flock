@@ -220,7 +220,11 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
+/** `● autospawn | ○ autoclose | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
+const panelSwitches = (panel: PanelState) =>
+  `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
+/** Bold `🦆 ● flock`: the duck, flock mode's dot, the name. */
+const flockName = (duck: string, on: boolean) => `${BOLD}${duck}${RST} ${switchDot(on)} ${BOLD}flock${RST}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -228,11 +232,11 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
   return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
 }
 
-/** Header title: duck + FLOCK, the goal badge and the state counts (glyph counts when `short`). */
+/** Header title: duck, flock mode's dot and name, the goal badge and the state counts (glyph counts when `short`). */
 function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean } = {}): string {
   const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
   const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadges[panel.goal.status].label) : "";
-  return [opts.name !== false ? `${BOLD}${panelDuck(states, now)} FLOCK${RST}` : "", badge, counts].filter(Boolean).join(" · ");
+  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts].filter(Boolean).join(" · ");
 }
 
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then truncate. */
@@ -445,12 +449,12 @@ function rowLines({ agent, state, label, review }: PanelRow, width: number, now:
  */
 export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
   if (width <= 0) return [];
-  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 flock off · /flock${RST}`, stats, width)];
+  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 ○ flock · /fl${RST}`, stats, width)];
   const now = Date.now();
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    const line = lineWithBits(`${BOLD}🦆 FLOCK${RST} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/flock${RST}`, stats, width);
+    const line = lineWithBits(`${flockName("🦆", true)} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, stats, width);
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }

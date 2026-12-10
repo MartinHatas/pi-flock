@@ -233,7 +233,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // The dashboard's rows: same state, status label and open orders.
     const rows = childRows([...runningSubagents.values()], live.childPhases, now);
     const counts = formatStateCounts(rows.map((row) => row.state));
-    const badge = goal ? goalBadges[goal.status] : { label: "🦆 FLOCK", color: "accent" } as const;
+    const badge = goal ? goalBadges[goal.status] : { label: "🦆 flock", color: "accent" } as const;
     return {
       title: badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
       spinning: rows.some(({ snapshot }) => snapshot.kind === "active"),
