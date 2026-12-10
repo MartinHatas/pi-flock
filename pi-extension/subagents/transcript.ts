@@ -24,8 +24,12 @@ const dim = (text: string) => `${PALETTE.ready.ansi}${text}${RESET}`;
  * shows. Never wraps.
  */
 export function compactLine(head: string, width: number, tail = FL_TAIL): string {
+  head = flatRow(head);
   const end = dim(` · ${tail}`);
   const room = width - visibleWidth(end);
   if (room < 1) return truncateToWidth(head, Math.max(0, width), "…");
   return `${truncateToWidth(head, room, "…")}${end}`;
 }
+
+/** A row's text on one row: line breaks, tabs and other control characters become a space; colour escapes (ESC) stay. */
+export const flatRow = (text: string) => text.replace(/[\x00-\x1a\x1c-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");

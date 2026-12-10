@@ -65,6 +65,7 @@ import {
 
 import {
   firstLineQuoted,
+  modeRow,
   registerMessageRenderers,
   reviewChipText,
   toolLine,
@@ -114,7 +115,7 @@ import {
 import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
-import { compactRow, setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
+import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { loadEvents, recordEvent, toolEvent } from "./events.ts";
 import {
   FIRST_ORDER,
@@ -755,10 +756,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           ? theme.fg("dim", ` in ${displayPath(partialArgs.cwd)}`)
           : "";
         // DX-6 compact: one line while it launches; the result row replaces it once launched.
-        if (compactRow(context?.expanded)) {
-          const preview = firstLineQuoted(task);
-          return toolLine(`${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
-        }
+        const preview = firstLineQuoted(task);
+        const compact = toolLine(`${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
         let text =
           "○ " +
           theme.fg("toolTitle", theme.bold(name)) +
@@ -780,17 +779,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           }
         }
 
-        return new Text(text, 0, 0);
+        return modeRow(context?.expanded, compact, new Text(text, 0, 0));
       },
 
       renderResult(result, opts, theme, context) {
         const details = result.details as any;
         const name = details?.name ?? "(unnamed)";
-        if (context?.state) context.state.launched = false;
+        if (context?.state) context.state.launched = details?.status === "started";
+        return modeRow(opts.expanded, launchedRow(), fullRow());
 
-        // DX-6 compact: `⊕ launched api (repo) on feat/x · worktree …/api-1a2b`; refusals and errors stay whole below.
-        if (details?.status === "started" && compactRow(opts.expanded)) {
-          if (context?.state) context.state.launched = true;
+        // DX-6 compact: `⊕ launched api (repo) on feat/x · worktree …/api-1a2b`; refusals and errors stay whole (the full row).
+        function launchedRow() {
+          if (details?.status !== "started") return undefined;
           const args = (context?.args ?? {}) as Record<string, unknown>;
           const agent = details.agent && details.agent !== name ? theme.fg("dim", ` (${details.agent})`) : "";
           const where = details.worktree
@@ -800,22 +800,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
         }
 
-        // "Started" result — tool returned immediately
-        if (details?.status === "started") {
-          return new Text(
-            theme.fg("accent", "⟳") +
-              " " +
-              theme.fg("toolTitle", theme.bold(name)) +
-              theme.fg("dim", " — started") +
-              modelNoteLines(details, theme),
-            0,
-            0,
-          );
-        }
+        function fullRow() {
+          // "Started" result — tool returned immediately
+          if (details?.status === "started") {
+            return new Text(
+              theme.fg("accent", "⟳") +
+                " " +
+                theme.fg("toolTitle", theme.bold(name)) +
+                theme.fg("dim", " — started") +
+                modelNoteLines(details, theme),
+              0,
+              0,
+            );
+          }
 
-        // Fallback (shouldn't happen)
-        const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-        return new Text(theme.fg("dim", text), 0, 0);
+          // Fallback (shouldn't happen)
+          const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+          return new Text(theme.fg("dim", text), 0, 0);
+        }
       },
     }));
 
@@ -958,24 +960,23 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
       renderCall(args, theme, context) {
         const target = args.name ?? "(unknown)";
-        if (compactRow(context?.expanded)) {
-          const preview = firstLineQuoted(args.message);
-          return toolLine(`${theme.fg("accent", "→")} ${theme.fg("toolTitle", theme.bold(target))} ${args.kind ?? "order"}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.sent);
-        }
-        return new Text(
-          "○ " + theme.fg("toolTitle", theme.bold(target)) + theme.fg("dim", " — message"),
-          0,
-          0,
+        const preview = firstLineQuoted(args.message);
+        return modeRow(
+          context?.expanded,
+          toolLine(`${theme.fg("accent", "→")} ${theme.fg("toolTitle", theme.bold(target))} ${args.kind ?? "order"}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.sent),
+          new Text("○ " + theme.fg("toolTitle", theme.bold(target)) + theme.fg("dim", " — message"), 0, 0),
         );
       },
 
       renderResult(result, opts, theme, context) {
         const details = result.details as any;
-        if (context?.state) context.state.sent = false;
+        const sent = details?.status === "steered" || details?.status === "started";
+        if (context?.state) context.state.sent = sent;
+        return modeRow(opts.expanded, sentRow(), fullRow());
 
-        // DX-6 compact: `→ api order 4 queued · "Fix rv-1 findings"`, `⊕ reopened api · order 2 queued`; errors stay whole below.
-        if ((details?.status === "steered" || details?.status === "started") && compactRow(opts.expanded)) {
-          if (context?.state) context.state.sent = true;
+        // DX-6 compact: `→ api order 4 queued · "Fix rv-1 findings"`, `⊕ reopened api · order 2 queued`; errors stay whole (the full row).
+        function sentRow() {
+          if (!sent) return undefined;
           const args = (context?.args ?? {}) as Record<string, unknown>;
           const name = theme.fg("toolTitle", theme.bold(details.name ?? args.name ?? "subagent"));
           const preview = firstLineQuoted(args.message);
@@ -988,32 +989,34 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
         }
 
-        if (details?.status === "steered") {
-          return new Text(
-            theme.fg("success", "✓") +
-              " " +
-              theme.fg("toolTitle", theme.bold(details.name ?? "subagent")) +
-              theme.fg("dim", " — message delivered"),
-            0,
-            0,
-          );
-        }
+        function fullRow() {
+          if (details?.status === "steered") {
+            return new Text(
+              theme.fg("success", "✓") +
+                " " +
+                theme.fg("toolTitle", theme.bold(details.name ?? "subagent")) +
+                theme.fg("dim", " — message delivered"),
+              0,
+              0,
+            );
+          }
 
-        if (details?.status === "started") {
-          return new Text(
-            theme.fg("accent", "⟳") +
-              " " +
-              theme.fg("toolTitle", theme.bold(details.name ?? "Resume")) +
-              theme.fg("dim", " — resumed") +
-              modelNoteLines(details, theme),
-            0,
-            0,
-          );
-        }
+          if (details?.status === "started") {
+            return new Text(
+              theme.fg("accent", "⟳") +
+                " " +
+                theme.fg("toolTitle", theme.bold(details.name ?? "Resume")) +
+                theme.fg("dim", " — resumed") +
+                modelNoteLines(details, theme),
+              0,
+              0,
+            );
+          }
 
-        // Fallback / error
-        const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-        return new Text(theme.fg("dim", text), 0, 0);
+          // Fallback / error
+          const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+          return new Text(theme.fg("dim", text), 0, 0);
+        }
       },
 
       execute: (_toolCallId, params, signal, _onUpdate, ctx) => messageChild(ctx, params, signal),
@@ -1048,23 +1051,22 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     renderCall(args, theme, context) {
       const text = `◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`;
       // DX-6 compact: the result row (`◉ rv-3 started for api`) replaces it once decided.
-      return compactRow(context?.expanded) ? toolLine(text, () => !!context?.state?.decided) : new Text(text, 0, 0);
+      return modeRow(context?.expanded, toolLine(text, () => !!context?.state?.decided), new Text(text, 0, 0));
     },
     // `◉ rv-2 started` / `– review skipped: <reason>` chips; a refusal stays dim text.
     renderResult(result, opts, theme, context) {
       const details = (result.details ?? {}) as { id?: string; skipped?: boolean; reason?: string; state?: string; error?: string };
       const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
       const decided = !!details.skipped || (!!details.id && !details.error);
-      if (context?.state) context.state.decided = decided && compactRow(opts.expanded);
-      if (decided && compactRow(opts.expanded)) {
-        const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
-        return toolLine(details.skipped
-          ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
-          : `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}`);
-      }
-      if (details.skipped) return new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0);
-      if (details.id && !details.error) return new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0);
-      return new Text(theme.fg("dim", text), 0, 0);
+      if (context?.state) context.state.decided = decided;
+      const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
+      const compact = decided ? toolLine(details.skipped
+        ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
+        : `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}`) : undefined;
+      const full = details.skipped ? new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0)
+        : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0)
+        : new Text(theme.fg("dim", text), 0, 0);
+      return modeRow(opts.expanded, compact, full);
     },
     async execute(_toolCallId, params) {
       const child = [...runningSubagents.values()].find((item) => item.name === params.name);

@@ -7,7 +7,7 @@ import { displayPath, humanIds, oneLine } from "./display.ts";
 import { formatReportChip, isInternalContract, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
 import { live, PANE_CLOSED } from "./state.ts";
-import { compactLine, compactRow, FL_TAIL } from "./transcript.ts";
+import { compactLine, compactRow, FL_TAIL, flatRow } from "./transcript.ts";
 import { messageEvent } from "./events.ts";
 
 export function formatElapsed(seconds: number): string {
@@ -92,7 +92,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
 
     return {
       render(width: number): string[] {
-        if (compactRow(options.expanded)) return [compactMessageLine("subagent_result", message, theme, width)!];
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_result", message, theme, width);
+        if (line) return [line];
         const name = details.name ?? "subagent";
         const exitCode = details.exitCode ?? 0;
         const errorMessage = typeof details.errorMessage === "string" ? details.errorMessage : "";
@@ -211,7 +212,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
 
     return {
       render(width: number): string[] {
-        if (compactRow(options.expanded)) return [compactMessageLine("subagent_status", message, theme, width)!];
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_status", message, theme, width);
+        if (line) return [line];
         const lineWidth = Math.max(0, width - 6);
         const contentLines = [
           `${stateFg("working", "•")} ${theme.fg("toolTitle", theme.bold("Subagent status"))}`,
@@ -235,7 +237,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   // ── display-only child notes: takeover (P-10) and a user question asked in the child's pane (U-8) ──
   const renderChildNote = (customType: string) => (message: { content: unknown; details?: unknown }, options: { expanded?: boolean }, theme: any) => ({
     render(width: number): string[] {
-      if (compactRow(options.expanded)) return [compactMessageLine(customType, message, theme, width)!];
+      const line = compactRow(options.expanded) && compactMessageLine(customType, message, theme, width);
+      if (line) return [line];
       const text = typeof message.content === "string" ? message.content : "";
       return ["", stateFg("ready", truncateToWidth(`  ↪ ${humanIds(oneLine(text))}`, width))];
     },
@@ -246,7 +249,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   pi.registerMessageRenderer("flock_user_message", (message, options, theme) => ({
     invalidate() {},
     render(width: number): string[] {
-      if (compactRow(options.expanded)) return [compactMessageLine("flock_user_message", message, theme, width)!];
+      const line = compactRow(options.expanded) && compactMessageLine("flock_user_message", message, theme, width);
+      if (line) return [line];
       const text = userMessageNote(message.details, typeof message.content === "string" ? message.content : "");
       return ["", stateFg("ready", truncateToWidth(`  ✉ ${text}`, width))];
     },
@@ -256,7 +260,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   pi.registerMessageRenderer("flock_ask_lead", (message, options, theme) => ({
     invalidate() {},
     render(width: number): string[] {
-      if (compactRow(options.expanded)) return [compactMessageLine("flock_ask_lead", message, theme, width)!];
+      const line = compactRow(options.expanded) && compactMessageLine("flock_ask_lead", message, theme, width);
+      if (line) return [line];
       const text = typeof message.content === "string" ? message.content : "";
       return ["", stateFg("reported", truncateToWidth(`  ✋ ${humanIds(oneLine(text))}`, width))];
     },
@@ -269,7 +274,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
 
     return {
       render(width: number): string[] {
-        if (compactRow(options.expanded)) return [compactMessageLine("subagent_undelivered", message, theme, width)!];
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_undelivered", message, theme, width);
+        if (line) return [line];
         const name = details.name ?? "subagent";
         const messages: string[] = details.messages ?? [];
         const openOrders: string[] = details.openOrders ?? [];
@@ -304,7 +310,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
 
     return {
       render(width: number): string[] {
-        if (compactRow(options.expanded)) return [compactMessageLine("subagent_question", message, theme, width)!];
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_question", message, theme, width);
+        if (line) return [line];
         const name = details.name ?? "subagent";
         const agentTag = details.agent ? theme.fg("dim", ` (${details.agent})`) : "";
         const bgFn = (text: string) => theme.bg("toolSuccessBg", text);
@@ -345,9 +352,10 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
     const details = message.details as any;
     if (!details?.review) return undefined;
     return {
-      render: (width: number) => compactRow(options.expanded)
-        ? [compactMessageLine("subagent_review", message, theme, width)!]
-        : renderReviewLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme),
+      render: (width: number) => {
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_review", message, theme, width);
+        return line ? [line] : renderReviewLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme);
+      },
     };
   });
 
@@ -355,7 +363,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
   pi.registerMessageRenderer("flock_review", (message, options, theme) => ({
     invalidate() {},
     render(width: number): string[] {
-      if (compactRow(options.expanded)) return [compactMessageLine("flock_review", message, theme, width)!];
+      const line = compactRow(options.expanded) && compactMessageLine("flock_review", message, theme, width);
+      if (line) return [line];
       const details = (message.details ?? {}) as any;
       const chip = reviewChipText({ phase: "reviewing", text: `${details.id ?? "review"} started` });
       return ["", truncateToWidth(`  ${chip}${stateFg("ready", ` · ${details.child ?? ""}${details.sha ? ` @${String(details.sha).slice(0, 7)}` : ""} · by you`)}`, width)];
@@ -368,7 +377,8 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
     if (!details) return undefined;
     return {
       render(width: number): string[] {
-        if (compactRow(options.expanded)) return [compactMessageLine("subagent_report", message, theme, width)!];
+        const line = compactRow(options.expanded) && compactMessageLine("subagent_report", message, theme, width);
+        if (line) return [line];
         return renderReportLines(details, typeof message.content === "string" ? message.content : "", options.expanded, width, theme);
       },
     };
@@ -485,16 +495,38 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
 /** The chip in its level's colour: errors red, warnings amber (a question for you, a reminder, open work), the rest plain. */
 const paintLevel = (level: string, text: string) => (level === "error" ? stateFg("failed", text) : level === "warn" ? stateFg("question", text) : text);
 
+const filled = (value: unknown) => typeof value === "string" && value.trim() !== "";
+/**
+ * Whether a message has what its compact line says: its child, its id and its text. Older sessions wrote thinner details
+ * (a dashboard send without `text`, an in-pane question without `question`); those, and any message missing them, render
+ * full rather than lose the words that matter.
+ */
+function compactable(customType: string, d: any, content: unknown): boolean {
+  switch (customType) {
+    case "subagent_report": case "subagent_result": case "subagent_undelivered": case "flock_ask_lead": return filled(d.name);
+    case "subagent_review": return filled(d.review?.child) && filled(d.review?.id);
+    case "flock_review": return filled(d.child) && filled(d.id);
+    case "subagent_question": return filled(d.name) && filled(d.id) && (!!d.settled || filled(d.question));
+    case "subagent_user_question": return filled(d.name) && filled(d.id) && (d.state === "user-answered" || (d.state === "asked-user" && filled(d.question)));
+    case "subagent_status": return Array.isArray(d.lines) && d.lines.some(filled);
+    case "subagent_takeover": case "subagent_inbox_note": return filled(d.name) && filled(content);
+    // As userMessageNote: an order needs its id, an answer or cancel its `re`.
+    case "flock_user_message": return filled(d.name) && filled(d.kind) && typeof d.text === "string" && (d.kind === "info" || filled(d.kind === "answer" || d.kind === "cancel" ? d.re : d.id));
+  }
+  return false;
+}
+
 /**
  * The compact line of a lead-side flock message: the same words as its feed event (events.ts `messageEvent`), cut to
  * `width` with the `· /fl` tail kept. A question that waits for an answer keeps its key hint (`/fl → a`; `/fl → f` for
  * one asked in the child's pane). A report adds what asks for attention past its chip: the review gate's state and a
- * contract to relay. Undefined: not a flock message.
+ * contract to relay. Undefined: not a flock message, or one too thin for a line (compactable): it renders full.
  */
 export function compactMessageLine(customType: string, message: { content: unknown; details?: unknown }, theme: any, width: number): string | undefined {
+  const details = (message.details ?? {}) as any;
+  if (!compactable(customType, details, message.content)) return undefined;
   const event = messageEvent({ customType, content: message.content, details: message.details });
   if (!event) return undefined;
-  const details = (message.details ?? {}) as any;
   const tail = customType === "subagent_question" && !details.settled ? `${FL_TAIL} → a`
     : customType === "subagent_user_question" && details.state === "asked-user" ? `${FL_TAIL} → f`
     : FL_TAIL;
@@ -502,7 +534,7 @@ export function compactMessageLine(customType: string, message: { content: unkno
     details.reviewChip && typeof details.review === "string" ? reviewChipText(details.reviewChip) : "",
     typeof details.fields?.contractChanges === "string" && !isInternalContract(details.fields.contractChanges) ? stateFg("question", "⇄ contract changes") : "",
   ].filter(Boolean) : [];
-  return compactLine([paintLevel(event.level, event.text), ...extra].join(theme.fg("dim", " · ")), width, tail);
+  return compactLine([paintLevel(event.level, oneLine(event.text)), ...extra].join(theme.fg("dim", " · ")), width, tail);
 }
 
 // ── DX-6: one-line tool rows for subagent, subagent_message and subagent_review in the compact transcript ──
@@ -510,7 +542,19 @@ export function compactMessageLine(customType: string, message: { content: unkno
 /** A tool row of one line, cut with `…`; `hidden()`, read at render time, empties it (the call row once its result row says it all). */
 export const toolLine = (line: string, hidden = () => false) => ({
   invalidate() {},
-  render: (width: number) => (hidden() ? [] : [truncateToWidth(line, Math.max(0, width), "…")]),
+  render: (width: number) => (hidden() ? [] : [truncateToWidth(flatRow(line), Math.max(0, width), "…")]),
+});
+
+/**
+ * A tool row that reads the transcript mode when it renders, so `/fl transcript` switches the rows already on screen
+ * (Pi keeps a row's components until it invalidates it). `compact` undefined: the full row in both modes (an error, a refusal).
+ */
+export const modeRow = (expanded: boolean | undefined, compact: { render(width: number): string[]; invalidate?(): void } | undefined, full: { render(width: number): string[]; invalidate?(): void }) => ({
+  invalidate() {
+    compact?.invalidate?.();
+    full.invalidate?.();
+  },
+  render: (width: number) => (compact && compactRow(expanded) ? compact : full).render(width),
 });
 
 /** The first non-empty line of a task or message, quoted, for a one-line row. */
