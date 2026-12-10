@@ -152,6 +152,7 @@ The round cap (default 1) limits reviews per fix loop. `/fl review <child>` or d
 | `/fl close [name]` | `c` | Close the child (asks first) |
 | `/fl worktrees` | `w` | List flock worktrees, prune merged clean ones |
 | `/fl settings` | `,` | Settings panel |
+| | `e` | Feed: every flock event of every child, newest at the bottom ([details](docs/ui.md#feed)) |
 | `/fl legend` | `l` / `?` | What each colour and glyph means / key help |
 
 `x` cancels an order, `s` spawns a profile. All commands and keys: [docs/reference.md](docs/reference.md#commands).

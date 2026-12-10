@@ -24,6 +24,7 @@ import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
+import { recordEvent, recordMessage } from "./events.ts";
 import { REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 
 /** off: no gate. ask: the user decides. auto: the lead decides (subagent_review). always: the reviewer starts. */
@@ -526,7 +527,18 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
     if (signal.aborted) return;
     decision = { ...base, skipped: "error", error: (error as Error)?.message ?? String(error), at: Date.now() };
   }
+  recordEvent(gateEvent(found, decision, reviewGate.mode === "always"));
   settle(file, decision);
+}
+
+/** DX-1: the gate's decision on a held report, as a feed event. */
+export function gateEvent(found: Pick<ReviewTarget, "child" | "sha" | "re">, decision: Decision, always: boolean): Parameters<typeof recordEvent>[0] {
+  const what = decision.skipped === "user" ? "you skipped the review"
+    : decision.skipped === "headless" ? "review skipped: no UI to ask"
+    : decision.skipped === "error" ? `review not decided: the dialog failed${decision.error ? ` (${oneLine(decision.error)})` : ""}`
+    : decision.lead ? "you handed the review decision to the lead"
+    : always ? `review gate always started ${decision.review}` : `you chose review ${decision.review}`;
+  return { kind: "gate", level: decision.skipped === "error" ? "error" : "info", child: found.child, re: decision.review ?? found.re, text: `${found.child} ◇ ${what} @${short(found.sha)}` };
 }
 
 /** Save `decision` for the held report `leader` and every report sharing it, release them, and deliver each once. */
@@ -659,7 +671,9 @@ export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; 
   if (record.state === "failed") return { ok: false, text: `Review ${record.id} of ${child.name} could not start: ${record.error}` };
   if (shared) return { ok: true, text: `Review ${record.id} of ${child.name} @${short(found.sha)} is already running (${record.reviewer}); its verdict arrives as the reviewer's result.` };
   const text = `You started review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} (${record.reviewer}); its verdict arrives as the reviewer's result.`;
-  live.pi?.sendMessage({ customType: "flock_review", content: text, display: true, details: { id: record.id, child: child.name, re: found.re, sha: found.sha, reviewer: record.reviewer } }, { triggerTurn: false });
+  const message = { customType: "flock_review", content: text, display: true, details: { id: record.id, child: child.name, re: found.re, sha: found.sha, reviewer: record.reviewer } };
+  live.pi?.sendMessage(message, { triggerTurn: false });
+  recordMessage(message);
   return { ok: true, text: humanIds(text) };
 }
 

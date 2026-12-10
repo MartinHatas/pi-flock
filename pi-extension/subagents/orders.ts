@@ -13,6 +13,7 @@ import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, read
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
 import { humanIds, oneLine } from "./display.ts";
+import { markSeen, recordMessage } from "./events.ts";
 import {
   live,
   observeRunningSubagent,
@@ -241,12 +242,16 @@ export function sendUserMessage(params: { name: string; kind: MessageKind; messa
 export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number }) {
   const { name, kind, id, re, reopened, seq } = note;
   const firstLine = note.text.trim().split("\n")[0];
-  live.pi?.sendMessage({
+  const message = {
     customType: "flock_user_message",
     content: `${reopened ? `You reopened "${name}" with order ${id}` : `You sent ${kind} ${id}${re ? ` re ${re}` : ""} to "${name}"`}${firstLine ? `: ${firstLine}` : ""}`,
     display: true,
     details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(note.text.trim() !== firstLine ? { full: note.text.trim() } : {}), ...(seq !== undefined ? { seq } : {}) },
-  }, { triggerTurn: false });
+  };
+  live.pi?.sendMessage(message, { triggerTurn: false });
+  recordMessage(message);
+  // DX-3: the user's own send is nothing new to them.
+  markSeen(name);
 }
 
 /**
@@ -279,6 +284,7 @@ const reminderConfig = loadReminderConfig();
 /** P-9: wake the orchestrator once per long-unanswered question or idle open order (interactive children too). */
 export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<string, string>, config = reminderConfig): void {
   const lines: string[] = [];
+  const about = new Set<string>();
   for (const running of runningSubagents.values()) {
     const open = openOrders(running).accepted.at(-1);
     // A2-35: an order whose report is queued or on its way to a busy lead is not idle without a report.
@@ -292,14 +298,16 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
       if (question && running.questions?.get(question)?.inPane) {
         live.ctx?.ui.notify(`${humanIds(line)} Answer it in its pane: /fl → f.`, "warning");
         ringBell(`${running.name} still waits for your answer in its pane`);
-      } else lines.push(line);
+      } else {
+        lines.push(line);
+        about.add(running.name);
+      }
     }
   }
   if (!lines.length) return;
-  pi.sendMessage(
-    { customType: "subagent_status", content: lines.join("\n"), display: true, details: { lines, overflow: 0 } },
-    { triggerTurn: true, deliverAs: "steer" },
-  );
+  const message = { customType: "subagent_status", content: lines.join("\n"), display: true, details: { lines, overflow: 0 } };
+  pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
+  recordMessage(message, about.size === 1 ? { child: [...about][0] } : {});
   updateWidget();
 }
 
@@ -340,6 +348,8 @@ function confirmHandoff(envelope: string, handoff: Handoff): boolean {
   if (!inLeadSession(envelope)) return false;
   handoffs.delete(envelope);
   handoff.apply();
+  // DX-1: one event per message, when it lands; one sent by an earlier lead session (before a /reload) recorded its own.
+  if (handoff.sends) recordMessage(handoff.message);
   try {
     unlinkSync(handoff.file);
   } catch {} // Gone already; a leftover file is read again and confirmed without a resend.
@@ -539,10 +549,10 @@ export function askLeadText(running: Pick<RunningSubagent, "name" | "lastReport"
 export function askLeadFor(running: RunningSubagent, phase: string | undefined): boolean {
   if (phase !== "reported" || !live.pi || !canAskLead(running)) return false;
   running.askedLead = { settles, at: Date.now() };
-  live.pi.sendMessage(
-    { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } },
-    { triggerTurn: true, deliverAs: "steer" },
-  );
+  const message = { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } };
+  live.pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
+  recordMessage(message);
+  markSeen(running.name);
   updateWidget();
   return true;
 }

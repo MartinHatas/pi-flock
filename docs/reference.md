@@ -78,10 +78,35 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `d` | Autoclose on or off. |
 | `v` | Review gate off → ask → auto → always. |
 | `,` | Settings panel; `Esc` there comes back. |
+| `e` | Feed: every flock event of every child instead of the list and details ([ui.md](ui.md#feed)). `e` or `Esc` goes back. In the feed: `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on). The dashboard's other keys don't apply in the feed. |
 | `?` | What to do in each state, and the key help. |
 | `Alt+1…9` | Focus the pane of the child numbered `N›`, from the list or the details. |
 
 `o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back on the same child.
+
+### Flock event log
+
+The lead keeps one TUI-only `flock_event` entry per flock event in its session (`pi.appendEntry`, never sent to the model): `{ v: 1, ts, kind, level, child?, re?, text, detail?, envelope? }`. `kind` is one of `report`, `result`, `review`, `gate`, `question`, `answer`, `order`, `info`, `status`, `undelivered`, `takeover`, `close`, `note`, `error`; `level` is `info`, `warn` or `error`; `re` is the order, question or review id (`wo-3`, `q-2`, `rv-1`); `text` is one line of at most 120 characters (`api ✓ reported done on order 3 · feat/x@abc1234`); `detail` is the full text; `envelope`, on report events only, is the report's handoff envelope (its file name in the child's `.reports/`), so `Enter` in the feed opens that report and not the order's latest (events without it open the order's latest report). What each message to the lead records:
+
+| Message to the lead | Event kind |
+| --- | --- |
+| `subagent_report` | `report` |
+| `subagent_result` | `close` (closed by you, auto-closed, ended while the lead was away), `result` (an auto-exit child's result), `error` (it failed) |
+| `subagent_review` | `review` (of the reviewed child, `re` = `rv-N`) |
+| `flock_review` | `review` (you started it by hand) |
+| `subagent_question` | `question` |
+| `subagent_user_question` | `question` (asked in its pane), `answer` (answered or cancelled there) |
+| `subagent_status` | `status` (reminders, stalls) |
+| `subagent_undelivered` | `undelivered` |
+| `subagent_takeover` | `takeover` |
+| `subagent_inbox_note` | `note` |
+| `flock_user_message` | `order`, `answer` or `info` (a cancel is an `order` event) |
+| `flock_ask_lead` | `note` |
+| `orchestrator_info` (in the child) | none in the child; the lead's or your info is an `info` event in the lead |
+
+The lead's own sends are events too: a spawn or order (`order`), an answer, info or cancel through `subagent_message`, a failed send (`error`), and its `subagent_review` decisions (`gate`); so are the review gate's decisions on a held report (`gate`). A message records its event once, when it lands in the lead session; one already there from before a `/reload` records nothing again. The events are read back from the session branch on start, `/reload`, resume and `/tree`; the feed and the unread marks read only that in-memory index. A child records nothing.
+
+`flock_seen` entries (`{ v: 1, child, ts }`) keep when you last looked at each child. A session with flock messages from before the log gets one `flock_events_since` entry (`{ v: 1, since }`) when it loads; there is no backfill.
 
 ## Lead shortcuts
 

@@ -1188,7 +1188,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       runningMap.delete(child.id);
       steps.push((view) => view.handleInput("m"));
       await flock();
-      assert.match(screens[1], /│ › ○ svc +│ ○ svc repo  closed  ✓ done · branch b@abc1234/);
+      assert.match(screens[1], /│ › ○ • svc +│ ○ svc repo  closed  ✓ done · branch b@abc1234/); // DX-3: its close note is unread
       assert.match(screens[1], /intent +fix-login/);
       // DT-1: the same timeline as a live child, from the lead's records.
       assert.match(screens[1], /━━ order 1[^]*✓ report done · b@abc1234/);
