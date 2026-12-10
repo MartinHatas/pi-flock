@@ -257,7 +257,11 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
       if (known && task) return host.spawn(ctx, profile, task);
       return void (await spawnFlow(ctx, host, known ? profile : undefined));
     }
-    case "on": case "off": return host.setFlock(ctx, action === "on");
+    case "on": return host.setFlock(ctx, true);
+    // Same guard as o, the panel and Ctrl+Alt+D: off asks first while children are open or autospawn is on.
+    case "off":
+      if (!state.flockOn) return ctx.ui.notify("Flock mode is already off.", "info");
+      return toggleFlock(ctx, host, "flock");
     case "settings": return settingsPanel(ctx, host);
     case "autospawn":
       if (!arg) return host.setAutoSpawn(ctx, !state.autoSpawn);

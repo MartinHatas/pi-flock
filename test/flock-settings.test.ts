@@ -7,6 +7,10 @@ import { flockCompletions, runFlock } from "../pi-extension/subagents/flock-comm
 import { FlockSettings, stepReviewMode, stepRounds } from "../pi-extension/subagents/flock-settings.ts";
 import { reviewGate } from "../pi-extension/subagents/review.ts";
 import { statusConfig } from "../pi-extension/subagents/state.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const [ESC, UP, DOWN, RIGHT, LEFT] = ["\x1b", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"];
@@ -49,6 +53,24 @@ describe("commands: argument-free toggles and aliases", () => {
     const h = lead();
     for (const args of ["autospawn", "autospawn", "autoclose", "autospawn on", "autoclose off", "review", "review", "review", "review", "review always", "review rounds 2", "review api"]) await h.run(args);
     assert.deepEqual(h.calls, ["autospawn true", "autospawn false", "autoclose true", "autospawn true", "autoclose false", "review auto", "review always", "review off", "review ask", "review always", "rounds 2", "review now api"]);
+  });
+
+  it("rv-14 P1: /flock off and /fl off ask first like o (autospawn on or children open); off when already off does nothing", async () => {
+    for (const state of [{ autoSpawn: true }, { children: [{ name: "api", label: "api" }] }]) {
+      const cancel = lead(state, [], [false]);
+      await cancel.run("off");
+      assert.deepEqual(cancel.calls, ["confirm:Turn flock mode off?"], "cancel keeps delegate on");
+      assert.equal(cancel.s.flockOn, true);
+      const yes = lead(state, [], [true]);
+      await yes.run("off");
+      assert.deepEqual(yes.calls, ["confirm:Turn flock mode off?", "delegate false"]);
+    }
+    const quiet = lead();
+    await quiet.run("off");
+    assert.deepEqual(quiet.calls, ["delegate false"], "nothing to keep running: no question");
+    const already = lead({ flockOn: false });
+    await already.run("off");
+    assert.deepEqual(already.calls, ["notify:Flock mode is already off."], "no prompt, no change");
   });
 
   it("as, ac, rv [mode] and rr <n|unlimited> are the same actions", async () => {
@@ -94,12 +116,24 @@ describe("/fl", () => {
     const flock = registeredCommands.find((c) => c.name === "flock");
     const fl = registeredCommands.find((c) => c.name === "fl");
     assert.ok(fl, "/fl registered");
-    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [], getEntries: () => [] } };
+    const answers: boolean[] = [];
+    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), confirm: async (title: string) => { notes.push(`confirm:${title}`); return answers.shift(); }, setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [], getEntries: () => [] } };
     await fl.handler("on", ctx);
     assert.ok(active.includes("subagent"));
     await fl.handler("off", ctx);
     assert.equal(active.includes("subagent"), false);
-    assert.deepEqual(notes, ["Flock mode on", "Flock mode off"]);
+    assert.deepEqual(notes.splice(0), ["Flock mode on", "Flock mode off"]);
+    // rv-14 P1: with autospawn on, /fl off and /flock off ask first; cancel keeps delegate on.
+    await fl.handler("on", ctx);
+    await fl.handler("as", ctx);
+    answers.push(false);
+    await fl.handler("off", ctx);
+    assert.ok(active.includes("subagent"), "cancelled: delegate stays on");
+    answers.push(true);
+    await flock.handler("off", ctx);
+    assert.equal(active.includes("subagent"), false);
+    await flock.handler("off", ctx);
+    assert.deepEqual(notes.filter((note) => /confirm|Flock mode/.test(note)), ["Flock mode on", "confirm:Turn flock mode off?", "confirm:Turn flock mode off?", "Flock mode off", "Flock mode is already off."]);
     fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     for (const prefix of ["", "as", "rr ", "review "]) assert.deepEqual(fl.getArgumentCompletions(prefix), flock.getArgumentCompletions(prefix), prefix);
     assert.match(fl.getArgumentCompletions("as")[0].description, /^autospawn — currently ○ off/);
@@ -191,14 +225,21 @@ describe("the settings panel", () => {
 });
 
 describe("persistence across /reload", () => {
-  /** The lead extension started on `branch`; `panel()` renders /flock settings. */
-  function boot(branch: any[], reason = "reload") {
+  /**
+   * The lead extension started on `branch` of session `s-1` (or on a real Pi session manager, whose entries it writes);
+   * `panel()` renders /flock settings.
+   */
+  function boot(branch: any[] | SessionManager, reason = "reload") {
     const pi = createMockExtensionApi();
     let active: string[] = [];
     const entries: any[] = [];
+    const manager = Array.isArray(branch) ? undefined : branch;
     pi.api.getActiveTools = () => active;
     pi.api.setActiveTools = (names: string[]) => { active = names; };
-    pi.api.appendEntry = (customType: string, data: any) => entries.push({ type: "custom", customType, data });
+    pi.api.appendEntry = (customType: string, data: any) => {
+      entries.push({ type: "custom", customType, data });
+      manager?.appendCustomEntry(customType, data);
+    };
     (subagentsModule as any).default(pi.api);
     const screens: string[][] = [];
     const ctx: any = { hasUI: true, ui: {
@@ -208,7 +249,7 @@ describe("persistence across /reload", () => {
         screens.push(view.render(64).map(strip));
         view.handleInput(ESC);
       }),
-    }, sessionManager: { getBranch: () => branch, getEntries: () => [] } };
+    }, sessionManager: manager ?? { getBranch: () => branch, getEntries: () => [], getSessionId: () => "s-1" } };
     pi.fire("session_start", { type: "session_start", reason }, ctx);
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     const panel = async () => {
@@ -224,7 +265,7 @@ describe("persistence across /reload", () => {
     await first.flock("ac");
     await first.flock("rv always");
     await first.flock("rr unlimited");
-    assert.deepEqual(first.entries.at(-1), { type: "custom", customType: "flock-settings", data: { v: 1, delegate: true, autospawn: true, autoclose: true, review: "always", rounds: "unlimited", recap: true } });
+    assert.deepEqual(first.entries.at(-1), { type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: true, autoclose: true, review: "always", rounds: "unlimited", recap: true } });
     assert.equal(first.entries.length, 4, "one entry per change");
     const reloaded = boot(first.entries);
     assert.deepEqual(await reloaded.panel(), ["delegate ● on", "autospawn ● on", "autoclose ● on", "review off ask auto [always]", "rounds ‹ unlimited ›", "recap ● on · 60 s"]);
@@ -247,16 +288,36 @@ describe("persistence across /reload", () => {
       assert.match((await boot([], "new").panel())[1], /autospawn ● on/, "flock.defaults.autospawn: true");
       statusConfig.flockDefaults.delegate = false;
       assert.match((await boot([], "new").panel())[1], /autospawn ○ off/, "no autospawn without delegate");
-      // A fork copies the branch, not autospawn.
+      // A fork copies the branch (another session's entry), not autospawn; a resume of the same session keeps it.
       statusConfig.flockDefaults.autospawn = false;
       statusConfig.flockDefaults.delegate = true;
-      const on = [{ type: "custom", customType: "flock-settings", data: { v: 1, delegate: true, autospawn: true, autoclose: true, review: "ask", rounds: 1, recap: true } }];
-      assert.match((await boot(on, "fork").panel())[1], /autospawn ○ off/);
+      const on = [{ type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: true, autoclose: true, review: "ask", rounds: 1, recap: true } }];
+      assert.match((await boot([{ ...on[0], data: { ...on[0].data, session: "parent" } }], "fork").panel())[1], /autospawn ○ off/);
       assert.match((await boot(on, "resume").panel())[1], /autospawn ● on/);
     } finally {
       Object.assign(statusConfig.flockDefaults, saved);
       statusConfig.reviewMaxRounds = rounds;
     }
+  });
+
+  it("rv-14 P1: autospawn comes back only in the session that saved it, never in a fork, even after the fork's /reload", async () => {
+    const manager = SessionManager.inMemory(mkdtempSync(join(tmpdir(), "fs1-fork-")));
+    const lead = boot(manager, "startup");
+    await lead.flock("as");
+    assert.equal(manager.getBranch().filter((entry: any) => entry.customType === "flock-settings").at(-1)?.data.autospawn, true);
+    assert.match((await boot(manager, "reload").panel())[1], /autospawn ● on/, "same session /reload keeps it on");
+    // /fork: Pi copies the branch into a new session (new id).
+    const parent = manager.getSessionId();
+    manager.createBranchedSession(manager.getLeafId()!);
+    assert.notEqual(manager.getSessionId(), parent);
+    assert.match((await boot(manager, "fork").panel())[1], /autospawn ○ off/, "the fork starts with it off");
+    assert.match((await boot(manager, "reload").panel())[1], /autospawn ○ off/, "and a /reload of the fork keeps it off");
+    // CLI --fork: the copied entry, reason startup.
+    const copied = [{ type: "custom", customType: "flock-settings", data: { v: 1, session: "parent-id", delegate: true, autospawn: true, autoclose: true, review: "ask", rounds: 1, recap: true } }];
+    const cliFork = await boot(copied, "startup").panel();
+    assert.match(cliFork[1], /autospawn ○ off/);
+    assert.match(cliFork[2], /autoclose ● on/, "the other settings still carry over");
+    assert.match((await boot([{ ...copied[0], data: { ...copied[0].data, session: undefined } }], "reload").panel())[1], /autospawn ○ off/, "an entry without its session never restores autospawn");
   });
 
   it("loads the entries written before FS-1; a newer flock-settings entry wins", async () => {
@@ -267,9 +328,10 @@ describe("persistence across /reload", () => {
     assert.deepEqual(await boot(old).panel(), ["delegate ● on", "autospawn ○ off", "autoclose ○ off", "review off ask [auto] always", "rounds ‹ 2 ›", "recap ● on · 60 s"]);
     assert.equal(boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]).active().includes("subagent"), false);
     const { savedSettings } = subagentsModule as any;
-    assert.equal(savedSettings([{ type: "custom", customType: "flock-review", data: { mode: "auto" } }]).review, "always", "RG-1's auto is always");
-    assert.deepEqual(savedSettings([...old, { type: "custom", customType: "flock-settings", data: { v: 1, delegate: false, autospawn: true, autoclose: true, review: "off", rounds: "unlimited", recap: false } }]),
-      { delegate: false, autospawn: true, autoclose: true, review: "off", rounds: Infinity, recap: false });
-    assert.deepEqual(savedSettings([{ type: "custom", customType: "flock-settings", data: { v: 9, delegate: false } }]), {}, "an unknown version is ignored");
+    assert.equal(savedSettings([{ type: "custom", customType: "flock-review", data: { mode: "auto" } }], "s-1").review, "always", "RG-1's auto is always");
+    const settings = { type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: false, autospawn: true, autoclose: true, review: "off", rounds: "unlimited", recap: false } };
+    assert.deepEqual(savedSettings([...old, settings], "s-1"), { delegate: false, autospawn: true, autoclose: true, review: "off", rounds: Infinity, recap: false });
+    assert.equal(savedSettings([...old, settings], "s-2").autospawn, undefined, "another session's autospawn is not restored");
+    assert.deepEqual(savedSettings([{ type: "custom", customType: "flock-settings", data: { v: 9, delegate: false } }], "s-1"), {}, "an unknown version is ignored");
   });
 });

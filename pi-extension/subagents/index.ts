@@ -138,8 +138,8 @@ const ORCHESTRATE_ENTRY = "subagents-orchestrate";
 const REVIEW_ENTRY = "flock-review";
 /**
  * FS-1: the lead's six settings, written whole on every change:
- * `{ v: 1, delegate, autospawn, autoclose, review, rounds, recap }` (`rounds`: a number or "unlimited").
- * The latest entry of the branch wins over older ones and the two above.
+ * `{ v: 1, session, delegate, autospawn, autoclose, review, rounds, recap }` (`rounds`: a number or "unlimited";
+ * `session`: the id of the session that wrote it). The latest entry of the branch wins over older ones and the two above.
  */
 export const SETTINGS_ENTRY = "flock-settings";
 /** The lead's review decision in review gate auto; active only in that mode. */
@@ -197,8 +197,12 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
 }
 
 type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean };
-/** The settings saved in a session branch, oldest entry first so the latest wins; fields never saved stay undefined. */
-export function savedSettings(branch: any[]): SavedSettings {
+/**
+ * The settings saved in a session branch, oldest entry first so the latest wins; fields never saved stay undefined.
+ * Autospawn skips the launch preview, so it comes back only from an entry `sessionId` wrote itself: a fork (`/fork`,
+ * `--fork`) copies the entries under a new id and starts from the default, also after its own /reload.
+ */
+export function savedSettings(branch: any[], sessionId: string | undefined): SavedSettings {
   const saved: SavedSettings = {};
   const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
   for (const entry of branch) {
@@ -211,7 +215,7 @@ export function savedSettings(branch: any[]): SavedSettings {
     }
     if (entry.customType === SETTINGS_ENTRY && data.v === 1) {
       saved.delegate = flag(data.delegate) ?? saved.delegate;
-      saved.autospawn = flag(data.autospawn) ?? saved.autospawn;
+      if (sessionId && data.session === sessionId) saved.autospawn = flag(data.autospawn) ?? saved.autospawn;
       saved.autoclose = flag(data.autoclose) ?? saved.autoclose;
       saved.review = savedReviewMode({ mode: data.review, v: 2 }) ?? saved.review;
       saved.rounds = parseReviewRounds(data.rounds) ?? saved.rounds;
@@ -313,14 +317,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
 
   // Capture the UI context for widget updates
-  pi.on("session_start", (event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
     live.ctx = ctx;
     // Handoffs belong to the session that sent them; their files are read again for this one.
     dropHandoffs();
     // Review decisions and verdicts are read again from this session's reviews.json.
     forgetReviewStores();
     // Restore the settings saved in this session branch (/reload, resume); a new session gets config.json flock.defaults.
-    const saved = savedSettings(ctx.sessionManager.getBranch() as any[]);
+    const saved = savedSettings(ctx.sessionManager.getBranch() as any[], ctx.sessionManager.getSessionId?.());
     const defaults = statusConfig.flockDefaults;
     autoClose = saved.autoclose ?? defaults.autoclose;
     reviewMode = saved.review ?? defaults.review;
@@ -329,8 +333,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // Subagents (PI_SUBAGENT_SESSION) keep whatever their --tools allowlist grants and show no flock panel; autospawn and autoclose stay off.
     if (!process.env.PI_SUBAGENT_SESSION) {
       const delegate = saved.delegate ?? defaults.delegate;
-      // Autospawn skips the launch preview: a fork starts from the default, never from the session it copies.
-      applyAutoSpawn(delegate && ((event?.reason === "fork" ? undefined : saved.autospawn) ?? defaults.autospawn));
+      // Autospawn skips the launch preview: savedSettings restores it only in the session that saved it.
+      applyAutoSpawn(delegate && (saved.autospawn ?? defaults.autospawn));
       setOrchestrating(delegate, true);
     } else {
       autoSpawn = false;
@@ -1145,7 +1149,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   /** One SETTINGS_ENTRY with all six settings; savedSettings reads it back. */
   function saveSettings() {
     pi.appendEntry(SETTINGS_ENTRY, {
-      v: 1, delegate: isOrchestrating(), autospawn: autoSpawn, autoclose: autoClose, review: reviewMode,
+      v: 1, session: live.ctx?.sessionManager.getSessionId?.(), delegate: isOrchestrating(), autospawn: autoSpawn, autoclose: autoClose, review: reviewMode,
       rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds, recap: recap?.settings().on ?? true,
     });
   }

@@ -105,7 +105,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
     for (const args of ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
+    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "confirm:Turn flock mode off?", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {

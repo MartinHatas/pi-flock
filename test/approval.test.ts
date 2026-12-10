@@ -265,7 +265,8 @@ describe("lead needs you (UX-1)", () => {
     pi.api.setActiveTools = (tools: string[]) => { active = tools; };
     pi.api.appendEntry = () => {};
     (subagentsModule as any).default(pi.api);
-    const ctx = { hasUI: true, ui: { notify() {}, setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [] } };
+    // rv-14: /flock off with autospawn on asks first, like o; yes here.
+    const ctx = { hasUI: true, ui: { notify() {}, confirm: async () => true, setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => [] } };
     const flock = pi.registeredCommands.find((c) => c.name === "flock");
     await flock.handler("autospawn on", ctx);
     await flock.handler("autospawn off", ctx);
@@ -280,7 +281,7 @@ describe("lead needs you (UX-1)", () => {
       "set-option -p -u -t %98 @pi-lead-autospawn",
       "set-option -p -u -t %98 @pi-lead-autospawn",
     ]);
-    pi.fire("session_start", { reason: "reload" }, { ...ctx, sessionManager: { getBranch: () => [{ type: "custom", customType: "flock-settings", data: { v: 1, delegate: true, autospawn: true } }] } });
+    pi.fire("session_start", { reason: "reload" }, { ...ctx, sessionManager: { getBranch: () => [{ type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: true } }], getSessionId: () => "s-1" } });
     assert.equal(tmux().at(-1), "set-option -p -t %98 @pi-lead-autospawn 1", "a reload restores autospawn on the pane too");
   }));
 
