@@ -197,20 +197,22 @@ export function childReviews(registryDir: string | undefined, child: string): Re
 /** The most of a reviewer's output a review keeps (reviews.json). */
 const REVIEW_TEXT_MAX = 12_000;
 
-/** A review that asks for another round: BLOCK, any P0/P1, or still running. Failed and lost ones reviewed nothing. */
-const unresolved = (record: ReviewRecord) => record.state === "starting" || record.state === "running" || record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
+/** A finished review that asks for a fix: BLOCK or any P0/P1. */
+const blocking = (record: ReviewRecord) => record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
 
 /**
- * This review's round in the child's fix loop and the latest review of it: reviews since the loop last ended, plus one.
- * A clean verdict ends the loop, and so does a report passed on without a review (a skip, the lead's none, the round cap).
+ * The one round rule, at gate handoff, in the dialog, at subagent_review's launch and in the reviewer task: 1 + the
+ * completed blocking reviews in the child's current fix loop, and the latest of them. Starting, running, failed and lost
+ * reviews have no findings yet, so work reported meanwhile is not a fix. A clean verdict ends the loop, and so does a
+ * report passed on without a review (a skip, the lead's none, the round cap). Over the cap iff round > maxRounds.
  */
-function fixLoop(registryDir: string | undefined, child: string): { round: number; previous?: ReviewRecord } {
+function roundFor(registryDir: string | undefined, child: string): { round: number; previous?: ReviewRecord } {
   const ended = Math.max(0, ...Object.values(store(registryDir).decisions)
     .filter((decision) => decision.child === child && !decision.review && decision.lead !== "pending").map((decision) => decision.at ?? 0));
   const loop: ReviewRecord[] = [];
   for (const record of childReviews(registryDir, child).reverse()) {
-    if (record.state === "failed" || record.state === "lost") continue;
-    if (!unresolved(record) || (record.at ?? 0) < ended) break;
+    if (record.state !== "done") continue;
+    if (!blocking(record) || (record.at ?? 0) < ended) break;
     loop.push(record);
   }
   return { round: loop.length + 1, previous: loop[0] };
@@ -280,7 +282,7 @@ function target(child: RunningSubagent, fields: ReportFields | undefined, re: st
     child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base: base!, ...(single ? { single } : {}), commits,
     files: count(/(\d+) files? changed/), added: count(/(\d+) insertions?/), deleted: count(/(\d+) deletions?/),
     goal: order?.goal, acceptance: order?.acceptance, contractChanges: fields.contractChanges, verification: fields.verification,
-    ...fixLoop(child.registryDir, child.name),
+    ...roundFor(child.registryDir, child.name),
   };
 }
 
@@ -361,8 +363,13 @@ function trailerChip(registryDir: string | undefined, decision: Decision): Revie
   return { phase: "reviewing", text: `${record.id} started` };
 }
 
+/** The line a report past the round cap goes on with; subagent_review refuses such a report with it too. */
+const capText = (child: string, capped: { rounds: number; max: number }) => `Review cap reached (${capped.rounds}/${capped.max} rounds): merge on green tests; /flock review ${child} to review anyway.`;
+/** A report past the round cap: what its decision records. */
+const overCap = (found: ReviewTarget) => (found.round > reviewGate.maxRounds ? { rounds: found.round - 1, max: reviewGate.maxRounds } : undefined);
+
 function trailer(registryDir: string | undefined, decision: Decision): string {
-  if (decision.capped) return `Review cap reached (${decision.capped.rounds}/${decision.capped.max} rounds): merge on green tests; /flock review ${decision.child} to review anyway.`;
+  if (decision.capped) return capText(decision.child, decision.capped);
   if (decision.lead === "pending") return autoHint(decision.child, decision.sha, decision.stat);
   if (decision.lead === "skip") return `Review skipped by the lead: ${oneLine(decision.reason ?? "")}`;
   if (decision.lead === "none") return decision.left
@@ -430,8 +437,9 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     return gated(child.registryDir, decision);
   }
   // Past the round cap, in any mode: the report goes on now, unreviewed, and ends the fix loop.
-  if (found.round > reviewGate.maxRounds) {
-    const decision: Decision = { child: child.name, sha: found.sha, ...(found.re ? { re: found.re } : {}), capped: { rounds: found.round - 1, max: reviewGate.maxRounds }, at: Date.now() };
+  const capped = overCap(found);
+  if (capped) {
+    const decision: Decision = { child: child.name, sha: found.sha, ...(found.re ? { re: found.re } : {}), capped, at: Date.now() };
     reviews.decisions[envelope] = decision;
     save(child.registryDir);
     updateWidget();
@@ -732,6 +740,20 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
   const fields = { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}), ...(latest.verification ? { verification: latest.verification } : {}) };
   const found = target(child, fields, latest.re, true);
   if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`, false);
+  // The round as at handoff, now: a blocking review finished since makes this report a fix, and past the cap it goes unreviewed.
+  const capped = !activeReview(child.registryDir, child.name, found.sha) && overCap(found);
+  if (capped) {
+    for (const [, entry] of pending) {
+      if (entry.sha !== latest.sha) continue;
+      delete entry.lead; delete entry.delivered;
+      Object.assign(entry, { capped, at: Date.now() });
+    }
+    save(child.registryDir);
+    reviewGate.leadTool();
+    updateWidget();
+    const text = capText(child.name, capped);
+    return { ok: false, text, details: { name: child.name, sha: latest.sha, error: text } };
+  }
   const note = params.note?.trim() || undefined;
   const { record, shared } = await startOrShare(found, note, (id) => decide({ lead: "review", review: id }));
   const details = { name: child.name, id: record.id, re: found.re, sha: found.sha, reviewer: record.reviewer, state: record.state, ...(note ? { note } : {}) };

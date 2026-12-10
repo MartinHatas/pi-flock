@@ -173,6 +173,71 @@ describe("round cap", () => {
   });
 });
 
+describe("rv-11: only completed blocking reviews count", () => {
+  /** Reviewer `index` (0-based launch) returns `summary`. */
+  const finish = (t: ReturnType<typeof setup>, index: number, summary: string) => {
+    const reviewer: any = { id: `r${index}`, name: "review-api", task: "", surface: "", startTime: 0, sessionFile: join(fixture.root, `r${index}.jsonl`), registryDir: registryDir(), review: t.launches[index].review, interactive: false, statusState: createStatusState({ startTimeMs: 0 }) };
+    completionMessage(reviewer, { name: "review-api", task: "", summary, exitCode: 0, elapsed: 1 });
+  };
+
+  it("always, cap 1: a new sha while round 1 runs is round 1, not capped; after round 1 BLOCKs the fix report is capped", async () => {
+    const t = setup("always");
+    await t.reviewed();
+    t.deliver();
+    await until(() => t.contents().length === 2, "report 2");
+    assert.doesNotMatch(t.contents()[1], /Review cap reached/);
+    assert.equal(t.launches.length, 2, "reviewed: round 1 still runs, so this is fresh work");
+    assert.ok(t.launches[1].task.includes("round 1 of max 1"), t.launches[1].task);
+    finish(t, 0, BLOCK);
+    t.deliver();
+    await until(() => t.contents().length === 3, "the fix report");
+    assert.ok(t.contents()[2].endsWith(CAP(1, 1)), t.contents()[2]);
+    assert.equal(t.launches.length, 2);
+  });
+
+  /** Auto with a reviewer launch that waits for `release()`. */
+  async function slowAuto() {
+    const t = setup("auto");
+    const releases: Array<() => void> = [];
+    reviewGate.launch = (spec) => {
+      t.launches.push(spec);
+      return new Promise((resolve) => releases.push(() => resolve(spec.name)));
+    };
+    const tool = t.registeredTools.find((item) => item.name === "subagent_review");
+    const review = async (params: Record<string, unknown> = {}) => (await tool.execute("call", { name: "api", ...params })).content[0].text as string;
+    t.deliver();
+    await until(() => t.contents().length === 1, "report 1");
+    const first = review();
+    await until(() => t.launches.length === 1, "rv-1 launching");
+    // The second report arrives while rv-1 is still starting: fresh work, round 1, the lead decides.
+    t.deliver();
+    await until(() => t.contents().length === 2, "report 2");
+    assert.match(t.contents()[1], /Review gate auto: /);
+    releases[0]();
+    await first;
+    return { t, review, releases };
+  }
+
+  it("auto: the second report queued before rv-1 started is reviewed as round 1 while rv-1 runs", async () => {
+    const { t, review, releases } = await slowAuto();
+    const second = review();
+    await until(() => t.launches.length === 2, "rv-2");
+    releases[1]();
+    assert.match(await second, /^Review rv-2 of "api" wo-2 .* started/);
+    assert.ok(t.launches[1].task.includes("round 1 of max 1"), t.launches[1].task);
+  });
+
+  it("auto: once rv-1 BLOCKs, subagent_review refuses the over-cap report with the cap text and launches nothing", async () => {
+    const { t, review } = await slowAuto();
+    finish(t, 0, BLOCK);
+    assert.equal(await review(), CAP(1, 1));
+    assert.equal(t.launches.length, 1, "no reviewer");
+    assert.ok(!t.launches.some((spec) => spec.task.includes("round 2 of max 1")));
+    assert.equal(reviewStatus(t.api), "review cap");
+    assert.match(await review(), /^No report of "api" waits for your review decision\./, "decided: the cap passed it over");
+  });
+});
+
 describe("the rounds setting", () => {
   function boot(branch: any[]) {
     const pi = createMockExtensionApi();
