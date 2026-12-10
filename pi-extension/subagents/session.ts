@@ -382,6 +382,8 @@ export function findLastAssistantMessage(entries: SessionEntry[]): string | null
 }
 
 export interface SessionStats {
+  /** Provider of `model` (e.g. `github-copilot`); absent in stats saved before item 17. */
+  provider?: string | null;
   model: string | null;
   toolCount: number;
   /** Cumulative token usage across all assistant turns. */
@@ -411,6 +413,7 @@ export function summarizeSessionStats(sessionFile: string): SessionStats | null 
   }
 
   const stats: SessionStats = {
+    provider: null,
     model: null,
     toolCount: 0,
     inputTokens: 0,
@@ -425,6 +428,8 @@ export function summarizeSessionStats(sessionFile: string): SessionStats | null 
     if (entry.type === "model_change") {
       const modelId = (entry as { modelId?: unknown }).modelId;
       if (typeof modelId === "string" && modelId) stats.model = modelId;
+      const provider = (entry as { provider?: unknown }).provider;
+      if (typeof provider === "string" && provider) stats.provider = provider;
       continue;
     }
     if (entry.type !== "message") continue;
@@ -433,6 +438,8 @@ export function summarizeSessionStats(sessionFile: string): SessionStats | null 
 
     const model = (msg as { model?: unknown }).model;
     if (typeof model === "string" && model) stats.model = model;
+    const provider = (msg as { provider?: unknown }).provider;
+    if (typeof provider === "string" && provider) stats.provider = provider;
 
     for (const block of msg.content) {
       if (block.type === "toolCall") stats.toolCount++;

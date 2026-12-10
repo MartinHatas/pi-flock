@@ -603,6 +603,26 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(help, /d autoclose on\/off[^·]*· Ctrl\+Alt\+C/);
   });
 
+  it("Alt+N inside the dashboard focuses the row numbered N, from the list, the details and the narrow layout; past the count nothing (15, rv-17)", async () => {
+    const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
+    const data = dashboardData();
+    // Panel order numbers web 1 and api 2, unlike the list position; a closed child has no number.
+    data.children = [{ ...data.children[1], key: 1 }, { ...data.children[0], key: 2 }, { name: "old", closed: true, glyph: "○", identity: "old", status: "closed", queued: [], questions: [], reminded: false }];
+    const ALT = (n: number) => `\x1b${n}`;
+    for (const width of [120, 60]) {
+      const picks: unknown[] = [];
+      const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => data, (pick: any) => picks.push(pick), "old");
+      view.render(width);
+      view.handleInput(ALT(1));
+      view.handleInput("\r");
+      view.render(width);
+      view.handleInput(ALT(2));
+      view.handleInput(ALT(3));
+      view.handleInput(ALT(9));
+      assert.deepEqual(picks, [{ action: "focus", name: "web" }, { action: "focus", name: "api" }], `width ${width}: list, then details; 3 and 9 do nothing`);
+    }
+  });
+
   it("scrolls the details and ? help with PgUp/PgDn, apart from the child selection (UX2-08)", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const data = dashboardData();

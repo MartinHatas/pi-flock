@@ -15,15 +15,15 @@ The lead's panel and dashboard, each child's card, the settings panel, the foote
 
 ## Flock panel
 
-The lead shows one panel above its editor. Children don't; they have their own [card](#child-card). A `worker` that runs helpers of its own shows the panel while they run.
+The lead shows one panel above its editor. Children don't; they have their own [card](#child-card). A `worker` that runs helpers of its own shows the panel while they run, without the numbers.
 
 ```
 ╭ 🦆 ● flock · ◉ IN PROGRESS · 1⠸ 1? 1✓ ──────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
 │ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
-│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                               working │
-│ ? 03:10  ◆6 web order 3                                                asking · question 2 → YOU │
+│ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
+│ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
 │    ↳ asks YOU in its pane: "Ship v1 or v2 of the odds API?" · /fl → f to answer there            │
-│ ✓ 25:02  ◆7 docs                                   ready to close · merged · /flock → c to close │
+│ 3› ✓ 25:02  ◆7 docs                                ready to close · merged · /flock → c to close │
 ╰ ? web needs your answer · /fl then f ────────────── ⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k ╯
 ```
 
@@ -33,7 +33,7 @@ The lead shows one panel above its editor. Children don't; they have their own [
 | Header, right | The switches: `● autospawn \| ○ autoclose \| review ask ×1`. Green `●` on, dim `○` off; the review mode in its colour, then the round cap. |
 | Goal line | `◎ <objective> · 2/5 checks` (`no checks` without any). No goal, no line. |
 | Recap line | `↳ recap · 3m: <text>`, the lead's latest [recap](workflow.md#recap). No recap, no line. |
-| Child rows | State glyph, elapsed time, badge and name, `⏰` after a reminder, open orders (`order 7 +2 queued`), the intent (or the profile when it isn't `repo`), and a state label on the right. No path: the checkout is on the card and in the dashboard. A question row lists its questions and `→ YOU` when one is for you. With up to 6 children, the latest assistant text (`↳`, up to 120 characters) follows inline or on its own line. Ready-to-close rows sort last. A running reviewer is a `↳ ⠋ rv-1 reviewing 41s` line under its child. |
+| Child rows | A dim number (`1›` … `9›`, see [Focus a child](#focus-a-child-alt19)), state glyph, elapsed time, badge and name, `⏰` after a reminder, open orders (`order 7 +2 queued`), the intent (or the profile when it isn't `repo`), and a state label on the right. No path: the checkout is on the card and in the dashboard. A question row lists its questions and `→ YOU` when one is for you. With up to 6 children, the latest assistant text (`↳`, up to 120 characters) follows inline or on its own line. Ready-to-close rows sort last. A running reviewer is a `↳ ⠋ rv-1 reviewing 41s` line under its child. |
 | Guide lines | What a child needs from you, in its state colour (see [Child states](#child-states)). |
 | Bottom line | The single most urgent next step, bold in its state colour: a question for you, an approval, `review?`, BLOCK, a child waiting for its next step, a failed or stalled child, a child to close. Else `/flock to open the dashboard`. |
 | Bottom right | [Pi's footer](#pis-footer): branch, model and thinking level, cost, context use. |
@@ -42,6 +42,15 @@ The lead shows one panel above its editor. Children don't; they have their own [
 - **No children, no goal:** one line, `🦆 ● flock · no children · ○ autospawn | ○ autoclose | review ask ×1 · /fl`, with a dim recap line under it once there is one.
 - **Flock mode off:** one dim line, `🦆 ○ flock · /fl`, no recap.
 - A question from a child without a UI also pops a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
+
+### Focus a child: Alt+1…9
+
+In the lead, `Alt+N` focuses the pane of the child numbered `N›` on its panel row and in the dashboard list.
+
+- Numbers follow the panel's order (ready-to-close rows last), live children only, the first nine. A reviewer nested under its child has no number. An overflowing panel reorders and hides rows, but each row keeps its number.
+- It works with the dashboard open too, from the list or the details. `Alt+N` past the last child does nothing.
+- Child panes have no Alt keys.
+- Terminals that send Option as a character (Warp by default) need "Option as Meta" first: see [Troubleshooting](reference.md#troubleshooting). The dashboard works everywhere: `/fl`, select the child, `f`.
 
 ## Child states
 
@@ -85,7 +94,7 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 
 - **Top:** the goal with `2/5 checks` and its numbered checks (`✓` accepted, `•` open; a long check wraps up to 3 rows), what the [lead may also](workflow.md#goal) do, `lead edits: <repo> N` once the lead changed a repo itself, a `⚠ fix worktrees.branchPattern …` line when the config is bad, and the lead's latest recap (or `No recap yet · /flock recap to write one`).
 - **Switches line:** `● autospawn | ○ autoclose | review ask ×1 · , settings`. Flock mode's dot is in the title (`🦆 ● flock`).
-- **Left, `Children`:** live children, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
+- **Left, `Children`:** live children, numbered `1›` … `9›` like the panel, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
 - **Right, `Details`:** an open question first, in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`, then `Press f to answer in its pane` or `Press a to answer`). A child waiting for its next step gets a magenta box instead: `✋ api reported partial on order 3 — the lead didn't reply`, its Open questions (else its first line), and `m send order · c close · f open pane · n ask lead`. Then the header: badge and name, profile, state and review chip, checkout, `branch <name>@<sha>`, worktree (`merged`, `unmerged`), model, when it opened (and closed) and how long it ran. Then its open orders (`7 · working · <first line>`, `8 · queued · …`, an accepted but unreported earlier one as `6 · accepted · …`, which `x` can't cancel), its `goal` and `recap` (read from its session every 10 s), latest text, open questions, `⏰` after a reminder, and its timeline.
 - **Opens on** the child that most needs you, in the panel's order, else the first.
 
@@ -181,6 +190,8 @@ pi-flock replaces Pi's two-line footer with an empty one in the lead and every c
 - **Child:** right end of the card's bottom edge, without the branch: `claude-opus-5.5 • high · $0.84 · 8.1%/1.0M`.
 
 The numbers are Pi's own: cost sums every entry, sub-agent usage included; context use is amber over 70%, red over 90%, `?%` right after a compaction. A narrow edge drops the branch, then the model, then the cost. Pi's token counts, the cwd line, the `(auto)` compaction mark and other extensions' `setStatus` texts no longer show. A session without a UI keeps Pi's footer.
+
+A finished child's result in the lead's transcript has its own context gauge (`18.0%/200k`). Its context window comes from Pi's model registry for the provider and model the child ran. Without a registry entry, on a registry error, or for a result saved by an older pi-flock (no provider recorded), pi-flock guesses by model family (claude 200k, gemini 1M, gpt-4o/4.1 128k); an unknown model shows a window-less `Nk ctx`.
 
 ## Pane borders
 

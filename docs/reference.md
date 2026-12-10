@@ -79,6 +79,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `v` | Review gate off → ask → auto → always. |
 | `,` | Settings panel; `Esc` there comes back. |
 | `?` | What to do in each state, and the key help. |
+| `Alt+1…9` | Focus the pane of the child numbered `N›`, from the list or the details. |
 
 `o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back on the same child.
 
@@ -91,10 +92,11 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `Ctrl+Alt+S` | Toggle autospawn | `u` |
 | `Ctrl+Alt+C` | Toggle autoclose | `d` |
 | `Ctrl+Alt+R` | Cycle the review gate | `v` |
+| `Alt+1` … `Alt+9` | Focus the pane of the child numbered `1›` … `9›` on the panel and dashboard rows ([details](ui.md#focus-a-child-alt19)); past the last child, nothing | `/fl` → select → `f` |
 | `Ctrl+Alt+O` | Show or hide a child's tools list (child panes) | `/flock` → Tools list |
 | `Ctrl+O` | Expand collapsed result messages | |
 
-`Ctrl+Alt+D/S/C/R` work only in the lead. Some terminals swallow `Ctrl+Alt` keys: see [Troubleshooting](#troubleshooting).
+`Ctrl+Alt+D/S/C/R` and `Alt+1…9` work only in the lead. Some terminals swallow `Alt` and `Ctrl+Alt` keys: see [Troubleshooting](#troubleshooting).
 
 ## Config file
 
@@ -170,5 +172,5 @@ At spawn and reopen, pi-flock looks the profile's model up in the lead's Pi mode
 | A close message lists `undelivered message(s)`, `may have been delivered already` or `Orders accepted but never reported` | The child closed with open work. pi-flock keeps unread inbox lines in `<session>.inbox.undelivered-<timestamp>`. Messages taken just before it stopped may or may not have run; after a restart the child lists them instead of running them again. Check what ran, then resend with `subagent_message`, which reopens the child. |
 | `model … unavailable → using your default …` | Pi lacks the profile's model or auth for its provider (`github-copilot`, `openai-codex`). Configure it in Pi (a reopen checks again), or copy the profile to `~/.pi/agent/agents/` with a model you have. |
 | `Model … is unavailable (…). It was requested explicitly …` | The spawn's `model` names a model you can't use. Configure it in Pi or spawn without `model`. |
-| `Ctrl+Alt+F`, `Ctrl+Alt+O` or `Ctrl+Alt+D/S/C/R` do nothing | Your terminal sends Option as a character, not Meta. Use `/fl`, `/fl settings` and, in a child, `/flock` → **Tools list**. Or make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
+| `Ctrl+Alt+F`, `Ctrl+Alt+O`, `Ctrl+Alt+D/S/C/R` or `Alt+1…9` do nothing (common in Warp) | Your terminal sends Option as a character, not Meta, and pi-flock can't detect that. Use `/fl`, `/fl settings`, dashboard `f` instead of `Alt+N` and, in a child, `/flock` → **Tools list**. Or make Option send Meta: Warp: Settings → Features → Keys → **Left Option key is Meta**; iTerm2: Settings → Profiles → Keys → Left Option key: **Esc+**; Terminal.app: Settings → Profiles → Keyboard → **Use Option as Meta key**. |
 | Pane border buttons (`[⤢ zoom]`, `[⧉ float]`, `[✕ close]`) ignore clicks | tmux mouse mode is off. Add `set -g mouse on` to `~/.tmux.conf`, or run `tmux set -g mouse on`. |

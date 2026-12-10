@@ -24,6 +24,7 @@
   "files": [
     "pi-extension/",
     "agents/",
+    "docs/",
     "config.json.example",
     "README.md",
     "PROTOCOL.md",

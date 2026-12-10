@@ -4,7 +4,7 @@ import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
 import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
-import { attentionSwatch, firstQuestion, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
+import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
@@ -161,6 +161,7 @@ export function legendLines(): string[] {
     `${paint("reported", "  · no status line")}     its report has no readable Status: line`,
     "",
     `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
+    `${ICON_DIM}1›${RST}               Alt+1…9 in the lead focuses that child's pane`,
     "⏰                a reminder went out: unanswered question or idle order",
     `${paint("working", "order 7")}           the open order, in the row's state colour`,
     `${paint("done", `${PALETTE.done.glyph} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
@@ -387,6 +388,20 @@ export function childRows(agents: RunningSubagent[], phases: Map<string, string>
   });
 }
 
+/** Alt+1…9 focus the lead's first nine children (item 15). */
+export const FOCUS_KEYS = 9;
+
+/**
+ * Item 15: the lead's child rows in panel order (ready rows last), reviewers of live children nested. The dashboard
+ * lists them in this order, and `key` (1…9, lead only) is the Alt+N that focuses the row's pane; an overflowing panel
+ * reorders and hides rows but keeps their numbers.
+ */
+export function orderedChildRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
+  const { rows, nested } = nestReviewers(childRows(agents, phases, now));
+  const keyed = !process.env.PI_SUBAGENT_SESSION;
+  return { rows: sortWidgetRows(rows, false).map((row, i) => ({ ...row, key: keyed && i < FOCUS_KEYS ? i + 1 : undefined })), nested };
+}
+
 /** Rows without the reviewers of live children; those come back by subject name, nested under its row. */
 export function nestReviewers<T extends { agent: RunningSubagent }>(rows: T[]): { rows: T[]; nested: Map<string, T[]> } {
   const names = new Set(rows.map((row) => row.agent.name));
@@ -412,7 +427,7 @@ export function panelLineBudget(rows?: number): number {
   return Math.max(4, Math.min(MAX_PANEL_LINES, rows ? Math.floor(rows / 3) : MAX_PANEL_LINES));
 }
 
-type PanelRow = ReturnType<typeof childRows>[number];
+type PanelRow = ReturnType<typeof childRows>[number] & { key?: number };
 const rowUrgency = ({ agent, attention }: PanelRow) => urgency({ attention, questions: rowQuestions(agent) });
 
 /**
@@ -425,7 +440,7 @@ function panelRowLines(row: PanelRow, width: number, now: number, mode: "detaile
   return mode === "line" || mode === "guide" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
 }
 
-function rowLines({ agent, state, label, review }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
+function rowLines({ agent, state, label, review, key }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
   const detailed = mode === "detailed";
   const elapsed = formatElapsedMMSS(agent.startTime);
   // The checkout lives on the child's own card; the row stays one line.
@@ -434,7 +449,7 @@ function rowLines({ agent, state, label, review }: PanelRow, width: number, now:
   const agentTag = tag ? ` (${tag})` : "";
   const orders = humanIds(openOrdersLabel(agent));
   const reminded = hasActiveReminder(agent.reminders) ? " ⏰" : "";
-  const left = ` ${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${stateSwatch(state).ansi}${orders}${RST}` : ""}${agentTag} `;
+  const left = ` ${focusKeyTag(key)}${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${stateSwatch(state).ansi}${orders}${RST}` : ""}${agentTag} `;
   const stateText = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
   const right = review ? `${stateText.replace(/ (\x1b\[0m)$/, "$1")} ${reviewChip(review)} ` : stateText;
   if (mode === "line") return [frameRow(left, right, width)];
@@ -471,8 +486,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
-  const { rows, nested } = nestReviewers(childRows(agents, phases, now));
-  const lines: string[] = [panelHeader(rows.map((row) => row.state), width, now, panel)];
+  const { rows: ordered, nested } = orderedChildRows(agents, phases, now);
+  const lines: string[] = [panelHeader(ordered.map((row) => row.state), width, now, panel)];
   if (panel.goal) {
     const checks = `${ICON_DIM} · ${goalChecks(panel.goal)}${RST} `;
     const objective = ` ◎ ${panel.goal.objective.replace(/\s+/g, " ")}`;
@@ -482,9 +497,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   // UX2-12: budget screen lines, not children. Rows first get their snippet and guide lines; over budget each row
   // gets one line, the most urgent keeps its guide, and the least urgent collapse into one summary line.
   // The recap row goes first when the budget is tight, before any child row loses a line.
-  const detailed = rows.length <= MAX_DETAILED_WIDGET_ROWS;
+  const detailed = ordered.length <= MAX_DETAILED_WIDGET_ROWS;
   const room = panelLineBudget(termRows) - lines.length - 1;
-  const ordered = sortWidgetRows(rows, false);
   const full = ordered.flatMap((row) => panelRowLines(row, width, now, detailed ? "detailed" : "full", nested.get(row.agent.name)));
   if (recap && full.length + 1 <= room) lines.push(frameRow(` ${ICON_DIM}${recap}${RST} `, "", width), ...full);
   else if (full.length <= room) lines.push(...full);
@@ -511,7 +525,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
 export function dashboardView(agents = [...runningSubagents.values()], panel = panelState, phases = live.childPhases, closed: ClosedChild[] = []): DashboardView {
   const now = Date.now();
   const recapAt = panel.recap && recapAge(panel.recap.timestamp, now);
-  const rows = sortWidgetRows(nestReviewers(childRows(agents, phases, now)).rows, false);
+  const { rows } = orderedChildRows(agents, phases, now);
   const liveNames = new Set(agents.map((agent) => agent.name));
   return {
     title: panelTitle(rows.map((row) => row.state), now, panel),
@@ -527,11 +541,12 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     timeline: (name) => childTimeline(name, closed),
     stamp: live.ctx?.sessionManager.getLeafId?.() ?? undefined,
     reviewRounds: panel.reviewRounds,
-    children: [...rows.map(({ agent, state, label, review, attention, orders: { accepted, queued } }) => {
+    children: [...rows.map(({ agent, state, label, review, attention, key, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
       return {
         name: agent.name,
+        key,
         glyph: widgetIcon(state, now),
         identity: childIdentity(agent),
         status: `${paintState(state, label.trim(), now)}${review ? ` ${reviewChip(review)}` : ""}`,

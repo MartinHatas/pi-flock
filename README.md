@@ -5,10 +5,10 @@ pi-flock turns one [Pi](https://pi.dev/) session into a lead that runs a flock o
 ```
 ╭ 🦆 ● flock · ◉ IN PROGRESS · 1⠸ 1? 1✓ ──────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
 │ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
-│ ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                               working │
-│ ? 03:10  ◆6 web order 3                                                asking · question 2 → YOU │
+│ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
+│ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
 │    ↳ asks YOU in its pane: "Ship v1 or v2 of the odds API?" · /fl → f to answer there            │
-│ ✓ 25:02  ◆7 docs                                   ready to close · merged · /flock → c to close │
+│ 3› ✓ 25:02  ◆7 docs                                ready to close · merged · /flock → c to close │
 ╰ ? web needs your answer · /fl then f ────────────── ⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k ╯
 ```
 
@@ -144,6 +144,7 @@ The round cap (default 1) limits reviews per fix loop. `/fl review <child>` or d
 | | `↑↓` `Enter` `←` `Esc` | Select a child, move into its details, back, close |
 | `/fl goal set\|check\|ticket\|complete …` | `g` | Manage the goal |
 | `/fl focus [name]` | `f` | Go to the child's pane (answer its dialog there) |
+| | `Alt+1…9` | Focus child N (its `N›` number on the panel and dashboard rows), lead only |
 | `/fl peek [name]` | `p` | Show the child's screen in a popup |
 | | `m` / `a` | Send an order or info (reopens a closed child) / answer its question to the lead |
 | | `n` | Ask the lead for a waiting child's next step |
@@ -191,7 +192,7 @@ The top five; the rest is in [docs/reference.md](docs/reference.md#troubleshooti
 | Symptom | Fix |
 | --- | --- |
 | `Subagents require tmux` | Start Pi inside tmux: `tmux new -A -s pi 'pi'`. |
-| `Ctrl+Alt+F` and the other `Ctrl+Alt` keys do nothing (Warp, iTerm2, Terminal.app) | Use `/fl` and `/fl settings`, or make Option send Meta in your terminal ([how](docs/reference.md#troubleshooting)). |
+| `Ctrl+Alt+F`, the other `Ctrl+Alt` keys or `Alt+1…9` do nothing (Warp, iTerm2, Terminal.app) | Use `/fl` and `/fl settings`, or make Option send Meta in your terminal ([how](docs/reference.md#troubleshooting)). |
 | `model … unavailable → using your default …` | Pi lacks the profile's model or its auth. Configure it in Pi, or override the profile's `model`. |
 | The new pane's shell eats or garbles the launch command | Slow shell init. `export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500`, then restart the lead. |
 | Pane border buttons ignore clicks | Turn on tmux mouse mode: `tmux set -g mouse on`. |
