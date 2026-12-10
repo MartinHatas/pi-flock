@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readGoal } from "./goal.ts";
 import { PROGRESS_CHANGED } from "./progress.ts";
+import { recordEvent } from "./events.ts";
 
 /** LD-1/LD-3: the lead's role in its system prompt, and a nudge when it keeps changing a repository itself. */
 
@@ -186,7 +187,8 @@ export function registerLeadRole(pi: ExtensionAPI, flockOn: () => boolean): { ed
     const due = counter.record(changes, readGoal(ctx)?.leadMay);
     for (const { repo, count } of due) {
       const text = nudgeText(repo, count);
-      if (ctx.hasUI) ctx.ui.notify(text, "warning");
+      // DX-5: a feed event for the user, not a toast; the lead's model gets the nudge below.
+      recordEvent({ kind: "note", level: "warn", text });
       // Mid-run this lands after the current tool results, before the next LLM call of the same run.
       pi.sendMessage({ customType: NUDGE_TYPE, content: text, display: false, details: { repo, count } }, { triggerTurn: false, deliverAs: "steer" });
     }

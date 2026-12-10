@@ -2,7 +2,7 @@
 import { until } from "./helpers.ts";
 import { child, fixture, lead, registryDir, report, repo, strip } from "./review-fixtures.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, before } from "node:test";
 import { join } from "node:path";
 import { deliverPendingReport } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
@@ -10,6 +10,14 @@ import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
 import { reviewGate } from "../pi-extension/subagents/review.ts";
 import { REVIEW_PALETTE } from "../pi-extension/subagents/palette.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 const theme = { fg: (_c: string, text: string) => text, bg: (_c: string, text: string) => text, bold: (text: string) => text, inverse: (text: string) => text };
 const SUMMARY = "## Review\n- Correct: tests\n- Finding: P0, cache never invalidated, api.ts:12\n- Finding: P1, missing test\n- Finding: P1, retry unbounded\n- Finding: P2, naming\n- Merge verdict: BLOCK";

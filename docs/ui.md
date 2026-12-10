@@ -143,13 +143,14 @@ Messages, answers and cancels from the dashboard take the same path as the lead'
 │   review       off  [ask]  auto  always                      │
 │   rounds       ‹ 1 ›                                         │
 │   recap        ● on · 120 s                                  │
+│   transcript   [compact]  full                               │
 ╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯
 ```
 
-- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose and recap. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
+- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose, recap and transcript. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
 - Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`. Autospawn, review and rounds are dim while delegate is off.
 - The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` returns to the dashboard when you came from there.
-- Pi saves all six as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
+- Pi saves all seven as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1, transcript `compact`; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
 
 ## Child card
 

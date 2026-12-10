@@ -168,6 +168,7 @@ Change them in `/fl settings` (↑↓ choose, Space or ←→ change), with a co
 | review | Review gate mode: `off`, `ask`, `auto`, `always`. | `/fl rv [mode]`, `v`, `Ctrl+Alt+R` | ask |
 | rounds | Reviews per fix loop, 1…9 or unlimited. | `/fl rr <n\|unlimited>` | 1 |
 | recap | A one-sentence recap after 60 s idle. | `/fl recap on\|off` | on in the lead and `repo` children |
+| transcript | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each (`compact`; the whole of them in `/fl`, or the expand key), or boxes (`full`). The model reads the same either way. | `/fl transcript [compact\|full]` | compact |
 
 ## Profiles
 

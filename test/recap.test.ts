@@ -9,6 +9,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { buildTranscript, formatRecap, loadRecapConfig } from "../pi-extension/subagents/recap-context.ts";
 import { registerRecap } from "../pi-extension/subagents/recap.ts";
 import { PROGRESS_CHANGED } from "../pi-extension/subagents/progress.ts";
+import { flockEvents } from "../pi-extension/subagents/events.ts";
 
 const success = () => ({ stopReason: "stop", content: [{ type: "text", text: "Goal complete; review the change." }] });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -334,6 +335,7 @@ describe("recap generation (/flock recap)", () => {
     assert.equal(h.calls.length, 0, "off cancels the timer");
     await h.command();
     assert.equal(h.calls.length, 1, "a manual recap still works");
+    assert.ok(h.notices.some((notice) => notice.message === "Writing recap…"), "/flock recap says it is writing (DX-5 keeps it)");
     await h.command("status");
     assert.equal(h.notices.at(-1)!.message, "Automatic recaps off; idle delay 60s; model session model.");
     for (const args of ["wrong", "delay 60 extra", "delay 0", "delay 1.5", "delay 86401"]) {
@@ -374,7 +376,9 @@ describe("idle recaps and cancellation", () => {
     await flush();
     assert.equal(h.calls.length, 1);
     assert.equal(h.recaps().length, 1);
-    assert.equal(h.notices.at(-1)!.message, "Writing recap…");
+    // DX-5: an automatic recap is a feed event, not a toast; /flock recap still says it is writing.
+    assert.equal(h.notices.some((notice) => notice.message === "Writing recap…"), false);
+    assert.deepEqual((({ kind, level, text }) => ({ kind, level, text }))(flockEvents().at(-1)!), { kind: "note", level: "info", text: "Writing recap…" });
     h.input("\x1b[D");
     t.mock.timers.tick(60_000);
     await flush();

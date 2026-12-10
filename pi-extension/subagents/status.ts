@@ -34,9 +34,11 @@ export interface StatusConfig {
 
 /** Review modes, as review.ts REVIEW_MODES (not imported: review.ts loads state.ts, which loads this config). */
 const REVIEW_MODE_NAMES = ["off", "ask", "auto", "always"] as const;
-export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number] };
-/** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on). */
-export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask" };
+/** Transcript modes, as transcript.ts TRANSCRIPT_MODES. */
+const TRANSCRIPT_MODE_NAMES = ["compact", "full"] as const;
+export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number]; transcript: (typeof TRANSCRIPT_MODE_NAMES)[number] };
+/** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on), compact transcript. */
+export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact" };
 
 export type StatusObservation =
   | {
@@ -173,13 +175,17 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults"], source, "flock");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
-    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds"], source, "flock.defaults");
+    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
       if (defaults[key] !== undefined) flockDefaults[key] = requireBoolean(defaults[key], source, `flock.defaults.${key}`);
     }
     if (defaults.review !== undefined) {
       if (!(REVIEW_MODE_NAMES as readonly unknown[]).includes(defaults.review)) invalidStatusConfig(source, `flock.defaults.review must be one of ${REVIEW_MODE_NAMES.join(", ")}`);
       flockDefaults.review = defaults.review as FlockDefaults["review"];
+    }
+    if (defaults.transcript !== undefined) {
+      if (!(TRANSCRIPT_MODE_NAMES as readonly unknown[]).includes(defaults.transcript)) invalidStatusConfig(source, `flock.defaults.transcript must be one of ${TRANSCRIPT_MODE_NAMES.join(", ")}`);
+      flockDefaults.transcript = defaults.transcript as FlockDefaults["transcript"];
     }
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
   }

@@ -7,6 +7,7 @@ import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers, isInternalContract } from "./reports.ts";
 import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type ReviewMode, type ReviewRounds } from "./review.ts";
+import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 import { FlockSettings, SETTINGS_ROWS, stepReviewMode, stepRounds, type SettingsChange, type SettingsRow } from "./flock-settings.ts";
 
 /** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
@@ -39,6 +40,8 @@ export type FlockState = {
   reviewRounds?: ReviewRounds;
   /** Automatic recaps and their idle delay (the settings panel). */
   recap?: { on: boolean; delaySeconds: number };
+  /** DX-4: flock messages in the lead's transcript as one line (compact) or as boxes (full). */
+  transcript?: TranscriptMode;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -81,6 +84,8 @@ export type FlockHost = {
   setReviewRounds(ctx: ExtensionContext, rounds: ReviewRounds): void;
   /** Review the commit of the child's last report now, in any mode. */
   reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
+  /** DX-4: `/flock transcript [compact|full]`: flock messages and tool rows in the lead's transcript as one line or as boxes. */
+  setTranscript(ctx: ExtensionContext, mode: TranscriptMode): void;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -122,7 +127,8 @@ function settingActions(state: FlockState): typeof ACTIONS {
     { name: "autospawn", description: `currently ${onOff(state.autoSpawn)} · toggle, or on|off: launches skip the approval preview · ${shortcut("autospawn")}`, args: true },
     { name: "autoclose", description: `currently ${onOff(state.autoClose)} · toggle, or on|off: close finished children · ${shortcut("autoclose")}`, args: true },
     { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
-    { name: "settings", description: `Settings panel: delegate, autospawn, autoclose, review, rounds, recap · ${SETTING_SHORTCUTS} toggle without it` },
+    { name: "transcript", description: `currently ${state.transcript ?? "compact"} · toggle, or compact|full: flock messages in this pane as one line (the rest in /fl) or as boxes`, args: true },
+    { name: "settings", description: `Settings panel: delegate, autospawn, autoclose, review, rounds, recap, transcript · ${SETTING_SHORTCUTS} toggle without it` },
     { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
     { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },
     { name: "rv", description: `review — ${review} · cycle, or off|ask|auto|always · ${shortcut("review")}`, args: true },
@@ -205,6 +211,10 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (kind === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
   if (kind === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
+  if (kind === "transcript") {
+    const current = state.transcript ?? "compact";
+    return sub(TRANSCRIPT_MODES.map((name) => ({ name, description: `${TRANSCRIPT_MODE_TEXT[name]}${name === current ? " · current" : ""}` })));
+  }
   if (kind === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), { name: "rounds", description: `Reviews per fix loop, now ${roundsText(state.reviewRounds ?? 1)}` }, ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
   return null;
 }
@@ -214,6 +224,11 @@ const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
   ask: "Ask you before reviewing a child's done work with new commits",
   auto: "The lead decides with subagent_review whether a child's done work is reviewed",
   always: "Review a child's done work with new commits without asking",
+};
+
+const TRANSCRIPT_MODE_TEXT: Record<TranscriptMode, string> = {
+  compact: "One line per flock message and tool row; the whole of it in /fl, or the expand key",
+  full: "Flock messages and tool rows as boxes",
 };
 
 const REVIEW_ROUNDS = [
@@ -274,6 +289,10 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "autoclose":
       if (!arg) return host.setAutoClose(ctx, !state.autoClose);
       if (arg === "on" || arg === "off") return host.setAutoClose(ctx, arg === "on");
+      break;
+    case "transcript":
+      if (!arg) return host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
+      if ((TRANSCRIPT_MODES as readonly string[]).includes(arg)) return host.setTranscript(ctx, arg as TranscriptMode);
       break;
     case "review":
       if (!arg) return host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
@@ -400,6 +419,7 @@ function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: Se
   if (row === "autospawn" || row === "autoclose") return toggleNow(ctx, host, row);
   if (row === "review") host.setReview(ctx, stepReviewMode(state.reviewMode ?? "off", step));
   else if (row === "rounds") host.setReviewRounds(ctx, stepRounds(state.reviewRounds ?? 1, step));
+  else if (row === "transcript") host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
   else void host.recap(ctx, state.recap?.on ? "off" : "on");
   return true;
 }

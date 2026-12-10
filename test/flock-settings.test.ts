@@ -7,6 +7,7 @@ import { flockCompletions, runFlock } from "../pi-extension/subagents/flock-comm
 import { FlockSettings, stepReviewMode, stepRounds } from "../pi-extension/subagents/flock-settings.ts";
 import { reviewGate } from "../pi-extension/subagents/review.ts";
 import { statusConfig } from "../pi-extension/subagents/state.ts";
+import { setTranscriptMode, transcriptMode } from "../pi-extension/subagents/transcript.ts";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +45,7 @@ function lead(state: any = {}, keys: string[][] = [], answers: unknown[] = []) {
     setReviewRounds: (_: any, rounds: number) => { s.reviewRounds = rounds; calls.push(`rounds ${rounds}`); },
     reviewChild: async (_: any, name: string) => { calls.push(`review now ${name}`); },
     recap: async (_: any, args: string) => { s.recap.on = args === "on"; calls.push(`recap ${args}`); },
+    setTranscript: (_: any, mode: string) => { s.transcript = mode; calls.push(`transcript ${mode}`); },
   };
   return { calls, screens, s, run: (args: string) => runFlock(args, ctx, host) };
 }
@@ -102,6 +104,30 @@ describe("commands: argument-free toggles and aliases", () => {
     assert.deepEqual(complete("rv rounds u")!.map((item) => item.split("|")[0]), ["rv rounds unlimited"]);
     // Child panes have no settings and no aliases.
     assert.equal(flockCompletions("as", { ...state, inChild: { persistent: true, toolsShown: false } }, () => []), null);
+  });
+});
+
+describe("DX-4: /fl transcript [compact|full]", () => {
+  it("toggles without an argument, sets compact or full, and Tab offers both with the current one marked", async () => {
+    const h = lead();
+    for (const args of ["transcript", "transcript", "transcript full", "transcript compact"]) await h.run(args);
+    assert.deepEqual(h.calls, ["transcript full", "transcript compact", "transcript full", "transcript compact"]);
+    const state: any = { children: [], flockOn: true, autoSpawn: false, transcript: "full" };
+    const top = Object.fromEntries(flockCompletions("", state, () => [])!.map((item) => [item.value, item.description]));
+    assert.match(top["transcript "], /^currently full · toggle, or compact\|full/);
+    assert.match(top.settings, /recap, transcript/);
+    const sub = flockCompletions("transcript ", state, () => [])!;
+    assert.deepEqual(sub.map((item) => item.value), ["transcript compact", "transcript full"]);
+    assert.match(sub[1].description!, / · current$/);
+    assert.doesNotMatch(sub[0].description!, /current/);
+    assert.deepEqual(flockCompletions("transcript c", { ...state, transcript: "compact" }, () => [])!.map((item) => item.description!.endsWith(" · current")), [true]);
+  });
+
+  it("the settings panel's transcript row flips it with Space and ←→", async () => {
+    const h = lead({}, [[UP, ...Array(6).fill(DOWN), " ", RIGHT, LEFT]]);
+    await h.run("settings");
+    assert.deepEqual(h.calls, ["overlay", "transcript full", "transcript compact", "transcript full"]);
+    assert.ok(h.screens[0].some((line) => /^│ › transcript   compact  \[full\] +│$/.test(line)), h.screens[0].join("\n"));
   });
 });
 
@@ -170,6 +196,7 @@ describe("the settings panel", () => {
       "│   review       off  [ask]  auto  always                      │",
       "│   rounds       ‹ 1 ›                                         │",
       "│   recap        ● on · 120 s                                  │",
+      "│   transcript   [compact]  full                               │",
       "╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯",
     ]);
   });
@@ -254,24 +281,28 @@ describe("persistence across /reload", () => {
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     const panel = async () => {
       await flock("settings");
-      return screens.at(-1)!.slice(1, 7).map((line) => line.replace(/^│ [› ] /, "").replace(/\s+│$/, "").replace(/\s+/g, " "));
+      return screens.at(-1)!.slice(1, 8).map((line) => line.replace(/^│ [› ] /, "").replace(/\s+│$/, "").replace(/\s+/g, " "));
     };
     return { entries, flock, panel, active: () => active };
   }
 
-  it("saves all six settings in one versioned entry and restores them on /reload", async () => {
+  it("saves all seven settings in one versioned entry and restores them on /reload", async () => {
     const first = boot([], "startup");
     await first.flock("as");
     await first.flock("ac");
     await first.flock("rv always");
     await first.flock("rr unlimited");
-    assert.deepEqual(first.entries.at(-1), { type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: true, autoclose: true, review: "always", rounds: "unlimited", recap: true } });
-    assert.equal(first.entries.length, 4, "one entry per change");
+    await first.flock("transcript full");
+    assert.deepEqual(first.entries.at(-1), { type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: true, autoclose: true, review: "always", rounds: "unlimited", recap: true, transcript: "full" } });
+    assert.equal(first.entries.length, 5, "one entry per change");
+    setTranscriptMode("compact");
     const reloaded = boot(first.entries);
-    assert.deepEqual(await reloaded.panel(), ["delegate ● on", "autospawn ● on", "autoclose ● on", "review off ask auto [always]", "rounds ‹ unlimited ›", "recap ● on · 60 s"]);
+    assert.equal(transcriptMode(), "full", "restored on /reload");
+    assert.deepEqual(await reloaded.panel(), ["delegate ● on", "autospawn ● on", "autoclose ● on", "review off ask auto [always]", "rounds ‹ unlimited ›", "recap ● on · 60 s", "transcript compact [full]"]);
     assert.deepEqual([reviewGate.mode, reviewGate.maxRounds], ["always", Infinity]);
+    // An entry written before DX-4 has no transcript: the older entry's value stays.
     const off = boot([...first.entries, { type: "custom", customType: "flock-settings", data: { v: 1, delegate: false, autospawn: false, autoclose: false, review: "auto", rounds: 2, recap: false } }], "resume");
-    assert.deepEqual(await off.panel(), ["delegate ○ off", "autospawn ○ off", "autoclose ○ off", "review [off] ask auto always", "rounds ‹ 2 ›", "recap ○ off · 60 s"]);
+    assert.deepEqual(await off.panel(), ["delegate ○ off", "autospawn ○ off", "autoclose ○ off", "review [off] ask auto always", "rounds ‹ 2 ›", "recap ○ off · 60 s", "transcript compact [full]"]);
     assert.equal(off.active().includes("subagent"), false);
     assert.equal(reviewGate.mode, "off", "the gate is off while delegate is off");
   });
@@ -280,10 +311,10 @@ describe("persistence across /reload", () => {
     const saved = { ...statusConfig.flockDefaults };
     const rounds = statusConfig.reviewMaxRounds;
     try {
-      assert.deepEqual(await boot([], "new").panel(), ["delegate ● on", "autospawn ○ off", "autoclose ○ off", "review off [ask] auto always", "rounds ‹ 1 ›", "recap ● on · 60 s"]);
-      Object.assign(statusConfig.flockDefaults, { autoclose: true, review: "auto" });
+      assert.deepEqual(await boot([], "new").panel(), ["delegate ● on", "autospawn ○ off", "autoclose ○ off", "review off [ask] auto always", "rounds ‹ 1 ›", "recap ● on · 60 s", "transcript [compact] full"]);
+      Object.assign(statusConfig.flockDefaults, { autoclose: true, review: "auto", transcript: "full" });
       statusConfig.reviewMaxRounds = 3;
-      assert.deepEqual(await boot([], "new").panel(), ["delegate ● on", "autospawn ○ off", "autoclose ● on", "review off ask [auto] always", "rounds ‹ 3 ›", "recap ● on · 60 s"]);
+      assert.deepEqual(await boot([], "new").panel(), ["delegate ● on", "autospawn ○ off", "autoclose ● on", "review off ask [auto] always", "rounds ‹ 3 ›", "recap ● on · 60 s", "transcript compact [full]"]);
       statusConfig.flockDefaults.autospawn = true;
       assert.match((await boot([], "new").panel())[1], /autospawn ● on/, "flock.defaults.autospawn: true");
       statusConfig.flockDefaults.delegate = false;
@@ -325,12 +356,13 @@ describe("persistence across /reload", () => {
       { type: "custom", customType: "subagents-orchestrate", data: { on: true } },
       { type: "custom", customType: "flock-review", data: { mode: "auto", v: 2, rounds: 2 } },
     ];
-    assert.deepEqual(await boot(old).panel(), ["delegate ● on", "autospawn ○ off", "autoclose ○ off", "review off ask [auto] always", "rounds ‹ 2 ›", "recap ● on · 60 s"]);
+    assert.deepEqual(await boot(old).panel(), ["delegate ● on", "autospawn ○ off", "autoclose ○ off", "review off ask [auto] always", "rounds ‹ 2 ›", "recap ● on · 60 s", "transcript [compact] full"]);
     assert.equal(boot([{ type: "custom", customType: "subagents-orchestrate", data: { on: false } }]).active().includes("subagent"), false);
     const { savedSettings } = subagentsModule as any;
     assert.equal(savedSettings([{ type: "custom", customType: "flock-review", data: { mode: "auto" } }], "s-1").review, "always", "RG-1's auto is always");
     const settings = { type: "custom", customType: "flock-settings", data: { v: 1, session: "s-1", delegate: false, autospawn: true, autoclose: true, review: "off", rounds: "unlimited", recap: false } };
-    assert.deepEqual(savedSettings([...old, settings], "s-1"), { delegate: false, autospawn: true, autoclose: true, review: "off", rounds: Infinity, recap: false });
+    assert.deepEqual(savedSettings([...old, settings], "s-1"), { delegate: false, autospawn: true, autoclose: true, review: "off", rounds: Infinity, recap: false, transcript: undefined });
+    assert.equal(savedSettings([{ ...settings, data: { ...settings.data, transcript: "wide" } }], "s-1").transcript, undefined, "an unknown transcript mode is ignored");
     assert.equal(savedSettings([...old, settings], "s-2").autospawn, undefined, "another session's autospawn is not restored");
     assert.deepEqual(savedSettings([{ type: "custom", customType: "flock-settings", data: { v: 9, delegate: false } }], "s-1"), {}, "an unknown version is ignored");
   });
