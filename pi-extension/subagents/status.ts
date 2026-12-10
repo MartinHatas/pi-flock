@@ -22,9 +22,17 @@ export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
 export interface StatusConfig {
   enabled: boolean;
   lineLimit: number;
-  /** `review.maxRounds`: the review gate's default round cap (Infinity: `unlimited`); 1 when unset. */
+  /** The review gate's default round cap (Infinity: `unlimited`): `flock.defaults.rounds`, else `review.maxRounds`, else 1. */
   reviewMaxRounds: number;
+  /** `flock.defaults`: the lead's settings in a new session (FS-1); a saved session restores its own. */
+  flockDefaults: FlockDefaults;
 }
+
+/** Review modes, as review.ts REVIEW_MODES (not imported: review.ts loads state.ts, which loads this config). */
+const REVIEW_MODE_NAMES = ["off", "ask", "auto", "always"] as const;
+export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number] };
+/** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on). */
+export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask" };
 
 export type StatusObservation =
   | {
@@ -145,20 +153,38 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   const status = requireObject(config.status, source, "status");
   rejectUnsupportedKeys(status, ["enabled"], source, "status");
   const enabled = requireBoolean(status.enabled, source, "status.enabled");
+  const parseRounds = (rounds: unknown, field: string) => {
+    if (rounds === "unlimited") return Infinity;
+    if (typeof rounds === "number" && Number.isInteger(rounds) && rounds >= 1) return rounds;
+    if (rounds !== undefined) invalidStatusConfig(source, `${field} must be an integer >= 1 or "unlimited"`);
+  };
   let reviewMaxRounds = 1;
   if (config.review !== undefined) {
     const review = requireObject(config.review, source, "review");
     rejectUnsupportedKeys(review, ["maxRounds"], source, "review");
-    const rounds = review.maxRounds;
-    if (rounds === "unlimited") reviewMaxRounds = Infinity;
-    else if (typeof rounds === "number" && Number.isInteger(rounds) && rounds >= 1) reviewMaxRounds = rounds;
-    else if (rounds !== undefined) invalidStatusConfig(source, "review.maxRounds must be an integer >= 1 or \"unlimited\"");
+    reviewMaxRounds = parseRounds(review.maxRounds, "review.maxRounds") ?? reviewMaxRounds;
+  }
+  const flockDefaults = { ...FLOCK_DEFAULTS };
+  if (config.flock !== undefined) {
+    const flock = requireObject(config.flock, source, "flock");
+    rejectUnsupportedKeys(flock, ["defaults"], source, "flock");
+    const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
+    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds"], source, "flock.defaults");
+    for (const key of ["delegate", "autospawn", "autoclose"] as const) {
+      if (defaults[key] !== undefined) flockDefaults[key] = requireBoolean(defaults[key], source, `flock.defaults.${key}`);
+    }
+    if (defaults.review !== undefined) {
+      if (!(REVIEW_MODE_NAMES as readonly unknown[]).includes(defaults.review)) invalidStatusConfig(source, `flock.defaults.review must be one of ${REVIEW_MODE_NAMES.join(", ")}`);
+      flockDefaults.review = defaults.review as FlockDefaults["review"];
+    }
+    reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
   }
 
   return {
     enabled,
     lineLimit: DEFAULT_STATUS_LINE_LIMIT,
     reviewMaxRounds,
+    flockDefaults,
   };
 }
 

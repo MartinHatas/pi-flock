@@ -248,7 +248,7 @@ describe("the rounds setting", () => {
     pi.api.setActiveTools = (names: string[]) => { active = names; };
     pi.api.appendEntry = (customType: string, data: any) => entries.push({ customType, data });
     (subagentsModule as any).default(pi.api);
-    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => branch, getEntries: () => [] } };
+    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => branch, getEntries: () => [], getSessionId: () => "s-1" } };
     pi.fire("session_start", {}, ctx);
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     return { entries, notes, flock };
@@ -259,12 +259,12 @@ describe("the rounds setting", () => {
     assert.equal(reviewGate.maxRounds, 1, "default 1");
     await lead.flock("review rounds 2");
     assert.equal(reviewGate.maxRounds, 2);
-    assert.deepEqual(lead.entries.at(-1), { customType: "flock-review", data: { mode: "ask", v: 2, rounds: 2 } });
+    assert.deepEqual(lead.entries.at(-1), { customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: false, autoclose: false, review: "ask", rounds: 2, recap: true } });
     await lead.flock("review rounds unlimited");
     assert.equal(reviewGate.maxRounds, Infinity);
-    assert.deepEqual(lead.entries.at(-1).data, { mode: "ask", v: 2, rounds: "unlimited" });
+    assert.deepEqual([lead.entries.at(-1).data.review, lead.entries.at(-1).data.rounds], ["ask", "unlimited"]);
     await lead.flock("review always");
-    assert.deepEqual(lead.entries.at(-1).data, { mode: "always", v: 2, rounds: "unlimited" }, "a mode change keeps the rounds");
+    assert.deepEqual([lead.entries.at(-1).data.review, lead.entries.at(-1).data.rounds], ["always", "unlimited"], "a mode change keeps the rounds");
     for (const bad of ["0", "1.5", "lots"]) {
       await lead.flock(`review rounds ${bad}`);
       assert.match(lead.notes.at(-1)!, /^Review rounds: unlimited\. \/flock review rounds <n\|unlimited>/);

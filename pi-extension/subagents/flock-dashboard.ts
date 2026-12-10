@@ -96,7 +96,9 @@ export const reviewSwitch = (mode: string | undefined, rounds: number | undefine
   `${paintReviewMode(mode)}${mode && mode !== "off" && rounds ? ` ×${rounds === Infinity ? "∞" : rounds}` : ""}`;
 
 /** `decide`: Enter on a child whose done work waits for your review decision. */
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide";
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "settings" | "decide";
+/** The switches o/u/d/v flip in place; false when it must close first (delegate off asks). */
+export type DashboardToggle = (toggle: "flock" | "autospawn" | "autoclose" | "review") => boolean;
 export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
@@ -117,11 +119,12 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always); ×N on the switches line: reviews per fix loop, set with /flock review rounds <n|unlimited>" },
+  { key: ",", label: ",", action: "settings", text: "settings panel: delegate, autospawn, autoclose, review, rounds and recap; ←→ change the review mode either way and the rounds" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"] | "decide", string> = {
   focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", help: "keys",
+  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", settings: "settings", help: "keys",
   decide: "decide",
 };
 
@@ -260,17 +263,20 @@ export class FlockDashboard {
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
+  private readonly toggle: DashboardToggle | undefined;
 
   constructor(
     tui: { requestRender(): void; terminal: { rows: number } },
     view: () => DashboardView,
     done: (pick: DashboardPick | undefined) => void,
     selected?: string,
+    toggle?: DashboardToggle,
   ) {
     this.tui = tui;
     this.view = view;
     this.done = done;
     this.selected = selected;
+    this.toggle = toggle;
     // A commit range read in the background repaints the open dashboard.
     timelineGit.changed = () => tui.requestRender();
   }
@@ -318,6 +324,9 @@ export class FlockDashboard {
       this.help = !this.help;
       return this.tui.requestRender();
     }
+    // FS-1: the switches flip in place; delegate off that asks first closes the dashboard for its dialog.
+    const toggle = key.action === "flock" || key.action === "autospawn" || key.action === "autoclose" || key.action === "review" ? key.action : undefined;
+    if (toggle && this.toggle?.(toggle)) return this.tui.requestRender();
     if (key.action === "focus" && child) {
       // A review line: its reviewer's pane while it runs, else its entry in the timeline. A held decision: its dialog.
       const review = this.currentReview(child);
@@ -344,7 +353,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split: number) =>
       `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
-    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${reviewSwitch(view.reviewMode, view.reviewRounds)}`;
+    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
     const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);
@@ -594,9 +603,9 @@ function helpLines(): string[] {
 }
 
 /** Open the dashboard overlay; resolves with the picked action, or undefined on Esc. */
-export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, selected?: string): Promise<DashboardPick | undefined> {
+export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, selected?: string, toggle?: DashboardToggle): Promise<DashboardPick | undefined> {
   return ctx.ui.custom<DashboardPick | undefined>(
-    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, selected),
+    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, selected, toggle),
     { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } },
   );
 }

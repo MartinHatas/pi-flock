@@ -170,7 +170,7 @@ describe("mode switch and manual review", () => {
       await lead.registeredShortcuts.get("ctrl+alt+r").handler(lead.ctx);
       assert.equal(reviewGate.mode, mode);
     }
-    assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.data.mode, entry.data.v]), [["flock-review", "off", 2], ["flock-review", "ask", 2], ["flock-review", "auto", 2], ["flock-review", "always", 2], ["flock-review", "off", 2]]);
+    assert.deepEqual(lead.entries.map((entry) => [entry.customType, entry.data.review, entry.data.v]), [["flock-settings", "off", 1], ["flock-settings", "ask", 1], ["flock-settings", "auto", 1], ["flock-settings", "always", 1], ["flock-settings", "off", 1]]);
     await lead.flock("review always");
     await lead.flock("off");
     assert.equal(reviewGate.mode, "off");
@@ -218,7 +218,8 @@ describe("mode switch and manual review", () => {
     await runFlock("review always", ctx, host);
     await runFlock("review api", ctx, host);
     await runFlock("review", ctx, host);
-    assert.deepEqual(calls, ["mode auto", "mode always", "review api", "Review gate: ask, rounds 1. /flock review off|ask|auto|always, /flock review rounds <n|unlimited>, or /flock review <child> to review its last reported commit now."]);
+    // FS-1: no argument cycles the gate, like v.
+    assert.deepEqual(calls, ["mode auto", "mode always", "review api", "mode auto"]);
   });
 });
 

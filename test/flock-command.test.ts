@@ -105,7 +105,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
     for (const args of ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "flock false", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
+    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "confirm:Turn flock mode off?", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
@@ -131,9 +131,9 @@ describe("/flock command (flock-command.ts)", async () => {
       calls: ["dashboard", "confirm:Turn flock mode off?", "flock false", "dashboard"],
       confirms: [`1 child stays open in its pane, keeps working and can still report.\nAutospawn turns off.\n${keeps}`],
     });
-    // Nothing running and manual approval: no question; turning flock on never asks.
-    assert.deepEqual((await run({})).calls, ["dashboard", "flock false", "dashboard"]);
-    assert.deepEqual((await run({ children, flockOn: false })).calls, ["dashboard", "flock true", "dashboard"]);
+    // Nothing running and manual approval: no question, so it flips in place (FS-1); turning flock on never asks.
+    assert.deepEqual((await run({})).calls, ["dashboard", "flock false"]);
+    assert.deepEqual((await run({ children, flockOn: false })).calls, ["dashboard", "flock true"]);
   });
 
   it("falls back to the matching menu step when an argument is missing or unknown", async () => {
@@ -186,8 +186,8 @@ describe("/flock command (flock-command.ts)", async () => {
     await h.run("focus");
     assert.deepEqual(h.calls, ["notify:No open children."]);
 
-    // No select menu any more: no args, unknown args (including the old `auto on`) and `autospawn` without on/off open the dashboard overlay.
-    for (const args of ["", "bogus words", "orchestrate on", "auto on", "autospawn"]) {
+    // No select menu any more: no args and unknown args (including the old `auto on` and `autospawn maybe`) open the dashboard overlay.
+    for (const args of ["", "bogus words", "orchestrate on", "auto on", "autospawn maybe"]) {
       h = harness();
       await h.run(args);
       assert.deepEqual(h.calls, ["dashboard"]);
@@ -273,9 +273,10 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(await run(["x"], [false], {}, one), ["dashboard", "confirm:Cancel order 7 for api?", "dashboard"]);
     assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
     assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
-    assert.deepEqual(await run(["o"]), ["dashboard", "flock false", "dashboard"]);
-    assert.deepEqual(await run(["u"]), ["dashboard", "autospawn true", "dashboard"]);
-    assert.deepEqual(await run(["d"]), ["dashboard", "autoclose true", "dashboard"]);
+    // FS-1: the switches flip in place: no second dashboard opening.
+    assert.deepEqual(await run(["o"]), ["dashboard", "flock false"]);
+    assert.deepEqual(await run(["u"]), ["dashboard", "autospawn true"]);
+    assert.deepEqual(await run(["d"]), ["dashboard", "autoclose true"]);
     assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
     assert.deepEqual(await run(["s"], ["scout — Read-only recon", "", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "input:Name for the scout child (lowercase; empty: scout-2)", "editor:Task for scout (empty: wait for instructions)", "spawn scout as scout-2: map auth", "dashboard"]);
   });
@@ -394,7 +395,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆 FLOCK · 1 active · 1 asking ─+ delegate ● autospawn ○ autoclose ○ review off · , settings ╮$/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);
@@ -694,7 +695,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "settings", "as", "ac", "rv ", "rr "]);
     assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);

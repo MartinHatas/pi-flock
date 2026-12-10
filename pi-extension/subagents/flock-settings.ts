@@ -1,0 +1,110 @@
+import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { ACCENT, PALETTE, paintReviewMode, RESET } from "./palette.ts";
+import { frameEdge, frameRow } from "./frame.ts";
+import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
+
+/**
+ * FS-1: the flock settings panel (`/flock settings`, dashboard `,`). ↑↓ pick a row, Space / ←→ change it; each change
+ * runs at once through flock-command.ts, which owns the host setters. It only draws and routes keys.
+ */
+
+export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "review", "rounds", "recap"] as const;
+export type SettingsRow = (typeof SETTINGS_ROWS)[number];
+export type SettingsView = {
+  flockOn: boolean;
+  autoSpawn: boolean;
+  autoClose?: boolean;
+  reviewMode?: ReviewMode;
+  reviewRounds?: ReviewRounds;
+  recap?: { on: boolean; delaySeconds: number };
+};
+/** `step`: +1 for Space and →, -1 for ←; a toggle flips either way. */
+export type SettingsChange = { row: SettingsRow; step: 1 | -1 };
+
+/** Rounds ←→ walk 1…9, then unlimited, and wrap. */
+const ROUND_STEPS: ReviewRounds[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, Infinity];
+export function stepRounds(rounds: ReviewRounds, step: 1 | -1): ReviewRounds {
+  const index = ROUND_STEPS.indexOf(rounds);
+  // A config value past 9 (say 12) sits between 9 and unlimited.
+  if (index < 0) return step > 0 ? Infinity : 9;
+  return ROUND_STEPS[(index + step + ROUND_STEPS.length) % ROUND_STEPS.length];
+}
+/** The review mode one step along off → ask → auto → always, either way, wrapping. */
+export const stepReviewMode = (mode: ReviewMode, step: 1 | -1): ReviewMode =>
+  REVIEW_MODES[(REVIEW_MODES.indexOf(mode) + step + REVIEW_MODES.length) % REVIEW_MODES.length];
+
+const DIM = PALETTE.ready.ansi;
+const BOLD = "\x1b[1m";
+const dim = (text: string) => `${DIM}${text}${RESET}`;
+const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET} on` : `${DIM}○${RESET} off`);
+export const SETTINGS_HINT = "↑↓ choose · Space/←→ change · Esc back";
+export const SETTINGS_SHORTCUTS = "Ctrl+Alt+D/S/C/R";
+
+/** Each row's value, painted. */
+export function settingValue(row: SettingsRow, view: SettingsView): string {
+  switch (row) {
+    case "delegate": return dot(view.flockOn);
+    case "autospawn": return dot(view.autoSpawn);
+    case "autoclose": return dot(!!view.autoClose);
+    case "review": {
+      const current = view.reviewMode ?? "off";
+      return REVIEW_MODES.map((mode) => (mode === current ? `[${paintReviewMode(mode)}]` : dim(mode))).join("  ");
+    }
+    case "rounds": return `‹ ${(view.reviewRounds ?? 1) === Infinity ? "unlimited" : view.reviewRounds ?? 1} ›`;
+    case "recap": return view.recap ? `${dot(view.recap.on)} · ${view.recap.delaySeconds} s` : dim("unavailable");
+  }
+}
+
+export class FlockSettings {
+  private index: number;
+  private readonly tui: { requestRender(): void };
+  private readonly view: () => SettingsView;
+  /** Applies a change in place; false: it needs a dialog first (delegate off asks), so the panel closes with it. */
+  private readonly change: (change: SettingsChange) => boolean;
+  private readonly done: (pending: SettingsChange | undefined) => void;
+
+  constructor(
+    tui: { requestRender(): void },
+    view: () => SettingsView,
+    change: (change: SettingsChange) => boolean,
+    done: (pending: SettingsChange | undefined) => void,
+    selected: SettingsRow = "delegate",
+  ) {
+    this.tui = tui;
+    this.view = view;
+    this.change = change;
+    this.done = done;
+    this.index = Math.max(0, SETTINGS_ROWS.indexOf(selected));
+  }
+
+  invalidate() {}
+
+  handleInput(data: string) {
+    if (matchesKey(data, "escape")) return this.done(undefined);
+    if (matchesKey(data, "up") || matchesKey(data, "down") || data === "k" || data === "j") {
+      const step = matchesKey(data, "up") || data === "k" ? -1 : 1;
+      this.index = Math.max(0, Math.min(SETTINGS_ROWS.length - 1, this.index + step));
+      return this.tui.requestRender();
+    }
+    const step = matchesKey(data, "left") ? -1 : matchesKey(data, "right") || matchesKey(data, "space") || data === " " ? 1 : 0;
+    if (!step) return;
+    const change = { row: SETTINGS_ROWS[this.index], step } as const;
+    if (!this.change(change)) return this.done(change);
+    this.tui.requestRender();
+  }
+
+  render(width: number): string[] {
+    const view = this.view();
+    const rows = SETTINGS_ROWS.map((row, i) => {
+      const mark = i === this.index ? `${ACCENT}${BOLD}›${RESET}` : " ";
+      // Autospawn and the review gate need delegate on; their setters say so.
+      const name = !view.flockOn && (row === "autospawn" || row === "review" || row === "rounds") ? dim(row.padEnd(12)) : row.padEnd(12);
+      return frameRow(` ${mark} ${name} ${settingValue(row, view)}`, "", width);
+    });
+    return [
+      frameEdge("⚙ flock settings", "", width, "╭╮"),
+      ...rows,
+      frameEdge(dim(SETTINGS_HINT), dim(SETTINGS_SHORTCUTS), width, "╰╯"),
+    ].map((line) => truncateToWidth(line, width));
+  }
+}
