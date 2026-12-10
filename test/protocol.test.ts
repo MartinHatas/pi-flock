@@ -1639,6 +1639,34 @@ describe("protocol nudges (P-9, P-10)", () => {
     }
   });
 
+  it("A2-35: no idle-order reminder while that order's report waits in `.reports/` for a busy lead; it re-arms if the report goes", async () => {
+    const { queueReport, queuedFiles } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-nudge-queued-");
+    const { api, sentMessages } = createMockExtensionApi();
+    try {
+      const child = makeChild(dir);
+      setOrderState(child, "wo-7", "accepted");
+      runningMap.clear();
+      runningMap.set("c1", child);
+      const phases = new Map([["%7", "done"]]);
+      // The child reported; the lead is busy, so the report is still queued, not delivered.
+      queueReport(child.sessionFile, { v: 2, re: "wo-7", state: "report", report: "Status: done", aborted: false, fields: { status: "done" } });
+      sendDueReminders(api, 0, phases, config);
+      sendDueReminders(api, 20 * MIN, phases, config);
+      assert.deepEqual(sentMessages, [], "its report is on its way");
+      // The report went without reaching the lead: the order is open and idle again, its clock starts now.
+      for (const file of queuedFiles(`${child.sessionFile}.reports`)) rmSync(file);
+      sendDueReminders(api, 21 * MIN, phases, config);
+      sendDueReminders(api, 35 * MIN, phases, config);
+      assert.deepEqual(sentMessages, []);
+      sendDueReminders(api, 36 * MIN, phases, config);
+      assert.deepEqual(sentMessages.map(({ message }) => message.content), ['Reminder: "api" is idle with order wo-7 open and no report. Check its pane or send a follow-up.']);
+    } finally {
+      runningMap.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("shows a takeover as a dim display-only message that keeps the order open", async () => {
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     const dir = createTestDir("pi-takeover-");
