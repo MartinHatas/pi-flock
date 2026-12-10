@@ -322,6 +322,15 @@ function rowGuide(agent: RunningSubagent, state: WidgetState, width: number): st
     const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
     return paint("reported", `${head}${text}${tail} `);
   }
+  // A failed report's text (a model error) under the failed row; a failure with no report of its own shows none.
+  if (state === "failed" && agent.lastReport?.status === "failed") {
+    const head = `   ↳ ✗ ${reportHead(agent.lastReport)}`;
+    const tail = " · /fl → p peek";
+    const gist = reportGist(agent.lastReport.text);
+    const room = width - 2 - visibleWidth(head) - visibleWidth(tail) - 5;
+    const text = gist && room >= 12 ? `: "${truncateToWidth(oneLine(gist), room, "…")}"` : "";
+    return paint("failed", `${head}${text}${tail} `);
+  }
   if (state === "parked") {
     const tail = ` · /flock → ${PARKED_KEYS}`;
     return paint("ready", `   ${parkedLine(agent.reply?.text, width - 2 - 26 - visibleWidth(tail) - 3)}${tail} `);

@@ -1,4 +1,5 @@
 /** Reading a finished child turn: its report text and fields, errors, and whether the session may exit. */
+import { oneLine } from "./display.ts";
 import { REPORT_STATUSES, type ReportFields, type ReportStatus } from "./reports.ts";
 
 /**
@@ -51,6 +52,8 @@ export function shouldAutoExitOnAgentEnd(messages: any[] | undefined): boolean {
 export interface SubagentErrorInfo {
   errorMessage: string;
   stopReason: "error";
+  /** Errored assistant messages in a row at the end of the run (Pi's retries): 1 for a single error. */
+  attempts: number;
 }
 
 /**
@@ -71,12 +74,24 @@ export function findLatestAssistantError(
     if (msg?.role !== "assistant") continue;
     if (msg.stopReason !== "error") return null;
     const raw = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "";
+    let attempts = 1;
+    for (let j = i - 1; j >= 0; j--) {
+      if (messages[j]?.role !== "assistant") continue;
+      if (messages[j].stopReason !== "error") break;
+      attempts++;
+    }
     return {
       errorMessage: raw || "Subagent agent loop ended with stopReason=error (no errorMessage field).",
       stopReason: "error",
+      attempts,
     };
   }
   return null;
+}
+
+/** A failed turn's report text when the model wrote none: `model error: <first line>`, `(N attempts)` after retries. */
+export function modelErrorText({ errorMessage, attempts }: SubagentErrorInfo): string {
+  return `model error: ${oneLine(errorMessage.split("\n")[0])}${attempts > 1 ? ` (${attempts} attempts)` : ""}`;
 }
 
 /** Text of the latest assistant message in an agent_end `messages` array. */

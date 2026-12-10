@@ -100,10 +100,11 @@ export const REPORTED_STEP_CARDS: Partial<Record<ReportedStep, { full: string; s
 };
 /**
  * The card's next step for a phase; `dialogOpen`: a user question waits in this pane's dialog; `step`: the lead's mark on a
- * report, `text` its text (the first line of the info that parked it).
+ * report, `text` its text (the first line of the info that parked it), or for `failed` the model error.
  */
 export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedStep, text = ""): { full: string; short: string; calm?: boolean } | undefined {
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
+  if (phase === "failed" && text) return { full: `Failed · ${text} · retry here, or /flock → Back to lead`, short: PHASE_NEXT_STEPS.failed!.short };
   if (phase === "reported" && step === "parked") return { full: `Parked by the lead${text ? ` · ${text}` : ""}`, short: "parked by the lead", calm: true };
   return (phase === "reported" && step && REPORTED_STEP_CARDS[step]) || PHASE_NEXT_STEPS[phase];
 }
