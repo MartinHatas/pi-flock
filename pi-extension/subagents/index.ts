@@ -93,6 +93,8 @@ import {
 
 import {
   childRows,
+  FOCUS_KEYS,
+  orderedChildRows,
   childWidgetState,
   dashboardView,
   formatStateCounts,
@@ -1228,6 +1230,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     pi.registerShortcut(FLOCK_SHORTCUT, { description: "Open the flock dashboard", handler: (ctx) => runFlock("", ctx, flockHost) });
     for (const [toggle, { key, description }] of Object.entries(TOGGLE_SHORTCUTS)) {
       pi.registerShortcut(key, { description, handler: (ctx) => toggleFlock(ctx, flockHost, toggle as FlockToggle) });
+    }
+    // Item 15: Alt+N focuses the pane of the child numbered N in the panel and dashboard; nothing past the last child.
+    for (let n = 1; n <= FOCUS_KEYS; n++) {
+      pi.registerShortcut(`alt+${n}`, {
+        description: `Focus flock child ${n} (its number in the panel)`,
+        handler: (ctx) => {
+          const row = orderedChildRows([...runningSubagents.values()], live.childPhases, Date.now()).rows[n - 1];
+          if (row) flockHost.focus(ctx, row.agent.name);
+        },
+      });
     }
   }
 

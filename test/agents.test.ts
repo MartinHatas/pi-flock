@@ -434,8 +434,8 @@ describe("commands", () => {
     (subagentsModule as any).default(api);
     // FS-1: /fl is /flock.
     assert.deepEqual(registeredCommands.map((c) => c.name), ["flock", "fl"]);
-    // The lead gets the dashboard key and the three toggles; children only their own two keys.
-    assert.deepEqual([...registeredShortcuts.keys()], ["ctrl+alt+f", "ctrl+alt+d", "ctrl+alt+s", "ctrl+alt+c", "ctrl+alt+r"]);
+    // The lead gets the dashboard key, the toggles and Alt+1…9 (item 15); children only their own two keys.
+    assert.deepEqual([...registeredShortcuts.keys()], ["ctrl+alt+f", "ctrl+alt+d", "ctrl+alt+s", "ctrl+alt+c", "ctrl+alt+r", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `alt+${n}`)]);
     const child = createMockExtensionApi();
     const saved = process.env.PI_SUBAGENT_SESSION;
     process.env.PI_SUBAGENT_SESSION = "/tmp/child.jsonl";

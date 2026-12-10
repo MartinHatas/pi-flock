@@ -6,7 +6,7 @@ import { REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts"
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { formatReportChip, isInternalContract, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
-import { PANE_CLOSED } from "./state.ts";
+import { live, PANE_CLOSED } from "./state.ts";
 
 export function formatElapsed(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -20,17 +20,36 @@ export function formatTokens(n: number): string {
   return n < 1000 ? String(n) : n < 10000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
 }
 
+/** The part of Pi's model registry (`ctx.modelRegistry`) the context gauge reads. */
+export type ModelLookup = { find(provider: string, modelId: string): { contextWindow?: number } | undefined };
+
 /**
- * Known context-window sizes by model id substring, used for the context-usage
- * gauge. Unknown models fall back to a window-less "Nk ctx" label.
+ * Context window of the model a child ran, for the context-usage gauge: Pi's model registry entry for
+ * `provider/model`. Unknown models fall back to a window-less "Nk ctx" label.
  */
-export function contextWindowFor(model: string | null | undefined): number | undefined {
+export function contextWindowFor(provider: string | null | undefined, model: string | null | undefined, registry?: ModelLookup | null): number | undefined {
   if (!model) return undefined;
+  try {
+    const window = provider ? registry?.find(provider, model)?.contextWindow : undefined;
+    if (window) return window;
+  } catch {
+    // A registry error or a ctx retired by /reload: guess below.
+  }
+  // Fallback only when the registry has no entry (or no provider: stats saved before item 17): guess by family.
   const m = model.toLowerCase();
   if (m.includes("claude")) return 200_000;
   if (m.includes("gpt-4.1") || m.includes("gpt-4o")) return 128_000;
   if (m.includes("gemini")) return 1_000_000;
   return undefined;
+}
+
+/** The lead's model registry; a ctx retired by /reload throws on read. */
+function liveModelRegistry(): ModelLookup | undefined {
+  try {
+    return live.ctx?.modelRegistry;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Context-usage gauge: "18.0%/200k" when window known, else "37k ctx". */
@@ -107,7 +126,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
         if (stats) {
           const segs = formatUsageSegments(stats).map((s) => theme.fg("dim", s));
           if (stats.contextTokens > 0) {
-            const window = contextWindowFor(stats.model);
+            const window = contextWindowFor(stats.provider, stats.model, liveModelRegistry());
             const ctxStr = formatContextUsage(stats.contextTokens, window);
             const pct = window ? (stats.contextTokens / window) * 100 : 0;
             const coloredCtx =

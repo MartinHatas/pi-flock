@@ -292,6 +292,7 @@ describe("session.ts", () => {
   describe("summarizeSessionStats", () => {
     const asstWithUsage = (id: string, opts: {
       model?: string;
+      provider?: string;
       tools?: string[];
       usage?: Record<string, unknown>;
     }) => ({
@@ -301,6 +302,7 @@ describe("session.ts", () => {
       message: {
         role: "assistant",
         ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.provider ? { provider: opts.provider } : {}),
         content: [
           { type: "text", text: "ok" },
           ...(opts.tools ?? []).map((name, i) => ({ type: "toolCall", name, id: `${id}-tc${i}` })),
@@ -312,7 +314,7 @@ describe("session.ts", () => {
     it("aggregates tokens/cost cumulatively and tracks last context size", () => {
       const file = createSessionFile(dir, [
         SESSION_HEADER,
-        { type: "model_change", id: "mc-001", parentId: null, modelId: "claude-sonnet-4-6" },
+        { type: "model_change", id: "mc-001", parentId: null, provider: "anthropic", modelId: "claude-sonnet-4-6" },
         USER_MSG,
         asstWithUsage("a1", {
           tools: ["read", "grep"],
@@ -325,6 +327,8 @@ describe("session.ts", () => {
       ]);
       const stats = summarizeSessionStats(file)!;
       assert.equal(stats.model, "claude-sonnet-4-6");
+      // 17: the provider too, for the model registry lookup.
+      assert.equal(stats.provider, "anthropic");
       assert.equal(stats.toolCount, 3);
       assert.equal(stats.inputTokens, 130);
       assert.equal(stats.outputTokens, 120);
@@ -338,10 +342,11 @@ describe("session.ts", () => {
     it("prefers per-message model over model_change", () => {
       const file = createSessionFile(dir, [
         SESSION_HEADER,
-        { type: "model_change", id: "mc-001", parentId: null, modelId: "claude-haiku-4-5" },
-        asstWithUsage("a1", { model: "claude-sonnet-4-6", usage: { totalTokens: 10, cost: { total: 0 } } }),
+        { type: "model_change", id: "mc-001", parentId: null, provider: "anthropic", modelId: "claude-haiku-4-5" },
+        asstWithUsage("a1", { model: "claude-sonnet-4-6", provider: "github-copilot", usage: { totalTokens: 10, cost: { total: 0 } } }),
       ]);
       assert.equal(summarizeSessionStats(file)!.model, "claude-sonnet-4-6");
+      assert.equal(summarizeSessionStats(file)!.provider, "github-copilot");
     });
 
     it("handles missing usage gracefully", () => {

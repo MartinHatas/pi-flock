@@ -21,6 +21,8 @@ import { headerFields, timelineGit, timelineLines, type Timeline } from "./timel
 export type DashboardQuestion = { id: string; re?: string; audience?: string; question?: string; inPane?: boolean };
 export type DashboardChild = {
   name: string;
+  /** Item 15: the Alt+N that focuses it (live children 1…9, panel order). */
+  key?: number;
   /** Closed in this session: listed dimmed after the live children; `m` reopens it. */
   closed?: boolean;
   /** A closed child whose saved checkout is gone (pruned): it can't be reopened. */
@@ -203,6 +205,10 @@ const DIM = PALETTE.ready.ansi;
 const BOLD = "\x1b[1m";
 const INVERSE = "\x1b[1;7m";
 const dim = (text: string) => `${DIM}${text}${RESET}`;
+
+/** Item 15: dim `1›` before a lead row, the Alt+N that focuses it; blank for rows past 9, nothing in a child's panel. */
+export const focusKeyTag = (key: number | undefined, keyed = !process.env.PI_SUBAGENT_SESSION) =>
+  key ? `${dim(`${key}›`)} ` : keyed ? "   " : "";
 
 /** The orders `x` can cancel, the running one first so it is the default pick. */
 export function cancelTargets(child: DashboardChild | undefined): string[] {
@@ -468,10 +474,12 @@ export class FlockDashboard {
     const review = this.currentReview(child);
     const index = Math.max(0, items.findIndex((item) => item.child === child && item.review === review));
     const offset = Math.max(0, Math.min(index - height + 1, items.length - height));
+    // Unnumbered rows (closed, past 9) line up with the numbered ones.
+    const keyed = view.children.some((item) => item.key);
     return items.slice(offset, offset + height).map((item) => {
       const mark = item.child === child && item.review === review ? `${this.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
       if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
-      const label = item.child.closed ? dim(`${item.child.glyph} ${item.child.identity}`) : `${item.child.glyph} ${item.child.identity}`;
+      const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? dim(`${item.child.glyph} ${item.child.identity}`) : `${item.child.glyph} ${item.child.identity}`}`;
       return truncateToWidth(` ${mark} ${label}`, width, "…");
     });
   }
@@ -617,6 +625,7 @@ function helpLines(): string[] {
     `${ACCENT}${"Enter →".padEnd(8)}${RESET} into the details; on a review line, its entry in the timeline, or its reviewer's pane while it runs`,
     `${ACCENT}${"← Esc".padEnd(8)}${RESET} from the details back to the list; each child keeps its scroll position`,
     `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help from either side; ⇧↑↓ a line, Home/End to the top or bottom`,
+    `${ACCENT}${"Alt+1…9".padEnd(8)}${RESET} focus the pane of the child numbered 1… in the list and the panel, from anywhere in the lead`,
     ...DASHBOARD_KEYS.map(({ label, action, text }) => {
       const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
       return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;

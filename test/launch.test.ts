@@ -25,7 +25,7 @@ import {
 import { shellEscape } from "../pi-extension/subagents/tmux.ts";
 import { classifyStatus, createStatusState, observeStatus } from "../pi-extension/subagents/status.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
-import { runningSubagents, CLOSE_ON_SHUTDOWN } from "../pi-extension/subagents/state.ts";
+import { runningSubagents, CLOSE_ON_SHUTDOWN, live } from "../pi-extension/subagents/state.ts";
 import { canonicalDir, discoverAgentDefinitions } from "../pi-extension/subagents/agents.ts";
 import { handleOccupiedSpawn, handleSubagentSteer, resolveRunningByName, steerSubagent, userClosedNote, closeNote } from "../pi-extension/subagents/orders.ts";
 import { occupiedReopenError, uniqueRunningName, reservedNames, closeOrphanOnThrow, getShellReadyDelayMs, resolveResumeLaunchBehavior, slug, stamp, goalEnvParts, buildChildCommand } from "../pi-extension/subagents/launch.ts";
@@ -451,6 +451,23 @@ describe("child exit reporting", () => {
     const text = renderer(note.message, { expanded: true }, theme).render(100).join("\n");
     assert.match(text, /closed by the user/);
     assert.doesNotMatch(text, /✗|failed/);
+  });
+
+  it("sizes the result's context gauge from the lead's model registry, else the family guess (17)", () => {
+    const { api, registeredMessageRenderers } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const { renderer } = registeredMessageRenderers.find((entry) => entry.name === "subagent_result");
+    const stats = { provider: "github-copilot", model: "claude-opus-5.5", toolCount: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 64_000, cost: 0 };
+    const render = (details: object) => renderer({ content: "", details: { name: "repo", exitCode: 0, elapsed: 5, ...details } }, { expanded: true }, theme).render(100).join("\n");
+    const savedCtx = live.ctx;
+    live.ctx = { modelRegistry: { find: (provider: string, id: string) => provider === "github-copilot" && id === "claude-opus-5.5" ? { contextWindow: 128_000 } : undefined } } as any;
+    try {
+      assert.match(render({ stats }), /50\.0%\/128k/);
+      // No registry entry: the claude guess (200k).
+      assert.match(render({ stats: { ...stats, provider: "anthropic" } }), /32\.0%\/200k/);
+    } finally {
+      live.ctx = savedCtx;
+    }
   });
 
   it("presents a closed pane as a pane close, not a provider error", () => {
