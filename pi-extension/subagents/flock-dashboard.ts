@@ -452,7 +452,7 @@ export class FlockDashboard {
   private takers: unknown[] = [];
   /** rv-20 #1: stepped aside, but no frame without the dashboard drawn yet; removes the key guard. */
   private handoff: (() => void) | undefined;
-  /** A child key refused because its child is gone; shown on the bottom edge until the next key. */
+  /** A refused key's reason (onShown) or `y`'s copy notice; shown on the bottom edge until the next key. */
   private notice: string | undefined;
   /** The Alt+N numbers as last drawn: Alt+N focuses that child, not whichever holds the number now. */
   private shownKeys = new Map<number, string>();
@@ -606,8 +606,7 @@ export class FlockDashboard {
     if (number) {
       // rv-20 #4: the child that had the number on screen.
       const name = this.shownKeys.size ? this.shownKeys.get(number) : view.children.find((item) => item.key === number)?.name;
-      if (!name) return;
-      if (!view.children.some((item) => item.name === name)) return this.refuse(name);
+      if (!name || !this.onShown(view, name, view.children.find((item) => item.name === name)?.name)) return;
       return this.done({ action: "focus", name });
     }
     if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
@@ -624,6 +623,7 @@ export class FlockDashboard {
     }
     if (data === "/" && FILTER_TABS.has(place.tab)) return this.openFilter();
     if (data === "y" && place.tab !== "settings" && place.tab !== "legend") {
+      if (place.tab === "children" && !this.onShown(view, place.selected, this.current(view)?.name ?? HOME)) return;
       this.notice = (this.deps.copy ?? ((text) => copyText(text, { write: (out) => this.tui.terminal.write?.(out) })))(this.copied(view));
       return this.tui.requestRender();
     }
@@ -687,7 +687,8 @@ export class FlockDashboard {
         }
       }
       const child = this.current(view);
-      if (place.focus === "list") return child?.report?.text;
+      // rv-21 #4: a closed child's row has no report text: its timeline has it.
+      if (place.focus === "list") return child?.report?.text || (child && latestReport(view.timeline?.(child.name)));
       if (place.help) return;
       if (!child) {
         const events = latestEvents(view);
@@ -755,7 +756,7 @@ export class FlockDashboard {
     if (matchesKey(data, "enter") || (!detail && matchesKey(data, "right"))) {
       // A review line: its reviewer's pane while it runs, else its entry in the timeline.
       const review = this.currentReview(child);
-      if (review?.running && matchesKey(data, "enter")) return this.done({ action: "focus", name: review.running });
+      if (review?.running && matchesKey(data, "enter")) return this.onShown(view, place.selected, child?.name ?? HOME) ? this.done({ action: "focus", name: review.running }) : undefined;
       if (review) this.jump = [review.id];
       place.focus = "detail";
       return this.tui.requestRender();
@@ -771,9 +772,7 @@ export class FlockDashboard {
     }
     const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
     if (!key) return;
-    // rv-20 #4: the child on screen has gone since the last frame: its keys don't fall through to the row now in its place.
-    const shown = place.selected;
-    if (CHILD_ACTIONS.has(key.action) && shown && shown !== HOME && !view.children.some((item) => item.name === shown)) return this.refuse(shown);
+    if (CHILD_ACTIONS.has(key.action) && !this.onShown(view, place.selected, child?.name ?? HOME)) return;
     if (!keyEnabled(key.action, view, child)) return;
     // FS-1: the switches flip in place; delegate off that asks first closes the dashboard for its dialog.
     const toggle = key.action === "flock" || key.action === "autospawn" || key.action === "autoclose" || key.action === "review" ? key.action : undefined;
@@ -783,10 +782,16 @@ export class FlockDashboard {
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
   }
 
-  /** A child key whose child has gone: say so; the next frame selects the row now in its place. */
-  private refuse(name: string) {
-    this.notice = `${name} is gone`;
+  /**
+   * rv-20 #4, rv-21 #1: a child key (and Alt+N) acts only on `shown`, the child drawn at the last render. When the key
+   * would act on another (`now`: it is gone, filtered out or its row moved), say so; the next frame shows the new selection.
+   */
+  private onShown(view: DashboardView, shown: string | undefined, now: string | undefined): boolean {
+    // Before the first frame nothing was drawn.
+    if (shown === undefined || shown === now) return true;
+    this.notice = view.children.some((item) => item.name === shown) ? `${shown} no longer matches the filter` : `${shown} is gone`;
     this.tui.requestRender();
+    return false;
   }
 
   /** The Feed's keys; Enter on an event of a child with an id opens its timeline in Children. */
@@ -814,6 +819,8 @@ export class FlockDashboard {
     const place = this.place;
     place.tab = "children";
     place.help = false;
+    // rv-21 #2: a Children filter that hides the child would open the first match instead.
+    if (!this.listed(view).some((child) => child.name === jump.child)) place.filters.delete("children");
     place.selected = jump.child;
     place.review = undefined;
     place.focus = "detail";
@@ -1238,6 +1245,12 @@ const CHILD_ACTIONS = new Set<DashboardAction>(["focus", "peek", "message", "ans
 /** `target` is in the component tree under `root` (pi-tui Containers keep theirs in `children`). */
 function mounted(root: unknown, target: unknown): boolean {
   return root === target || (Array.isArray((root as { children?: unknown[] })?.children) && (root as { children: unknown[] }).children.some((child) => mounted(child, target)));
+}
+
+/** The text of the timeline's latest report with text. */
+function latestReport(timeline: Timeline | undefined): string | undefined {
+  const reports = timeline?.orders.flatMap((order) => order.events.flatMap((event) => (event.kind === "report" && event.text ? [event.text] : []))) ?? [];
+  return reports.at(-1);
 }
 
 /** Up to HOME_EVENTS of the latest flock events, oldest first. */

@@ -25,10 +25,25 @@ export function clipboardCommand(env: NodeJS.ProcessEnv, onPath: (command: strin
 
 const onPath = (command: string) => (process.env.PATH ?? "").split(delimiter).some((dir) => dir && existsSync(join(dir, command)));
 
-/** Pipes `text` into the command; a failure only loses this copy. */
-function run([command, ...args]: string[], text: string) {
+/** How long a clipboard command may take before it is killed. */
+export const CLIPBOARD_TIMEOUT_MS = 2000;
+
+/**
+ * Pipes `text` into the command; a failure only loses this copy. rv-21 #3: a pending write keeps Node alive while the
+ * command doesn't read (unref() doesn't cover the pipe), so a stuck one is killed after `timeoutMs` and its stdin destroyed.
+ */
+export function pipeTo([command, ...args]: string[], text: string, timeoutMs = CLIPBOARD_TIMEOUT_MS) {
   const child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"] });
-  child.on("error", () => {});
+  const timer = setTimeout(() => {
+    child.stdin.destroy();
+    child.kill("SIGKILL");
+  }, timeoutMs);
+  // The timer alone never keeps Pi running; the pipe does until the timer ends it.
+  timer.unref();
+  const done = () => clearTimeout(timer);
+  child.on("close", done);
+  child.on("error", done);
+  // EPIPE when the command exits (or is killed) before reading it all.
   child.stdin.on("error", () => {});
   child.stdin.end(text);
   child.unref();
@@ -44,11 +59,13 @@ export function copyText(text: string | undefined, deps: CopyDeps): string {
   if (!text) return "nothing to copy";
   const bytes = Buffer.from(text);
   const capped = bytes.length > CLIPBOARD_CAP;
-  // A cut through a multi-byte character decodes to U+FFFD: drop it.
-  const copied = capped ? bytes.subarray(0, CLIPBOARD_CAP).toString().replace(/\uFFFD$/, "") : text;
+  // rv-21 #5: cut before the character the cap would split: back over UTF-8 continuation bytes (10xxxxxx).
+  let end = CLIPBOARD_CAP;
+  while (capped && end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  const copied = capped ? bytes.subarray(0, end).toString() : text;
   const env = deps.env ?? process.env;
   deps.write(osc52(copied, !!env.TMUX));
   const command = clipboardCommand(env, deps.onPath ?? onPath);
-  if (command) (deps.run ?? run)(command, copied);
+  if (command) (deps.run ?? pipeTo)(command, copied);
   return capped ? `copied first ${size(CLIPBOARD_CAP)}` : `copied ${size(bytes.length)}`;
 }

@@ -282,7 +282,7 @@ Each runs the same `/fl goal` command. `lead-may` and `notes` are set with `/fl 
 - Typing filters the tab as you go, case-insensitive. Children: a child's name, intent, profile, branch, the current order's goal or its last report. Feed: the event's line and its full text, together with the `c` and `k` filters. Worktrees: the path and the branch.
 - `Enter` keeps the filter and gives the keys back to the tab; `Esc` in the line clears it. All other keys go to the line while it is open. `/` again edits the kept text.
 - A kept filter shows after its tab's name in the title, `[Children /port]`, and stays with that tab while the dashboard is open, also across the dialogs of other keys. `Esc` on a tab with a kept filter clears it before anything else.
-- Children: `⌂ Home` always stays, and the `N›` numbers keep the panel's meaning, so `Alt+N` focuses the same child whether or not the filter shows it. When the selected child is filtered out, the first match is selected. Worktrees: `p` still prunes every prunable worktree, shown or not.
+- Children: `⌂ Home` always stays, and the `N›` numbers keep the panel's meaning, so `Alt+N` focuses the same child whether or not the filter shows it. When the selected child is filtered out, the first match is selected; a child key pressed before that shows says `api no longer matches the filter` instead of acting on the match. The Feed's `Enter` on a child the filter hides clears the filter. Worktrees: `p` still prunes every prunable worktree, shown or not.
 - The line is part of the dashboard, not a dialog: the dashboard keeps the keyboard and shows the terminal cursor in the line.
 
 ```

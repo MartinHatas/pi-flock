@@ -2,6 +2,7 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { spawnSync } from "node:child_process";
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { dashboardPlace, FlockDashboard, TABS, type DashboardPlace } from "../pi-extension/subagents/flock-dashboard.ts";
 import { buildTimeline } from "../pi-extension/subagents/timeline.ts";
@@ -282,5 +283,63 @@ describe("DX-11: clipboard.ts", () => {
     assert.equal(copyText("", deps), "nothing to copy");
     assert.equal(copyText(undefined, deps), "nothing to copy");
     assert.equal(runs.length, 3);
+  });
+});
+
+describe("rv-21 fixes", () => {
+  it("#1: a child key acts only on the child drawn as selected; when it would resolve to another (filtered out since the frame), it says so and repaints", () => {
+    const view = data({ children: [kid("api", { key: 1, report: { re: "wo-1", chip: "✓ done", text: "e2e green" } }), kid("web", { key: 2, report: { re: "wo-2", chip: "✓ done", text: "e2e red" } })] });
+    const t = open(view, dashboardPlace({ selected: "api", filters: new Map([["children", "e2e"]]) }));
+    t.screen();
+    // api's report changes before the next frame: it no longer matches, web would be the selection now.
+    view.children[0] = { ...view.children[0], report: { re: "wo-3", chip: "✓ done", text: "shipped" } };
+    for (const key of ["p", "y", "m", "c", "f"]) t.dash.handleInput(key);
+    assert.deepEqual(t.picks, [], "nothing acts on web");
+    assert.deepEqual(t.copied, [], "nor copies web's report");
+    assert.match(t.screen().join("\n"), /api no longer matches the filter/);
+    assert.deepEqual(rows(t.screen()), ["Home", "web"], "repainted on the match");
+    t.keys("p");
+    assert.deepEqual(t.picks, [{ action: "peek", name: "web" }], "once drawn, it is the selection");
+  });
+
+  it("#2: the Feed's Enter on a child the Children filter hides opens that child, the filter cleared; a filter that shows it stays", () => {
+    const seen: string[] = [];
+    for (const [query, kept] of [["api", false], ["we", true]] as const) {
+      const t = open(data({ markSeen: (name: string) => seen.push(name) }), dashboardPlace({ tab: "feed", filters: new Map([["children", query]]) }));
+      t.keys(ENTER);
+      assert.equal(t.place.selected, "web", query);
+      assert.equal(t.place.filters.has("children"), kept, query);
+      assert.match(t.screen().join("\n"), /│ › 2› ● web/, query);
+    }
+    assert.deepEqual(seen, ["web", "web"]);
+  });
+
+  it("#4: y on a closed child's row copies its latest report from the timeline", () => {
+    const view = data({
+      children: [kid("old", { closed: true, report: { re: "wo-1", chip: "✓ done", text: "" } })],
+      timeline: () => buildTimeline({ name: "old", entries: [], lastReport: { re: "wo-1", status: "done", chip: "done", text: "Status: done\nthe full old report" } }),
+    });
+    const t = open(view, dashboardPlace({ selected: "old" }));
+    t.keys("y");
+    assert.deepEqual(t.copied, ["Status: done\nthe full old report"]);
+  });
+
+  it("#5: the cap cuts on a UTF-8 boundary: a real U+FFFD ending exactly at the cap stays", () => {
+    const runs: string[] = [];
+    const deps = { write() {}, env: {}, onPath: () => true, run: (_: string[], text: string) => runs.push(text) };
+    const exact = `${"a".repeat(CLIPBOARD_CAP - 3)}\uFFFD`;
+    assert.equal(Buffer.byteLength(exact), CLIPBOARD_CAP);
+    assert.equal(copyText(`${exact}b`, deps), "copied first 100 kB");
+    assert.equal(runs[0], exact);
+  });
+
+  it("#3: a clipboard helper that never reads its input is killed after the timeout: Pi can exit, no error is thrown", () => {
+    const script = `import { pipeTo } from ${JSON.stringify(new URL("../pi-extension/subagents/clipboard.ts", import.meta.url).pathname)};
+      pipeTo(["sleep", "30"], "x".repeat(1_000_000), 300);`;
+    const started = Date.now();
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.replace(/.*ExperimentalWarning.*\n|.*--trace-warnings.*\n/g, ""), "");
+    assert.ok(Date.now() - started < 5000, `exited after ${Date.now() - started} ms`);
   });
 });
