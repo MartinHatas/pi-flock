@@ -85,7 +85,7 @@ describe("Feed (DX-2)", () => {
       ` › ${clock(ms(16))} api ◆ review rv-1 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1`,
     ]);
     assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter open · c child: all · k kind: all · PgUp\/Dn Home\/End · e\/Esc back ─*╯$/);
-    assert.ok(lines.some((line) => /c child: all {2}k kind: all {2}Enter open {2}Tab next tab {2}\? keys {2}Esc back/.test(line)), "its key bar");
+    assert.ok(lines.some((line) => /c child: all {2}k kind: all {2}Enter open {2}\/ filter {2}y copy {2}Tab next tab {2}\? keys {2}Esc back/.test(line)), "its key bar");
     assert.match(lines[0], /\[Feed\]/, "DX-7: the Feed tab");
     const raw = t.raw().join("\n");
     assert.ok(raw.includes("\x1b[38;5;203mdb ✗ pane gone"), "errors red");

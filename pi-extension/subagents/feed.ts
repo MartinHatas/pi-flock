@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { FlockEvent } from "./events.ts";
 import { ACCENT, PALETTE, RESET } from "./palette.ts";
 import { clock } from "./timeline.ts";
+import { textMatch } from "./display.ts";
 
 /**
  * DX-2: the dashboard's Feed, every flock event of every child, oldest first and newest at the bottom, selected on
@@ -55,6 +56,8 @@ export function eventLine(source: Pick<FeedSource, "seen">, event: FlockEvent): 
 export class FlockFeed {
   child: string | undefined;
   kind: FeedKind = "all";
+  /** DX-10: the tab's `/` filter, set by the dashboard: events whose text or detail has it (case-insensitive). */
+  query: string | undefined;
   /** The selected event; undefined: the newest, following new ones as they come. */
   private selected: FlockEvent | undefined;
   private limit = FEED_PAGE;
@@ -65,17 +68,26 @@ export class FlockFeed {
   /** Just expanded: show as much of its text as fits on the next render. */
   private reveal = false;
   private readonly expanded = new Set<FlockEvent>();
-  private cache: { events: readonly FlockEvent[]; length: number; child?: string; kind: FeedKind; list: FlockEvent[] } | undefined;
+  private cache: { events: readonly FlockEvent[]; length: number; child?: string; kind: FeedKind; query?: string; list: FlockEvent[] } | undefined;
 
   /** The events that pass the filters, oldest first; filtered again only when the log or a filter changes. */
   list(source: FeedSource): FlockEvent[] {
     const events = source.events();
     const cache = this.cache;
-    if (cache && cache.events === events && cache.length === events.length && cache.child === this.child && cache.kind === this.kind) return cache.list;
-    const match = MATCHES[this.kind];
-    const list = events.filter((event) => (!this.child || event.child === this.child) && match(event));
-    this.cache = { events, length: events.length, child: this.child, kind: this.kind, list };
+    if (cache && cache.events === events && cache.length === events.length && cache.child === this.child && cache.kind === this.kind && cache.query === this.query) return cache.list;
+    const list = events.filter((event) => this.matches(event));
+    this.cache = { events, length: events.length, child: this.child, kind: this.kind, query: this.query, list };
     return list;
+  }
+
+  private matches(event: FlockEvent): boolean {
+    return (!this.child || event.child === this.child) && MATCHES[this.kind](event) && textMatch(this.query, event.text, event.detail);
+  }
+
+  /** DX-11: the selected event. */
+  current(source: FeedSource): FlockEvent | undefined {
+    const list = this.list(source);
+    return list[this.index(list)];
   }
 
   /** `Feed · api · reports`. */
@@ -135,11 +147,12 @@ export class FlockFeed {
     }
   }
 
-  /** DX-8: Home's Enter on an event with no timeline entry: the Feed selects it, without filters if they hide it, its text open. */
+  /** DX-8: Home's Enter on an event with no timeline entry: the Feed selects it, without filters (`/` too) if they hide it, its text open. */
   show(event: FlockEvent) {
-    if ((this.child && event.child !== this.child) || !MATCHES[this.kind](event)) {
+    if (!this.matches(event)) {
       this.child = undefined;
       this.kind = "all";
+      this.query = undefined;
       this.refilter();
     }
     this.selected = event;

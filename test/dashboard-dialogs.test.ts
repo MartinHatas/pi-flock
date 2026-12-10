@@ -3,7 +3,7 @@
 import { settle } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
-import { Container, TuiMainScreen } from "@earendil-works/pi-tui";
+import { Container, CURSOR_MARKER, TuiMainScreen } from "@earendil-works/pi-tui";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FlockDashboard } from "../pi-extension/subagents/flock-dashboard.ts";
 import { runFlock } from "../pi-extension/subagents/flock-command.ts";
@@ -315,5 +315,39 @@ describe("the dashboard steps aside for a dialog that takes the keyboard (wo-2)"
     await settle();
     assert.equal(r.focused().render(WIDTH)[0], "> editor");
     assert.doesNotMatch(r.screen(), /├─ Children/);
+  });
+});
+
+describe("DX-10: the / filter line is inside the dashboard", () => {
+  it("it gets the keys and the hardware cursor while the dashboard keeps the keyboard: no step-aside; a dialog over it still steps aside", async () => {
+    const p = pi();
+    const closed = openDashboard(p.ui);
+    await settle();
+    const dashboard = p.focused();
+    assert.ok(dashboard instanceof FlockDashboard);
+    p.key("/", "w", "e");
+    assert.equal(p.focused(), dashboard, "the dashboard still has the keyboard");
+    assert.equal((dashboard as any).focused, true);
+    const screen = p.screen();
+    assert.match(screen, /\[Children \/we\]/);
+    assert.match(screen, /│ \/we +│.*\n.*╰ type to filter · Enter keep · Esc clear/, "drawn, not stepped aside");
+    assert.ok((dashboard as any).render(WIDTH).some((line: string) => line.includes(CURSOR_MARKER)), "the line has the cursor");
+    // A dialog arriving while it is open: the dashboard and its line step aside, then come back as they were.
+    const asked = askInPane(p.ui, { id: "q-6", question: "Now?", options: [{ label: "yes" }] });
+    await settle();
+    assert.notEqual(p.focused(), dashboard);
+    assert.doesNotMatch(p.screen(), /type to filter/);
+    p.key("\r");
+    assert.equal(await asked, "yes");
+    await settle();
+    assert.equal(p.focused(), dashboard);
+    assert.equal(p.screen(), screen);
+    // Enter keeps it; Esc clears it; Esc closes.
+    p.key("\r");
+    assert.match(p.screen(), /\[Children \/we\][^]*› ⌂ Home[^]*● web/);
+    p.key(ESC);
+    assert.doesNotMatch(p.screen(), /\/we/);
+    p.key(ESC);
+    assert.equal(await closed, undefined);
   });
 });

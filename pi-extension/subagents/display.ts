@@ -6,6 +6,10 @@ import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 /** Text on one line, control sequences removed, so child and user text can't break a panel, overlay, bell or note. */
 export const oneLine = (text: string) => stripVTControlCharacters(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
+/** DX-10: `query` (case-insensitive) is in one of `fields`; no query matches everything. */
+export const textMatch = (query: string | undefined, ...fields: Array<string | undefined>) =>
+  !query || fields.some((field) => !!field && stripVTControlCharacters(field).toLowerCase().includes(query.toLowerCase()));
+
 /** `prefix` and `text` wrapped to `width`, continuation lines indented under the text. The text's own line breaks stay; each line is cleaned like `oneLine`. */
 export function hangingWrap(prefix: string, text: string, width = Infinity): string[] {
   const indent = " ".repeat(visibleWidth(prefix));

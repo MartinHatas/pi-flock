@@ -64,7 +64,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `e` / `w` / `g` / `,` / `l` | Feed / Worktrees / Goal / Settings / Legend tab; on its own tab, back to Children. |
 | `?` | The current tab's keys, then these; on Children also what to do in each state. |
 | `Alt+1…9` | Focus the pane of the child numbered `N›`. |
-| `Esc` | On another tab: back to Children. On Children: from the details back to the list, from the list close the dashboard. |
+| `Esc` | A kept `/` filter on the tab: clear it first. Then on another tab: back to Children. On Children: from the details back to the list, from the list close the dashboard. |
 
 **Children tab.**
 
@@ -87,16 +87,20 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `u` | Autospawn on or off. |
 | `d` | Autoclose on or off. |
 | `v` | Review gate off → ask → auto → always. |
+| `/` | Filter the list by name, intent, profile, branch, the current order's goal or the last report (case-insensitive). `⌂ Home` stays; `Alt+N` numbers don't change. |
+| `y` | Copy. In the list: the child's last report. In the details: the timeline entry at the top of the view (above the timeline, the first entry with text in view); in Home's details, the selected event. |
 
-**Feed tab** ([ui.md](ui.md#feed)): `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry in Children, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on).
+**Feed tab** ([ui.md](ui.md#feed)): `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry in Children, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on); `/` filters by the event's text and full text, with the child and kind filters; `y` copies the selected event's full text, else its line.
 
-**Worktrees tab** ([ui.md](ui.md#worktrees-tab)): `↑` / `↓`, `k` / `j` select; `Enter` prunes the selected worktree when it is merged, clean, idle and flock's (asks first), else says why it stays; `p` prunes all of those (asks first).
+**Worktrees tab** ([ui.md](ui.md#worktrees-tab)): `↑` / `↓`, `k` / `j` select; `Enter` prunes the selected worktree when it is merged, clean, idle and flock's (asks first), else says why it stays; `p` prunes all of those (asks first), filtered out or not; `/` filters by path and branch; `y` copies the selected path.
 
-**Goal tab** ([ui.md](ui.md#goal-tab)): `↑` / `↓`, `k` / `j` select a check; `PgUp` / `PgDn`, `Home` / `End` scroll; `a` add a check; `Space` accept or uncheck the selected one; `s` set a new objective; `t` ticket; `p` pause or resume; `C` complete (asks first); `X` clear (asks first).
+**Goal tab** ([ui.md](ui.md#goal-tab)): `↑` / `↓`, `k` / `j` select a check; `PgUp` / `PgDn`, `Home` / `End` scroll; `a` add a check; `Space` accept or uncheck the selected one; `s` set a new objective; `t` ticket; `p` pause or resume; `C` complete (asks first); `X` clear (asks first); `y` copies the objective and its checks as a markdown list (`- [x] …`).
 
 **Settings tab** ([ui.md](ui.md#settings-tab)): `↑` / `↓`, `k` / `j` choose; `Space`, `←` / `→` change.
 
 **Legend tab:** `↑` / `↓`, `k` / `j`, `PgUp` / `PgDn`, `Home` / `End` scroll.
+
+**Filter and copy** ([ui.md](ui.md#filter-and-copy)): `/` opens a one-line filter in place of the key bar on Children, Feed and Worktrees (nothing on the other tabs). Typing filters live; `Enter` keeps the filter and gives the keys back to the tab, `Esc` in the line clears it. A kept filter shows in the tab bar as `[Children /api]`, stays with its tab while the dashboard is open (also across dialogs), and is the first thing `Esc` clears. `y` copies with OSC 52 (wrapped for tmux when `$TMUX` is set) and also pipes into `pbcopy`, `wl-copy` (under Wayland) or `xclip` when one is on `PATH`; the bottom edge says `copied 1.2 kB`, `copied first 100 kB` (the cap) or `nothing to copy`.
 
 `o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back where it was: same tab, child (or Home), side and scroll ([ui.md](ui.md#flock-dashboard)).
 
