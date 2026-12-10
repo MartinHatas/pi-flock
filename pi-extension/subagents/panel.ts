@@ -4,7 +4,7 @@ import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
 import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadges, goalChecks, type Goal } from "./goal.ts";
-import { attentionSwatch, firstQuestion, mostUrgent, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
+import { attentionSwatch, firstQuestion, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
@@ -214,12 +214,12 @@ const PANEL_HINT = "/flock to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, the lead's latest recap and the three switches. */
-type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; leadEdits?: string };
+type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; reviewRounds?: number; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
 /** `●` green when on, `○` dim when off. */
 const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
-const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${paintReviewMode(panel.reviewMode)}`;
+const panelSwitches = (panel: PanelState) => `delegate ${switchDot(panel.flockOn)} autospawn ${switchDot(panel.autoSpawn)} autoclose ${switchDot(!!panel.autoClose)} review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -504,6 +504,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
     reviewMode: panel.reviewMode ?? "off",
+    reviewRounds: panel.reviewRounds,
     children: [...rows.map(({ agent, state, label, review, attention, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);

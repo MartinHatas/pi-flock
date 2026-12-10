@@ -22,6 +22,8 @@ export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
 export interface StatusConfig {
   enabled: boolean;
   lineLimit: number;
+  /** `review.maxRounds`: the review gate's default round cap (Infinity: `unlimited`); 1 when unset. */
+  reviewMaxRounds: number;
 }
 
 export type StatusObservation =
@@ -143,10 +145,20 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   const status = requireObject(config.status, source, "status");
   rejectUnsupportedKeys(status, ["enabled"], source, "status");
   const enabled = requireBoolean(status.enabled, source, "status.enabled");
+  let reviewMaxRounds = 1;
+  if (config.review !== undefined) {
+    const review = requireObject(config.review, source, "review");
+    rejectUnsupportedKeys(review, ["maxRounds"], source, "review");
+    const rounds = review.maxRounds;
+    if (rounds === "unlimited") reviewMaxRounds = Infinity;
+    else if (typeof rounds === "number" && Number.isInteger(rounds) && rounds >= 1) reviewMaxRounds = rounds;
+    else if (rounds !== undefined) invalidStatusConfig(source, "review.maxRounds must be an integer >= 1 or \"unlimited\"");
+  }
 
   return {
     enabled,
     lineLimit: DEFAULT_STATUS_LINE_LIMIT,
+    reviewMaxRounds,
   };
 }
 

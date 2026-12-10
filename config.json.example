@@ -1,5 +1,8 @@
 {
   "status": {
     "enabled": true
+  },
+  "review": {
+    "maxRounds": 1
   }
 }

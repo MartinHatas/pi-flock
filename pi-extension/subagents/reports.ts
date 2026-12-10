@@ -36,6 +36,8 @@ export type ReportStatus = (typeof REPORT_STATUSES)[number];
 export type ReportFields = {
   status: ReportStatus;
   contractChanges?: string;
+  /** The `Verification:` line: what the child ran (the gate's reviewer task). */
+  verification?: string;
   branch?: string;
   commit?: string;
   openQuestions?: string;
