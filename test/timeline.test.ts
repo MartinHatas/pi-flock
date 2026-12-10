@@ -1,7 +1,7 @@
 // DT-1: the dashboard's per-child timeline (timeline.ts) and its scrollable detail pane (flock-dashboard.ts).
-import { createTestDir, until } from "./helpers.ts";
+import { createTestDir, settle } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +15,23 @@ const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const T0 = Date.parse("2026-12-10T07:00:00Z");
 const at = (minutes: number) => new Date(T0 + minutes * 60_000).toISOString();
 const ms = (minutes: number) => T0 + minutes * 60_000;
+
+// Every git range read in flight. A read outlives the test that started it unless awaited, and `timelineGit.version`
+// and `changed` are module-wide: a late read from an earlier test must not count as this test's.
+const reads = new Set<Promise<string>>();
+const gitRun = timelineGit.run;
+timelineGit.run = (cwd, args) => {
+  const read = gitRun(cwd, args);
+  reads.add(read);
+  read.then(() => reads.delete(read), () => reads.delete(read));
+  return read;
+};
+/** Waits for every git read started so far, then for the cache write and repaint chained on it. */
+async function gitIdle() {
+  while (reads.size) await Promise.allSettled([...reads]);
+  await settle();
+}
+afterEach(gitIdle);
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], { encoding: "utf8" }).trim();
 /** A checkout with the reviewed commit and a fix commit after it. */
@@ -89,9 +106,8 @@ function source(closed = false): TimelineSource & { repo: ReturnType<typeof chec
 /** Rendered timeline as plain text, after the fixes range was read. */
 async function rendered(src: TimelineSource, width = 100) {
   const timeline = buildTimeline(src);
-  const version = timelineGit.version;
   timelineLines(timeline, width, undefined, ms(70));
-  await until(() => timelineGit.version > version, "the fixes range");
+  await gitIdle();
   return { timeline, ...timelineLines(timeline, width, undefined, ms(70)) };
 }
 
@@ -431,7 +447,8 @@ describe("detail pane (flock-dashboard.ts)", () => {
     const t = dashboard(source());
     try {
       for (let i = 0; i < 20; i++) screen(t.dash);
-      await until(() => t.renders.length > 0, "the range read repaints the dashboard");
+      await gitIdle();
+      assert.ok(t.renders.length > 0, "the range read repaints the dashboard");
       for (let i = 0; i < 20; i++) screen(t.dash);
       assert.deepEqual(t.builds, ["api"]);
       assert.deepEqual(t.runs.map((args) => args[0]), ["log", "diff"]);
