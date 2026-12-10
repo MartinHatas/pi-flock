@@ -8,7 +8,7 @@ import { childOrders } from "./orders.ts";
 import { ACCENT, PALETTE, RESET, REVIEW_PALETTE, paint, paintReview } from "./palette.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import type { ReportFields, ReportStatus } from "./reports.ts";
-import { AUTO_REVIEW_ROUNDS, childDecisions, childReviews, recordState, savedReviewMode, type Decision, type ReviewMode, type ReviewRecord } from "./review.ts";
+import { childDecisions, childReviews, recordState, savedReviewMode, type Decision, type ReviewMode, type ReviewRecord } from "./review.ts";
 import { readNameRegistry, readSubagentLoadout, type ClosedChild, type NameRegistryEntry } from "./session.ts";
 import { formatElapsedDuration } from "./status.ts";
 import { live, runningSubagents, type OrderRecord, type RunningSubagent } from "./state.ts";
@@ -180,7 +180,7 @@ export function buildTimeline(src: TimelineSource): Timeline {
     const record = decision.review ? reviews.find((review) => review.id === decision.review) : undefined;
     const re = decision.re ?? record?.re ?? reports.find((report) => report.fields?.commit && sameSha(report.fields.commit, decision.sha))?.re;
     const at = decision.at ?? record?.at;
-    const text = gateText(decision, record, at ? modes.filter((mode) => mode.at <= at).at(-1)?.mode : undefined);
+    const text = gateText(decision, at ? modes.filter((mode) => mode.at <= at).at(-1)?.mode : undefined);
     // Reports of one commit share one decision: show it once per order.
     if (seen.has(`${re}\0${text}`)) continue;
     seen.add(`${re}\0${text}`);
@@ -248,8 +248,12 @@ function reportChip(fields: ReportFields): string {
   return [fields.status, fields.contractChanges ? "contract changes" : "", fields.openQuestions ? "open questions" : ""].filter(Boolean).join(" · ");
 }
 
-/** What the gate decided on a report, who decided and why; `mode`: the review gate mode at the time, when known. */
-function gateText(decision: Decision, record: ReviewRecord | undefined, mode: ReviewMode | undefined): string {
+/** What the gate decided on a report, who decided and why (a pass-over past the round cap from its `capped`); `mode`: the review gate mode at the time, when known. */
+/** A saved cap: JSON keeps `unlimited` (Infinity) as null. */
+const roundsWord = (max: number | null) => (max === null || max === Infinity ? "unlimited" : String(max));
+
+function gateText(decision: Decision, mode: ReviewMode | undefined): string {
+  if (decision.capped) return `– review cap (${decision.capped.rounds}/${roundsWord(decision.capped.max)}): passed on unreviewed, merge on green tests`;
   const handed = decision.delegated ? "you handed it to the lead (l); " : "";
   if (decision.lead === "pending") return `${handed}waits for the lead's review decision`;
   if (decision.lead === "review") return `${handed}the lead started ${decision.review ?? "a review"}`;
@@ -259,8 +263,6 @@ function gateText(decision: Decision, record: ReviewRecord | undefined, mode: Re
   if (decision.skipped === "headless") return "review skipped: no UI to ask";
   if (decision.skipped === "error") return `review not decided: the dialog failed${decision.error ? ` (${oneLine(decision.error)})` : ""}`;
   const id = decision.review ?? "a review";
-  const round = record?.round ?? 0;
-  if (round > AUTO_REVIEW_ROUNDS && (mode === "auto" || mode === "always")) return `round ${round} is past the review cap (${AUTO_REVIEW_ROUNDS}): ${mode} paused, held for you · you chose ${id}`;
   if (mode === "always") return `review gate always started ${id}`;
   return `held for you${mode ? ` (gate ${mode})` : ""} · you chose ${id}`;
 }

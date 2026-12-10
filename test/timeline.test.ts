@@ -10,7 +10,6 @@ import { buildTimeline, clock, timelineGit, timelineLines, type TimelineSource }
 import { FlockDashboard, type DashboardView } from "../pi-extension/subagents/flock-dashboard.ts";
 import { parseReportFields } from "../pi-extension/subagents/child-report.ts";
 import { PALETTE } from "../pi-extension/subagents/palette.ts";
-import { AUTO_REVIEW_ROUNDS } from "../pi-extension/subagents/review.ts";
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const T0 = Date.parse("2026-12-10T07:00:00Z");
@@ -149,7 +148,7 @@ describe("timeline (timeline.ts)", () => {
     }
   });
 
-  it("a held report follows its gate decision and review; a round past the cap, a question in its pane", () => {
+  it("a held report follows its gate decision and review; a question in its pane", () => {
     const sha = "a".repeat(40);
     const text = `Status: done\nBranch/commit: x@${sha}`;
     const timeline = buildTimeline({
@@ -167,8 +166,26 @@ describe("timeline (timeline.ts)", () => {
     });
     const text4 = timelineLines(timeline, 120, () => [], ms(10)).lines.map(strip).join("\n");
     assert.match(text4, /\? \S+ question 2 for YOU\n {4}Drop the v1 route\?\n {4}↳ \S+ you in its pane answered\n {6}\(answered in its pane\)/);
-    assert.equal(AUTO_REVIEW_ROUNDS, 3, "round 4 is past the cap");
-    assert.match(text4, /report done · x@aaaaaaa\n[^]*\n {2}◇ \S+ gate · round 4 is past the review cap \(3\): always paused, held for you · you chose rv-4\n\n {2}◆ \S+ rv-4 round 4 ◉ reviewing rv-4 · review-api-4 · running since \S+$/);
+    assert.match(text4, /report done · x@aaaaaaa\n[^]*\n {2}◇ \S+ gate · review gate always started rv-4\n\n {2}◆ \S+ rv-4 round 4 ◉ reviewing rv-4 · review-api-4 · running since \S+$/);
+  });
+
+  it("a report past the round cap: the gate entry shows the recorded cap pass-over (rounds/max), not a constant", () => {
+    const sha = "b".repeat(40);
+    const text = `Status: done\nBranch/commit: x@${sha}`;
+    const trailer = "Review cap reached (2/2 rounds): merge on green tests; /flock review api to review anyway.";
+    const timeline = buildTimeline({
+      name: "api",
+      entries: [{ type: "custom_message", customType: "subagent_report", timestamp: at(9), content: `Sub-agent "api" reports on wo-3:\n\n${text}\n\n${trailer}`, details: { name: "api", re: "wo-3", fields: parseReportFields(text), review: trailer } }],
+      orders: new Map([["wo-3", { state: "reported" as const, goal: "Fix rv-2." }]]),
+      decisions: [
+        { child: "api", sha, re: "wo-3", capped: { rounds: 2, max: 2 }, at: ms(9) },
+        // `unlimited` comes back from JSON as null.
+        { child: "api", sha: "c".repeat(40), re: "wo-3", capped: { rounds: 5, max: null as unknown as number }, at: ms(10) },
+      ],
+    });
+    const lines = timelineLines(timeline, 120, () => [], ms(20)).lines.map(strip).join("\n");
+    assert.match(lines, /report done · x@bbbbbbb\n {4}Status: done\n {4}Branch\/commit: x@b+\n {2}◇ \S+ gate · – review cap \(2\/2\): passed on unreviewed, merge on green tests\n {2}◇ \S+ gate · – review cap \(5\/unlimited\)/);
+    assert.doesNotMatch(lines, /Review cap reached/, "the trailer shows as the gate entry");
   });
 
   it("legacy records: an order without Goal, a report whose text the registry never kept, an order sent from the dashboard with its full text", () => {

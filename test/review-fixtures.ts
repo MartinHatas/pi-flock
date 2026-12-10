@@ -102,6 +102,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   reviewGate.mode = "off";
+  reviewGate.maxRounds = 1;
   runningSubagents.clear();
   dropHandoffs();
   fixture.tmux.restore();

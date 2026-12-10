@@ -595,7 +595,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
       "Verification: npm test",
       "Branch/commit: pi-intent/proto-qr-b87a2e76 @ 1a2b3c4d",
       "Open questions: n/a",
-    ].join("\n")), { status: "done", branch: "pi-intent/proto-qr-b87a2e76", commit: "1a2b3c4d" });
+    ].join("\n")), { status: "done", verification: "npm test", branch: "pi-intent/proto-qr-b87a2e76", commit: "1a2b3c4d" });
     // "none." or "n/a (…)" followed by more words still means none (live smoke test).
     assert.deepEqual(parseReportFields([
       "Status: done",
@@ -619,6 +619,7 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     ].join("\n")), {
       status: "partial",
       contractChanges: "- `GET /v2/odds` adds `market`\n  - event `odds.updated` v3",
+      verification: "ok",
       branch: "feature/ABC-1",
       openQuestions: "Should v1 stay?\n  Who owns the topic?",
     });

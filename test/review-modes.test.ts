@@ -125,31 +125,22 @@ describe("auto: the lead decides", () => {
     assert.equal(isFinished(t.api, "done"), true, "`lead: no review` lets it close");
   });
 
-  it("falls back to ask after three rounds", async () => {
+  it("past the round cap (default 1) the fix report goes on with the cap trailer: no hint, no dialog, nothing for the lead to decide (RB-1)", async () => {
     const t = setup("auto", { ui: true });
-    for (let round = 1; round <= 3; round++) {
-      const sha = commit(t.cwd, `fix-${round}.ts`);
-      setOrderState(t.api, `wo-${round}`, "accepted", "Goal: fix");
-      await t.deliver(sha, `wo-${round}`);
-      await until(() => t.contents().length === round, `report ${round}`);
-      await t.review({});
-      const reviewer: any = { id: `r${round}`, name: "review-api", task: "", surface: "", startTime: 0, sessionFile: join(fixture.root, `r${round}.jsonl`), registryDir: registryDir(), review: t.launches[round - 1].review, interactive: false, statusState: createStatusState({ startTimeMs: 0 }) };
-      completionMessage(reviewer, { name: "review-api", task: "", summary: "- Finding: P1, still broken\n- Merge verdict: BLOCK", exitCode: 0, elapsed: 1 });
-    }
+    await t.deliver(t.sha, "wo-1");
+    await until(() => t.contents().length === 1, "report 1");
+    await t.review({});
+    const reviewer: any = { id: "r1", name: "review-api", task: "", surface: "", startTime: 0, sessionFile: join(fixture.root, "r1.jsonl"), registryDir: registryDir(), review: t.launches[0].review, interactive: false, statusState: createStatusState({ startTimeMs: 0 }) };
+    completionMessage(reviewer, { name: "review-api", task: "", summary: "- Finding: P1, still broken\n- Merge verdict: BLOCK", exitCode: 0, elapsed: 1 });
+    const fix = commit(t.cwd, "fix.ts");
+    setOrderState(t.api, "wo-2", "accepted", "Goal: fix");
+    await t.deliver(fix, "wo-2");
+    await until(() => t.contents().length === 2, "report 2");
+    assert.ok(t.contents()[1].endsWith("\n\nReview cap reached (1/1 rounds): merge on green tests; /flock review api to review anyway."), t.contents()[1]);
     assert.equal(t.dialogs.length, 0);
-    const fourth = commit(t.cwd, "fix-4.ts");
-    setOrderState(t.api, "wo-4", "accepted", "Goal: fix");
-    await t.deliver(fourth, "wo-4");
-    await until(() => t.dialogs.length === 1, "round 4 asks the user");
-    assert.match(t.dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: BLOCK 1·P1\) · auto paused/);
-    // rv-6: while round 4 waits for the user, the lead can't start a reviewer on it or on the BLOCKed round 3.
-    for (const params of [{}, { skip: true, reason: "x" }]) {
-      assert.equal((await t.review(params)).text, 'The report of "api" waits for the user\'s review decision in the lead pane; it is not yours to decide. To review it anyway, ask the user to run /flock review api.');
-    }
-    assert.equal(t.launches.length, 3, "no reviewer launched");
-    t.keys.push("s");
-    await until(() => t.contents().length === 4, "report 4");
-    assert.match(t.contents()[3], /Review skipped by user\.$/);
+    assert.equal(reviewStatus(t.api), "review cap");
+    assert.equal((await t.review({})).text, 'No report of "api" waits for your review decision. To review it anyway, ask the user to run /flock review api.');
+    assert.equal(t.launches.length, 1, "no reviewer for the capped report");
   });
 });
 

@@ -80,12 +80,18 @@ export type DashboardView = {
   autoClose?: boolean;
   /** Review gate mode in effect. */
   reviewMode?: string;
+  /** Reviews per fix loop (Infinity: unlimited). */
+  reviewRounds?: number;
   children: DashboardChild[];
   /** DT-1: a child's timeline from its records (timeline.ts childTimeline). */
   timeline?: (name: string) => Timeline | undefined;
   /** Changes whenever the lead session gains an entry (its leaf id): a timeline built before it may be stale. */
   stamp?: string;
 };
+
+/** `ask ×1`, `always ×∞`: the review switch, its round cap after a gate that is on. */
+export const reviewSwitch = (mode: string | undefined, rounds: number | undefined) =>
+  `${paintReviewMode(mode)}${mode && mode !== "off" && rounds ? ` ×${rounds === Infinity ? "∞" : rounds}` : ""}`;
 
 /** `decide`: Enter on a child whose done work waits for your review decision. */
 export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "decide";
@@ -108,7 +114,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "o", label: "o", action: "flock", text: "delegate on/off (flock mode): on, the lead hands work to children; off, a plain pi session" },
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
-  { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always)" },
+  { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always); ×N on the switches line: reviews per fix loop, set with /flock review rounds <n|unlimited>" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];
 const ACTION_WORDS: Record<Key["action"] | "decide", string> = {
@@ -332,7 +338,7 @@ export class FlockDashboard {
     const rule = (left: string, mid: string, right: string, split: number) =>
       `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
 
-    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${paintReviewMode(view.reviewMode)}`;
+    const switches = `delegate ${dot(view.flockOn)} autospawn ${dot(view.autoSpawn)} autoclose ${dot(!!view.autoClose)} review ${reviewSwitch(view.reviewMode, view.reviewRounds)}`;
     const top = frameEdge(view.title, switches, width, "╭╮");
 
     const head = this.goalLines(view, inner).map(row);

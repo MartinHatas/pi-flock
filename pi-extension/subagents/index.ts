@@ -58,6 +58,7 @@ import {
   POLL_ABORT_KEY,
   runningSubagents,
   onWidgetRefresh,
+  statusConfig,
   type RunningSubagent,
 } from "./state.ts";
 
@@ -106,7 +107,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, reconcileReviews, reviewGate, reviewNow, savedReviewMode, setGateMode, type ReviewMode } from "./review.ts";
+import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import {
   FIRST_ORDER,
@@ -130,7 +131,10 @@ onWidgetRefresh(updateWidget);
 
 /** Custom session entry recording flock mode on/off (`/flock on|off`). */
 const ORCHESTRATE_ENTRY = "subagents-orchestrate";
-/** Custom session entry recording the review gate mode (`/flock review off|ask|auto|always`), `{ mode, v: 2 }` (savedReviewMode). */
+/**
+ * Custom session entry recording the review gate mode (`/flock review off|ask|auto|always`) and round cap (`/flock review
+ * rounds <n|unlimited>`): `{ mode, v: 2, rounds }` (savedReviewMode); entries without `rounds` keep the default.
+ */
 const REVIEW_ENTRY = "flock-review";
 /** The lead's review decision in review gate auto; active only in that mode. */
 const REVIEW_TOOL = "subagent_review";
@@ -225,6 +229,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   let autoClose = false;
   /** `/flock review`: the user's review gate mode, persisted per session branch; in effect only while flock mode is on. */
   let reviewMode: ReviewMode = "ask";
+  /** `/flock review rounds`: reviews per fix loop, persisted with the mode; default config.json `review.maxRounds`. */
+  let reviewRounds: ReviewRounds = statusConfig.reviewMaxRounds;
   // Children read the lead's mode from its pane when they launch children of their own (P1-7).
   const applyAutoSpawn = (on: boolean) => {
     autoSpawn = on;
@@ -241,7 +247,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   reviewGate.leadTool = syncReviewTool;
   // setGateMode syncs the tool (reviewGate.leadTool) and drops auto's pending decisions when leaving auto.
-  const applyReviewMode = () => setGateMode(!process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off");
+  const applyReviewMode = () => {
+    reviewGate.maxRounds = reviewRounds;
+    setGateMode(!process.env.PI_SUBAGENT_SESSION && isOrchestrating() ? reviewMode : "off");
+  };
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   registerGoal(pi, isOrchestrating);
@@ -255,6 +264,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoSpawn,
       autoClose,
       reviewMode: reviewGate.mode,
+      reviewRounds: reviewGate.maxRounds,
       leadEdits: leadRole.editsLabel(),
     };
   });
@@ -282,11 +292,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // Restore flock mode and the review gate mode persisted in this session branch.
     let orchestrate: boolean | undefined;
     reviewMode = "ask";
+    reviewRounds = statusConfig.reviewMaxRounds;
     for (const entry of ctx.sessionManager.getBranch() as any[]) {
       if (entry?.type === "custom" && entry.customType === ORCHESTRATE_ENTRY) {
         orchestrate = !!entry.data?.on;
       }
-      if (entry?.type === "custom" && entry.customType === REVIEW_ENTRY) reviewMode = savedReviewMode(entry.data) ?? reviewMode;
+      if (entry?.type === "custom" && entry.customType === REVIEW_ENTRY) {
+        reviewMode = savedReviewMode(entry.data) ?? reviewMode;
+        reviewRounds = parseReviewRounds(entry.data?.rounds) ?? reviewRounds;
+      }
     }
     // Default: on for top-level sessions. Subagents (PI_SUBAGENT_SESSION) keep
     // whatever their --tools allowlist grants and show no flock panel.
@@ -406,7 +420,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",
         "Order work by dependency: change the provider side of a contract first, then pass its reported contract changes verbatim into the consumers' work orders.",
         "`repo` children stay open after reporting; the user checks and steers them directly. Send follow-up work with subagent_message to the same name. Never ask a child to exit.",
-        "With the review gate on, a child's done report can end with `Review rv-N started (<reviewer>)`: the harness launched that reviewer itself; do not spawn another. Wait for its result, tagged `Review rv-N of <child> <order> @<sha>: <VERDICT> · n P0 · n P1`, before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge; its next done report is reviewed again. Merge only after OK (or OK with notes and no P0/P1).",
+        "With the review gate on, a child's done report can end with `Review rv-N started (<reviewer>)`: the harness launched that reviewer itself; do not spawn another. Wait for its result, tagged `Review rv-N of <child> <order> @<sha>: <VERDICT> · n P0 · n P1`, before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge. Merge only after OK (or OK with notes and no P0/P1). When the child's fix report ends with `Review cap reached (…)`, run the tests and merge if they are green; do not ask for another review.",
         "Use `repo` for persistent per-repo work the user checks in its pane, or `ops` for persistent infra, deploy-repo or secrets work (it never prints secrets, asks before MFA/SSO prompts and changes only through Draft MRs). For one-shot help pick an auto-exit profile: `scout` (code recon), `researcher` (web brief), `reviewer` (diff/plan review), `oracle` (check a plan against decisions you pass in the task), `worker` (implement a scoped task).",
       ],
 
@@ -959,6 +973,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         autoSpawn,
         autoClose,
         reviewMode: reviewGate.mode,
+        reviewRounds: reviewGate.maxRounds,
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
@@ -1056,6 +1071,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ctx.ui.notify(on ? "Autoclose on: a child closes once it reports done." : "Autoclose off: finished children stay open until you close them.", "info");
     },
     setReview: (ctx, mode) => setReviewMode(ctx, mode),
+    setReviewRounds: (ctx, rounds) => {
+      if (!isOrchestrating()) return ctx.ui.notify("The review gate requires flock mode in the parent pane.", "warning");
+      reviewRounds = rounds;
+      applyReviewMode();
+      saveReview();
+      updateWidget();
+      ctx.ui.notify(rounds === Infinity
+        ? "Review rounds unlimited: every fix report of a child goes through the review gate."
+        : `Review rounds ${rounds}: after ${rounds} review${rounds === 1 ? "" : "s"} in a child's fix loop, its next done report goes to the lead unreviewed (merge on green tests).`, "info");
+    },
     reviewChild: async (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
@@ -1076,10 +1101,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     reviewMode = mode;
     applyReviewMode();
-    pi.appendEntry(REVIEW_ENTRY, { mode, v: 2 });
+    saveReview();
     updateWidget();
     ctx.ui.notify(REVIEW_NOTES[mode], "info");
   }
+  const saveReview = () => pi.appendEntry(REVIEW_ENTRY, { mode: reviewMode, v: 2, rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds });
   // The review dialog's `a` always.
   reviewGate.always = () => { if (live.ctx) setReviewMode(live.ctx, "always"); };
   /**

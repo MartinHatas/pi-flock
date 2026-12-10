@@ -46,11 +46,12 @@ describe("no recursion, rounds, verdicts", () => {
     assert.equal(next.previous.id, "rv-1");
   });
 
-  it("always falls back to ask after three rounds for the same child", async () => {
-    const { contents, dialogs, keys, launches } = lead({ ui: true });
+  it("always with unlimited rounds reviews every fix round without asking (RB-1)", async () => {
+    const { contents, dialogs, launches } = lead({ ui: true });
     const { cwd, base } = repo();
     const api = child("api", cwd, base);
     reviewGate.mode = "always";
+    reviewGate.maxRounds = Infinity;
     for (let round = 1; round <= 3; round++) {
       const sha = commit(cwd, `fix-${round}.ts`);
       // Each fix comes as a new order: a second report on a closed order would be late.
@@ -64,16 +65,15 @@ describe("no recursion, rounds, verdicts", () => {
       if (round > 1) assert.ok(launches[round - 1].task.includes(`Previous review rv-${round - 1} (round ${round - 1}): OK with notes · 0 P0 · 1 P1`), launches[round - 1].task);
       if (round > 1) assert.ok(launches[round - 1].task.includes("- Finding: P1, still broken"));
     }
-    assert.equal(dialogs.length, 0, "rounds 1–3 run without asking");
     const fourth = commit(cwd, "fix-4.ts");
     setOrderState(api, "wo-4", "accepted", "Goal: fix the findings");
     queueReport(api.sessionFile, report(fourth, "done", "wo-4"));
     deliverPendingReport(api);
-    await until(() => dialogs.length === 1, "round 4 asks");
-    assert.match(dialogs[0][0], /REVIEW\? · api · wo-4 · round 4 \(last: OK with notes 1·P1\) · always paused/);
-    keys.push("\r");
     await until(() => contents().length === 4, "report 4");
     assert.equal(launches.length, 4);
+    assert.equal(dialogs.length, 0, "no round asks");
+    assert.match(contents()[3], /Review rv-4 started \(review-api\)/);
+    assert.ok(launches[3].task.includes("round 4 of max unlimited"));
   });
 
   it("parses verdicts tolerantly; an unknown one is shown as such", () => {
@@ -99,6 +99,7 @@ describe("autoclose and the panel", () => {
     assert.equal(isFinished(api, "done"), true, "no review: finished");
     setOrderState(api, "wo-2", "accepted", "Goal: more");
     reviewGate.mode = "always";
+    reviewGate.maxRounds = 2;
     queueReport(api.sessionFile, report(sha, "done", "wo-2"));
     deliverPendingReport(api);
     await until(() => launches.length === 1, "the reviewer");
@@ -217,7 +218,7 @@ describe("mode switch and manual review", () => {
     await runFlock("review always", ctx, host);
     await runFlock("review api", ctx, host);
     await runFlock("review", ctx, host);
-    assert.deepEqual(calls, ["mode auto", "mode always", "review api", "Review gate: ask. /flock review off|ask|auto|always, or /flock review <child> to review its last reported commit now."]);
+    assert.deepEqual(calls, ["mode auto", "mode always", "review api", "Review gate: ask, rounds 1. /flock review off|ask|auto|always, /flock review rounds <n|unlimited>, or /flock review <child> to review its last reported commit now."]);
   });
 });
 
