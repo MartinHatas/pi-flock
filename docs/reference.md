@@ -49,6 +49,7 @@ The spawning tools are active only while flock mode is on.
 | `/fl review [off\|ask\|auto\|always]` | The [review gate](review-gate.md); no argument cycles. Short: `/fl rv [mode]`. |
 | `/fl review rounds <n\|unlimited>` | Reviews per fix loop. Short: `/fl rr <n\|unlimited>`. |
 | `/fl review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
+| `/fl transcript [compact\|full]` | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each, the whole in `/fl` or the expand key (`compact`), or boxes (`full`); no argument toggles. Display only. |
 
 In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so Enter takes it; also `/flock lead`), **Progress** (persistent children) and **Tools list** (`Ctrl+Alt+O`). `/flock recap` works there too.
 
@@ -104,7 +105,7 @@ The lead keeps one TUI-only `flock_event` entry per flock event in its session (
 | `flock_ask_lead` | `note` |
 | `orchestrator_info` (in the child) | none in the child; the lead's or your info is an `info` event in the lead |
 
-The lead's own sends are events too: a spawn or order (`order`), an answer, info or cancel through `subagent_message`, a failed send (`error`), and its `subagent_review` decisions (`gate`); so are the review gate's decisions on a held report (`gate`). A message records its event once, when it lands in the lead session; one already there from before a `/reload` records nothing again. The events are read back from the session branch on start, `/reload`, resume and `/tree`; the feed and the unread marks read only that in-memory index. A child records nothing.
+The lead's own sends are events too: a spawn or order (`order`), an answer, info or cancel through `subagent_message`, a failed send (`error`), and its `subagent_review` decisions (`gate`); so are the review gate's decisions on a held report (`gate`). Status that used to be a toast is an event instead (DX-5): the lead-role nudge (`note`, warn), an automatic recap starting (`note`) and the reminder of a question waiting in a child's pane (`status`, warn). A message records its event once, when it lands in the lead session; one already there from before a `/reload` records nothing again. The events are read back from the session branch on start, `/reload`, resume and `/tree`; the feed and the unread marks read only that in-memory index. A child records nothing.
 
 `flock_seen` entries (`{ v: 1, child, ts }`) keep when you last looked at each child. A session with flock messages from before the log gets one `flock_events_since` entry (`{ v: 1, since }`) when it loads; there is no backfill.
 
@@ -135,6 +136,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `flock.defaults.autoclose` | `false` | Autoclose in a new session. |
 | `flock.defaults.review` | `"ask"` | Review gate mode in a new session: `off`, `ask`, `auto` or `always`. |
 | `flock.defaults.rounds` | `1` | Round cap in a new session: an integer ≥ 1 or `"unlimited"`. |
+| `flock.defaults.transcript` | `"compact"` | Transcript in a new session: `compact` (one line per flock message and flock tool row in the lead's pane) or `full` (boxes). |
 | `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 

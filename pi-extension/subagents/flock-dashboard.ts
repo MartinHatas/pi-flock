@@ -134,7 +134,7 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always); ×N on the switches line: reviews per fix loop, set with /flock review rounds <n|unlimited>" },
-  { key: ",", label: ",", action: "settings", text: "settings panel: delegate, autospawn, autoclose, review, rounds and recap; ←→ change the review mode either way and the rounds" },
+  { key: ",", label: ",", action: "settings", text: "settings panel: delegate, autospawn, autoclose, review, rounds, recap and transcript; ←→ change the review mode either way and the rounds" },
   { key: "e", label: "e", action: "feed", text: "feed: every flock event, newest at the bottom (unseen in bold); c filters by child, k by kind, Enter opens the event's timeline entry or its full text; e or Esc back" },
   { key: "?", label: "?", action: "help", text: "this key help" },
 ];

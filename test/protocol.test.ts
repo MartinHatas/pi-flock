@@ -20,6 +20,14 @@ import { renderFlockPanelLines } from "../pi-extension/subagents/panel.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
 import { nextQuestionId, remainingQuestions } from "../pi-extension/subagents/child-question.ts";
 import { parseReportFields } from "../pi-extension/subagents/child-report.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 /** A child's orders as id → state, in order. */
 const orderStates = (child: any) => Object.fromEntries([...childOrders(child)].map(([id, { state }]) => [id, state]));

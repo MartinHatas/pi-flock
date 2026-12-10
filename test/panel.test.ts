@@ -1,7 +1,7 @@
 // panel.ts, renderers.ts and the dashboard: widget rows, flock panel, display helpers, frame.
 import { createTestDir, restoreEnvVar, createMockExtensionApi, fakeTmux, queuedInbox, setEnv } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, before } from "node:test";
 import { mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -18,6 +18,14 @@ import { live, runningSubagents } from "../pi-extension/subagents/state.ts";
 import { sendUserMessage, steerSubagent, closeNote, userClosedNote, deliverPendingQuestion, deliverPendingReport, setOrderState, handleOccupiedSpawn, childOrders } from "../pi-extension/subagents/orders.ts";
 import { childPaneLabel } from "../pi-extension/subagents/launch.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 describe("subagent status renderer", () => {
   function createTheme() {

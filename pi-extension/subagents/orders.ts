@@ -13,7 +13,7 @@ import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, read
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
 import { humanIds, oneLine } from "./display.ts";
-import { markSeen, recordMessage } from "./events.ts";
+import { markSeen, recordEvent, recordMessage } from "./events.ts";
 import {
   live,
   observeRunningSubagent,
@@ -295,8 +295,9 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
     const questions = [...(running.questions ?? [])].map(([id, { re, inPane, delivered }]) => ({ id, re, inPane, pending: !inPane && !delivered }));
     for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
+      // DX-5: a feed event, not a toast; the panel row and the bell keep it in sight.
       if (question && running.questions?.get(question)?.inPane) {
-        live.ctx?.ui.notify(`${humanIds(line)} Answer it in its pane: /fl → f.`, "warning");
+        recordEvent({ kind: "status", level: "warn", child: running.name, re: question, text: `⏰ ${humanIds(line)} Answer it in its pane: /fl → f.` });
         ringBell(`${running.name} still waits for your answer in its pane`);
       } else {
         lines.push(line);
@@ -675,7 +676,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       live.ctx.ui.notify(`${name} asks you: ${oneLine(payload.question)} — /flock then a, or answer in its pane`, "warning");
     } else if (fresh && live.ctx?.hasUI && !live.ctx.isIdle()) {
       // A2-26: a busy lead (a long tool call, an approval dialog) sees it only when its run ends; tell the human now.
-      live.ctx.ui.notify(`${name} asks the lead ${humanIds(id)}: ${oneLine(payload.question)} — the lead is busy and gets it when its run ends; to answer now: /flock then a`, "warning");
+      // DX-5: no toast, and no event of its own: the feed records the question when it reaches the lead (confirmHandoff).
+      // Until then the bell, the panel row and the dashboard's open question (`a`) keep it in sight.
       ringBell(`${name} asks the lead: ${oneLine(payload.question).slice(0, 120)}`);
     }
     const reply = `subagent_message({ name: "${name}", kind: "answer", re: "${id}", message: "…" })`;

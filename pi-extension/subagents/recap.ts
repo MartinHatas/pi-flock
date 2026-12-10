@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isKeyRelease } from "@earendil-works/pi-tui";
 import { buildTranscript, DEFAULT_DELAY_SECONDS, formatRecap, loadRecapConfig, MAX_DELAY_SECONDS, parseDelaySeconds, type RecapConfig } from "./recap-context.ts";
 import { PROGRESS_CHANGED } from "./progress.ts";
+import { recordEvent } from "./events.ts";
 
 /**
  * Recaps: after the session has been idle for the delay, one short LLM call summarises it into an `ac-recap`
@@ -64,7 +65,8 @@ export function registerRecap(pi: ExtensionAPI): RecapCommand {
     return `${config.model ?? `${ctx.model?.provider}/${ctx.model?.id}`}:${pi.getThinkingLevel()}:${transcript}`;
   }
 
-  async function generate(ctx: ExtensionContext) {
+  /** `asked`: `/flock recap`, which says it is writing; an automatic recap in the lead is a feed event instead (DX-5). */
+  async function generate(ctx: ExtensionContext, asked = false) {
     if (!ready(ctx) || request) return;
     let model = ctx.model;
     if (config.model) {
@@ -87,7 +89,9 @@ export function registerRecap(pi: ExtensionAPI): RecapCommand {
     const thinking = pi.getThinkingLevel();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
     let abortSubscription: ReturnType<typeof addAbortListener> | undefined;
-    ctx.ui.notify("Writing recap…", "info");
+    // A child pane has no feed of its own: it keeps the toast.
+    if (asked || process.env.PI_SUBAGENT_SESSION) ctx.ui.notify("Writing recap…", "info");
+    else recordEvent({ kind: "note", level: "info", text: "Writing recap…" });
     try {
       // Pi's registry keeps authentication and provider overrides for the selected recap model.
       const stream = ctx.modelRegistry.streamSimple(model, {
@@ -234,7 +238,7 @@ export function registerRecap(pi: ExtensionAPI): RecapCommand {
       return;
     }
     clearTimeout(timer);
-    await generate(ctx);
+    await generate(ctx, true);
   };
   return Object.assign(command, {
     settings: () => ({ on: enabled, delaySeconds }),

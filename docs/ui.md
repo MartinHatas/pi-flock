@@ -168,6 +168,20 @@ When you last looked at each child is saved in the session (`flock_seen`), so it
 
 Messages, answers and cancels from the dashboard take the same path as the lead's `subagent_message` (same ids and tracking). The lead gets a note without a turn, such as `You sent order wo-9 to "api": <first line>`; on screen it reads `You sent order 9 to api: <first line>`.
 
+### Lead transcript
+
+With `transcript` compact (the default, `/fl transcript`), the lead's pane shows each flock message as one line: the feed's chip for it and `· /fl`, e.g. `api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl`. A line never wraps: it is cut with `…` and the tail stays. A question waiting for an answer ends in its key: `web ? asks YOU question 2: Ship v1 or v2? · /fl → a` (`→ f` for one asked in the child's pane). A report adds the review gate's state and `⇄ contract changes` when it has some. The `subagent`, `subagent_message` and `subagent_review` rows are one line too (`⊕ launched api (repo) on feat/X-1 · worktree …/api-1a2b`, `→ api order 4 queued · "Fix rv-1 findings"`, `◉ rv-3 started for api`); errors and refusals stay whole. The expand key shows the full box in place, and `full` shows boxes throughout. Display only: the model reads the same messages either way.
+
+Where the full content is (`Ctrl+Alt+F` opens the dashboard):
+
+| In the pane | Full content |
+| --- | --- |
+| report, result or close note, undelivered list, review verdict, `flock_review`, question, in-pane question, your dashboard sends | the child's timeline (`Alt+N`), or the feed (`e`) and `Enter` |
+| reminder, takeover, inbox note, `n` (ask the lead) | the feed (`e`), `Enter` for the full text |
+| `subagent` / `subagent_message` rows | the child's timeline: the order with its full text (`Alt+N`) |
+| `subagent_review` row | the child's reviews (`Alt+N`), and the feed's gate event (`e`) |
+| lead-role nudge, an automatic recap starting, a question still open in a child's pane (reminder) | the feed (`e`); these are no longer toasts |
+
 ## Settings panel
 
 `/fl settings` (or `,` in the dashboard) shows the lead's six settings:
@@ -180,13 +194,14 @@ Messages, answers and cancels from the dashboard take the same path as the lead'
 │   review       off  [ask]  auto  always                      │
 │   rounds       ‹ 1 ›                                         │
 │   recap        ● on · 120 s                                  │
+│   transcript   [compact]  full                               │
 ╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯
 ```
 
-- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose and recap. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
+- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose, recap and transcript. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
 - Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`. Autospawn, review and rounds are dim while delegate is off.
 - The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` returns to the dashboard when you came from there.
-- Pi saves all six as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
+- Pi saves all seven as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1, transcript `compact`; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
 
 ## Child card
 

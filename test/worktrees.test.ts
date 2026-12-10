@@ -10,6 +10,14 @@ import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { completionMessage, leftBehindOf } from "../pi-extension/subagents/watch.ts";
 import { registerName } from "../pi-extension/subagents/session.ts";
 import { canonicalDir } from "../pi-extension/subagents/agents.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 describe("flock worktrees (UX-9, item 19)", async () => {
   const { branchError, createIntentWorktree, flockWorktrees, flockWorktreeAt, flockWorktreeRoot, pruneFlockWorktree } = await import("../pi-extension/subagents/worktree.ts");

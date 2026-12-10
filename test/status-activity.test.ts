@@ -49,15 +49,16 @@ describe("status.ts", () => {
 
   it("reads flock.defaults: the lead's settings in a new session; built-in defaults otherwise (FS-1)", () => {
     const parse = (defaults: unknown, extra: object = {}) => parseStatusConfig({ status: { enabled: true }, flock: { defaults }, ...extra });
-    assert.deepEqual(FLOCK_DEFAULTS, { delegate: true, autospawn: false, autoclose: false, review: "ask" });
+    assert.deepEqual(FLOCK_DEFAULTS, { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact" });
     assert.deepEqual(parse({}).flockDefaults, FLOCK_DEFAULTS);
-    const set = parse({ delegate: false, autospawn: true, autoclose: true, review: "always", rounds: "unlimited" });
-    assert.deepEqual(set.flockDefaults, { delegate: false, autospawn: true, autoclose: true, review: "always" });
+    const set = parse({ delegate: false, autospawn: true, autoclose: true, review: "always", rounds: "unlimited", transcript: "full" });
+    assert.deepEqual(set.flockDefaults, { delegate: false, autospawn: true, autoclose: true, review: "always", transcript: "full" });
     assert.equal(set.reviewMaxRounds, Infinity);
     assert.equal(parse({ rounds: 3 }, { review: { maxRounds: 2 } }).reviewMaxRounds, 3, "flock.defaults.rounds wins over review.maxRounds");
     assert.equal(parse({}, { review: { maxRounds: 2 } }).reviewMaxRounds, 2, "review.maxRounds still loads");
     assert.throws(() => parse({ autospawn: "yes" }), /flock\.defaults\.autospawn must be a boolean/);
     assert.throws(() => parse({ review: "sometimes" }), /flock\.defaults\.review must be one of off, ask, auto, always/);
+    assert.throws(() => parse({ transcript: "short" }), /flock\.defaults\.transcript must be one of compact, full/);
     assert.throws(() => parse({ rounds: 0 }), /flock\.defaults\.rounds must be an integer >= 1 or "unlimited"/);
     assert.throws(() => parse({ recap: true }), /flock\.defaults has unsupported key\(s\): recap/);
   });

@@ -10,7 +10,7 @@ import {
   setEnv,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it, after, beforeEach, afterEach, mock } from "node:test";
+import { describe, it, after, beforeEach, afterEach, mock, before } from "node:test";
 import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -31,6 +31,14 @@ import { handleOccupiedSpawn, handleSubagentSteer, resolveRunningByName, steerSu
 import { occupiedReopenError, uniqueRunningName, reservedNames, closeOrphanOnThrow, getShellReadyDelayMs, resolveResumeLaunchBehavior, slug, stamp, goalEnvParts, buildChildCommand } from "../pi-extension/subagents/launch.ts";
 import { resolveResultPresentation, completionMessage, shouldCloseAfterWatchError } from "../pi-extension/subagents/watch.ts";
 import { drainInbox, openInbox, queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 describe("subagent interruption", () => {
   function makeRunning(overrides: Record<string, unknown> = {}) {

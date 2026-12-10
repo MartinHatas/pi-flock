@@ -1,7 +1,7 @@
 // User questions in the child's own pane (U-8): question-dialog.ts, child-question.ts.
 import { setEnv, settle, until, createMockExtensionApi, loadChildExtension, tmuxIdle, fakeTmux } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, before } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,15 @@ import { approvePane } from "../pi-extension/subagents/approval.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { deliverPendingReport, sendDueReminders, deliverPendingQuestion, handleSubagentSteer } from "../pi-extension/subagents/orders.ts";
 import { renderFlockPanelLines, dashboardView } from "../pi-extension/subagents/panel.ts";
+import { flockEvents } from "../pi-extension/subagents/events.ts";
+import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
+import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+// These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
+before(() => {
+  transcriptConfig.flockDefaults.transcript = "full";
+  setTranscriptMode("full");
+});
 
 describe("user questions in the child's own pane (U-8)", () => {
   const runningMap = runningSubagents as Map<string, any>;
@@ -427,7 +436,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       assert.ok(!JSON.stringify(dashboardView([child], { flockOn: true, autoSpawn: false }, new Map()).children).includes(SECRET));
     }));
 
-    it("a question still open in the pane gets a toast and a bell in the lead, never a model steer", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {
+    it("a question still open in the pane gets a feed event and a bell in the lead, never a model steer or a toast", withLead(async ({ api, dir, sentMessages, notes, tmuxLog, bells }) => {
       const { queueReport } = await import("../pi-extension/subagents/reports.ts");
       const MIN = 60_000;
       const config = { questionMs: 10 * MIN, orderMs: 15 * MIN };
@@ -441,7 +450,10 @@ describe("user questions in the child's own pane (U-8)", () => {
       sendDueReminders(api, 10 * MIN, phases, config);
       sendDueReminders(api, 30 * MIN, phases, config);
       assert.deepEqual(sentMessages, [], "no steer to the model");
-      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /fl → f.']);
+      // DX-5: a feed event, not a toast; the bell (below) and the panel row stay.
+      assert.deepEqual(notes, []);
+      assert.deepEqual((({ kind, level, child, re, text }) => ({ kind, level, child, re, text }))(flockEvents().at(-1)!),
+        { kind: "status", level: "warn", child: "api", re: "q-1", text: '⏰ Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /fl → f.' });
       assert.equal(bells(), 1, "one bell");
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
@@ -515,8 +527,10 @@ describe("user questions in the child's own pane (U-8)", () => {
       deliverPendingQuestion(child);
       deliverPendingQuestion(child); // the next watcher tick: no second toast
       assert.deepEqual(sentMessages, [], "nothing that starts a turn goes to a busy lead");
-      const busy = "the lead is busy and gets it when its run ends; to answer now: /flock then a";
-      assert.deepEqual(notes, [`warning: api asks the lead question 1: Which port? — ${busy}`, `warning: api asks the lead question 2: Which host? — ${busy}`]);
+      // DX-5: no toast and no event of its own; the feed records each question once it reaches the lead. The bells
+      // (below), the panel row and the dashboard's open questions stay.
+      assert.deepEqual(notes, []);
+      assert.equal(flockEvents().some((event) => event.child === "api" && event.kind === "question"), false);
       assert.equal(bells(), 2);
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api asks the lead: Which port\?/);

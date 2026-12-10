@@ -10,7 +10,7 @@ import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
 import { branchError, createIntentWorktree, flockWorktrees, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteDefaultBranch, remoteIsEmpty, withReadFirst } from "./checkout.ts";
-import { displayPath, humanIds } from "./display.ts";
+import { displayPath, humanIds, oneLine } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
 import {
   isTmuxAvailable,
@@ -64,8 +64,11 @@ import {
 } from "./state.ts";
 
 import {
+  firstLineQuoted,
+  modeRow,
   registerMessageRenderers,
   reviewChipText,
+  toolLine,
 } from "./renderers.ts";
 
 import {
@@ -112,6 +115,7 @@ import {
 import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
+import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { loadEvents, recordEvent, toolEvent } from "./events.ts";
 import {
   FIRST_ORDER,
@@ -141,8 +145,9 @@ const ORCHESTRATE_ENTRY = "subagents-orchestrate";
  */
 const REVIEW_ENTRY = "flock-review";
 /**
- * FS-1: the lead's six settings, written whole on every change:
- * `{ v: 1, session, delegate, autospawn, autoclose, review, rounds, recap }` (`rounds`: a number or "unlimited";
+ * FS-1: the lead's settings, written whole on every change:
+ * `{ v: 1, session, delegate, autospawn, autoclose, review, rounds, recap, transcript }` (`rounds`: a number or "unlimited";
+ * `transcript` (DX-4): "compact" or "full", absent in entries written before it, which still load;
  * `session`: the id of the session that wrote it). The latest entry of the branch wins over older ones and the two above.
  */
 export const SETTINGS_ENTRY = "flock-settings";
@@ -200,7 +205,7 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
   }), { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%" } });
 }
 
-type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean };
+type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean; transcript?: TranscriptMode };
 /**
  * The settings saved in a session branch, oldest entry first so the latest wins; fields never saved stay undefined.
  * Autospawn skips the launch preview, so it comes back only from an entry `sessionId` wrote itself: a fork (`/fork`,
@@ -224,6 +229,8 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
       saved.review = savedReviewMode({ mode: data.review, v: 2 }) ?? saved.review;
       saved.rounds = parseReviewRounds(data.rounds) ?? saved.rounds;
       saved.recap = flag(data.recap) ?? saved.recap;
+      // DX-4: entries written before it have no transcript; the config default applies.
+      saved.transcript = (TRANSCRIPT_MODES as readonly unknown[]).includes(data.transcript) ? data.transcript : saved.transcript;
     }
   }
   return saved;
@@ -339,6 +346,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     reviewMode = saved.review ?? defaults.review;
     reviewRounds = saved.rounds ?? statusConfig.reviewMaxRounds;
     if (saved.recap !== undefined) recap?.restore(saved.recap);
+    setTranscriptMode(saved.transcript ?? defaults.transcript);
     // Subagents (PI_SUBAGENT_SESSION) keep whatever their --tools allowlist grants and show no flock panel; autospawn and autoclose stay off.
     if (!process.env.PI_SUBAGENT_SESSION) {
       const delegate = saved.delegate ?? defaults.delegate;
@@ -726,11 +734,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             status: "started",
             messageId: FIRST_ORDER,
             ...(launchModel.notes.length ? { modelNotes: launchModel.notes } : {}),
+            // DX-6: the compact row names the branch and worktree; details are display-only, the model reads the text above.
+            ...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch } } : {}),
           },
         };
       },
 
-      renderCall(args, theme) {
+      renderCall(args, theme, context) {
         const partialArgs = args as Record<string, unknown>;
         const agentName =
           typeof partialArgs.agent === "string" && partialArgs.agent ? partialArgs.agent : "";
@@ -745,6 +755,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const cwdHint = typeof partialArgs.cwd === "string" && partialArgs.cwd
           ? theme.fg("dim", ` in ${displayPath(partialArgs.cwd)}`)
           : "";
+        // DX-6 compact: one line while it launches; the result row replaces it once launched.
+        const preview = firstLineQuoted(task);
+        const compact = toolLine(`${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
         let text =
           "○ " +
           theme.fg("toolTitle", theme.bold(name)) +
@@ -766,29 +779,45 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           }
         }
 
-        return new Text(text, 0, 0);
+        return modeRow(context?.expanded, compact, new Text(text, 0, 0));
       },
 
-      renderResult(result, _opts, theme) {
+      renderResult(result, opts, theme, context) {
         const details = result.details as any;
         const name = details?.name ?? "(unnamed)";
+        if (context?.state) context.state.launched = details?.status === "started";
+        return modeRow(opts.expanded, launchedRow(), fullRow());
 
-        // "Started" result — tool returned immediately
-        if (details?.status === "started") {
-          return new Text(
-            theme.fg("accent", "⟳") +
-              " " +
-              theme.fg("toolTitle", theme.bold(name)) +
-              theme.fg("dim", " — started") +
-              modelNoteLines(details, theme),
-            0,
-            0,
-          );
+        // DX-6 compact: `⊕ launched api (repo) on feat/x · worktree …/api-1a2b`; refusals and errors stay whole (the full row).
+        function launchedRow() {
+          if (details?.status !== "started") return undefined;
+          const args = (context?.args ?? {}) as Record<string, unknown>;
+          const agent = details.agent && details.agent !== name ? theme.fg("dim", ` (${details.agent})`) : "";
+          const where = details.worktree
+            ? theme.fg("dim", ` on ${details.worktree.branch} · worktree …/${basename(details.worktree.path)}`)
+            : typeof args.cwd === "string" && args.cwd ? theme.fg("dim", ` in ${displayPath(args.cwd)}`) : "";
+          const line = `${theme.fg("accent", "⊕")} launched ${theme.fg("toolTitle", theme.bold(name))}${agent}${where}`;
+          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
         }
 
-        // Fallback (shouldn't happen)
-        const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-        return new Text(theme.fg("dim", text), 0, 0);
+        function fullRow() {
+          // "Started" result — tool returned immediately
+          if (details?.status === "started") {
+            return new Text(
+              theme.fg("accent", "⟳") +
+                " " +
+                theme.fg("toolTitle", theme.bold(name)) +
+                theme.fg("dim", " — started") +
+                modelNoteLines(details, theme),
+              0,
+              0,
+            );
+          }
+
+          // Fallback (shouldn't happen)
+          const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+          return new Text(theme.fg("dim", text), 0, 0);
+        }
       },
     }));
 
@@ -929,44 +958,65 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         })),
       }),
 
-      renderCall(args, theme) {
+      renderCall(args, theme, context) {
         const target = args.name ?? "(unknown)";
-        return new Text(
-          "○ " + theme.fg("toolTitle", theme.bold(target)) + theme.fg("dim", " — message"),
-          0,
-          0,
+        const preview = firstLineQuoted(args.message);
+        return modeRow(
+          context?.expanded,
+          toolLine(`${theme.fg("accent", "→")} ${theme.fg("toolTitle", theme.bold(target))} ${args.kind ?? "order"}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.sent),
+          new Text("○ " + theme.fg("toolTitle", theme.bold(target)) + theme.fg("dim", " — message"), 0, 0),
         );
       },
 
-      renderResult(result, _opts, theme) {
+      renderResult(result, opts, theme, context) {
         const details = result.details as any;
+        const sent = details?.status === "steered" || details?.status === "started";
+        if (context?.state) context.state.sent = sent;
+        return modeRow(opts.expanded, sentRow(), fullRow());
 
-        if (details?.status === "steered") {
-          return new Text(
-            theme.fg("success", "✓") +
-              " " +
-              theme.fg("toolTitle", theme.bold(details.name ?? "subagent")) +
-              theme.fg("dim", " — message delivered"),
-            0,
-            0,
-          );
+        // DX-6 compact: `→ api order 4 queued · "Fix rv-1 findings"`, `⊕ reopened api · order 2 queued`; errors stay whole (the full row).
+        function sentRow() {
+          if (!sent) return undefined;
+          const args = (context?.args ?? {}) as Record<string, unknown>;
+          const name = theme.fg("toolTitle", theme.bold(details.name ?? args.name ?? "subagent"));
+          const preview = firstLineQuoted(args.message);
+          const tail = preview ? theme.fg("dim", ` · ${preview}`) : "";
+          const re = typeof details.re === "string" ? humanIds(details.re) : "";
+          const what = details.kind === "answer" ? `answer${re ? ` to ${re}` : ""}` : details.kind === "cancel" ? `cancel of ${re}` : details.kind === "info" ? "info" : humanIds(details.messageId ?? "order");
+          const line = details.status === "started"
+            ? `${theme.fg("accent", "⊕")} reopened ${name}${theme.fg("dim", ` · ${humanIds(details.messageId ?? "order")} queued`)}${tail}`
+            : `${theme.fg("accent", "→")} ${name} ${what} queued${tail}`;
+          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
         }
 
-        if (details?.status === "started") {
-          return new Text(
-            theme.fg("accent", "⟳") +
-              " " +
-              theme.fg("toolTitle", theme.bold(details.name ?? "Resume")) +
-              theme.fg("dim", " — resumed") +
-              modelNoteLines(details, theme),
-            0,
-            0,
-          );
-        }
+        function fullRow() {
+          if (details?.status === "steered") {
+            return new Text(
+              theme.fg("success", "✓") +
+                " " +
+                theme.fg("toolTitle", theme.bold(details.name ?? "subagent")) +
+                theme.fg("dim", " — message delivered"),
+              0,
+              0,
+            );
+          }
 
-        // Fallback / error
-        const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-        return new Text(theme.fg("dim", text), 0, 0);
+          if (details?.status === "started") {
+            return new Text(
+              theme.fg("accent", "⟳") +
+                " " +
+                theme.fg("toolTitle", theme.bold(details.name ?? "Resume")) +
+                theme.fg("dim", " — resumed") +
+                modelNoteLines(details, theme),
+              0,
+              0,
+            );
+          }
+
+          // Fallback / error
+          const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
+          return new Text(theme.fg("dim", text), 0, 0);
+        }
       },
 
       execute: (_toolCallId, params, signal, _onUpdate, ctx) => messageChild(ctx, params, signal),
@@ -998,16 +1048,25 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       sha: Type.Optional(Type.String({ description: "The commit (as in the report's `@<sha>`) when several reports of the child wait for your decision." })),
       reason: Type.Optional(Type.String({ description: "Why no review is needed (required with skip)." })),
     }),
-    renderCall(args, theme) {
-      return new Text(`◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`, 0, 0);
+    renderCall(args, theme, context) {
+      const text = `◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`;
+      // DX-6 compact: the result row (`◉ rv-3 started for api`) replaces it once decided.
+      return modeRow(context?.expanded, toolLine(text, () => !!context?.state?.decided), new Text(text, 0, 0));
     },
     // `◉ rv-2 started` / `– review skipped: <reason>` chips; a refusal stays dim text.
-    renderResult(result, _opts, theme) {
+    renderResult(result, opts, theme, context) {
       const details = (result.details ?? {}) as { id?: string; skipped?: boolean; reason?: string; state?: string; error?: string };
       const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-      if (details.skipped) return new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0);
-      if (details.id && !details.error) return new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0);
-      return new Text(theme.fg("dim", text), 0, 0);
+      const decided = !!details.skipped || (!!details.id && !details.error);
+      if (context?.state) context.state.decided = decided;
+      const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
+      const compact = decided ? toolLine(details.skipped
+        ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
+        : `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}`) : undefined;
+      const full = details.skipped ? new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0)
+        : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0)
+        : new Text(theme.fg("dim", text), 0, 0);
+      return modeRow(opts.expanded, compact, full);
     },
     async execute(_toolCallId, params) {
       const child = [...runningSubagents.values()].find((item) => item.name === params.name);
@@ -1051,6 +1110,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         reviewMode: reviewGate.mode,
         reviewRounds: reviewGate.maxRounds,
         recap: recap?.settings(),
+        transcript: transcriptMode(),
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
@@ -1153,6 +1213,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ctx.ui.notify(on ? "Autoclose on: a child closes once it reports done." : "Autoclose off: finished children stay open until you close them.", "info");
     },
     setReview: (ctx, mode) => setReviewMode(ctx, mode),
+    setTranscript: (ctx, mode) => {
+      setTranscriptMode(mode);
+      saveSettings();
+      ctx.ui.notify(mode === "compact"
+        ? "Transcript compact: flock messages and tool rows show as one line here; the whole of them in /fl (or the expand key)."
+        : "Transcript full: flock messages and tool rows show as boxes.", "info");
+    },
     setReviewRounds: (ctx, rounds) => {
       if (!isOrchestrating()) return ctx.ui.notify("The review gate requires flock mode in the parent pane.", "warning");
       reviewRounds = rounds;
@@ -1187,11 +1254,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     updateWidget();
     ctx.ui.notify(REVIEW_NOTES[mode], "info");
   }
-  /** One SETTINGS_ENTRY with all six settings; savedSettings reads it back. */
+  /** One SETTINGS_ENTRY with all seven settings; savedSettings reads it back. */
   function saveSettings() {
     pi.appendEntry(SETTINGS_ENTRY, {
       v: 1, session: live.ctx?.sessionManager.getSessionId?.(), delegate: isOrchestrating(), autospawn: autoSpawn, autoclose: autoClose, review: reviewMode,
       rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds, recap: recap?.settings().on ?? true,
+      transcript: transcriptMode(),
     });
   }
   // The review dialog's `a` always.
