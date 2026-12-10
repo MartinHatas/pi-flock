@@ -17,6 +17,7 @@ import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewSt
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
 import { childTimeline } from "./timeline.ts";
+import { eventsStartedAt, flockEvents, hasUnread, lastSeen, markSeen, unreadChildren } from "./events.ts";
 import {
   live,
   refreshChildPhases,
@@ -233,18 +234,19 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
   return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
 }
 
-/** Header title: duck, flock mode's dot and name, the goal badge and the state counts (glyph counts when `short`). */
-function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean } = {}): string {
+/** Header title: duck, flock mode's dot and name, the goal badge, the state counts (glyph counts when `short`) and DX-3's `• N new`. */
+function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean; unread?: boolean } = {}): string {
   const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
   const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
-  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts].filter(Boolean).join(" · ");
+  const unread = opts.unread !== false ? unreadChildren().length : 0;
+  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}• ${unread} new${RST}` : ""].filter(Boolean).join(" · ");
 }
 
-/** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then truncate. */
+/** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then `• N new`, then truncate; the switches stay. */
 export function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
   const right = panelSwitches(panel);
   const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
-  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }]
+  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
     .map((opts) => panelTitle(states, now, panel, opts));
   return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
 }
@@ -540,6 +542,10 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     // DT-1: the dashboard builds a child's timeline when its selection or this stamp changes.
     timeline: (name) => childTimeline(name, closed),
     stamp: live.ctx?.sessionManager.getLeafId?.() ?? undefined,
+    events: flockEvents,
+    eventsSince: eventsStartedAt(),
+    seen: lastSeen,
+    markSeen: (child) => markSeen(child),
     reviewRounds: panel.reviewRounds,
     children: [...rows.map(({ agent, state, label, review, attention, key, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
@@ -572,11 +578,12 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         ...(state === "reported" ? { waiting: { head: reportHead(report), gist: report && reportGist(report.text) } } : {}),
         ...(state === "parked" ? { parked: parkedLine(agent.reply?.text, 200) } : {}),
         ...(REPORTED_STATES.has(state) && canAskLead(agent) ? { askLead: true } : {}),
+        ...(hasUnread(agent.name) ? { unread: true } : {}),
       };
     }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
       return {
-        name, closed: true, checkoutRemoved, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false,
+        name, closed: true, checkoutRemoved, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false, ...(hasUnread(name) ? { unread: true } : {}),
         report: lastReport && badge ? { re: lastReport.re, chip: paint(badge.phase, `${badge.glyph} ${lastReport.chip}`), text: "" } : undefined,
       };
     })],

@@ -209,6 +209,22 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 |---|---|---|---|
 | BF-1 | Empty the backlog: verify and close S-F, implement 15 (Alt+1…9) and 17 (context window from the model registry), set the status of merged rows (JB-1, A2-33…35, TS-1, TS-1a…c) | done (dc511b1) | alt+1…9 conflict check: none in Pi 1.9 built-ins (`dist/core/keybindings`, pi-tui) or installed packages/extensions (filechanges `alt+c`, memory `alt+m` only) |
 
+## Dashboard is the single home (DX, 2026-12-10)
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| DX-1 | Flock event log (TUI-only `flock_event`, the single source for feed and unread) | review (pi-intent/dash-feed-cd63f4e5) | P0 M |
+| DX-2 | Dashboard Feed: chronological flock events for all children, filters child/kind, Enter jumps to the timeline entry | review (pi-intent/dash-feed-cd63f4e5) | P0 M |
+| DX-3 | Unread state: per-child lastSeen, `•` in list, `── new ──` in timeline, `• N new` in header, survives /reload | review (pi-intent/dash-feed-cd63f4e5) | P0 S |
+| DX-4 | Compact transcript: flock messages one line in the main pane, full text in the dashboard, LLM context byte-identical, setting `transcript: compact\|full` | todo | P0 M |
+| DX-5 | Toasts to feed: info/status notifies become events; toasts only for errors, refusals and key confirmations | todo | P1 S |
+| DX-6 | Compact tool boxes: subagent / subagent_message / subagent_review call+result one line | todo | P1 S |
+| DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | todo | P1 L |
+| DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | todo | P1 M |
+| DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | todo | P1 S |
+| DX-10 | `/` filter for the children list and feed | todo | P2 S |
+| DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | todo | P3 S |
+
 ## Log
 
 - BF-1 (2026-12-10, backlog-final): S-F closed without code: `childRows` already fed panel, dashboard and `/flock progress` since A2-11 (4172ffb); the "#14 still open" note was stale. 15: lead-only `alt+1`…`alt+9` (no conflicts in Pi 1.9 or installed packages), dim `1›` on panel and dashboard rows in panel order (ready rows last); an overflowing panel reorders and hides rows but keeps their numbers; reviewers nested under a live child have none; legend, `?` help, README (Warp: Option as Meta; dashboard `f` works everywhere). 17: `SessionStats.provider` from the child's session, gauge window from `live.ctx.modelRegistry.find(provider, model)`, family guess only without an entry (and for results saved before, which have no provider); `formatContextUsage` unchanged. JB-1 → done (e744a0b), A2-33/34/35 and TS-1/1a–c → done (f4a101d). No row left in todo/review/open. 691/691 (npm test 70 s at load 11–18), every file alone green.

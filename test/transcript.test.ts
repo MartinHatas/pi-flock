@@ -8,6 +8,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { compactMessageLine } from "../pi-extension/subagents/renderers.ts";
+import { messageEvent } from "../pi-extension/subagents/events.ts";
 import { compactLine, setTranscriptMode, transcriptMode } from "../pi-extension/subagents/transcript.ts";
 
 before(() => initTheme());
@@ -21,8 +22,8 @@ const LONG = "Should the odds endpoint return decimal or fractional prices to th
 const MESSAGES: Array<[string, { customType: string; content: string; details: any }]> = [
   ["report done", { customType: "subagent_report", content: `Sub-agent "api" reports on wo-3 [done · branch feat/X-1@abc1234]:\n\nStatus: done\nChanges: x`, details: { name: "api", agent: "repo", re: "wo-3", fields: { status: "done", branch: "feat/X-1", commit: SHA, contractChanges: "internal: none" } } }],
   ["report contract + gate", { customType: "subagent_report", content: `Sub-agent "api" reports on wo-4 [partial]:\n\nStatus: partial\n\nReview gate auto: …`, details: { name: "api", re: "wo-4", fields: { status: "partial", branch: "feature/odds-decimal-prices-for-the-web-client", commit: SHA, contractChanges: "GET /odds adds `v`" }, review: "Review gate auto: …", reviewChip: { phase: "lead", text: "lead deciding" } } }],
-  ["result", { customType: "subagent_result", content: `Sub-agent "worker" completed (1m 15s).\n\nAll done.`, details: { name: "worker", exitCode: 0, elapsed: 75, stats: { toolCount: 12 } } }],
-  ["result failed", { customType: "subagent_result", content: `Sub-agent "worker" failed (exit code 2).`, details: { name: "worker", exitCode: 2, elapsed: 3 } }],
+  ["result", { customType: "subagent_result", content: `Sub-agent "worker" completed (1m 15s).\n\nAll done.`, details: { name: "worker", task: "Goal: x", exitCode: 0, elapsed: 75, stats: { toolCount: 12 } } }],
+  ["result failed", { customType: "subagent_result", content: `Sub-agent "worker" failed (exit code 2).`, details: { name: "worker", task: "Goal: x", exitCode: 2, elapsed: 3 } }],
   ["result closed", { customType: "subagent_result", content: `Sub-agent "api" closed by the user`, details: { name: "api", exitCode: 0, elapsed: 5, closed: true, leftBehind: ["Worktree ~/r/api/.worktrees/api-1a2b kept"] } }],
   ["review", { customType: "subagent_review", content: "Review rv-2 of api wo-3 @abc1234: BLOCK · 1 P1\n\n…", details: { name: "review-api", review: { id: "rv-2", child: "api", re: "wo-3", sha: SHA, phase: "block", text: "BLOCK 1·P1", findings: ["P1, missing test"] } } }],
   ["flock_review", { customType: "flock_review", content: `You started review rv-1 of "api" wo-3 @abc1234 (review-api); …`, details: { id: "rv-1", child: "api", re: "wo-3", sha: SHA, reviewer: "review-api" } }],
@@ -41,44 +42,44 @@ const MESSAGES: Array<[string, { customType: string; content: string; details: a
 
 const EXPECTED: Record<number, string[]> = {
   80: [
-    "◆ api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl",
-    "◆ api ◐ reported partial on order 4 · ◇ lead deciding · ⇄ contract change… · /fl",
-    "✓ worker finished · 12 tools · 1m 15s · /fl",
-    "✗ worker failed (exit 2) · 3s · /fl",
-    "✓ api closed by the user · 5s · left a worktree · /fl",
-    "✗ api review rv-2 on order 3 BLOCK 1·P1 · /fl",
-    "◉ api review rv-1 started · @abc1234 · by you · /fl",
-    '? web asks  YOU : "Ship v1 or v2?" · /fl → a',
-    '? web asks: "Should the odds endpoint return decimal or fractional pr… · /fl → a',
-    "? web asked question 1 · settled, no reply needed · /fl",
-    '? api asks  YOU  in its pane: "Merge now?" · /fl → f',
-    "↪ api: answered question 5 (re order 1): Merge now? · /fl",
-    '• Reminder: "api" is idle with order 7 open and no report. Check its pane… · /fl',
-    "! api closed with 1 undelivered message(s), 1 unreported order(s) · /fl",
-    "↪ api: User took over during order 7 · /fl",
-    "↪ api: 1 message(s) were taken before a restart … · /fl",
-    "✉ You answered question 4 from api: Port 8080 · /fl",
-    '✋ "api" waits for your next step on order 1 (partial: tests red). Reply … · /fl',
+    'api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl',
+    'api ◐ reported partial on order 4 · feature/odds-decimal-prices-for-the-w… · /fl',
+    'worker ✓ finished: Sub-agent "worker" completed (1m 15s). · /fl',
+    'worker ✗ exited with code 2 · /fl',
+    'api ○ closed by you · /fl',
+    'api ◆ review rv-2 on order 3 @abc1234: BLOCK · 1 P1 · /fl',
+    'api ◆ you started review rv-1 on order 3 @abc1234 (review-api) · /fl',
+    'web ? asks YOU question 2: Ship v1 or v2? · /fl → a',
+    'web ? asks the lead question 3: Should the odds endpoint return decim… · /fl → a',
+    'web ? question 1 settled before it reached the lead · /fl',
+    'api ? asks YOU in its pane question 5: Merge now? · /fl → f',
+    'api ↳ you answered question 5 in its pane · /fl',
+    '⏰ Reminder: "api" is idle with order 7 open and no report. Check its pan… · /fl',
+    'api ⚠ closed with open work: 1 undelivered message(s), 1 unreported order… · /fl',
+    'api ✋ User took over during order 7 · /fl',
+    'api ⚠ 1 message(s) were taken before a restart … · /fl',
+    'api ← you: answer to question 4 · Port 8080 · /fl',
+    'api ✋ you asked the lead for its next step on order 1 · /fl',
   ],
   120: [
-    "◆ api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl",
-    "◆ api ◐ reported partial on order 4 · ◇ lead deciding · ⇄ contract changes · feature/odds-decimal-prices-for-the-… · /fl",
-    "✓ worker finished · 12 tools · 1m 15s · /fl",
-    "✗ worker failed (exit 2) · 3s · /fl",
-    "✓ api closed by the user · 5s · left a worktree · /fl",
-    "✗ api review rv-2 on order 3 BLOCK 1·P1 · /fl",
-    "◉ api review rv-1 started · @abc1234 · by you · /fl",
-    '? web asks  YOU : "Ship v1 or v2?" · /fl → a',
-    '? web asks: "Should the odds endpoint return decimal or fractional prices to the web client, and do we keep t… · /fl → a',
-    "? web asked question 1 · settled, no reply needed · /fl",
-    '? api asks  YOU  in its pane: "Merge now?" · /fl → f',
-    "↪ api: answered question 5 (re order 1): Merge now? · /fl",
-    '• Reminder: "api" is idle with order 7 open and no report. Check its pane or send a follow-up. (+1 more) · /fl',
-    "! api closed with 1 undelivered message(s), 1 unreported order(s) · /fl",
-    "↪ api: User took over during order 7 · /fl",
-    "↪ api: 1 message(s) were taken before a restart … · /fl",
-    "✉ You answered question 4 from api: Port 8080 · /fl",
-    '✋ "api" waits for your next step on order 1 (partial: tests red). Reply with an order, answer, or close it. · /fl',
+    'api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl',
+    'api ◐ reported partial on order 4 · feature/odds-decimal-prices-for-the-web-client@abc1234 · ◇ lead deciding · ⇄ … · /fl',
+    'worker ✓ finished: Sub-agent "worker" completed (1m 15s). · /fl',
+    'worker ✗ exited with code 2 · /fl',
+    'api ○ closed by you · /fl',
+    'api ◆ review rv-2 on order 3 @abc1234: BLOCK · 1 P1 · /fl',
+    'api ◆ you started review rv-1 on order 3 @abc1234 (review-api) · /fl',
+    'web ? asks YOU question 2: Ship v1 or v2? · /fl → a',
+    'web ? asks the lead question 3: Should the odds endpoint return decimal or fractional prices to the web clien… · /fl → a',
+    'web ? question 1 settled before it reached the lead · /fl',
+    'api ? asks YOU in its pane question 5: Merge now? · /fl → f',
+    'api ↳ you answered question 5 in its pane · /fl',
+    '⏰ Reminder: "api" is idle with order 7 open and no report. Check its pane or send a follow-up. (+1 more) · /fl',
+    'api ⚠ closed with open work: 1 undelivered message(s), 1 unreported order(s) · /fl',
+    'api ✋ User took over during order 7 · /fl',
+    'api ⚠ 1 message(s) were taken before a restart … · /fl',
+    'api ← you: answer to question 4 · Port 8080 · /fl',
+    'api ✋ you asked the lead for its next step on order 1 · /fl',
   ],
 };
 
@@ -103,6 +104,13 @@ describe("DX-4 compact lines", () => {
       }
     });
   }
+
+  it("one wording with the feed: each line is its event's text (events.ts messageEvent), plus a report's gate and contract flags", () => {
+    for (const [label, message] of MESSAGES) {
+      const line = strip(compactMessageLine(message.customType, message, theme, 400)!);
+      assert.ok(line.startsWith(`${messageEvent(message)!.text}`), `${label}: ${line}`);
+    }
+  });
 
   it("a question that needs an answer keeps its key hint even when cut; one for YOU says YOU", () => {
     for (const width of [40, 60, 80]) {

@@ -2,7 +2,7 @@
 import { createTestDir, createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { flockEvents } from "../pi-extension/subagents/events.ts";
+import { chipText, flockEvents } from "../pi-extension/subagents/events.ts";
 import { writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -296,7 +296,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
       assert.equal(sent[0].message.content, `You've made 3 changes in ${other}. Per the lead role, delegate this to a \`repo\` child (subagent) instead of continuing.`);
       // DX-5: the user sees the nudge in the feed, not as a toast.
       assert.deepEqual(notes, []);
-      assert.deepEqual((({ kind, level, text }) => ({ kind, level, text }))(flockEvents().at(-1)!), { kind: "note", level: "warn", text: sent[0].message.content });
+      assert.deepEqual((({ kind, level, text, detail }) => ({ kind, level, text, detail }))(flockEvents().at(-1)!), { kind: "note", level: "warn", text: chipText(sent[0].message.content), detail: sent[0].message.content });
       assert.equal(leadRole.editsLabel(), "lead edits: deploy 3");
 
       await fire("tool_call", { toolName: "subagent", toolCallId: "s1", input: { agent: "repo", cwd: other, task: "Goal: deploy repo" } });

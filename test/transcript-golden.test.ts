@@ -12,6 +12,8 @@ import { completionMessage } from "../pi-extension/subagents/watch.ts";
 import { reviewGate, reviewNow } from "../pi-extension/subagents/review.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
+import { flockEvents } from "../pi-extension/subagents/events.ts";
+import { settleHandoffs } from "../pi-extension/subagents/orders.ts";
 
 const GOLDEN = join(import.meta.dirname, "fixtures", "transcript-golden.json");
 const MIN = 60_000;
@@ -102,3 +104,37 @@ describe("DX-4 golden: the LLM payload of every flock message", () => {
   }
 });
 
+
+describe("DX-4/DX-5 with the event log: one event per message", () => {
+  for (const mode of ["compact", "full"] as const) {
+    it(`transcript ${mode}: one handoff → exactly one event per message; a question to a busy lead gets its event when it lands, not before`, async () => {
+      (await import("../pi-extension/subagents/transcript.ts")).setTranscriptMode(mode);
+      const t = lead();
+      const { cwd, base, sha } = repo();
+      const api = child("api", cwd, base);
+      runningSubagents.set("api", api);
+      reviewGate.mode = "off";
+      const events = () => flockEvents().filter((event) => event.child === "api").map((event) => event.kind);
+      queueReport(api.sessionFile, report(sha, "partial"));
+      queueReport(api.sessionFile, { v: 2, re: "wo-1", state: "takeover", report: "User took over during wo-1" });
+      deliverPendingReport(api);
+      assert.deepEqual(t.sentMessages.map(({ message }) => message.customType), ["subagent_report", "subagent_takeover"]);
+      assert.deepEqual(events(), ["report", "takeover"]);
+      // A busy lead with a UI: the question waits; the bell rings, no toast and no event yet.
+      const notes: string[] = [];
+      Object.assign(t.lead.ctx, { hasUI: true, ui: { ...t.lead.ctx.ui, notify: (text: string) => notes.push(text) } });
+      t.lead.start();
+      queueQuestion(api.sessionFile, { v: 2, id: "q-2", re: "wo-1", audience: "orchestrator", name: "api", agent: "repo", question: "Which port?" });
+      deliverPendingQuestion(api);
+      deliverPendingQuestion(api);
+      assert.deepEqual(notes, []);
+      assert.deepEqual(events(), ["report", "takeover"]);
+      t.lead.settle();
+      deliverPendingQuestion(api);
+      settleHandoffs();
+      assert.equal(t.sentMessages.filter(({ message }) => message.customType === "subagent_question").length, 1);
+      assert.deepEqual(events(), ["report", "takeover", "question"], "exactly one event for the question");
+      runningSubagents.clear();
+    });
+  }
+});

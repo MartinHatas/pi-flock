@@ -8,6 +8,7 @@ import { formatReportChip, isInternalContract, type ReportStatus } from "./repor
 import type { SessionStats } from "./session.ts";
 import { live, PANE_CLOSED } from "./state.ts";
 import { compactLine, compactRow, FL_TAIL } from "./transcript.ts";
+import { messageEvent } from "./events.ts";
 
 export function formatElapsed(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -479,99 +480,29 @@ function renderReportLines(details: any, content: string, expanded: boolean, wid
   return ["", ...box.render(width)];
 }
 
-// ── DX-4: the compact transcript, one line per flock message (`glyph child verb object · /fl`) ──
+// ── DX-4: the compact transcript, one line per flock message: the feed's chip (`messageEvent`) and `· /fl` ──
 
-const childOf = (content: string) => content.match(/^Sub-agent "([^"]+)": /);
-/** `Sub-agent "api": text` → `api: text`, ids in words, on one line. */
-const childNote = (content: string) => humanIds(oneLine(content.replace(/^Sub-agent "([^"]+)": /, "$1: ")));
-const quoted = (text: string) => `"${oneLine(text)}"`;
-
-/** A finished child's line: finished, failed (why) or closed, with its tools and time. */
-function compactResult(details: any, theme: any): string {
-  const name = theme.bold(details.name ?? "subagent");
-  const exitCode = details.exitCode ?? 0;
-  const errorMessage = typeof details.errorMessage === "string" ? details.errorMessage : "";
-  const closed = !!details.closed;
-  const failed = !closed && (exitCode !== 0 || !!errorMessage);
-  const elapsed = details.elapsed != null ? formatElapsed(details.elapsed) : "";
-  const stats = details.stats as SessionStats | undefined;
-  const verb = failed
-    ? stateFg("failed", errorMessage === PANE_CLOSED ? "failed (pane closed)" : errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`)
-    : closed ? (typeof details.autoClosed === "string" ? `auto-closed: ${details.autoClosed}` : "closed by the user")
-    : details.exitCode === undefined ? "ended" : "finished";
-  const meta = [stats && !failed && !closed ? `${stats.toolCount} tools` : "", elapsed, leftBehindLines(details).length ? "left a worktree" : ""].filter(Boolean);
-  return [`${failed ? stateFg("failed", "✗") : stateFg("done", "✓")} ${name} ${verb}`, ...meta.map((part) => theme.fg("dim", part))].join(theme.fg("dim", " · "));
-}
-
-/** `◆ api ✓ reported done on order 3 · ◇ lead deciding · ⇄ contract changes · feat/x@abc1234`. */
-function compactReport(details: any, theme: any): string {
-  const fields = details.fields;
-  const status: ReportStatus = fields?.status ?? (details.status === "cancelled" ? "cancelled" : "unknown");
-  const badge = REPORT_BADGES[status] ?? REPORT_BADGES.unknown;
-  const verb = `${status === "unknown" ? "" : `${stateFg(badge.phase, badge.glyph)} `}reported${status === "unknown" ? "" : ` ${stateFg(badge.phase, status)}`}${details.re ? ` on ${humanIds(details.re)}` : ""}${details.aborted ? " (aborted)" : ""}`;
-  const ref = fields?.branch ? `${fields.branch}${fields.commit ? `@${String(fields.commit).slice(0, 7)}` : ""}` : fields?.commit ? `commit ${String(fields.commit).slice(0, 7)}` : "";
-  const contract = typeof fields?.contractChanges === "string" && !isInternalContract(fields.contractChanges) ? stateFg("question", "⇄ contract changes") : "";
-  const reviewChip = details.reviewChip && typeof details.review === "string" ? reviewChipText(details.reviewChip) : "";
-  // What asks for attention (the review gate, a contract to relay) comes before the branch, which is cut first.
-  return [`${stateFg("reported", "◆")} ${theme.bold(details.name ?? "subagent")} ${verb}`, reviewChip, contract, ref && theme.fg("dim", ref)].filter(Boolean).join(theme.fg("dim", " · "));
-}
-
-/** `✗ api review rv-2 on order 3 BLOCK 1·P1`, in the verdict's colour. */
-function compactReview(details: any, theme: any): string {
-  const review = details.review ?? {};
-  const phase: ReviewPhase = review.phase in REVIEW_PALETTE ? review.phase : "failed";
-  const glyph = (REVIEW_PALETTE[phase] ?? REVIEW_PALETTE.failed).glyph;
-  return `${reviewFg(phase, glyph)} ${theme.bold(review.child ?? "?")} review ${review.id ?? "?"}${review.re ? ` on ${humanIds(review.re)}` : ""} ${reviewFg(phase, review.text ?? "no verdict")}`;
-}
+/** The chip in its level's colour: errors red, warnings amber (a question for you, a reminder, open work), the rest plain. */
+const paintLevel = (level: string, text: string) => (level === "error" ? stateFg("failed", text) : level === "warn" ? stateFg("question", text) : text);
 
 /**
- * The compact line of a lead-side flock message, cut to `width` with the `· /fl` tail kept; a question that waits for an
- * answer keeps its key hint (`/fl → a`, `/fl → f` for one asked in the child's pane). Undefined: no compact line (Pi's own).
+ * The compact line of a lead-side flock message: the same words as its feed event (events.ts `messageEvent`), cut to
+ * `width` with the `· /fl` tail kept. A question that waits for an answer keeps its key hint (`/fl → a`; `/fl → f` for
+ * one asked in the child's pane). A report adds what asks for attention past its chip: the review gate's state and a
+ * contract to relay. Undefined: not a flock message.
  */
 export function compactMessageLine(customType: string, message: { content: unknown; details?: unknown }, theme: any, width: number): string | undefined {
+  const event = messageEvent({ customType, content: message.content, details: message.details });
+  if (!event) return undefined;
   const details = (message.details ?? {}) as any;
-  const content = typeof message.content === "string" ? message.content : "";
-  const name = () => theme.bold(details.name ?? childOf(content)?.[1] ?? "subagent");
-  switch (customType) {
-    case "subagent_report": return compactLine(compactReport(details, theme), width);
-    case "subagent_result": return compactLine(compactResult(details, theme), width);
-    case "subagent_review": return compactLine(compactReview(details, theme), width);
-    case "flock_review": {
-      const head = `${reviewFg("reviewing", REVIEW_PALETTE.reviewing.glyph)} ${theme.bold(details.child ?? "?")} review ${reviewFg("reviewing", `${details.id ?? "review"} started`)}`;
-      return compactLine([head, details.sha ? `@${String(details.sha).slice(0, 7)}` : "", "by you"].filter(Boolean).join(theme.fg("dim", " · ")), width);
-    }
-    case "subagent_question": {
-      const icon = stateFg("question", "?");
-      if (details.settled) return compactLine(`${icon} ${name()} asked ${details.id ? humanIds(details.id) : "a question"} ${theme.fg("dim", "· settled, no reply needed")}`, width);
-      const you = details.audience === "user" ? ` ${theme.bold(theme.inverse(stateFg("question", " YOU ")))}` : "";
-      return compactLine(`${icon} ${name()} asks${you}: ${quoted(details.question ?? "")}`, width, `${FL_TAIL} → a`);
-    }
-    case "subagent_user_question": {
-      if (details.state === "asked-user") {
-        const you = theme.bold(theme.inverse(stateFg("question", " YOU ")));
-        return compactLine(`${stateFg("question", "?")} ${name()} asks ${you} in its pane: ${quoted(details.question ?? "")}`, width, `${FL_TAIL} → f`);
-      }
-      return compactLine(stateFg("ready", `↪ ${childNote(content)}`), width);
-    }
-    case "subagent_status": {
-      const lines: string[] = Array.isArray(details.lines) ? details.lines : [];
-      const more = lines.length - 1 + (typeof details.overflow === "number" ? details.overflow : 0);
-      return compactLine(`${stateFg("working", "•")} ${humanIds(oneLine(lines[0] ?? content))}${more > 0 ? theme.fg("dim", ` (+${more} more)`) : ""}`, width);
-    }
-    case "subagent_undelivered": {
-      const open = [
-        details.messages?.length ? `${details.messages.length} undelivered message(s)` : "",
-        details.openOrders?.length ? `${details.openOrders.length} unreported order(s)` : "",
-        details.maybeDelivered?.length ? `${details.maybeDelivered.length} maybe delivered` : "",
-        details.preUpgrade?.length ? "pre-upgrade not run" : "",
-      ].filter(Boolean).join(", ") || "inbox not checked";
-      return compactLine(`${stateFg("failed", "!")} ${name()} ${stateFg("failed", `closed with ${open}`)}`, width);
-    }
-    case "subagent_takeover": case "subagent_inbox_note": return compactLine(stateFg("ready", `↪ ${childNote(content)}`), width);
-    case "flock_user_message": return compactLine(stateFg("ready", `✉ ${userMessageNote(message.details, content)}`), width);
-    case "flock_ask_lead": return compactLine(stateFg("reported", `✋ ${humanIds(oneLine(content))}`), width);
-  }
-  return undefined;
+  const tail = customType === "subagent_question" && !details.settled ? `${FL_TAIL} → a`
+    : customType === "subagent_user_question" && details.state === "asked-user" ? `${FL_TAIL} → f`
+    : FL_TAIL;
+  const extra = customType === "subagent_report" ? [
+    details.reviewChip && typeof details.review === "string" ? reviewChipText(details.reviewChip) : "",
+    typeof details.fields?.contractChanges === "string" && !isInternalContract(details.fields.contractChanges) ? stateFg("question", "⇄ contract changes") : "",
+  ].filter(Boolean) : [];
+  return compactLine([paintLevel(event.level, event.text), ...extra].join(theme.fg("dim", " · ")), width, tail);
 }
 
 // ── DX-6: one-line tool rows for subagent, subagent_message and subagent_review in the compact transcript ──

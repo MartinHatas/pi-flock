@@ -453,7 +453,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       // DX-5: a feed event, not a toast; the bell (below) and the panel row stay.
       assert.deepEqual(notes, []);
       assert.deepEqual((({ kind, level, child, re, text }) => ({ kind, level, child, re, text }))(flockEvents().at(-1)!),
-        { kind: "status", level: "warn", child: "api", re: "q-1", text: 'Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /fl → f.' });
+        { kind: "status", level: "warn", child: "api", re: "q-1", text: '⏰ Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /fl → f.' });
       assert.equal(bells(), 1, "one bell");
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
@@ -527,13 +527,10 @@ describe("user questions in the child's own pane (U-8)", () => {
       deliverPendingQuestion(child);
       deliverPendingQuestion(child); // the next watcher tick: no second toast
       assert.deepEqual(sentMessages, [], "nothing that starts a turn goes to a busy lead");
-      const busy = "the lead is busy and gets it when its run ends; to answer now: /flock then a";
-      // DX-5: feed events, not toasts; the bells (below), the panel row and the dashboard's open questions stay.
+      // DX-5: no toast and no event of its own; the feed records each question once it reaches the lead. The bells
+      // (below), the panel row and the dashboard's open questions stay.
       assert.deepEqual(notes, []);
-      assert.deepEqual(flockEvents().slice(-2).map(({ kind, level, child, re, text }) => ({ kind, level, child, re, text })), [
-        { kind: "status", level: "warn", child: "api", re: "q-1", text: `api asks the lead question 1: Which port? — ${busy}` },
-        { kind: "status", level: "warn", child: "api", re: "q-2", text: `api asks the lead question 2: Which host? — ${busy}` },
-      ]);
+      assert.equal(flockEvents().some((event) => event.child === "api" && event.kind === "question"), false);
       assert.equal(bells(), 2);
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api asks the lead: Which port\?/);

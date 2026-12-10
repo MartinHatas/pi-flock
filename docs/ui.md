@@ -129,7 +129,58 @@ It's built only from records: the lead session, the child's `orders.json`, `revi
 | `✗` failed or stalled | `p` peeks at what broke; `f` focuses its pane |
 | working | Nothing; `p` peeks, `x` cancels the order |
 
+### Feed
+
+`e` swaps the list and details for the feed: every flock event of every child, oldest first, the newest selected at the bottom on open. Each line is `HH:MM` and the event's chip, which starts with the child: `08:09 api ✓ reported done on order 1 · feat/odds@abc1234`, `08:05 web ? asks YOU question 1: Which port?`, `08:17 api ← lead: order 2 · Fix the P0`, `08:20 db ✗ exited with code 1`. Warnings are amber, errors red, and events you haven't seen yet bold.
+
+```
+├─ Feed · all children · all kinds ───────────────────────────────────────┤
+│ (events before 2026-12-10 08:00 are in each child's timeline)           │
+│   08:01 api ← lead: spawned with order 1 · Goal: ship the odds endpoint │
+│   08:05 web ? asks YOU question 1: Which port?                          │
+│   08:06 web ← you: answer to question 1 · 8080                          │
+│   08:09 api ✓ reported done on order 1 · feat/odds@abc1234              │
+│   08:10 api ◇ you chose review rv-1 @abc1234                            │
+│   08:16 api ◆ review rv-1 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1      │
+│ › 08:20 db ✗ exited with code 1                                         │
+├─────────────────────────────────────────────────────────────────────────┤
+│ c child: all  k kind: all  Enter open  e back  Esc back                 │
+╰ ↑↓ select · Enter open · c child: all · k kind: all · PgUp/Dn Home/End ─╯
+```
+
+- `c` filters by child: all, then each child with events in the list's order, then all again. `k` filters by kind: all, reports, questions (and their answers), reviews (and gate decisions), errors.
+- `Enter` on an event of a child with an id (an order, question, review or report) closes the feed onto that child's details, scrolled to its timeline entry, and counts the child as seen. On any other event it shows the event's full text under it; `Enter` again folds it. ↑/↓, Page Up/Page Down and End scroll through a long text first, then move to the next event.
+- Only the last 500 events are drawn. Moving above the first one loads 500 more (`↑ 700 older events: move up to load`).
+- `e` or `Esc` goes back to the children.
+
+The feed starts with this version: a session with flock messages from before it shows `(events before <date> are in each child's timeline)` at the top. Every message a child sends the lead, every order, answer, info or cancel you or the lead send, and the review gate's decisions are events; [reference.md](reference.md#flock-event-log) lists them.
+
+### Unread
+
+A child has unread events when something happened with it after you last looked at it: you look at it when its details have the focus for a second, or when `Enter` in the feed opens it. Your own sends from the dashboard count as seen.
+
+- The list puts `•` before its name: `● • ◆3 api`.
+- Its timeline has an amber `── new ──` rule before the first entry you haven't seen, kept where it was until the dashboard closes. There is none when you have never looked at the child or nothing is new.
+- The feed shows its unseen events bold.
+- The panel header and the dashboard title end in `• 2 new`: how many children have unread events. A narrow panel drops it after the name, short counts and goal badge, before the switches.
+
+When you last looked at each child is saved in the session (`flock_seen`), so it survives `/reload`.
+
 Messages, answers and cancels from the dashboard take the same path as the lead's `subagent_message` (same ids and tracking). The lead gets a note without a turn, such as `You sent order wo-9 to "api": <first line>`; on screen it reads `You sent order 9 to api: <first line>`.
+
+### Lead transcript
+
+With `transcript` compact (the default, `/fl transcript`), the lead's pane shows each flock message as one line: the feed's chip for it and `· /fl`, e.g. `api ✓ reported done on order 3 · feat/X-1@abc1234 · /fl`. A line never wraps: it is cut with `…` and the tail stays. A question waiting for an answer ends in its key: `web ? asks YOU question 2: Ship v1 or v2? · /fl → a` (`→ f` for one asked in the child's pane). A report adds the review gate's state and `⇄ contract changes` when it has some. The `subagent`, `subagent_message` and `subagent_review` rows are one line too (`⊕ launched api (repo) on feat/X-1 · worktree …/api-1a2b`, `→ api order 4 queued · "Fix rv-1 findings"`, `◉ rv-3 started for api`); errors and refusals stay whole. The expand key shows the full box in place, and `full` shows boxes throughout. Display only: the model reads the same messages either way.
+
+Where the full content is (`Ctrl+Alt+F` opens the dashboard):
+
+| In the pane | Full content |
+| --- | --- |
+| report, result or close note, undelivered list, review verdict, `flock_review`, question, in-pane question, your dashboard sends | the child's timeline (`Alt+N`), or the feed (`e`) and `Enter` |
+| reminder, takeover, inbox note, `n` (ask the lead) | the feed (`e`), `Enter` for the full text |
+| `subagent` / `subagent_message` rows | the child's timeline: the order with its full text (`Alt+N`) |
+| `subagent_review` row | the child's reviews (`Alt+N`), and the feed's gate event (`e`) |
+| lead-role nudge, an automatic recap starting, a question still open in a child's pane (reminder) | the feed (`e`); these are no longer toasts |
 
 ## Settings panel
 

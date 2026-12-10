@@ -188,7 +188,7 @@ export function registerLeadRole(pi: ExtensionAPI, flockOn: () => boolean): { ed
     for (const { repo, count } of due) {
       const text = nudgeText(repo, count);
       // DX-5: a feed event for the user, not a toast; the lead's model gets the nudge below.
-      recordEvent({ kind: "note", level: "warn", text });
+      recordEvent({ kind: "note", level: "warn", text, detail: text });
       // Mid-run this lands after the current tool results, before the next LLM call of the same run.
       pi.sendMessage({ customType: NUDGE_TYPE, content: text, display: false, details: { repo, count } }, { triggerTurn: false, deliverAs: "steer" });
     }
