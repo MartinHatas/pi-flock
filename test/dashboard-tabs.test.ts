@@ -44,9 +44,9 @@ const data = (over: any = {}) => {
 };
 
 /** A dashboard on its own: `place` is kept so a test can read it. */
-function open(view: any = data(), place: DashboardPlace = dashboardPlace(), deps: any = {}) {
+function open(view: any = data(), place: DashboardPlace = dashboardPlace(), deps: any = {}, rows = 40) {
   const picks: any[] = [];
-  const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick), place, deps);
+  const dash = new FlockDashboard({ terminal: { rows }, requestRender() {} }, () => view, (pick) => picks.push(pick), place, deps);
   // Pi renders between keys: page sizes and scroll keys come from the last render.
   const keys = (...typed: string[]) => typed.forEach((key) => { dash.handleInput(key); dash.render(160); });
   return { dash, place, picks, screen: (width = 160) => dash.render(width).map(strip), keys };
@@ -466,5 +466,67 @@ describe("DX-9: the dashboard comes back where it was", () => {
     await again.run();
     assert.equal(tabOf(again.screens[0]), "Children");
     assert.equal(selectedRow(again.screens[0]), "Home");
+  });
+});
+
+describe("rv-20 fixes", () => {
+  it("#2: at a small pane the Settings selection stays in view, and the Goal body scrolls apart from the check selection", () => {
+    const settings = { settings: { view: () => ({ flockOn: true, autoSpawn: false, recap: { on: true, delaySeconds: 60 } }), change: () => true } };
+    const t = open(data(), dashboardPlace({ tab: "settings" }), settings, 14);
+    for (let i = 0; i < 6; i++) {
+      t.keys(DOWN);
+      const row = ["autospawn", "autoclose", "review", "rounds", "recap", "transcript"][i];
+      assert.match(t.screen().join("\n"), new RegExp(`› ${row}`), `${row} is in view`);
+    }
+    const long = { ...goal, objective: Array.from({ length: 90 }, (_, i) => `word${i}`).join(" "), criteria: ["one", "two", "three", "four", "five"], accepted: [] };
+    const g = open(data({ goal: long }), dashboardPlace({ tab: "goal" }), {}, 14);
+    assert.match(g.screen().join("\n"), /◎ word0 /, "opens on the objective");
+    g.keys(DOWN, DOWN, DOWN, DOWN);
+    assert.match(g.screen().join("\n"), /› • 5\. five/, "the selected check in view");
+    assert.doesNotMatch(g.screen().join("\n"), /◎ word0 /);
+    g.keys("\x1b[H");
+    assert.match(g.screen().join("\n"), /◎ word0 /, "Home: back to the start of the objective");
+    g.keys("\x1b[F", "\x1b[5~");
+    assert.match(g.screen().join("\n"), /◎ word0 |status/, "PgUp scrolls up");
+    g.keys(UP);
+    assert.match(g.screen().join("\n"), /› • 4\. four/, "moving the selection brings it back in view");
+  });
+
+  it("#4: a child action never lands on the row that took a vanished child's place; it says the child is gone", () => {
+    const view = data();
+    const t = open(view, dashboardPlace({ selected: "web" }));
+    t.screen();
+    view.children = view.children.filter((child: any) => child.name !== "web");
+    for (const key of ["r", "m", "a", "x", "c", "n", "f", "p"]) t.dash.handleInput(key);
+    assert.deepEqual(t.picks, [], "nothing acts on db");
+    assert.match(t.screen().join("\n"), /web is gone/);
+    assert.equal(selectedRow(t.screen()), "db", "the neighbour is selected, visibly");
+    t.keys("r");
+    assert.deepEqual(t.picks, [{ action: "reviewNow", name: "db" }], "once shown, it is the selection");
+    // Alt+N: the number as it was drawn. api (1) closes and the rest renumber before the next frame.
+    const alt = (key: string) => {
+      const keyed = data();
+      keyed.children = keyed.children.map((child: any, i: number) => ({ ...child, key: i + 1 }));
+      const k = open(keyed, dashboardPlace({ selected: "db" }));
+      k.screen();
+      keyed.children = keyed.children.slice(1).map((child: any, i: number) => ({ ...child, key: i + 1 }));
+      k.dash.handleInput(key);
+      return { picks: k.picks, screen: k.screen().join("\n") };
+    };
+    const gone = alt("\x1b1");
+    assert.deepEqual(gone.picks, [], "Alt+1 drew api, which is gone: not web, which holds 1 now");
+    assert.match(gone.screen, /api is gone/);
+    assert.deepEqual(alt("\x1b2").picks, [{ action: "focus", name: "web" }], "Alt+2 drew web, now numbered 1");
+  });
+
+  it("#5: the reason a worktree stays is in view when the list fills the tab", () => {
+    const many = Array.from({ length: 40 }, (_, i) => worktree(`pi-intent/w-${i}`, { merged: false }));
+    const t = open(data(), dashboardPlace({ tab: "worktrees" }), { worktrees: () => many });
+    t.keys(DOWN, DOWN, "\r");
+    assert.match(t.screen(200).join("\n"), /pi-intent\/w-2 stays: not merged into main/);
+    t.keys(...Array(30).fill(DOWN), "\r");
+    const screen = t.screen(200).join("\n");
+    assert.match(screen, /pi-intent\/w-32 stays: not merged into main/);
+    assert.match(screen, /› • keep +\S+ · pi-intent\/w-32 /, "the selection too");
   });
 });

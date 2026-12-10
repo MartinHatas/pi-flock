@@ -966,7 +966,9 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       }),
     } };
     await registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
-    assert.deepEqual(opened[0], { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    const { onHandle, ...shown } = opened[0];
+    assert.deepEqual(shown, { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    assert.equal(typeof onHandle, "function", "the dashboard gets its overlay handle (wo-2/rv-20 focus hand-off)");
     assert.equal(opened.length, 2, "the dashboard reopens after the editor");
     const text = screen.join("\n");
     assert.match(text, /QUESTION 4 FOR YOU/);

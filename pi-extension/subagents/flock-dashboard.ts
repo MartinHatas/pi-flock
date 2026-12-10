@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId, type OverlayHandle } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, type StatePhase } from "./palette.ts";
 import { displayPath, hangingWrap, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
@@ -203,7 +203,7 @@ export const TAB_KEYS: Record<DashboardTab, TabKey[]> = {
     { key: "p", label: "p", text: "prune every merged, clean, idle flock worktree (asks first)" },
   ],
   goal: [
-    ...NAV("select a check"),
+    ...NAV("select a check, scrolled into view"), ...SCROLL,
     { key: "a", label: "a", text: "add an acceptance check" },
     { key: "space", label: "Space", text: "accept the selected check, or uncheck it" },
     { key: "s", label: "s", text: "set a new objective; its checks start over, so it asks first when there are some" },
@@ -394,7 +394,14 @@ export type DashboardDeps = {
 };
 
 /** A one-column tab: its heading, body lines (or a renderer that fills `height` rows), the selected line kept in view, its keys and bottom hint. */
-type TabBody = { heading: string; lines?: string[]; fill?: (height: number) => string[]; cursor?: { start: number; end: number }; keys: string[]; hint: string; hintRight?: string };
+type TabBody = {
+  heading: string; lines?: string[]; fill?: (height: number) => string[]; cursor?: { start: number; end: number };
+  /** False: the cursor only scrolls into view after it moved (the Goal tab). */
+  follow?: boolean;
+  /** A last body row that always shows (the Worktrees tab's keep reason). */
+  footer?: string;
+  keys: string[]; hint: string; hintRight?: string;
+};
 
 export class FlockDashboard {
   private readonly place: DashboardPlace;
@@ -417,6 +424,21 @@ export class FlockDashboard {
   private viewing: { name: string; timer: ReturnType<typeof setTimeout> } | undefined;
   /** pi-tui's Focusable flag: undefined until the TUI first focuses the overlay, false while something else has the keyboard. */
   private keyboard: boolean | undefined;
+  /** The overlay's handle (showDashboard), to hand the keyboard on or take it back. */
+  private handle: OverlayHandle | undefined;
+  /** What had the keyboard when the dashboard opened (Pi's editor): the keyboard back on it means no dialog is left. */
+  private readonly base: unknown;
+  /** What took the keyboard while the dashboard stepped aside, oldest first (seen at each frame). */
+  private takers: unknown[] = [];
+  /** rv-20 #1: stepped aside, but no frame without the dashboard drawn yet; removes the key guard. */
+  private handoff: (() => void) | undefined;
+  /** A child key refused because its child is gone; shown on the bottom edge until the next key. */
+  private notice: string | undefined;
+  /** The Alt+N numbers as last drawn: Alt+N focuses that child, not whichever holds the number now. */
+  private shownKeys = new Map<number, string>();
+  /** The Goal tab's selection moved: scroll to it on the next frame; otherwise the body keeps its own scroll. */
+  private follow = false;
+  private closed = false;
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
@@ -434,9 +456,12 @@ export class FlockDashboard {
     this.view = view;
     // A child shown for less than SEEN_MS when the dashboard closes isn't seen.
     this.done = (pick) => {
+      this.closed = true;
+      this.endHandoff();
       this.watchSeen(undefined, undefined);
       done(pick);
     };
+    this.base = (tui as { getFocusedComponent?(): unknown }).getFocusedComponent?.();
     this.place = typeof place === "string" ? dashboardPlace({ selected: place }) : place;
     this.deps = deps;
     // A commit range read in the background repaints the open dashboard.
@@ -444,6 +469,11 @@ export class FlockDashboard {
   }
 
   invalidate() {}
+
+  /** showDashboard hands over the overlay's handle once Pi shows it. */
+  attach(handle: OverlayHandle) {
+    this.handle = handle;
+  }
 
   get focused(): boolean {
     return this.keyboard !== false;
@@ -453,17 +483,56 @@ export class FlockDashboard {
    * wo-2: any dialog that takes the keyboard while the dashboard is open (a flock dialog, another extension's, Pi's)
    * mounts and is focused with `tui.setFocus`; pi-tui then sets this false. The dashboard steps aside: it draws nothing,
    * so the dialog it would cover is what the user sees and what Esc acts on. When the dialog closes, pi-tui's overlay
-   * focus restore sets it true again and the dashboard is back as it was. It never takes the focus itself.
+   * focus restore sets it true again and the dashboard is back as it was.
+   *
+   * rv-20: until the first frame without the dashboard is drawn the screen still shows it, so keys then are the user's
+   * reaction to it: a TUI input listener drops them (#1). pi-tui also hands the keyboard back here when an overlay above
+   * closes while an inline dialog that took it first is still mounted: the dashboard passes it on to that dialog (#3).
    */
   set focused(value: boolean) {
+    if (value) {
+      const pending = this.pendingTaker();
+      // Deferred: pi-tui is still inside setFocus.
+      if (pending && this.handle) return void queueMicrotask(() => this.handle?.unfocus({ target: pending as never }));
+      this.takers = [];
+      this.endHandoff();
+    } else if (this.keyboard !== false) {
+      this.handoff ??= (this.tui as { addInputListener?(listener: () => { consume: boolean }): () => void }).addInputListener?.(() => ({ consume: true }));
+      this.watchSeen(undefined, undefined);
+    }
     if (this.keyboard === value) return;
     this.keyboard = value;
-    if (!value) this.watchSeen(undefined, undefined);
     this.tui.requestRender();
   }
 
-  /** Pi can drop the overlay without `done` (reload, session switch): a pending seen timer goes with it. */
+  /** The newest dialog that took the keyboard and is still mounted (an inline one; a closed overlay is gone). */
+  private pendingTaker(): unknown {
+    const root = this.tui as unknown;
+    return [...this.takers].reverse().find((taker) => taker !== this.base && mounted(root, taker));
+  }
+
+  private endHandoff() {
+    this.handoff?.();
+    this.handoff = undefined;
+  }
+
+  /** A frame while stepped aside: the dialog is on screen now, so keys are for it; and with the keyboard back on what had it at open (no dialog left), take it back (#3). */
+  private aside(): string[] {
+    this.endHandoff();
+    const focus = (this.tui as { getFocusedComponent?(): unknown }).getFocusedComponent?.();
+    if (focus && focus !== this && !this.takers.includes(focus)) this.takers.push(focus);
+    if (focus && focus === this.base && this.handle && mounted(this.tui, focus)) {
+      queueMicrotask(() => {
+        if (!this.closed && (this.tui as { getFocusedComponent?(): unknown }).getFocusedComponent?.() === this.base) this.handle?.focus();
+      });
+    }
+    return [];
+  }
+
+  /** Pi can drop the overlay without `done` (reload, session switch): a pending seen timer and the key guard go with it. */
   dispose() {
+    this.closed = true;
+    this.endHandoff();
     this.watchSeen(undefined, undefined);
   }
 
@@ -493,8 +562,15 @@ export class FlockDashboard {
     const view = this.view();
     const place = this.place;
     // Item 15 (rv-17): the overlay has the keyboard, so Pi's Alt+N shortcuts never fire here; same focus as `f`'s pane.
-    const numbered = view.children.find((item) => item.key && matchesKey(data, `alt+${item.key}` as KeyId));
-    if (numbered) return this.done({ action: "focus", name: numbered.name });
+    this.notice = undefined;
+    const number = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((n) => matchesKey(data, `alt+${n}` as KeyId));
+    if (number) {
+      // rv-20 #4: the child that had the number on screen.
+      const name = this.shownKeys.size ? this.shownKeys.get(number) : view.children.find((item) => item.key === number)?.name;
+      if (!name) return;
+      if (!view.children.some((item) => item.name === name)) return this.refuse(name);
+      return this.done({ action: "focus", name });
+    }
     if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
       const step = matchesKey(data, "shift+tab") ? -1 : 1;
       return this.switchTab(TABS[(TABS.indexOf(place.tab) + step + TABS.length) % TABS.length]);
@@ -578,13 +654,23 @@ export class FlockDashboard {
       return this.tui.requestRender();
     }
     const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
-    if (!key || !keyEnabled(key.action, view, child)) return;
+    if (!key) return;
+    // rv-20 #4: the child on screen has gone since the last frame: its keys don't fall through to the row now in its place.
+    const shown = place.selected;
+    if (CHILD_ACTIONS.has(key.action) && shown && shown !== HOME && !view.children.some((item) => item.name === shown)) return this.refuse(shown);
+    if (!keyEnabled(key.action, view, child)) return;
     // FS-1: the switches flip in place; delegate off that asks first closes the dashboard for its dialog.
     const toggle = key.action === "flock" || key.action === "autospawn" || key.action === "autoclose" || key.action === "review" ? key.action : undefined;
     if (toggle && this.deps.toggle?.(toggle)) return this.tui.requestRender();
     // A held decision: its dialog.
     if (key.action === "focus" && child?.attention === "decision") return this.done({ action: "decide", name: child.name });
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
+  }
+
+  /** A child key whose child has gone: say so; the next frame selects the row now in its place. */
+  private refuse(name: string) {
+    this.notice = `${name} is gone`;
+    this.tui.requestRender();
   }
 
   /** The Feed's keys; Enter on an event of a child with an id opens its timeline in Children. */
@@ -654,8 +740,11 @@ export class FlockDashboard {
     const up = matchesKey(data, "up") || data === "k";
     if (up || matchesKey(data, "down") || data === "j") {
       place.goalRow = Math.max(0, Math.min((goal?.criteria.length ?? 1) - 1, place.goalRow + (up ? -1 : 1)));
+      this.follow = true;
       return this.tui.requestRender();
     }
+    // rv-20 #2: a long objective scrolls on its own, whatever check is selected.
+    if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || matchesKey(data, "home") || matchesKey(data, "end")) return this.scrollInput("tab:goal", data);
     const action = GOAL_PICKS[matchesKey(data, "space") ? " " : data];
     if (!action || !goalKeyEnabled(action, goal)) return;
     this.done({ action, ...(action === "goalToggle" ? { check: Math.min(place.goalRow, goal!.criteria.length - 1) } : {}) });
@@ -714,18 +803,22 @@ export class FlockDashboard {
 
   render(width: number): string[] {
     // Stepped aside: an overlay takes no layout space, so drawing nothing leaves the screen under it as it is.
-    if (width < 4 || this.keyboard === false) return [];
+    if (this.keyboard === false) return this.aside();
+    if (width < 4) return [];
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
     const view = this.view();
     const place = this.place;
     if (place.tab !== "children") {
+      // No numbers on screen here: Alt+N goes by the live ones.
+      this.shownKeys.clear();
       this.watchSeen(view, undefined);
       return this.renderTab(view, width);
     }
     const child = this.current(view);
     place.selected = child?.name ?? HOME;
     place.row = child ? view.children.indexOf(child) + 1 : 0;
+    this.shownKeys = new Map(view.children.flatMap((item) => (item.key ? [[item.key, item.name] as [number, string]] : [])));
     this.watchSeen(view, place.focus === "detail" && !place.help ? child?.name : undefined);
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
@@ -772,7 +865,7 @@ export class FlockDashboard {
       : listOn
         ? `↑↓ select · ${enter} · f focus pane · ${scrolls ? `PgUp/Dn ⇧↑↓ Home/End scroll ${lines} · ` : ""}Tab tabs · Esc close`
         : `${child ? "↑↓ scroll" : "↑↓ event · Enter open"} · PgUp/Dn page · Home/End · ← back · f focus pane${scrolls ? ` · ${lines}` : ""}`;
-    const bottom = frameEdge(dim(hint), "", width, "╰╯");
+    const bottom = frameEdge(this.notice ? `${PALETTE.question.ansi}${this.notice}${RESET}` : dim(hint), "", width, "╰╯");
     const labelSpan = Math.min(inner, "Children".length + 4);
 
     return [
@@ -801,10 +894,13 @@ export class FlockDashboard {
     const keys = packKeys([...spec.keys, keyItem("Tab", "next tab"), keyItem("?", "keys"), keyItem("Esc", "back")], inner - 1).map((line) => row(` ${line}`));
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const key = this.place.help ? this.helpKey() : `tab:${tab}`;
+    const listHeight = spec.footer ? Math.max(1, bodyHeight - 1) : bodyHeight;
     const lines = spec.fill ? spec.fill(bodyHeight) : spec.lines ?? [];
-    const body = spec.fill ? lines : this.scrolled(key, lines, bodyHeight, spec.cursor);
+    const scrolled = spec.fill ? lines : this.scrolled(key, lines, listHeight, spec.follow === false ? undefined : spec.cursor);
+    this.follow = false;
+    const body = spec.footer ? [...scrolled, ...Array(Math.max(0, listHeight - scrolled.length)).fill(""), spec.footer] : scrolled;
     const offset = this.place.offsets.get(key) ?? 0;
-    const position = !spec.fill && lines.length > bodyHeight ? ` · ${offset + 1}–${offset + body.length} of ${lines.length}` : "";
+    const position = !spec.fill && lines.length > listHeight ? ` · ${offset + 1}–${offset + scrolled.length} of ${lines.length}` : "";
     const heading = truncateToWidth(spec.heading, Math.max(0, inner - 3), "…");
     return [
       this.top(view, width),
@@ -845,7 +941,8 @@ export class FlockDashboard {
       case "goal": return this.goalTab(view, width);
       case "settings": {
         const panel = this.settingsPanel();
-        return { heading: "⚙ Settings", lines: panel?.lines() ?? [dim("Settings are unavailable here.")], keys: [keyItem("↑↓", "choose"), keyItem("Space/←→", "change")], hint: SETTINGS_HINT, hintRight: SETTINGS_SHORTCUTS };
+        const row = panel ? SETTINGS_ROWS.indexOf(panel.row) : -1;
+        return { heading: "⚙ Settings", lines: panel?.lines() ?? [dim("Settings are unavailable here.")], ...(row >= 0 ? { cursor: { start: row, end: row } } : {}), keys: [keyItem("↑↓", "choose"), keyItem("Space/←→", "change")], hint: SETTINGS_HINT, hintRight: SETTINGS_SHORTCUTS };
       }
       default: return { heading: "Legend · what the colours mean", lines: wrapAll(view.legend?.() ?? [], width), keys: [keyItem("↑↓", "scroll")], hint: "↑↓ PgUp/Dn Home/End scroll · Esc back" };
     }
@@ -860,10 +957,10 @@ export class FlockDashboard {
       ? list.map((worktree, i) => truncateToWidth(`${i === place.worktreeRow ? `${ACCENT}${BOLD}›${RESET}` : " "} ${worktreeLine(worktree)}`, width, "…"))
       : [dim("No flock worktrees in the repos this session's children used.")];
     const selected = list[place.worktreeRow];
-    const note = place.note ? ["", `${PALETTE.question.ansi}${place.note}${RESET}`] : [];
     return {
       heading: `Worktrees · ${list.length} · ${prunable} to prune`,
-      lines: [...lines, ...note],
+      lines,
+      ...(place.note ? { footer: `${PALETTE.question.ansi}${place.note}${RESET}` } : {}),
       cursor: list.length ? { start: place.worktreeRow, end: place.worktreeRow } : undefined,
       keys: [keyItem("Enter", selected && canPrune(selected) ? "prune" : "why kept", !!selected), keyItem("p", "prune all merged", prunable > 0)],
       hint: "↑↓ select · Enter prune or why it stays · p prune all merged · Esc back",
@@ -898,7 +995,7 @@ export class FlockDashboard {
       if (i === place.goalRow) cursor = { start: lines.length, end: lines.length + rows.length - 1 };
       lines.push(...rows);
     });
-    return { heading: `Goal · ${goalChecks(goal)}`, lines, cursor, keys, hint: "↑↓ select a check · Space accept/uncheck · Esc back" };
+    return { heading: `Goal · ${goalChecks(goal)}`, lines, cursor, follow: this.follow, keys, hint: "↑↓ select a check · PgUp/Dn Home/End scroll · Space accept/uncheck · Esc back" };
   }
 
   /** DX-8: Home: the goal, what needs you, the counts, the latest events and the switches. */
@@ -1002,6 +1099,14 @@ export class FlockDashboard {
     const jumps = Object.entries(TAB_JUMPS).map(([key, tab]) => keyItem(key, TAB_TITLES[tab].toLowerCase()));
     return [...items, ...jumps, keyItem("?", "keys"), keyItem("Esc", this.place.focus === "list" ? "close" : "back")];
   }
+}
+
+/** The keys that act on the selected child. */
+const CHILD_ACTIONS = new Set<DashboardAction>(["focus", "peek", "message", "answer", "cancel", "close", "askLead", "reviewNow"]);
+
+/** `target` is in the component tree under `root` (pi-tui Containers keep theirs in `children`). */
+function mounted(root: unknown, target: unknown): boolean {
+  return root === target || (Array.isArray((root as { children?: unknown[] })?.children) && (root as { children: unknown[] }).children.some((child) => mounted(child, target)));
 }
 
 /** Up to HOME_EVENTS of the latest flock events, oldest first. */
@@ -1189,8 +1294,9 @@ function helpLines(tab: DashboardTab): string[] {
 
 /** Open the dashboard overlay at `place` (DX-9); resolves with the picked action, or undefined on Esc. */
 export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, place: DashboardPlace, deps: DashboardDeps = {}): Promise<DashboardPick | undefined> {
+  let dashboard: FlockDashboard | undefined;
   return ctx.ui.custom<DashboardPick | undefined>(
-    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, place, deps),
-    { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } },
+    (tui, _theme, _keys, done) => (dashboard = new FlockDashboard(tui, view, done, place, deps)),
+    { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" }, onHandle: (handle) => dashboard?.attach(handle) },
   );
 }

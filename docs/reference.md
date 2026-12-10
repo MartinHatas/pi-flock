@@ -92,7 +92,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 
 **Worktrees tab** ([ui.md](ui.md#worktrees-tab)): `↑` / `↓`, `k` / `j` select; `Enter` prunes the selected worktree when it is merged, clean, idle and flock's (asks first), else says why it stays; `p` prunes all of those (asks first).
 
-**Goal tab** ([ui.md](ui.md#goal-tab)): `↑` / `↓`, `k` / `j` select a check; `a` add a check; `Space` accept or uncheck the selected one; `s` set a new objective; `t` ticket; `p` pause or resume; `C` complete (asks first); `X` clear (asks first).
+**Goal tab** ([ui.md](ui.md#goal-tab)): `↑` / `↓`, `k` / `j` select a check; `PgUp` / `PgDn`, `Home` / `End` scroll; `a` add a check; `Space` accept or uncheck the selected one; `s` set a new objective; `t` ticket; `p` pause or resume; `C` complete (asks first); `X` clear (asks first).
 
 **Settings tab** ([ui.md](ui.md#settings-tab)): `↑` / `↓`, `k` / `j` choose; `Space`, `←` / `→` change.
 

@@ -105,7 +105,13 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 
 **Back where you were.** A key that needs a dialog (`m`, `a`, `x`, `c`, `r`, `n`, `p`, `s`, a review decision, the Goal tab's editors, a prune confirmation, delegate off) closes the dashboard for it. Afterwards the dashboard reopens on the same tab, the same child (or Home), the same side (list or details) and the same scroll position of each child and each tab; the Feed keeps its filters and selection. When the selected child is gone, the row now in its place is selected. `Esc` forgets all that: the next `/fl` opens fresh.
 
-**A dialog arriving while it is open.** A question, review decision, launch approval or any other dialog that comes up while the dashboard is open (flock's own, another extension's or Pi's) takes the keyboard, and the dashboard steps aside: it draws nothing, so you see the dialog and `Esc` acts on it. Once the dialog is done, the dashboard is back where it was. How: Pi mounts each dialog and focuses it with `tui.setFocus`; pi-tui then clears the dashboard overlay's `focused` flag, and its overlay focus restore sets it again when the dialog closes. The dashboard never takes the focus back itself, so a dashboard closed meanwhile stays closed. The one gap is a dialog that never takes the keyboard (Pi's dialogs all do): the dashboard stays drawn over it and keeps the keyboard. Close the dashboard to see it: `Esc` (twice from the details).
+**A dialog arriving while it is open.** A question, review decision, launch approval or any other dialog that comes up while the dashboard is open (flock's own, another extension's or Pi's) takes the keyboard, and the dashboard steps aside: it draws nothing, so you see the dialog and `Esc` acts on it. Once the dialog is done, the dashboard is back where it was. How: Pi mounts each dialog and focuses it with `tui.setFocus`; pi-tui then clears the dashboard overlay's `focused` flag, and its overlay focus restore sets it again when the dialog closes.
+
+- Until the first frame without the dashboard is drawn, the screen still shows the dashboard, so keys pressed in that moment (an `Esc` meant for the dashboard) are dropped instead of reaching the dialog. From the next frame on, every key goes to the dialog.
+- When an overlay closes above the dashboard while an inline dialog that came up before it is still open, pi-tui hands the keyboard to the dashboard; the dashboard passes it on to that dialog and stays aside.
+- When the dialogs are all done but the keyboard went back to the editor rather than to the dashboard (an inline dialog over an overlay that closed first), the dashboard takes it back at the next frame. It only does so while it is open: a dashboard closed meanwhile stays closed.
+
+The one gap is a dialog that never takes the keyboard (Pi's dialogs all do): the dashboard stays drawn over it and keeps the keyboard. Close the dashboard to see it: `Esc` (twice from the details).
 
 ### Children
 
@@ -116,6 +122,8 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 - **Left, `Children`:** `⌂ Home` on top, then live children, numbered `1›` … `9›` like the panel, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
 - **Right, `Details`:** an open question first, in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`, then `Press f to answer in its pane` or `Press a to answer`). A child waiting for its next step gets a magenta box instead: `✋ api reported partial on order 3 — the lead didn't reply`, its Open questions (else its first line), and `m send order · c close · f open pane · n ask lead`. Then the header: badge and name, profile, state and review chip, checkout, `branch <name>@<sha>`, worktree (`merged`, `unmerged`), model, when it opened (and closed) and how long it ran. Then its open orders (`7 · working · <first line>`, `8 · queued · …`, an accepted but unreported earlier one as `6 · accepted · …`, which `x` can't cancel), its `goal` and `recap` (read from its session every 10 s), latest text, open questions, `⏰` after a reminder, and its timeline.
 - **Opens on** the child that most needs you (a question for you, an approval, `review?`, BLOCK, waiting for its next step, failed or stalled), in the panel's order, else on [Home](#home).
+
+**A child gone.** When the child on screen closes or disappears before the next frame, its keys (`f`, `p`, `m`, `a`, `x`, `c`, `n`, `r`, `Alt+N`) do nothing and the bottom edge says `web is gone`; the next frame selects the row now in its place. `Alt+N` focuses the child that had the number on screen.
 
 **Focus.** Keys drive one side. The dashboard opens on the list: ↑/↓ select, `⌂ Home` included. `Enter` or → moves into the details, where ↑/↓ (`k`/`j`) scroll a line, Page Up/Page Down a page, Home/End to the ends; ← or `Esc` goes back. The focused side has its title and edges in the accent colour. `f` and every other letter key work from both sides. Page Up/Page Down, Shift+↑/↓ and Home/End scroll the details or `?` help from the list too. Each child keeps its scroll position while the dashboard is open; `?` starts at the top. The bottom edge names the focused side's keys, for example `↑↓ select · Enter details · f focus pane · PgUp/Dn ⇧↑↓ Home/End scroll 12–40 of 130 · Tab tabs · Esc close`.
 
@@ -223,7 +231,7 @@ The feed starts with this version: a session with flock messages from before it 
 
 - `Enter` on a `✓ prune` line prunes it after the usual confirmation (`Prune 1 merged, clean worktree?`). On a `• keep` line it says why it stays: `not clean: uncommitted changes`, `a child is running in it`, `not merged into main`, `not flock's (branch changed)`. A worktree that isn't flock's is never pruned.
 - `p` prunes every `✓ prune` one after one confirmation; with none, the tab says so.
-- The list is read when the tab opens and again after a prune.
+- The list is read when the tab opens and again after a prune. The reason a worktree stays keeps the tab's last row, so it shows however long the list is.
 
 ### Goal tab
 
@@ -249,7 +257,8 @@ The feed starts with this version: a session with flock messages from before it 
 
 | Key | Does | When |
 | --- | --- | --- |
-| `↑` / `↓`, `k` / `j` | Select a check | |
+| `↑` / `↓`, `k` / `j` | Select a check, scrolled into view | |
+| `PgUp` / `PgDn`, `Home` / `End` | Scroll the tab (a long objective) without moving the selection | |
 | `a` | Add an acceptance check (an input opens) | active |
 | `Space` | Accept the selected check, or uncheck an accepted one | active, with checks |
 | `s` | Set a new objective (an editor opens); its checks start over, so with checks it asks first (`Replace the objective? Its 2 checks start over.`); the ticket and `lead-may` stay | always |

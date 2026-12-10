@@ -143,6 +143,94 @@ async function stepsAside(arrive: (ui: any) => Promise<unknown>, title: RegExp, 
   assert.equal(p.focused().render(WIDTH)[0], "> editor");
 }
 
+/** Microtasks until the dashboard has lost the keyboard: the dialog is mounted, its first frame not drawn yet (a timer). */
+async function handoff(p: ReturnType<typeof pi>, dashboard: unknown) {
+  for (let i = 0; i < 200 && p.focused() === dashboard; i++) await Promise.resolve();
+  assert.notEqual(p.focused(), dashboard, "the dialog took the keyboard");
+}
+
+/** A plain overlay dialog (another extension's `ctx.ui.custom` with overlay: true): Enter or Esc closes it. */
+const overlayDialog = (ui: any, text: string) => ui.custom((_tui: any, _theme: any, _keys: any, done: (value: string) => void) => ({
+  invalidate() {},
+  render: () => [`[ ${text} ]`],
+  handleInput: (data: string) => done(data === "\r" ? "ok" : "esc"),
+}), { overlay: true, overlayOptions: { width: 40, anchor: "top-left" } });
+
+describe("the handoff and mixed stacks (rv-20)", () => {
+  it("#1: an Esc meant for the dashboard, arriving after a question took the keyboard but before its first frame, does not cancel it; once it is drawn Esc acts on it", async () => {
+    const p = pi();
+    const { closed, dashboard, place } = await atPlace(p);
+    const asked = askUserQuestionTool.execute("call-2", { question: "Ship v1 or v2?", options: [{ label: "v1" }, { label: "v2" }] } as any, undefined, undefined, { hasUI: true, mode: "tui", ui: p.ui });
+    await handoff(p, dashboard);
+    // The screen still shows the dashboard: this Esc is the user's reaction to it.
+    p.tui.handleTerminalInput(ESC);
+    p.tui.handleTerminalInput("x");
+    assert.equal(await Promise.race([asked, wait(30).then(() => "pending")]), "pending", "not cancelled");
+    // The first frame without the dashboard: the question is visible now, and the next Esc is for it.
+    assert.match(p.screen(), /Ship v1 or v2\?/);
+    p.tui.handleTerminalInput(ESC);
+    assert.match((await asked as any).content[0].text, /cancelled/i);
+    await settle();
+    assert.equal(p.focused(), dashboard);
+    assert.equal(p.screen(), place);
+    p.key(ESC, ESC);
+    await closed;
+  });
+
+  it("#3: an overlay opening and closing over an inline dialog keeps the dashboard aside; the keyboard goes back to the dialog", async () => {
+    const p = pi();
+    const { closed, dashboard, place } = await atPlace(p);
+    const asked = askInPane(p.ui, { id: "q-7", question: "Merge now?", options: [{ label: "yes" }] });
+    await settle();
+    p.screen();
+    const over = overlayDialog(p.ui, "another extension");
+    await settle();
+    assert.match(p.screen(), /another extension/);
+    p.key("\r");
+    assert.equal(await over, "ok");
+    await settle();
+    const screen = p.screen();
+    assert.doesNotMatch(screen, /├─ Children/, "not drawn over the question still pending");
+    assert.match(screen, /Merge now\?/);
+    assert.notEqual(p.focused(), dashboard, "the question has the keyboard again");
+    p.key("\r");
+    assert.equal(await asked, "yes");
+    await settle();
+    p.screen();
+    await settle();
+    assert.equal(p.focused(), dashboard);
+    assert.equal(p.screen(), place);
+    p.key(ESC, ESC);
+    await closed;
+  });
+
+  it("#3: an inline dialog opening over an overlay that closes first: once both are done the dashboard takes the keyboard back", async () => {
+    const p = pi();
+    const { closed, dashboard, place } = await atPlace(p);
+    const over = overlayDialog(p.ui, "another extension");
+    await settle();
+    p.screen();
+    const asked = askInPane(p.ui, { id: "q-8", question: "Tag it?", options: [{ label: "yes" }] });
+    await settle();
+    p.screen();
+    // The overlay closes under the question (its own timeout, say): the question keeps the keyboard.
+    (p.tui as any).overlayStack.find((entry: any) => entry.component !== dashboard).component.handleInput("\r");
+    assert.equal(await over, "ok");
+    await settle();
+    assert.doesNotMatch(p.screen(), /├─ Children/);
+    p.key("\r");
+    assert.equal(await asked, "yes");
+    await settle();
+    // A frame with the editor focused again: the dashboard reclaims the keyboard and draws where it was.
+    p.screen();
+    await settle();
+    assert.equal(p.focused(), dashboard);
+    assert.equal(p.screen(), place);
+    p.key(ESC, ESC);
+    await closed;
+  });
+});
+
 describe("the dashboard steps aside for a dialog that takes the keyboard (wo-2)", () => {
   it("the lead's ask_user_question: the question is visible and answered, the dashboard comes back where it was", async () => {
     await stepsAside(
