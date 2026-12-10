@@ -46,6 +46,12 @@ const dateTime = (at: number) => {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 };
 
+/** `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error. */
+export function eventLine(source: Pick<FeedSource, "seen">, event: FlockEvent): string {
+  const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
+  return `${dim(clock(event.ts))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${RESET}`;
+}
+
 export class FlockFeed {
   child: string | undefined;
   kind: FeedKind = "all";
@@ -129,6 +135,20 @@ export class FlockFeed {
     }
   }
 
+  /** DX-8: Home's Enter on an event with no timeline entry: the Feed selects it, without filters if they hide it, its text open. */
+  show(event: FlockEvent) {
+    if ((this.child && event.child !== this.child) || !MATCHES[this.kind](event)) {
+      this.child = undefined;
+      this.kind = "all";
+      this.refilter();
+    }
+    this.selected = event;
+    if (event.detail) {
+      this.expanded.add(event);
+      this.reveal = true;
+    }
+  }
+
   /** The `c` cycle: children with events, in the dashboard's order, then any others in order of their first event. */
   private children(source: FeedSource): string[] {
     const named = new Set(source.events().flatMap((event) => (event.child ? [event.child] : [])));
@@ -164,10 +184,7 @@ export class FlockFeed {
       const event = list[i];
       const chosen = i === at;
       if (chosen) selectedLine = lines.length;
-      const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
-      const colour = LEVEL_COLOUR[event.level];
-      const text = `${dim(clock(event.ts))} ${unseen ? BOLD : ""}${colour}${stripVTControlCharacters(event.text)}${RESET}`;
-      lines.push(truncateToWidth(`${chosen ? `${ACCENT}${BOLD}›${RESET}` : " "} ${text}`, width, "…"));
+      lines.push(truncateToWidth(`${chosen ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(source, event)}`, width, "…"));
       if (this.expanded.has(event) && event.detail) {
         for (const row of event.detail.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(stripVTControlCharacters(line).replace(/\t/g, "  "), Math.max(4, width - 8)))) lines.push(`        ${dim(row)}`);
       }

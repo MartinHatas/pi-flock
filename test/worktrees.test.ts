@@ -1,5 +1,5 @@
 // Flock-made worktrees: the close note (UX-9) and `/flock worktrees` pruning (item 19), against a real temp git repo.
-import { createTestDir, createMockExtensionApi, fakeTmux, testApi } from "./helpers.ts";
+import { createTestDir, createMockExtensionApi, dashboardHost, dashboardUi, fakeTmux, testApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -12,6 +12,8 @@ import { registerName } from "../pi-extension/subagents/session.ts";
 import { canonicalDir } from "../pi-extension/subagents/agents.ts";
 import { setTranscriptMode } from "../pi-extension/subagents/transcript.ts";
 import { statusConfig as transcriptConfig } from "../pi-extension/subagents/state.ts";
+
+const DOWN = "\x1b[B";
 
 // These tests check the full boxes: transcript full, also in each session they start. The compact lines: transcript.test.ts.
 before(() => {
@@ -68,18 +70,25 @@ describe("flock worktrees (UX-9, item 19)", async () => {
 
     const calls: string[] = [];
     const confirms: string[] = [];
+    const keys: string[][] = [["p"], []];
+    const screens: string[][] = [];
     const ctx = { ui: {
       confirm: async (title: string, message: string) => { calls.push(`confirm:${title}`); confirms.push(message); return true; },
       notify: (text: string) => { calls.push(`notify:${text}`); },
+      custom: dashboardUi(keys, screens, 200, calls),
     } } as any;
     const host = {
+      ...dashboardHost(),
       state: () => ({ children: [], flockOn: true, autoSpawn: false }),
       worktrees: () => flockWorktrees([repo], live),
       pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt, live),
     } as any;
+    // DX-7: /flock worktrees opens the dashboard's Worktrees tab; p prunes every merged, clean one after one confirmation.
     await runFlock("worktrees", ctx, host);
 
-    assert.deepEqual(calls, ["confirm:Prune 1 merged, clean worktree?", "notify:Pruned 1 worktree and its branch."]);
+    assert.deepEqual(calls, ["dashboard", "confirm:Prune 1 merged, clean worktree?", "notify:Pruned 1 worktree and its branch.", "dashboard"]);
+    assert.match(screens[0].join("\n"), /Worktrees · 4 · 1 to prune/);
+    assert.match(screens[1].join("\n"), /Worktrees · 3 · 0 to prune/, "DX-9: back on the tab, read again after the prune");
     assert.match(confirms[0], new RegExp(`✓ prune  \\S*\\.worktrees/${merged.branch.slice("pi-intent/".length)} · ${merged.branch} · merged into main · clean · no child running`));
     assert.match(confirms[0], /• keep {3}\S+ · pi-intent\/dirty-\S+ · merged into main · uncommitted changes · no child running/);
     assert.match(confirms[0], /• keep {3}\S+ · pi-intent\/running-\S+ · merged into main · clean · child running/);
@@ -94,11 +103,14 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       assert.ok(branchExists(repo, kept.branch), kept.branch);
     }
 
-    // Nothing left to prune: a list, no confirmation.
+    // Nothing left to prune: p and Enter say why, no confirmation.
     calls.length = 0;
-    await runFlock("worktrees", ctx, host);
-    assert.equal(calls.length, 1);
-    assert.match(calls[0], /^notify:Flock worktrees · nothing to prune \(unmerged, dirty or running\):\n/);
+    keys.push(["p"], ["\r"], [DOWN, "\r"]);
+    for (let i = 0; i < 3; i++) await runFlock("worktrees", ctx, host);
+    assert.deepEqual(calls, ["dashboard", "dashboard", "dashboard"]);
+    assert.match(screens[2].join("\n"), /Nothing to prune: every worktree is unmerged, dirty, running or not flock's\./);
+    assert.match(screens[3].join("\n"), /pi-intent\/dirty-\S+ stays: not clean: uncommitted changes/);
+    assert.match(screens[4].join("\n"), /pi-intent\/running-\S+ stays: a child is running in it/);
 
     // The prune checks again: a stale "merged, clean" snapshot never deletes unmerged, dirty or running work.
     for (const kept of [dirty, running, unmerged]) {
@@ -269,8 +281,8 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       assert.equal(flockWorktreeRoot(ownInside), undefined);
 
       const confirms: string[] = [];
-      const ctx = { ui: { confirm: async (_: string, message: string) => { confirms.push(message); return true; }, notify() {} } } as any;
-      const host = { state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+      const ctx = { ui: { confirm: async (_: string, message: string) => { confirms.push(message); return true; }, notify() {}, custom: dashboardUi([["p"]]) } } as any;
+      const host = { ...dashboardHost(), state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
       await runFlock("worktrees", ctx, host);
       assert.match(confirms[0], /✓ prune  \S+ · fix\/ABC-55 · merged into main · clean · no child running/);
       assert.doesNotMatch(confirms[0], /MINE-1|not-flock/);
@@ -306,9 +318,16 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       git(late.path, "switch", "-q", "-c", "feat/PERSONAL-3");
       assert.match(pruneFlockWorktree(stale)!, /^not flock's \(branch changed to feat\/PERSONAL-3\)$/);
 
-      const ctx = { ui: { confirm: async () => true, notify() {} } } as any;
-      const host = { state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
-      await runFlock("worktrees", ctx, host);
+      // DX-7: Enter on a not-flock's row says why it stays and asks nothing; p never prunes one.
+      const screens: string[][] = [];
+      const order = flockWorktrees([repo]).map((wt) => wt.path);
+      const keys = [switched, generated, late].map((made) => [...Array(order.indexOf(made.path)).fill(DOWN), "\r"]);
+      const ctx = { ui: { confirm: async () => true, notify() {}, custom: dashboardUi([...keys, ["p"]], screens, 220) } } as any;
+      const host = { ...dashboardHost(), state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+      for (let i = 0; i <= keys.length; i++) await runFlock("worktrees", ctx, host);
+      for (const [i, branch] of ["feat/PERSONAL-1", "feat/PERSONAL-2", "feat/PERSONAL-3"].entries()) {
+        assert.match(screens[i].join("\n"), new RegExp(`${branch} stays: not flock's \\(branch changed\\)`), screens[i].join("\n"));
+      }
       for (const [made, branch] of [[switched, "feat/PERSONAL-1"], [generated, "feat/PERSONAL-2"], [late, "feat/PERSONAL-3"]] as const) {
         assert.ok(existsSync(made.path) && branchExists(repo, branch), branch);
         git(repo, "worktree", "remove", made.path);
@@ -359,8 +378,8 @@ describe("flock worktrees (UX-9, item 19)", async () => {
 
     // The list names the reason.
     const notes: string[] = [];
-    const ctx = { ui: { confirm: async () => true, notify: (text: string) => { notes.push(text); } } } as any;
-    const host = { state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+    const ctx = { ui: { confirm: async () => true, notify: (text: string) => { notes.push(text); }, custom: dashboardUi([["p"]]) } } as any;
+    const host = { ...dashboardHost(), state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
     const { worktreeLine } = await import("../pi-extension/subagents/flock-command.ts");
     assert.match(worktreeLine(states[ignored.branch]), /^• keep .* · merged into main · ignored files · no child running$/);
     assert.match(worktreeLine(states[file.branch]), /^• keep .* · merged into main · node_modules is not a symlink · no child running$/);

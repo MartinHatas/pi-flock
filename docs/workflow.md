@@ -15,23 +15,23 @@ How a working day with pi-flock runs, in detail: the goal, the lead's role, ques
 
 Pin one goal per lead session. The lead sees the active goal and the checks you accepted in its system prompt and scopes each child's work order from it.
 
-| Command | Dashboard `g` | Does |
+| Command | [Goal tab](ui.md#goal-tab) (`g`) | Does |
 | --- | --- | --- |
-| `/fl goal set <objective>` | Set goal… (no goal, or a completed one) | Pin the goal (1–2000 characters). A new `set` keeps the ticket and `lead-may`. |
-| `/fl goal check <check>` | Add acceptance check… | Add an acceptance check (1–500 characters, at most 12). |
-| `/fl goal check <n>` / `uncheck <n>` | Accept or uncheck a check… | Accept check `n`, or undo it. The panel and dashboard show `2/5 checks`. |
-| `/fl goal ticket <KEY>\|none` | | Put a ticket key on the goal (see below), or remove it. |
-| `/fl goal lead-may <list>\|none` | Lead may also… | Extra allowances for the lead, comma-separated: up to 12 items of 1–100 characters, such as `push, deploy-repo`. |
+| `/fl goal set <objective>` | `s` | Pin the goal (1–2000 characters). A new `set` starts its checks over and keeps the ticket and `lead-may`. |
+| `/fl goal check <check>` | `a` | Add an acceptance check (1–500 characters, at most 12). |
+| `/fl goal check <n>` / `uncheck <n>` | `Space` on the check | Accept check `n`, or undo it. The panel and dashboard show `2/5 checks`. |
+| `/fl goal ticket <KEY>\|none` | `t` | Put a ticket key on the goal (see below), or remove it. |
+| `/fl goal lead-may <list>\|none` | | Extra allowances for the lead, comma-separated: up to 12 items of 1–100 characters, such as `push, deploy-repo`. |
 | `/fl goal notes <path>` | | Attach a lead notes file (house rules, commit format, who to ask before a login). |
-| `/fl goal show` | Show | Show the goal; long checks wrap and keep their line breaks. |
-| `/fl goal pause` / `resume` | Pause / Resume… | Leave the goal out of the lead's prompt, or put it back. |
-| `/fl goal complete` / `clear` | Complete… / Clear… | Mark it done, or remove it (`clear` also drops `lead-may`). Both ask first. |
+| `/fl goal` / `/fl goal show` | | Open the Goal tab: objective, status, ticket, `lead-may`, the checks. |
+| `/fl goal pause` / `resume` | `p` | Leave the goal out of the lead's prompt, or put it back. |
+| `/fl goal complete` / `clear` | `C` / `X` | Mark it done, or remove it (`clear` also drops `lead-may`). Both ask first. |
 
 - Only you accept checks and complete the goal. The lead has no tool for either, and children never get permission to close the overall goal.
 - With flock mode off, the goal stays saved but leaves the lead's prompt until flock mode is back on.
-- **Ticket.** A key is uppercase letters and digits, a dash and a number (`ABC-1234`). It shows in the goal badge (`◉ IN PROGRESS · ABC-1234`), the dashboard's goal line, `/fl goal show` and the lead's prompt. The lead then puts `Ticket: ABC-1234` in every work order's Context and launches each worktree child with `branch: "<type>/ABC-1234"`. It takes the type (`feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `chore`) from the order and asks you when it is unclear. When a second worktree child needs a branch for the same ticket, it picks another valid name or asks you.
+- **Ticket.** A key is uppercase letters and digits, a dash and a number (`ABC-1234`). It shows in the goal badge (`◉ IN PROGRESS · ABC-1234`), the dashboard's goal line and Goal tab, and the lead's prompt. The lead then puts `Ticket: ABC-1234` in every work order's Context and launches each worktree child with `branch: "<type>/ABC-1234"`. It takes the type (`feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `chore`) from the order and asks you when it is unclear. When a second worktree child needs a branch for the same ticket, it picks another valid name or asks you.
 - **Notes.** While the goal is active, the notes file's path goes under `Read these first:` in every new work order: `subagent`, `subagent_message` orders and orders you send with dashboard `m`.
-- `lead-may` items show in the lead's prompt, `/fl goal show` and the dashboard top.
+- `lead-may` items show in the lead's prompt, the Goal tab and the dashboard top.
 
 ## Lead role
 
@@ -108,7 +108,7 @@ A recap is one sentence (at most 400 characters) on where a session stands: goal
 | Which sessions | The lead and `repo` children. Others recap only on `/fl recap`. `PI_RECAP_AUTO=on\|off` overrides. |
 | Input | Your messages and the model's replies (no tool calls or output, thinking or images), compaction and branch summaries, child reports and questions, the goal. At most 12000 characters; a long session loses its middle. |
 | Request | One call with no tools, cut off after 30 s. It never starts a turn or enters the model's context. The model must not invent passing checks and must credit child-reported results to the child. |
-| Shown | Lead panel `↳ recap · 3m: <text>` under the goal line; child card under its goal; dashboard; `/fl progress`. With flock mode off only `/fl progress` shows it. |
+| Shown | Lead panel `↳ recap · 3m: <text>` under the goal line; child card under its goal; the dashboard top (`/fl`, `/fl progress`), also with flock mode off. |
 | Saved | As an `ac-recap` entry in the session, so the latest survives reload and resume. |
 
 Commands work in the lead and in child panes: `/fl recap` writes one now (agent idle, editor empty), `/fl recap on|off` switches automatic recaps for this session, `/fl recap delay <seconds>` sets the idle delay (1–86400), `/fl recap status` shows both and the model.
@@ -139,7 +139,7 @@ A child is ready to close when its card shows `✓ READY TO CLOSE` or its panel 
   ```
 
   Only the child the worktree was made for names it. A reviewer or a spawn given the worktree's path as `cwd` doesn't, nor does a child launched before the review gate (no recorded `base`).
-- **`/fl worktrees`** (dashboard `w`) lists the flock worktrees of every repository this session's children used. Each line reads `✓ prune` or `• keep` with its branch, `merged into <branch>` or not, `clean` or why not (`uncommitted changes`, `ignored files`, `node_modules is not a symlink`), and `child running` or `no child running` (any flock child pane on the tmux server counts). One confirmation (`Prune 2 merged, clean worktrees?`) removes each merged, clean, idle one: its `node_modules` link, then `git worktree remove` and `git branch -d`. It never uses `--force` or `-D` and re-checks each worktree right before removing it. Clean means `git status --porcelain --ignored` lists only a `node_modules` symlink, because `git worktree remove` deletes ignored files. A flock worktree switched to another branch reads `• keep … · not flock's (branch changed)` and is never pruned. What counts as a flock worktree: [delivery.md](delivery.md#worktrees).
+- **`/fl worktrees`** (dashboard `w`, the [Worktrees tab](ui.md#worktrees-tab)) lists the flock worktrees of every repository this session's children used. Each line reads `✓ prune` or `• keep` with its branch, `merged into <branch>` or not, `clean` or why not (`uncommitted changes`, `ignored files`, `node_modules is not a symlink`), and `child running` or `no child running` (any flock child pane on the tmux server counts). `p` and one confirmation (`Prune 2 merged, clean worktrees?`) remove each merged, clean, idle one, or `Enter` the selected one (on a `• keep` line it says why it stays): its `node_modules` link, then `git worktree remove` and `git branch -d`. It never uses `--force` or `-D` and re-checks each worktree right before removing it. Clean means `git status --porcelain --ignored` lists only a `node_modules` symlink, because `git worktree remove` deletes ignored files. A flock worktree switched to another branch reads `• keep … · not flock's (branch changed)` and is never pruned. What counts as a flock worktree: [delivery.md](delivery.md#worktrees).
 
 ## Reload, resume and reopen
 

@@ -1,14 +1,14 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { GOAL_COMMANDS, goalChecks, type Goal, type GoalCommand } from "./goal.ts";
-import { answerable, cancelTargets, orderLine, showDashboard, type DashboardPick, type DashboardQuestion, type DashboardView } from "./flock-dashboard.ts";
+import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
+import { answerable, cancelTargets, dashboardPlace, HOME, orderLine, showDashboard, type DashboardDeps, type DashboardPick, type DashboardPlace, type DashboardQuestion, type DashboardTab, type DashboardView } from "./flock-dashboard.ts";
 import { canPrune, worktreeState, type FlockWorktree } from "./worktree.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers, isInternalContract } from "./reports.ts";
 import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
-import { FlockSettings, SETTINGS_ROWS, stepReviewMode, stepRounds, type SettingsChange, type SettingsRow } from "./flock-settings.ts";
+import { stepReviewMode, stepRounds, type SettingsChange } from "./flock-settings.ts";
 
 /** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -54,8 +54,8 @@ export type FlockHost = {
   /** Reopen a closed child with `order` as its next order, through the subagent_message reopen path. */
   reopen(ctx: ExtensionContext, name: string, order: string): Promise<void>;
   profiles(): FlockProfile[];
-  progress(ctx: ExtensionContext): Promise<void>;
-  legend(ctx: ExtensionContext): Promise<void>;
+  /** Child panes: the child's own progress view (the lead's `/flock progress` is the dashboard's Home). */
+  progress?(ctx: ExtensionContext): Promise<void>;
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
   close(ctx: ExtensionContext, name: string): void;
@@ -68,6 +68,8 @@ export type FlockHost = {
   /** Remove one merged, clean worktree of a closed child; returns why it was kept, or undefined once removed. */
   pruneWorktree(ctx: ExtensionContext, worktree: FlockWorktree): string | undefined;
   goal(ctx: ExtensionContext, command: GoalCommand, text?: string): Promise<void>;
+  /** DX-9: settles once the open launch and review dialogs are closed, so the dashboard reopens after a review decision. */
+  reviewDialogs(): Promise<void>;
   /** Unique default name for a new child of `profile` (the profile name, `-2`, `-3`, … when taken). */
   defaultName(ctx: ExtensionContext, profile: string): string;
   /** Why no new child can be called `name` (a live or closed child has it, ignoring case), or undefined. */
@@ -96,18 +98,17 @@ export type FlockHost = {
 type ChildVerb = "focus" | "peek" | "close";
 type MenuAction = "lead" | "progress" | "tools";
 export type MenuItem = { action: MenuAction; label: string };
-/** `toggle` picks a check to accept or uncheck. */
-type GoalItem = { command: GoalCommand | "toggle"; label: string };
 
 const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
-  { name: "progress", description: "Goal, children and recap" },
+  { name: "progress", description: "Dashboard Home: goal, what needs you, counts and the latest events" },
   { name: "recap", description: "Write a recap now; on|off|status|delay <seconds> for automatic ones", args: true },
-  { name: "legend", description: "What each colour and mark means" },
+  { name: "legend", description: "Dashboard Legend tab: what each colour and mark means" },
+  { name: "feed", description: "Dashboard Feed tab: every flock event, newest at the bottom" },
   { name: "focus", description: "Jump to a child pane", args: true },
   { name: "peek", description: "Show a child pane without moving", args: true },
   { name: "close", description: "Kill a child pane (asks first)", args: true },
-  { name: "worktrees", description: "List flock worktrees; prune merged, clean ones (asks first)" },
-  { name: "goal", description: "Set, check, pause or complete the goal", args: true },
+  { name: "worktrees", description: "Dashboard Worktrees tab: prune merged, clean ones (asks first)" },
+  { name: "goal", description: "Set, check, pause or complete the goal; alone or show: the dashboard Goal tab", args: true },
   { name: "spawn", description: "Start an agent profile with a task", args: true },
 ];
 /** `ctrl+alt+d` → `Ctrl+Alt+D`. */
@@ -128,7 +129,7 @@ function settingActions(state: FlockState): typeof ACTIONS {
     { name: "autoclose", description: `currently ${onOff(state.autoClose)} · toggle, or on|off: close finished children · ${shortcut("autoclose")}`, args: true },
     { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
     { name: "transcript", description: `currently ${state.transcript ?? "compact"} · toggle, or compact|full: flock messages in this pane as one line (the rest in /fl) or as boxes`, args: true },
-    { name: "settings", description: `Settings panel: delegate, autospawn, autoclose, review, rounds, recap, transcript · ${SETTING_SHORTCUTS} toggle without it` },
+    { name: "settings", description: `Dashboard Settings tab: delegate, autospawn, autoclose, review, rounds, recap, transcript · ${SETTING_SHORTCUTS} toggle without it` },
     { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
     { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },
     { name: "rv", description: `review — ${review} · cycle, or off|ask|auto|always · ${shortcut("review")}`, args: true },
@@ -143,7 +144,7 @@ const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
 const VERB_TITLES: Record<ChildVerb, string> = { focus: "Focus child", peek: "Peek child", close: "Close child" };
 
 /** `/flock` actions inside a child pane; progress only in persistent children. */
-const CHILD_ACTIONS = [{ name: "lead", description: "Back to the lead's pane" }, ACTIONS[1], ACTIONS[0]];
+const CHILD_ACTIONS = [{ name: "lead", description: "Back to the lead's pane" }, ACTIONS[1], { name: "progress", description: "Goal, status and recap of this child" }];
 const RECAP_SETTINGS = [
   { name: "on", description: "Recap after the idle delay" },
   { name: "off", description: "Recap only on /flock recap" },
@@ -158,23 +159,6 @@ export function childMenuItems(inChild: NonNullable<FlockState["inChild"]>): Men
     ...(inChild.persistent ? [{ action: "progress" as const, label: "Progress" }] : []),
     { action: "tools", label: `Tools list: ${inChild.toolsShown ? "shown → hide" : "hidden → show"}` },
   ];
-}
-
-export function goalMenuItems(goal: FlockState["goal"]): GoalItem[] {
-  if (!goal) return [{ command: "set", label: "Set goal…" }];
-  if (goal.status === "active") {
-    return [
-      { command: "check", label: `Add acceptance check… (${goal.criteria.length}/12)` },
-      ...(goal.criteria.length ? [{ command: "toggle" as const, label: `Accept or uncheck a check… (${goalChecks(goal)})` }] : []),
-      { command: "lead-may", label: "Lead may also…" },
-      { command: "show", label: "Show" },
-      { command: "pause", label: "Pause" },
-      { command: "complete", label: "Complete…" },
-      { command: "clear", label: "Clear…" },
-    ];
-  }
-  if (goal.status === "paused") return [{ command: "resume", label: "Resume…" }, { command: "lead-may", label: "Lead may also…" }, { command: "show", label: "Show" }, { command: "clear", label: "Clear…" }];
-  return [{ command: "set", label: "Set new goal…" }, { command: "show", label: "Show" }, { command: "clear", label: "Clear…" }];
 }
 
 /** Tab completions; each value is the full argument text, since pi replaces the whole argument prefix. */
@@ -248,15 +232,15 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
   const arg = alias === "rounds" ? `rounds ${typedArg}`.trim() : typedArg;
   if (state.inChild) {
     if (action === "lead") return host.backToLead?.(ctx);
-    if (action === "progress" && state.inChild.persistent) return host.progress(ctx);
+    if (action === "progress" && state.inChild.persistent) return host.progress?.(ctx);
     if (action === "recap") return host.recap(ctx, arg);
     return childMenu(ctx, host, state.inChild);
   }
   switch (action) {
-    case "progress": return host.progress(ctx);
+    // DX-7: these open the dashboard on their tab; progress on Home.
+    case "progress": return dashboard(ctx, host, dashboardPlace({ selected: HOME }));
+    case "feed": case "legend": case "worktrees": case "settings": return dashboard(ctx, host, dashboardPlace({ tab: action as DashboardTab }));
     case "recap": return host.recap(ctx, arg);
-    case "legend": return host.legend(ctx);
-    case "worktrees": return worktreesFlow(ctx, host);
     case "focus": case "peek": case "close": {
       const name = state.children.some((child) => child.name === arg) ? arg : await pickChild(ctx, host, action);
       if (name) await childAction(ctx, host, action, name);
@@ -264,7 +248,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     }
     case "goal": {
       const [, command = "", text = ""] = arg.match(/^(\S*)\s*([\s\S]*)$/) ?? [];
-      if (!GOAL_COMMANDS.includes(command as GoalCommand)) return void (await goalMenu(ctx, host));
+      if (command === "show" || !GOAL_COMMANDS.includes(command as GoalCommand)) return dashboard(ctx, host, dashboardPlace({ tab: "goal" }));
       if ((command === "set" || command === "check" || command === "lead-may") && !text) return void (await goalPrompt(ctx, host, command));
       return host.goal(ctx, command as GoalCommand, text);
     }
@@ -281,7 +265,6 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "off":
       if (!state.flockOn) return ctx.ui.notify("Flock mode is already off.", "info");
       return toggleFlock(ctx, host, "flock");
-    case "settings": return settingsPanel(ctx, host);
     case "autospawn":
       if (!arg) return host.setAutoSpawn(ctx, !state.autoSpawn);
       if (arg === "on" || arg === "off") return host.setAutoSpawn(ctx, arg === "on");
@@ -312,26 +295,32 @@ async function childMenu(ctx: ExtensionContext, host: FlockHost, inChild: NonNul
   const choice = await ctx.ui.select("🦆 Flock", items.map((entry) => entry.label));
   const item = items.find((entry) => entry.label === choice);
   if (item?.action === "lead") host.backToLead?.(ctx);
-  else if (item?.action === "progress") await host.progress(ctx);
+  else if (item?.action === "progress") await host.progress?.(ctx);
   else if (item?.action === "tools") host.toggleTools?.(ctx);
 }
 
-/** The dashboard loop: each picked action runs its dialogs, then the dashboard reopens on the same child. */
-async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> {
-  let selected: string | undefined;
+/**
+ * The dashboard loop: each picked action runs its dialogs, then the dashboard reopens at the same place (DX-9: tab,
+ * row, focus, scroll); Esc closes it and the place is gone, so the next `/flock` opens fresh.
+ */
+async function dashboard(ctx: ExtensionContext, host: FlockHost, place = dashboardPlace()): Promise<void> {
+  const deps: DashboardDeps = {
+    toggle: (toggle) => toggleNow(ctx, host, toggle),
+    settings: { view: () => host.state(ctx), change: (change) => changeSetting(ctx, host, change) },
+    worktrees: () => host.worktrees(ctx),
+  };
   for (;;) {
-    const pick = await showDashboard(ctx, () => host.dashboard(ctx), selected, (toggle) => toggleNow(ctx, host, toggle));
+    const pick = await showDashboard(ctx, () => host.dashboard(ctx), place, deps);
     if (!pick) return;
-    selected = pick.name ?? selected;
     // Focus leaves the lead, so the dashboard stays closed.
     if (pick.action === "focus") return host.focus(ctx, pick.name!);
-    // The review decision dialog waits under the dashboard: closing it shows the dialog.
-    if (pick.action === "decide") return;
-    await dashboardAction(ctx, host, pick);
+    // The review decision dialog waits under the dashboard: closing it shows the dialog; the dashboard comes back after it.
+    if (pick.action === "decide") await host.reviewDialogs();
+    else await dashboardAction(ctx, host, pick, place);
   }
 }
 
-async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: DashboardPick): Promise<void> {
+async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: DashboardPick, place: DashboardPlace): Promise<void> {
   const { action, name = "" } = pick;
   const children = host.dashboard(ctx).children;
   const child = children.find((item) => item.name === name);
@@ -339,13 +328,38 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
     case "peek": return host.peek(ctx, name);
     case "close": return void (await childAction(ctx, host, "close", name));
     case "askLead": return host.askLead(ctx, name);
-    case "goal": return void (await goalMenu(ctx, host));
     case "spawn": return void (await spawnFlow(ctx, host));
-    case "legend": return host.legend(ctx);
-    case "worktrees": return worktreesFlow(ctx, host);
     case "flock": case "autospawn": case "autoclose": case "review": return toggleFlock(ctx, host, action);
-    case "settings": return settingsPanel(ctx, host);
     case "reviewNow": return host.reviewChild(ctx, name);
+    case "prune": case "pruneAll": {
+      const shown = place.worktrees ?? host.worktrees(ctx);
+      // Read again on reopen: the pruned ones are gone.
+      place.worktrees = undefined;
+      const one = shown.filter((worktree) => worktree.path === pick.path);
+      return pruneWorktrees(ctx, host, action === "prune" ? one : shown);
+    }
+    case "goalCheck": return void (await goalPrompt(ctx, host, "check"));
+    case "goalSet": {
+      // A new objective starts the checks over (goal.ts set): ask first when there are some.
+      const checks = host.state(ctx).goal?.criteria.length ?? 0;
+      if (checks && !(await ctx.ui.confirm("Replace the objective?", `Its ${checks} check${checks === 1 ? "" : "s"} start${checks === 1 ? "s" : ""} over.`))) return;
+      return void (await goalPrompt(ctx, host, "set"));
+    }
+    case "goalTicket": {
+      const ticket = host.state(ctx).goal?.ticket;
+      const text = await ctx.ui.input(`Ticket key, or none${ticket ? ` (now ${ticket})` : ""}`, "e.g. ABC-1234");
+      if (text?.trim()) await host.goal(ctx, "ticket", text.trim());
+      return;
+    }
+    case "goalToggle": {
+      const goal = host.state(ctx).goal;
+      const check = pick.check ?? -1;
+      if (goal?.criteria[check] !== undefined) await host.goal(ctx, goal.accepted?.[check] ? "uncheck" : "check", String(check + 1));
+      return;
+    }
+    case "goalPause": return host.goal(ctx, host.state(ctx).goal?.status === "paused" ? "resume" : "pause");
+    case "goalComplete": return host.goal(ctx, "complete");
+    case "goalClear": return host.goal(ctx, "clear");
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
       const relays = child ? contractRelays(children, child) : [];
@@ -412,7 +426,7 @@ function toggleNow(ctx: ExtensionContext, host: FlockHost, toggle: FlockToggle):
 /** Delegate off asks first while children are open or autospawn is on. */
 const offAsks = ({ children, autoSpawn }: FlockState) => children.length > 0 || autoSpawn;
 
-/** One settings panel change, in place; false for delegate off that must ask first (toggleFlock asks, after the panel closes). */
+/** One Settings tab change, in place; false for delegate off that must ask first (toggleFlock asks, after the dashboard closes). */
 function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: SettingsChange): boolean {
   const state = host.state(ctx);
   if (row === "delegate") return toggleNow(ctx, host, "flock");
@@ -422,20 +436,6 @@ function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: Se
   else if (row === "transcript") host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
   else void host.recap(ctx, state.recap?.on ? "off" : "on");
   return true;
-}
-
-/** FS-1: `/flock settings` and dashboard `,`. A change that asks first closes the panel, asks, then reopens it on the same row. */
-async function settingsPanel(ctx: ExtensionContext, host: FlockHost): Promise<void> {
-  let row: SettingsRow = SETTINGS_ROWS[0];
-  for (;;) {
-    const pending = await ctx.ui.custom<SettingsChange | undefined>(
-      (tui, _theme, _keys, done) => new FlockSettings(tui, () => host.state(ctx), (change) => changeSetting(ctx, host, change), done, row),
-      { overlay: true, overlayOptions: { width: 64, anchor: "center" } },
-    );
-    if (!pending) return;
-    row = pending.row;
-    await toggleFlock(ctx, host, "flock");
-  }
 }
 
 /** `o` turning flock off: asks first when children are open or autospawn is on, and says what keeps running. */
@@ -495,34 +495,6 @@ async function childAction(ctx: ExtensionContext, host: FlockHost, verb: ChildVe
   return true;
 }
 
-async function goalMenu(ctx: ExtensionContext, host: FlockHost): Promise<boolean> {
-  for (;;) {
-    const items = goalMenuItems(host.state(ctx).goal);
-    const choice = await ctx.ui.select("Goal", items.map((item) => item.label));
-    const item = items.find((entry) => entry.label === choice);
-    if (!item) return false;
-    if (item.command === "toggle") {
-      if (await toggleCheck(ctx, host)) return true;
-      continue;
-    }
-    if (item.command !== "set" && item.command !== "check" && item.command !== "lead-may") {
-      await host.goal(ctx, item.command);
-      return true;
-    }
-    if (await goalPrompt(ctx, host, item.command)) return true;
-  }
-}
-
-/** Pick a check by number; an accepted one is unchecked, any other accepted. */
-async function toggleCheck(ctx: ExtensionContext, host: FlockHost): Promise<boolean> {
-  const goal = host.state(ctx).goal;
-  const labels = (goal?.criteria ?? []).map((criterion, i) => `${goal?.accepted?.[i] ? "✓" : "•"} ${i + 1}. ${criterion.replace(/\s+/g, " ")}`);
-  const index = labels.indexOf((await ctx.ui.select("Accept or uncheck a check", labels)) ?? "");
-  if (index < 0) return false;
-  await host.goal(ctx, goal?.accepted?.[index] ? "uncheck" : "check", String(index + 1));
-  return true;
-}
-
 async function goalPrompt(ctx: ExtensionContext, host: FlockHost, command: "set" | "check" | "lead-may"): Promise<boolean> {
   const text = command === "set"
     ? await ctx.ui.editor("Goal objective (max 2000 chars)", "")
@@ -571,16 +543,16 @@ export function worktreeLine(worktree: FlockWorktree): string {
   return `${canPrune(worktree) ? "✓ prune" : "• keep "}  ${displayPath(worktree.path)} · ${worktree.branch} · ${worktreeState(worktree)} · ${worktree.live ? "child running" : "no child running"}`;
 }
 
-/** `/flock worktrees` (item 19): list the flock-made worktrees, then prune the merged, clean ones of closed children after one confirmation. */
-async function worktreesFlow(ctx: ExtensionContext, host: FlockHost): Promise<void> {
-  const worktrees = host.worktrees(ctx);
-  if (!worktrees.length) return ctx.ui.notify("No flock worktrees in the repos this session's children used.", "info");
-  const lines = worktrees.map(worktreeLine);
+/**
+ * Item 19, DX-7: prune the merged, clean worktrees of closed children among `worktrees` (Enter on one in the Worktrees
+ * tab, or `p` for all) after one confirmation that lists them.
+ */
+async function pruneWorktrees(ctx: ExtensionContext, host: FlockHost, worktrees: FlockWorktree[]): Promise<void> {
   const prunable = worktrees.filter(canPrune);
-  if (!prunable.length) return ctx.ui.notify(["Flock worktrees · nothing to prune (unmerged, dirty or running):", ...lines].join("\n"), "info");
+  if (!prunable.length) return;
   const title = `Prune ${prunable.length} merged, clean worktree${prunable.length === 1 ? "" : "s"}?`;
   const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d. Unmerged, dirty and running ones are kept.";
-  if (!(await ctx.ui.confirm(title, [...lines, "", how].join("\n")))) return;
+  if (!(await ctx.ui.confirm(title, [...worktrees.map(worktreeLine), "", how].join("\n")))) return;
   const kept = prunable.flatMap((worktree) => {
     const reason = host.pruneWorktree(ctx, worktree);
     return reason ? [`${worktree.branch}: ${reason}`] : [];

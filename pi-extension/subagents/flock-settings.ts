@@ -1,12 +1,11 @@
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, paintReviewMode, RESET } from "./palette.ts";
-import { frameEdge, frameRow } from "./frame.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 
 /**
- * FS-1: the flock settings panel (`/flock settings`, dashboard `,`). ↑↓ pick a row, Space / ←→ change it; each change
- * runs at once through flock-command.ts, which owns the host setters. It only draws and routes keys.
+ * FS-1: the flock settings rows (DX-7: the dashboard's Settings tab, `/flock settings`, `,`). ↑↓ pick a row, Space / ←→
+ * change it; each change runs at once through flock-command.ts, which owns the host setters. It only draws and routes keys.
  */
 
 export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "review", "rounds", "recap", "transcript"] as const;
@@ -63,28 +62,30 @@ export class FlockSettings {
   private index: number;
   private readonly tui: { requestRender(): void };
   private readonly view: () => SettingsView;
-  /** Applies a change in place; false: it needs a dialog first (delegate off asks), so the panel closes with it. */
+  /** Applies a change in place; false: it needs a dialog first (delegate off asks), so the dashboard closes for it. */
   private readonly change: (change: SettingsChange) => boolean;
-  private readonly done: (pending: SettingsChange | undefined) => void;
+  private readonly ask: (pending: SettingsChange) => void;
 
   constructor(
     tui: { requestRender(): void },
     view: () => SettingsView,
     change: (change: SettingsChange) => boolean,
-    done: (pending: SettingsChange | undefined) => void,
+    ask: (pending: SettingsChange) => void,
     selected: SettingsRow = "delegate",
   ) {
     this.tui = tui;
     this.view = view;
     this.change = change;
-    this.done = done;
+    this.ask = ask;
     this.index = Math.max(0, SETTINGS_ROWS.indexOf(selected));
   }
 
-  invalidate() {}
+  /** The selected row, so the dashboard reopens on it (DX-9). */
+  get row(): SettingsRow {
+    return SETTINGS_ROWS[this.index];
+  }
 
   handleInput(data: string) {
-    if (matchesKey(data, "escape")) return this.done(undefined);
     if (matchesKey(data, "up") || matchesKey(data, "down") || data === "k" || data === "j") {
       const step = matchesKey(data, "up") || data === "k" ? -1 : 1;
       this.index = Math.max(0, Math.min(SETTINGS_ROWS.length - 1, this.index + step));
@@ -93,22 +94,18 @@ export class FlockSettings {
     const step = matchesKey(data, "left") ? -1 : matchesKey(data, "right") || matchesKey(data, "space") || data === " " ? 1 : 0;
     if (!step) return;
     const change = { row: SETTINGS_ROWS[this.index], step } as const;
-    if (!this.change(change)) return this.done(change);
+    if (!this.change(change)) return this.ask(change);
     this.tui.requestRender();
   }
 
-  render(width: number): string[] {
+  /** One line per setting: ` › delegate     ● on`. */
+  lines(): string[] {
     const view = this.view();
-    const rows = SETTINGS_ROWS.map((row, i) => {
+    return SETTINGS_ROWS.map((row, i) => {
       const mark = i === this.index ? `${ACCENT}${BOLD}›${RESET}` : " ";
       // Autospawn and the review gate need delegate on; their setters say so.
       const name = !view.flockOn && (row === "autospawn" || row === "review" || row === "rounds") ? dim(row.padEnd(12)) : row.padEnd(12);
-      return frameRow(` ${mark} ${name} ${settingValue(row, view)}`, "", width);
+      return ` ${mark} ${name} ${settingValue(row, view)}`;
     });
-    return [
-      frameEdge("⚙ flock settings", "", width, "╭╮"),
-      ...rows,
-      frameEdge(dim(SETTINGS_HINT), dim(SETTINGS_SHORTCUTS), width, "╰╯"),
-    ].map((line) => truncateToWidth(line, width));
   }
 }

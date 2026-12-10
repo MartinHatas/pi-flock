@@ -930,8 +930,8 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const child = makeChild(dir, "api", "%5");
     const top = (panel: any) => strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], panel, new Map()), () => {}).render(100))[0];
-    assert.match(top({ ...on, autoClose: true, reviewMode: "ask", reviewRounds: 1 }), /^╭ 🦆 ● flock · 1 starting ─+ ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
-    assert.match(top({ flockOn: false, autoSpawn: false }), /^╭ 🦆 ○ flock · 1 starting ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
+    assert.match(top({ ...on, autoClose: true, reviewMode: "ask", reviewRounds: 1 }), /^╭ 🦆 ● flock · \[Children\] · 1 starting ─+ ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
+    assert.match(top({ flockOn: false, autoSpawn: false }), /^╭ 🦆 ○ flock · \[Children\] · 1 starting ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
   }));
 
   it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {
@@ -959,12 +959,16 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       custom: (factory: Function, options: any) => new Promise((done) => {
         opened.push(options);
         const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+        // DX-8: nothing needs the user (no phase yet): Home first, ↓ selects api.
+        if (opened.length === 1) view.handleInput("\x1b[B");
         if (opened.length === 1) screen = strip(view.render(120));
         view.handleInput(opened.length === 1 ? "m" : "\x1b");
       }),
     } };
     await registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);
-    assert.deepEqual(opened[0], { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    const { onHandle, ...shown } = opened[0];
+    assert.deepEqual(shown, { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } });
+    assert.equal(typeof onHandle, "function", "the dashboard gets its overlay handle (wo-2/rv-20 focus hand-off)");
     assert.equal(opened.length, 2, "the dashboard reopens after the editor");
     const text = screen.join("\n");
     assert.match(text, /QUESTION 4 FOR YOU/);
@@ -1004,7 +1008,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.deepEqual(closedChildren(join(sessionDir, "artifacts", "nobody"), new Set()), []);
   }));
 
-  it("/flock progress and the dashboard show the same status and every open order; x cancels only the running and queued ones (S2-03)", withLead(async (dir) => {
+  it("the dashboard shows the status and every open order; /flock progress opens its Home; x cancels only the running and queued ones (S2-03, DX-8)", withLead(async (dir) => {
     const { FlockDashboard, cancelTargets } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const now = Date.now();
     // Active for a minute; its bash call started 5 s ago.
@@ -1019,7 +1023,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
 
     const [row] = dashboardView([child], on, new Map()).children;
     assert.equal(strip([row.status])[0], "working · bash 5s");
-    const details = strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], on, new Map()), () => {}).render(120)).join("\n");
+    const details = strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], on, new Map()), () => {}, "api").render(120)).join("\n");
     assert.match(details, /orders +1 · accepted · Old order/);
     assert.match(details, /│ +2 · working · Current order/);
     assert.match(details, /│ +3 · queued · Next order/);
@@ -1034,9 +1038,12 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       const view = factory({ terminal: { rows: 40 }, requestRender() {} }, theme, {}, done);
       progress = strip(view.render(200));
       view.handleInput("\x1b");
-    }) } };
+    }), notify() {}, setWidget() {}, setStatus() {} } };
     await registeredCommands.find((c: any) => c.name === "flock").handler("progress", ctx);
-    assert.ok(progress.some((line) => line.includes("◆5 api · working · bash 5s · open orders: order 1 accepted, order 2 accepted, order 3 queued")), progress.join("\n"));
+    const home = progress.join("\n");
+    assert.match(home, /│ › 1› \S+ ◆5 api|│ › +⌂ Home/, home);
+    assert.match(home, /│ ⌂ Home +│/, "the details show Home");
+    assert.match(home, /children +1 working/, "the same state counts as the panel");
   }));
 
   it("live attention beats merged; an unmerged worktree child that is done reads `done · not merged`, not ready to close; auto-close is unchanged (UX2-02)", withLead(async (dir) => {
@@ -1094,7 +1101,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.equal(closed[0].checkoutRemoved, true);
 
     const picks: any[] = [];
-    const view = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([], on, new Map(), closed), (pick: any) => picks.push(pick));
+    const view = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([], on, new Map(), closed), (pick: any) => picks.push(pick), "old");
     const raw = view.render(110);
     const text = strip(raw).join("\n");
     assert.match(text, /○ old repo  closed  ✓ done/);
@@ -1194,9 +1201,17 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
 
       // The pane closes: the child leaves the running map and shows as closed with its last report chip.
       runningMap.delete(child.id);
-      steps.push((view) => view.handleInput("m"));
+      // DX-8: nothing needs the user: Home first; ↓ selects svc.
+      steps.push((view) => {
+        view.handleInput("\x1b[B");
+        screens.push(strip(view.render(120)).join("\n"));
+        view.handleInput("m");
+      });
       await flock();
-      assert.match(screens[1], /│ › ○ • svc +│ ○ svc repo  closed  ✓ done · branch b@abc1234/); // DX-3: its close note is unread
+      assert.match(screens[1], /│ › +⌂ +Home/);
+      screens.splice(1, 1);
+      assert.match(screens[1], /│ › ○ • svc +│/); // DX-3: its close note is unread
+      assert.match(screens[1], /│ ○ svc repo  closed  ✓ done · branch b@abc1234/);
       assert.match(screens[1], /intent +fix-login/);
       // DT-1: the same timeline as a live child, from the lead's records.
       assert.match(screens[1], /━━ order 1[^]*✓ report done · b@abc1234/);
@@ -1435,11 +1450,11 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     assert.deepEqual(view.children[0].recap, { text: "Card framed; dashboard next", age: "3m ago" });
     assert.equal(view.children[0].order, "wo-3");
 
-    const dashboard = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {});
+    const dashboard = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}, view.children[0].name);
     const lines = dashboard.render(120).map(strip);
     assert.ok(lines.some((line) => /goal +◎ Ship the frame/.test(line)), lines.join("\n"));
     assert.ok(lines.some((line) => /recap +↳ 3m ago · Card framed; dashboard next/.test(line)), lines.join("\n"));
-    const bare = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, children: [{ ...view.children[0], goal: undefined, recap: undefined }] }), () => {});
+    const bare = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, children: [{ ...view.children[0], goal: undefined, recap: undefined }] }), () => {}, view.children[0].name);
     const bareLines = bare.render(120).map(strip).join("\n");
     assert.doesNotMatch(bareLines, /goal +◎/);
     assert.match(bareLines, /recap +↳ No recap yet/);
@@ -1473,7 +1488,7 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     });
     const view = dashboardView([child], { flockOn: true, autoSpawn: false }, new Map());
     assert.deepEqual(view.children[0].orderTexts, { "wo-3": "Add the retry test", "wo-4": `${"y".repeat(119)}…` });
-    const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(120).map(strip);
+    const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}, view.children[0].name).render(120).map(strip);
     assert.ok(lines.some((line) => /orders +2 · working +│/.test(line)), lines.join("\n"));
     assert.ok(lines.some((line) => /│ +3 · queued · Add the retry test +│/.test(line)), lines.join("\n"));
     assert.ok(lines.some((line) => /│ +4 · queued · y+… *│/.test(line)), lines.join("\n"));

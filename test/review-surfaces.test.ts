@@ -105,7 +105,7 @@ describe("dashboard", () => {
     assert.match(strip(api.reviews![0].line), new RegExp(`^rv-1 r1 @${t.sha.slice(0, 7)} ◉ reviewing · \\d+s$`));
     assert.equal(api.reviews![0].running, "review-api");
     const picks: any[] = [];
-    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick));
+    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick), "api");
     let screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ◉ reviewing rv-1 · review-api · running since/.test(line)), screen.join("\n"));
     dash.handleInput("\x1b[B"); // ↓ onto rv-1

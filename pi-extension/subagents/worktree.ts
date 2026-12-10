@@ -223,7 +223,15 @@ export function flockWorktreeAt(cwd: string): FlockWorktree | undefined {
   return flockWorktrees([cwd], [], canonicalDir(cwd))[0];
 }
 
-export const canPrune = (worktree: FlockWorktree) => !worktree.changed && worktree.merged && !worktree.dirty && !worktree.live;
+/** Why a prune keeps the worktree (not flock's, a child running in it, not clean, not merged), or undefined when it can go. */
+export function keepReason(worktree: Pick<FlockWorktree, "changed" | "live" | "dirty" | "merged" | "target">): string | undefined {
+  if (worktree.changed) return "not flock's (branch changed)";
+  if (worktree.live) return "a child is running in it";
+  if (worktree.dirty) return `not clean: ${worktree.dirty}`;
+  if (!worktree.merged) return `not merged into ${worktree.target}`;
+}
+
+export const canPrune = (worktree: FlockWorktree) => !keepReason(worktree);
 
 /** `merged into main · clean`: the state a cleanup depends on; a dirty one names why (`ignored files`, …). */
 export function worktreeState(worktree: FlockWorktree): string {
@@ -244,11 +252,10 @@ export function leftBehindLines(worktree: FlockWorktree): string[] {
  * (never forced). The state is checked again first. Returns why it was kept, or undefined once removed.
  */
 export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly string[] = []): string | undefined {
-  if (worktree.changed) return "not flock's (branch changed)";
+  if (worktree.changed) return keepReason(worktree);
   const now = inspectWorktree(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds);
-  if (now.live) return "a child is running in it";
-  if (now.dirty) return `not clean: ${now.dirty}`;
-  if (!now.merged) return `not merged into ${now.target}`;
+  const kept = keepReason(now);
+  if (kept) return kept;
   // Still on the branch flock made: a switch since the list must not get someone's own branch deleted.
   let current: string;
   try { current = gitOut(now.path, "symbolic-ref", "--quiet", "--short", "HEAD"); } catch { current = "a detached HEAD"; }

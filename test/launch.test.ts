@@ -1356,7 +1356,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     const sessionDir = join(root, "lead-sessions");
     mkdirSync(sessionDir, { recursive: true });
     const branch = [{ type: "custom", customType: "pi-orchestrator-goal", data: { objective: "o", criteria: [], status: "active", notes } }];
-    /** Dashboard `m` on svc, then `select` picks the kind starting with `kind` and the editor returns `text`. */
+    /** Dashboard `m` on svc (↓ past ⌂ Home, DX-8), then `select` picks the kind starting with `kind` and the editor returns `text`. */
     const send = (kind: string, text: string) => {
       const keys = ["m"];
       const ctx = {
@@ -1366,7 +1366,11 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
           notify() {}, setStatus() {}, setWidget() {},
           select: async (_title: string, items: string[]) => items.find((item) => item.startsWith(kind)),
           editor: async () => text,
-          custom: (factory: Function) => new Promise((done) => factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done).handleInput(keys.shift() ?? "\x1b")),
+          custom: (factory: Function) => new Promise((done) => {
+            const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
+            if (keys.length) view.handleInput("\x1b[B");
+            view.handleInput(keys.shift() ?? "\x1b");
+          }),
         },
       };
       return registeredCommands.find((c: any) => c.name === "flock").handler("", ctx);

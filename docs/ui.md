@@ -1,12 +1,12 @@
 # What you see
 
-The lead's panel and dashboard, each child's card, the settings panel, the footer and the tmux pane borders. Every surface takes its words, glyphs and colours from one place (`palette.ts`), so they always agree.
+The lead's panel and dashboard with its tabs, each child's card, the footer and the tmux pane borders. Every surface takes its words, glyphs and colours from one place (`palette.ts`), so they always agree.
 
 - [Flock panel](#flock-panel)
 - [Child states](#child-states)
 - [Who acts on a report](#who-acts-on-a-report)
 - [Flock dashboard](#flock-dashboard)
-- [Settings panel](#settings-panel)
+- [Settings tab](#settings-tab)
 - [Child card](#child-card)
 - [Pi's footer](#pis-footer)
 - [Pane borders](#pane-borders)
@@ -90,15 +90,42 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 
 `/fl` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live.
 
+**Tabs.** The title lists them after the name, the current one in brackets: `╭ 🦆 ● flock · [Children] Feed Worktrees Goal Settings Legend · 2 working ─ ○ autospawn | ● autoclose | review ask ×1 · , settings ╮`. When they don't fit beside the switches, only the current one shows (`🦆 ● flock · [Goal] · …`).
+
+| Tab | Key | `/fl` | Shows |
+| --- | --- | --- | --- |
+| Children | | `/fl`, `/fl progress` (on [Home](#home)) | The list and the selected child's details, below |
+| Feed | `e` | `/fl feed` | Every flock event ([Feed](#feed)) |
+| Worktrees | `w` | `/fl worktrees` | The flock worktrees; prune them ([Worktrees](#worktrees-tab)) |
+| Goal | `g` | `/fl goal`, `/fl goal show` | The goal and its checks ([Goal](#goal-tab)) |
+| Settings | `,` | `/fl settings` | The seven settings ([Settings tab](#settings-tab)) |
+| Legend | `l` | `/fl legend` | What each colour and glyph means, scrollable |
+
+`Tab` and `Shift+Tab` cycle the tabs. `e`, `w`, `g`, `,` and `l` jump from any tab; on their own tab they go back to Children. `Esc` on any other tab goes back to Children; on Children it closes the dashboard (from the details it goes back to the list first). In each tab the letter keys are that tab's own; `?` shows them, then the keys every tab has (`Tab`, `Shift+Tab`, the jumps, `Alt+1…9`, `Esc`). `/fl goal <subcommand> …` still runs directly.
+
+**Back where you were.** A key that needs a dialog (`m`, `a`, `x`, `c`, `r`, `n`, `p`, `s`, a review decision, the Goal tab's editors, a prune confirmation, delegate off) closes the dashboard for it. Afterwards the dashboard reopens on the same tab, the same child (or Home), the same side (list or details) and the same scroll position of each child and each tab; the Feed keeps its filters and selection. When the selected child is gone, the row now in its place is selected. `Esc` forgets all that: the next `/fl` opens fresh.
+
+**A dialog arriving while it is open.** A question, review decision, launch approval or any other dialog that comes up while the dashboard is open (flock's own, another extension's or Pi's) takes the keyboard, and the dashboard steps aside: it draws nothing, so you see the dialog and `Esc` acts on it. Once the dialog is done, the dashboard is back where it was. How: Pi mounts each dialog and focuses it with `tui.setFocus`; pi-tui then clears the dashboard overlay's `focused` flag, and its overlay focus restore sets it again when the dialog closes.
+
+- Until the first frame without the dashboard is drawn, the screen still shows the dashboard, so keys pressed in that moment (an `Esc` meant for the dashboard) are dropped instead of reaching the dialog. From the next frame on, every key goes to the dialog.
+- When an overlay closes above the dashboard while an inline dialog that came up before it is still open, pi-tui hands the keyboard to the dashboard; the dashboard passes it on to that dialog and stays aside.
+- When the dialogs are all done but the keyboard went back to the editor rather than to the dashboard (an inline dialog over an overlay that closed first), the dashboard takes it back at the next frame. It only does so while it is open: a dashboard closed meanwhile stays closed.
+
+The one gap is a dialog that never takes the keyboard (Pi's dialogs all do): the dashboard stays drawn over it and keeps the keyboard. Close the dashboard to see it: `Esc` (twice from the details).
+
+### Children
+
 **Layout.**
 
 - **Top:** the goal with `2/5 checks` and its numbered checks (`✓` accepted, `•` open; a long check wraps up to 3 rows), what the [lead may also](workflow.md#goal) do, `lead edits: <repo> N` once the lead changed a repo itself, a `⚠ fix worktrees.branchPattern …` line when the config is bad, and the lead's latest recap (or `No recap yet · /flock recap to write one`).
 - **Switches line:** `● autospawn | ○ autoclose | review ask ×1 · , settings`. Flock mode's dot is in the title (`🦆 ● flock`).
-- **Left, `Children`:** live children, numbered `1›` … `9›` like the panel, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
+- **Left, `Children`:** `⌂ Home` on top, then live children, numbered `1›` … `9›` like the panel, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
 - **Right, `Details`:** an open question first, in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`, then `Press f to answer in its pane` or `Press a to answer`). A child waiting for its next step gets a magenta box instead: `✋ api reported partial on order 3 — the lead didn't reply`, its Open questions (else its first line), and `m send order · c close · f open pane · n ask lead`. Then the header: badge and name, profile, state and review chip, checkout, `branch <name>@<sha>`, worktree (`merged`, `unmerged`), model, when it opened (and closed) and how long it ran. Then its open orders (`7 · working · <first line>`, `8 · queued · …`, an accepted but unreported earlier one as `6 · accepted · …`, which `x` can't cancel), its `goal` and `recap` (read from its session every 10 s), latest text, open questions, `⏰` after a reminder, and its timeline.
-- **Opens on** the child that most needs you, in the panel's order, else the first.
+- **Opens on** the child that most needs you (a question for you, an approval, `review?`, BLOCK, waiting for its next step, failed or stalled), in the panel's order, else on [Home](#home).
 
-**Focus.** Keys drive one side. The dashboard opens on the list: ↑/↓ select. `Enter` or → moves into the details, where ↑/↓ (`k`/`j`) scroll a line, Page Up/Page Down a page, Home/End to the ends; ← or `Esc` goes back. The focused side has its title and edges in the accent colour. `f` and every other letter key work from both sides. Page Up/Page Down, Shift+↑/↓ and Home/End scroll the details or `?` help from the list too. Each child keeps its scroll position while the dashboard is open; `?` starts at the top. The bottom edge names the focused side's keys, for example `↑↓ select · Enter details · f focus pane · PgUp/Dn ⇧↑↓ Home/End scroll 12–40 of 130 · Esc close`.
+**A child gone.** When the child on screen closes or disappears before the next frame, its keys (`f`, `p`, `m`, `a`, `x`, `c`, `n`, `r`, `Alt+N`) do nothing and the bottom edge says `web is gone`; the next frame selects the row now in its place. `Alt+N` focuses the child that had the number on screen.
+
+**Focus.** Keys drive one side. The dashboard opens on the list: ↑/↓ select, `⌂ Home` included. `Enter` or → moves into the details, where ↑/↓ (`k`/`j`) scroll a line, Page Up/Page Down a page, Home/End to the ends; ← or `Esc` goes back. The focused side has its title and edges in the accent colour. `f` and every other letter key work from both sides. Page Up/Page Down, Shift+↑/↓ and Home/End scroll the details or `?` help from the list too. Each child keeps its scroll position while the dashboard is open; `?` starts at the top. The bottom edge names the focused side's keys, for example `↑↓ select · Enter details · f focus pane · PgUp/Dn ⇧↑↓ Home/End scroll 12–40 of 130 · Tab tabs · Esc close`.
 
 **Timeline.** Everything that happened with the child, oldest order first, all expanded:
 
@@ -129,9 +156,40 @@ It's built only from records: the lead session, the child's `orders.json`, `revi
 | `✗` failed or stalled | `p` peeks at what broke; `f` focuses its pane |
 | working | Nothing; `p` peeks, `x` cancels the order |
 
+### Home
+
+The details of the `⌂ Home` row: what the flock is at, when nothing needs you.
+
+```
+├─ Children ─────────────────────┬─ Details ─────────────────────────────────────────────────────────────────┤
+│ ›    ⌂ Home                    │ ⌂ Home                                                                    │
+│   1› ⠋ ◆5 api                  │                                                                           │
+│   2› ⠙ ◆6 web                  │ goal     ◎ Ship odds-api v2 with the new price format · active · 1/3      │
+│   3› ○ ◆7 db                   │ checks                                                                    │
+│                                │ ticket   ODDS-1                                                           │
+│                                │                                                                           │
+│                                │ Needs you                                                                 │
+│                                │  Nothing needs you                                                        │
+│                                │                                                                           │
+│                                │ children 2 working · 1 idle                                               │
+│                                │                                                                           │
+│                                │ Latest events · e opens the Feed                                          │
+│                                │   08:01 api ← lead: spawned with order 1 · Goal: ship the odds endpoint   │
+│                                │   08:05 web ? asks YOU question 1: Which port?                            │
+│                                │   08:09 api ✓ reported done on order 1 · feat/ODDS-1@abc1234              │
+│                                │   08:16 api ◆ review rv-1 on order 1 @abc1234: OK                         │
+│                                │   08:20 db ← you: info · schema frozen                                    │
+│                                │                                                                           │
+│                                │ switches ○ autospawn | ● autoclose | review ask ×1 · , settings           │
+```
+
+- The goal with its checks (`1/3`) and ticket; **Needs you**: each child that needs you, most urgent first, with its next key (`● web  asking … → a answer`), else `Nothing needs you`; the state counts and how many children are closed; the last 5 flock events; the switches.
+- `Enter` (or →) moves into Home's details: ↑/↓ pick one of the events (the newest first) and `Enter` opens it as the Feed's `Enter` does: a child's event opens its timeline entry, any other one opens the Feed on it with its full text.
+- `/fl` opens on Home when nothing needs you; `/fl progress` always does. With something to do it opens on that child, and Home is the list's top row.
+
 ### Feed
 
-`e` swaps the list and details for the feed: every flock event of every child, oldest first, the newest selected at the bottom on open. Each line is `HH:MM` and the event's chip, which starts with the child: `08:09 api ✓ reported done on order 1 · feat/odds@abc1234`, `08:05 web ? asks YOU question 1: Which port?`, `08:17 api ← lead: order 2 · Fix the P0`, `08:20 db ✗ exited with code 1`. Warnings are amber, errors red, and events you haven't seen yet bold.
+`e` (or `/fl feed`) shows the Feed tab: every flock event of every child, oldest first, the newest selected at the bottom on open. Each line is `HH:MM` and the event's chip, which starts with the child: `08:09 api ✓ reported done on order 1 · feat/odds@abc1234`, `08:05 web ? asks YOU question 1: Which port?`, `08:17 api ← lead: order 2 · Fix the P0`, `08:20 db ✗ exited with code 1`. Warnings are amber, errors red, and events you haven't seen yet bold.
 
 ```
 ├─ Feed · all children · all kinds ───────────────────────────────────────┤
@@ -144,23 +202,79 @@ It's built only from records: the lead session, the child's `orders.json`, `revi
 │   08:16 api ◆ review rv-1 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1      │
 │ › 08:20 db ✗ exited with code 1                                         │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ c child: all  k kind: all  Enter open  e back  Esc back                 │
+│ c child: all  k kind: all  Enter open  Tab next tab  ? keys  Esc back   │
 ╰ ↑↓ select · Enter open · c child: all · k kind: all · PgUp/Dn Home/End ─╯
 ```
 
 - `c` filters by child: all, then each child with events in the list's order, then all again. `k` filters by kind: all, reports, questions (and their answers), reviews (and gate decisions), errors.
-- `Enter` on an event of a child with an id (an order, question, review or report) closes the feed onto that child's details, scrolled to its timeline entry, and counts the child as seen. On any other event it shows the event's full text under it; `Enter` again folds it. ↑/↓, Page Up/Page Down and End scroll through a long text first, then move to the next event.
+- `Enter` on an event of a child with an id (an order, question, review or report) switches to Children on that child's details, scrolled to its timeline entry, and counts the child as seen. On any other event it shows the event's full text under it; `Enter` again folds it. ↑/↓, Page Up/Page Down and End scroll through a long text first, then move to the next event.
 - Only the last 500 events are drawn. Moving above the first one loads 500 more (`↑ 700 older events: move up to load`).
-- `e` or `Esc` goes back to the children.
+- `e` or `Esc` goes back to Children. The Feed keeps its filters and selection while the dashboard is open, also across the dialogs of other keys.
 
 The feed starts with this version: a session with flock messages from before it shows `(events before <date> are in each child's timeline)` at the top. Every message a child sends the lead, every order, answer, info or cancel you or the lead send, and the review gate's decisions are events; [reference.md](reference.md#flock-event-log) lists them.
+
+### Worktrees tab
+
+`w` (or `/fl worktrees`) lists the flock worktrees of every repository this session's children used, one per line as [workflow.md](workflow.md#close) describes:
+
+```
+├─ Worktrees · 3 · 1 to prune ───────────────────────────────────────────────────────────────────────────────┤
+│   ✓ prune  /Users/me/r/api/.worktrees/api-1a2b · feat/ODDS-1 · merged into main · clean · no child running │
+│   • keep   /Users/me/r/web/.worktrees/web-3c4d · pi-intent/web-3c4d · not merged into main · clean · child…│
+│ › • keep   /Users/me/r/web/.worktrees/docs-9f00 · feat/MINE-7 · not flock's (branch changed) · no child ru…│
+│                                                                                                            │
+│ feat/MINE-7 stays: not flock's (branch changed)                                                            │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Enter why kept  p prune all merged  Tab next tab  ? keys  Esc back                                         │
+╰ ↑↓ select · Enter prune or why it stays · p prune all merged · Esc back ───────────────────────────────────╯
+```
+
+- `Enter` on a `✓ prune` line prunes it after the usual confirmation (`Prune 1 merged, clean worktree?`). On a `• keep` line it says why it stays: `not clean: uncommitted changes`, `a child is running in it`, `not merged into main`, `not flock's (branch changed)`. A worktree that isn't flock's is never pruned.
+- `p` prunes every `✓ prune` one after one confirmation; with none, the tab says so.
+- The list is read when the tab opens and again after a prune. The reason a worktree stays keeps the tab's last row, so it shows however long the list is.
+
+### Goal tab
+
+`g` (or `/fl goal`, `/fl goal show`) shows the goal:
+
+```
+├─ Goal · 1/3 checks ────────────────────────────────────────────────────────────────────────────────────────┤
+│ ◎ Ship odds-api v2 with the new price format                                                               │
+│                                                                                                            │
+│ status   active                                                                                            │
+│ ticket   ODDS-1                                                                                            │
+│ lead may push, deploy-repo                                                                                 │
+│                                                                                                            │
+│ Checks · 1/3 checks                                                                                        │
+│   ✓ 1. provider and consumer contract tests pass                                                           │
+│ › • 2. docs updated                                                                                        │
+│   • 3. deployed to nonprod                                                                                 │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ a add check  Space accept/uncheck  s new objective  t ticket  p pause  C complete  X clear  Tab next tab   │
+│ ? keys  Esc back                                                                                           │
+╰ ↑↓ select a check · Space accept/uncheck · Esc back ───────────────────────────────────────────────────────╯
+```
+
+| Key | Does | When |
+| --- | --- | --- |
+| `↑` / `↓`, `k` / `j` | Select a check, scrolled into view | |
+| `PgUp` / `PgDn`, `Home` / `End` | Scroll the tab (a long objective) without moving the selection | |
+| `a` | Add an acceptance check (an input opens) | active |
+| `Space` | Accept the selected check, or uncheck an accepted one | active, with checks |
+| `s` | Set a new objective (an editor opens); its checks start over, so with checks it asks first (`Replace the objective? Its 2 checks start over.`); the ticket and `lead-may` stay | always |
+| `t` | Set the ticket key, or `none` | with a goal |
+| `p` | Pause, or resume a paused goal | active or paused |
+| `C` | Complete (asks first) | active |
+| `X` | Clear (asks first) | with a goal |
+
+Each runs the same `/fl goal` command. `lead-may` and `notes` are set with `/fl goal lead-may …` and `/fl goal notes …`.
 
 ### Unread
 
 A child has unread events when something happened with it after you last looked at it: you look at it when its details have the focus for a second, or when `Enter` in the feed opens it. Your own sends from the dashboard count as seen.
 
 - The list puts `•` before its name: `● • ◆3 api`.
-- Its timeline has an amber `── new ──` rule before the first entry you haven't seen, kept where it was until the dashboard closes. There is none when you have never looked at the child or nothing is new.
+- Its timeline has an amber `── new ──` rule before the first entry you haven't seen, kept where it was until you close the dashboard with `Esc`. There is none when you have never looked at the child or nothing is new.
 - The feed shows its unseen events bold.
 - The panel header and the dashboard title end in `• 2 new`: how many children have unread events. A narrow panel drops it after the name, short counts and goal badge, before the switches.
 
@@ -182,25 +296,27 @@ Where the full content is (`Ctrl+Alt+F` opens the dashboard):
 | `subagent_review` row | the child's reviews (`Alt+N`), and the feed's gate event (`e`) |
 | lead-role nudge, an automatic recap starting, a question still open in a child's pane (reminder) | the feed (`e`); these are no longer toasts |
 
-## Settings panel
+## Settings tab
 
-`/fl settings` (or `,` in the dashboard) shows the lead's six settings:
+`/fl settings` (or `,` in the dashboard) shows the lead's seven settings in the dashboard's Settings tab:
 
 ```
-╭ ⚙ flock settings ────────────────────────────────────────────╮
-│ › delegate     ● on                                          │
-│   autospawn    ○ off                                         │
-│   autoclose    ● on                                          │
-│   review       off  [ask]  auto  always                      │
-│   rounds       ‹ 1 ›                                         │
-│   recap        ● on · 120 s                                  │
-│   transcript   [compact]  full                               │
-╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯
+├─ ⚙ Settings ───────────────────────────────────────────────────┤
+│  › delegate     ● on                                           │
+│    autospawn    ○ off                                          │
+│    autoclose    ● on                                           │
+│    review       off  [ask]  auto  always                       │
+│    rounds       ‹ 1 ›                                          │
+│    recap        ● on · 120 s                                   │
+│    transcript   [compact]  full                                │
+├────────────────────────────────────────────────────────────────┤
+│ ↑↓ choose  Space/←→ change  Tab next tab  ? keys  Esc back     │
+╰ ↑↓ choose · Space/←→ change · Esc back ────── Ctrl+Alt+D/S/C/R ╯
 ```
 
 - ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose, recap and transcript. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
-- Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`. Autospawn, review and rounds are dim while delegate is off.
-- The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` returns to the dashboard when you came from there.
+- Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`; the dashboard then comes back on this tab and row. Autospawn, review and rounds are dim while delegate is off.
+- The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` goes back to Children.
 - Pi saves all seven as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1, transcript `compact`; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
 
 ## Child card
@@ -268,7 +384,7 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 
 One colour per state: blue working, amber asking and needs approval, magenta reported and waiting, green ready to close, orange interrupted, red failed, grey idle and parked. Asking, needs approval and waiting for next step pulse to bold-inverse; lead reading, next order queued, parked and a reported child you typed in stay calm; failed stays steady red. The `◆` badge colour says which child, not its state. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall.
 
-`l` in the dashboard (or `/fl legend`) shows the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck.
+`l` in the dashboard (or `/fl legend`) opens the Legend tab with the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck.
 
 ## Layout, peek and focus
 

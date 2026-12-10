@@ -1,5 +1,5 @@
 // flock-command.ts and flock-dashboard.ts.
-import { createMockExtensionApi } from "./helpers.ts";
+import { createMockExtensionApi, dashboardUi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
@@ -12,7 +12,7 @@ import { legendLines } from "../pi-extension/subagents/panel.ts";
 import { buildTimeline } from "../pi-extension/subagents/timeline.ts";
 
 describe("/flock command (flock-command.ts)", async () => {
-  const { childMenuItems, goalMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
+  const { childMenuItems, flockCompletions, runFlock } = await import("../pi-extension/subagents/flock-command.ts");
   const children = [
     { name: "api", label: "◆5 api · active · wo-7" },
     { name: "web", label: "◆6 web · waiting" },
@@ -20,7 +20,7 @@ describe("/flock command (flock-command.ts)", async () => {
   const profiles = [{ name: "repo", description: "Per-repo agent" }, { name: "scout", description: "Read-only recon" }];
   /** Dashboard data for the two children: api works on wo-7 (wo-8 queued), web asks q-2 for the user. */
   const dashboardData = (over: any = {}) => ({
-    title: "🦆 ● flock · 1 active · 1 asking", flockOn: true, autoSpawn: false,
+    name: "🦆 ● flock", title: "1 active · 1 asking", flockOn: true, autoSpawn: false,
     children: [
       { name: "api", glyph: "⠋", identity: "◆5 api", status: "active · bash 12s", cwd: "/r/api", branch: "pi-intent/api-1", order: "wo-7", queued: ["wo-8"], snippet: "running npm test", questions: [], reminded: false },
       { name: "web", glyph: "?", identity: "◆6 web", status: "asking 2m · q-2 → YOU", cwd: "/r/web", queued: [], questions: [{ id: "q-2", re: "wo-3", audience: "user", question: "v1 or v2?" }], reminded: true, report: { re: "wo-2", chip: "◐ partial", text: "Status: partial\nChanges: x" } },
@@ -32,9 +32,11 @@ describe("/flock command (flock-command.ts)", async () => {
 
   /**
    * Fake host + ui: `answers` feeds select/input/editor/confirm in order; `keys` holds the keys typed
-   * into each dashboard opening (Esc is pressed twice after them); every call is recorded.
+   * into each dashboard opening (Esc is pressed three times after them); every call is recorded. Nothing needs the
+   * user in dashboardData, so `/flock` opens on Home (DX-8): a DOWN first selects api, unless `home` keeps it there.
    */
-  function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData(), extra: any = {}) {
+  function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData(), extra: any = {}, home = false) {
+    if (!home && keys.length) keys[0] = [DOWN, ...keys[0]];
     const calls: string[] = [];
     /** Bodies of the confirm dialogs, in order. */
     const confirms: string[] = [];
@@ -52,12 +54,13 @@ describe("/flock command (flock-command.ts)", async () => {
       notify: (text: string) => { calls.push(`notify:${text}`); },
       custom: (factory: Function, options: any) => new Promise((done) => {
         calls.push(`dashboard${options?.overlay ? "" : " (not an overlay)"}`);
-        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
-        for (const key of keys.shift() ?? []) view.handleInput(key);
+        // Closed (a pick), pi drops the overlay: no more keys reach it.
+        let closed = false;
+        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, (pick: unknown) => { closed = true; done(pick); });
+        for (const key of keys.shift() ?? []) if (!closed) view.handleInput(key);
         screens.push(view.render(120));
-        // Esc twice: the first leaves the details (DT-2) or closes; a second on a closed dashboard does nothing.
-        view.handleInput(ESC);
-        view.handleInput(ESC);
+        // Esc up to three times: out of another tab (DX-7), out of the details (DT-2), closed.
+        for (let i = 0; i < 3 && !closed; i++) view.handleInput(ESC);
       }),
     } } as any;
     const host = {
@@ -66,7 +69,6 @@ describe("/flock command (flock-command.ts)", async () => {
       profiles: () => profiles,
       progress: async () => { calls.push("progress"); },
       recap: async (_: any, args: string) => { calls.push(`recap${args ? ` ${args}` : ""}`); },
-      legend: async () => { calls.push("legend"); },
       focus: (_: any, name: string) => calls.push(`focus ${name}`),
       peek: async (_: any, name: string) => { calls.push(`peek ${name}`); },
       close: (_: any, name: string) => calls.push(`close ${name}`),
@@ -84,6 +86,7 @@ describe("/flock command (flock-command.ts)", async () => {
       leftBehind: () => [],
       worktrees: () => [],
       pruneWorktree: () => undefined,
+      reviewDialogs: async () => { calls.push("dialogs"); },
       ...extra,
     };
     return { calls, confirms, screens, run: (args: string) => runFlock(args, ctx, host as any) };
@@ -95,19 +98,10 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(labels({ persistent: false, toolsShown: false }), ["Back to lead", "Tools list: hidden → show"]);
   });
 
-  it("builds the goal submenu from the goal state", () => {
-    const goalLabels = (goal: any) => goalMenuItems(goal).map((item: any) => item.label);
-    assert.deepEqual(goalLabels(undefined), ["Set goal…"]);
-    assert.deepEqual(goalLabels({ status: "active", criteria: ["a"] }), ["Add acceptance check… (1/12)", "Accept or uncheck a check… (0/1 checks)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
-    assert.deepEqual(goalLabels({ status: "active", criteria: [] }), ["Add acceptance check… (0/12)", "Lead may also…", "Show", "Pause", "Complete…", "Clear…"]);
-    assert.deepEqual(goalLabels({ status: "paused", criteria: [] }), ["Resume…", "Lead may also…", "Show", "Clear…"]);
-    assert.deepEqual(goalLabels({ status: "complete", criteria: [] }), ["Set new goal…", "Show", "Clear…"]);
-  });
-
   it("runs each direct action without a menu", async () => {
     const h = harness({ children });
-    for (const args of ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
-    assert.deepEqual(h.calls, ["progress", "recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal show", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "confirm:Turn flock mode off?", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
+    for (const args of ["recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal ticket ABC-1", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
+    assert.deepEqual(h.calls, ["recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal ticket ABC-1", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "confirm:Turn flock mode off?", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
@@ -147,29 +141,20 @@ describe("/flock command (flock-command.ts)", async () => {
     await h.run("peek nobody");
     assert.deepEqual(h.calls.at(-1), "peek api");
 
-    h = harness({}, ["Set goal…", "the objective"]);
-    await h.run("goal");
-    assert.deepEqual(h.calls, ["select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set the objective"]);
+    // DX-7: no subcommand, show or an unknown one: the Goal tab; set, check and lead-may without text ask for it.
+    for (const args of ["goal", "goal show", "goal bogus"]) {
+      h = harness();
+      await h.run(args);
+      assert.deepEqual(h.calls, ["dashboard"], args);
+    }
 
     h = harness({ goal: { status: "active", criteria: [] } }, ["a check"]);
     await h.run("goal check");
     assert.deepEqual(h.calls, ["input:Acceptance check (max 500 chars)", "goal check a check"]);
 
-    h = harness({ goal: { status: "active", criteria: [], leadMay: ["push"] } }, ["Lead may also…", "push, tag"]);
-    await h.run("goal");
-    assert.deepEqual(h.calls.slice(1), ["input:Lead may also (comma list, or none)", "goal lead-may push, tag"]);
-
-    // g → Accept or uncheck: an open check is accepted, an accepted one unchecked; Esc goes back to the goal menu.
-    const checks = { status: "active", criteria: ["tests  pass", "docs"], accepted: [true] };
-    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", "• 2. docs"]);
-    await h.run("goal");
-    assert.deepEqual(h.calls.slice(1), ["select:Accept or uncheck a check [✓ 1. tests pass | • 2. docs]", "goal check 2"]);
-    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", "✓ 1. tests pass"]);
-    await h.run("goal");
-    assert.equal(h.calls.at(-1), "goal uncheck 1");
-    h = harness({ goal: checks }, ["Accept or uncheck a check… (1/2 checks)", undefined, "Show"]);
-    await h.run("goal");
-    assert.equal(h.calls.at(-1), "goal show");
+    h = harness({ goal: { status: "active", criteria: [], leadMay: ["push"] } }, ["push, tag"]);
+    await h.run("goal lead-may");
+    assert.deepEqual(h.calls, ["input:Lead may also (comma list, or none)", "goal lead-may push, tag"]);
 
     h = harness({}, ["scout — Read-only recon", "", ""]);
     await h.run("spawn nope");
@@ -218,11 +203,11 @@ describe("/flock command (flock-command.ts)", async () => {
   });
 
   it("returns to the dashboard after each sub-dialog; Esc closes it", async () => {
-    // g → Goal → Esc → dashboard → s → profile → Esc in editor → profile list → Esc → dashboard → Esc.
-    const h = harness({}, [undefined, "repo — Per-repo agent", "", undefined, undefined], [["g"], ["s"], []]);
+    // m → Esc → dashboard → s → profile → Esc in editor → profile list → Esc → dashboard → Esc.
+    const h = harness({}, [undefined, "repo — Per-repo agent", "", undefined, undefined], [["m"], ["s"], []]);
     await h.run("");
     assert.deepEqual(h.calls.map((call) => call.replace(/ \[.*\]$/, "")), [
-      "dashboard", "select:Goal", "dashboard", "select:Spawn agent", "input:Name for the repo child (lowercase; empty: repo-2)", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "dashboard",
+      "dashboard", "select:Message api", "dashboard", "select:Spawn agent", "input:Name for the repo child (lowercase; empty: repo-2)", "editor:Task for repo (empty: wait for instructions)", "select:Spawn agent", "dashboard",
     ]);
   });
 
@@ -275,13 +260,12 @@ describe("/flock command (flock-command.ts)", async () => {
     one.children[0].queued = [];
     assert.deepEqual(await run(["x"], [true], {}, one), ["dashboard", "confirm:Cancel order 7 for api?", "message cancel api re wo-7: ", "dashboard"]);
     assert.deepEqual(await run(["x"], [false], {}, one), ["dashboard", "confirm:Cancel order 7 for api?", "dashboard"]);
-    assert.deepEqual(await run(["l"]), ["dashboard", "legend", "dashboard"]);
-    assert.deepEqual(await run(["w"]), ["dashboard", "notify:No flock worktrees in the repos this session's children used.", "dashboard"]);
+    // DX-7: l, w, g and , switch tabs in place: nothing runs, nothing reopens.
+    for (const key of ["l", "w", "g", ",", "e"]) assert.deepEqual(await run([key]), ["dashboard"], key);
     // FS-1: the switches flip in place: no second dashboard opening.
     assert.deepEqual(await run(["o"]), ["dashboard", "flock false"]);
     assert.deepEqual(await run(["u"]), ["dashboard", "autospawn true"]);
     assert.deepEqual(await run(["d"]), ["dashboard", "autoclose true"]);
-    assert.deepEqual(await run(["g"], ["Set goal…", "ship it"]), ["dashboard", "select:Goal [Set goal…]", "editor:Goal objective (max 2000 chars)", "goal set ship it", "dashboard"]);
     assert.deepEqual(await run(["s"], ["scout — Read-only recon", "", "map auth"]), ["dashboard", "select:Spawn agent [repo — Per-repo agent | scout — Read-only recon]", "input:Name for the scout child (lowercase; empty: scout-2)", "editor:Task for scout (empty: wait for instructions)", "spawn scout as scout-2: map auth", "dashboard"]);
   });
 
@@ -399,7 +383,9 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 32, "80% of 40 rows");
     assert.ok(raw.every((line: string) => visibleWidth(line) === 110), "every line spans the overlay");
     const text = lines.join("\n");
-    assert.match(lines[0], /^╭ 🦆 ● flock · 1 active · 1 asking ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
+    // DX-7: the tabs after the name; too narrow for all of them beside the switches, only the current one.
+    assert.match(lines[0], /^╭ 🦆 ● flock · \[Children\] · 1 active · 1 asking ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
+    assert.match(plainText(view.render(200))[0], /^╭ 🦆 ● flock · \[Children\] Feed Worktrees Goal Settings Legend · 1 active · 1 asking ─+ ○ autospawn/);
     assert.match(text, /◎ Ship odds-api v2 · active · 1\/2 checks/);
     assert.match(text, /✓ 1\. tests pass/);
     assert.match(text, /• 2\. docs/);
@@ -495,27 +481,29 @@ describe("/flock command (flock-command.ts)", async () => {
       const view = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children }), () => {}, selected);
       const raw = view.render(120);
       const selectedRow = raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).find((line: string) => line.includes("›"))!;
-      return { raw, selected: selectedRow.match(/› · (\S+)/)![1], bar: raw.find((line: string) => line.includes("peek"))! };
+      return { raw, selected: selectedRow.match(/› (?:· (\S+)|⌂ Home)/)![1] ?? "Home", bar: raw.find((line: string) => line.includes("peek"))! };
     };
     assert.equal(open([kid("api"), done, leadQ, review, userQ]).selected, "smoke");
     assert.equal(open([kid("api"), done, leadQ, review]).selected, "web");
     assert.equal(open([kid("api"), done, failed, review]).selected, "web");
     assert.equal(open([kid("api"), leadQ, done, failed]).selected, "ci", "UX-3: a failure before a close");
-    assert.equal(open([kid("api"), leadQ, done]).selected, "docs");
-    assert.equal(open([kid("api"), leadQ]).selected, "api", "nothing urgent: the first child");
+    // DX-8: ready to close and a question only for the lead need nothing of you: Home.
+    assert.equal(open([kid("api"), leadQ, done]).selected, "Home");
+    assert.equal(open([kid("api"), leadQ]).selected, "Home", "nothing urgent: Home");
     assert.equal(open([kid("api"), userQ], "api").selected, "api", "reopening keeps the chosen child");
 
     // The recommended key is inverse in its state colour; other keys stay plainly lit.
     const inverse = (phase: keyof typeof PALETTE, label: string) => `${PALETTE[phase].ansi}\x1b[1;7m ${label} \x1b[0m`;
     assert.ok(open([userQ]).bar.includes(inverse("question", "a answer")));
-    assert.ok(open([leadQ]).bar.includes(inverse("question", "a answer")));
+    assert.ok(open([leadQ], "lead-q").bar.includes(inverse("question", "a answer")));
     assert.ok(open([review]).bar.includes(inverse("reported", "f focus")));
-    assert.ok(open([done]).bar.includes(inverse("done", "c close")));
+    assert.ok(open([done], "docs").bar.includes(inverse("done", "c close")));
     assert.ok(open([failed]).bar.includes(inverse("failed", "p peek")), "UX-3: peek at what broke");
-    assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "no next step, no highlight");
+    assert.ok(!open([kid("api")], "api").bar.includes("\x1b[1;7m"), "no next step, no highlight");
+    assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "Home: no next step");
 
     // A lead question gets the same banner, addressed to the lead.
-    const lead = open([leadQ]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    const lead = open([leadQ], "lead-q").raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     assert.match(lead, /╭─ QUESTION 5 FOR THE LEAD ─+╮/);
     assert.match(lead, /│ Which port\? +│/);
     // Several questions: the user's leads the banner, all are listed.
@@ -525,7 +513,7 @@ describe("/flock command (flock-command.ts)", async () => {
 
     // Item 16: the details list each open question (id, first line) and each open order (id, state, first line).
     const busy = { ...kid("x", "question", [{ id: "q-7", re: "wo-3", question: "Which port?\nWe use 8080 today." }, { id: "q-8", question: "Rename it?" }]), order: "wo-3", queued: ["wo-4"], orderTexts: { "wo-3": "Add the port flag", "wo-4": "Update the docs" } };
-    const status = open([busy]).raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    const status = open([busy], "x").raw.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     assert.match(status, /orders +3 · working · Add the port flag/);
     assert.match(status, /│ +4 · queued · Update the docs/);
     assert.match(status, /question 7 on order 3  Which port\? +│/);
@@ -539,7 +527,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const kid = (questions: any[]) => ({ name: "web", glyph: "?", identity: "web", status: "", queued: [], questions, reminded: false, attention: "question" });
     const inPane = { id: "q-1", audience: "user", question: "Ship?", inPane: true };
     const toLead = { id: "q-2", audience: "orchestrator", question: "Port?" };
-    const render = (questions: any[]) => new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children: [kid(questions)] }), () => {}).render(120);
+    const render = (questions: any[]) => new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children: [kid(questions)] }), () => {}, "web").render(120);
     const bar = (questions: any[]) => render(questions).find((line: string) => line.includes("peek"))!;
     const inverse = (label: string) => `${PALETTE.question.ansi}\x1b[1;7m ${label} \x1b[0m`;
     assert.ok(bar([inPane]).includes(inverse("f focus")), "f is the next step");
@@ -638,7 +626,7 @@ describe("/flock command (flock-command.ts)", async () => {
     let lines = text();
     assert.equal(lines.length, 16);
     assert.doesNotMatch(lines.join("\n"), /Esc +close the dashboard/);
-    assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+    assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Tab tabs · Esc close ─+╯$/);
     let seen = lines.join("\n");
     for (let i = 0; i < 9; i++) {
       view.handleInput(PGDN);
@@ -648,7 +636,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.equal(lines.length, 16);
     assert.match(lines.join("\n"), /Esc +close the dashboard/);
     assert.match(seen, /PgUp\/Dn +scroll the details or this help/);
-    assert.match(lines.at(-1)!, /Home\/End scroll \d+–(\d+) of \1 · Esc close/, "scrolled to the end");
+    assert.match(lines.at(-1)!, /Home\/End scroll \d+–(\d+) of \1 · Tab tabs · Esc close/, "scrolled to the end");
     // The details scroll too; the selection stays on web and the list still shows both children.
     view.handleInput("?");
     assert.match(text().join("\n"), /QUESTION 2 FOR YOU/);
@@ -665,18 +653,22 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.notEqual(at, "1");
     // Another child starts at the top of its details; back on web, its position is kept (DT-2).
     view.handleInput("\x1b[A");
-    assert.match(text().at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · (PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · )?Esc close ─+╯$/);
+    assert.match(text().at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · (PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · )?Tab tabs · Esc close ─+╯$/);
     view.handleInput("\x1b[B");
     assert.equal(text().at(-1)!.match(/scroll (\d+)–/)![1], at);
   });
 
-  it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {
-    let h = harness({}, [], [["l"]]);
+  it("opens the Legend tab from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {
+    // DX-7: l switches to the Legend tab in place, /flock legend opens on it; no separate overlay.
+    let h = harness({}, [], [["l"]], dashboardData({ legend: legendLines }));
     await h.run("");
-    assert.deepEqual(h.calls, ["dashboard", "legend", "dashboard"]);
-    h = harness();
+    assert.deepEqual(h.calls, ["dashboard"]);
+    const tab = h.screens[0].map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    assert.match(tab, /├─ Legend · what the colours mean ─+┤/);
+    assert.match(tab, /\[Legend\]/);
+    h = harness({}, [], [[]], dashboardData({ legend: legendLines }), {}, true);
     await h.run("legend");
-    assert.deepEqual(h.calls, ["legend"]);
+    assert.match(h.screens[0].join("\n"), /Legend · what the colours mean/);
 
     const { PALETTE } = paletteModule;
     const lines: string[] = legendLines();
@@ -687,31 +679,18 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.ok(plain.some((line) => /◆1 .*identity/.test(line)));
     assert.ok(plain.some((line) => line.startsWith("⏰")));
 
-    // Same scrollable view as Progress: title, lines, Esc closes.
+    // The lead's /flock legend and /flock progress open the dashboard: the Legend tab, and Home with the goal's n/total.
     const { api, registeredCommands } = createMockExtensionApi();
     api.getActiveTools = () => [];
     (subagentsModule as any).default(api);
-    const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-    let rendered: string[] = [];
-    const ctx = { hasUI: true, sessionManager: { getBranch: () => [] }, ui: {
-      select: async () => "Legend",
-      custom: (factory: Function) => new Promise<void>((done) => {
-        const view = factory({ terminal: { rows: 40 }, requestRender() {} }, theme, {}, done);
-        rendered = view.render(100);
-        view.handleInput("\x1b");
-      }),
-    } };
-    await registeredCommands.find((c: any) => c.name === "flock").handler("legend", ctx);
-    assert.match(rendered[0], /^Legend/);
-    assert.match(rendered.at(-1)!, /Esc close/);
-
-    // `/flock progress` shows the goal with n/total and the numbered checks.
+    const screens: string[][] = [];
     const goal = { objective: "ship it", criteria: ["tests pass", "docs"], status: "active", accepted: [false, true] };
-    ctx.sessionManager.getBranch = () => [{ type: "custom", customType: "pi-orchestrator-goal", data: goal }];
-    await registeredCommands.find((c: any) => c.name === "flock").handler("progress", ctx);
-    const progress = rendered.join("\n");
-    assert.match(progress, /Goal: ship it · 1\/2 checks/);
-    assert.match(progress, /• 1\. tests pass\n✓ 2\. docs/);
+    const ctx = { hasUI: true, sessionManager: { getBranch: () => [{ type: "custom", customType: "pi-orchestrator-goal", data: goal }] }, ui: { custom: dashboardUi([[], []], screens), notify() {}, setWidget() {}, setStatus() {} } };
+    const flock = registeredCommands.find((c: any) => c.name === "flock");
+    await flock.handler("legend", ctx);
+    assert.match(screens[0].join("\n"), /├─ Legend · what the colours mean[^]*waiting for next step/);
+    await flock.handler("progress", ctx);
+    assert.match(screens[1].join("\n"), /⌂ Home[^]*Nothing needs you/);
 
     // `/flock recap` reaches the lead's recap; there is no top-level /recap.
     assert.ok(!registeredCommands.some((c: any) => c.name === "recap"));
@@ -723,8 +702,8 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "settings", "as", "ac", "rv ", "rr "]);
-    assert.deepEqual(complete("p"), ["progress|Goal, children and recap", "peek |Show a child pane without moving"]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "feed", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "settings", "as", "ac", "rv ", "rr "]);
+    assert.deepEqual(complete("p"), ["progress|Dashboard Home: goal, what needs you, counts and the latest events", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
     assert.deepEqual(complete("peek a"), ["peek api|◆5 api · active · wo-7"]);
