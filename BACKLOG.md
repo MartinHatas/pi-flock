@@ -122,6 +122,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | 15 | `Alt+1..9` focus child by badge | todo | |
 | 16 | `/progress` per-child table: last report status, branch/commit, open questions | done (b6bfc57) | |
 | 17 | Context window from model registry, not hardcoded | todo | |
+| DT-1 | Dashboard detail pane is a scrollable per-child timeline (live and closed): header (branch@sha, worktree, model, opened/closed, runtime), each order with full Goal/Acceptance, full reports, review rounds with full verdicts, `fixes rv-N` commit range since the reviewed sha (async git, cached per sha pair), gate decisions, questions and answers, infos, close notes; PgUp/PgDn, Shift+↑↓, Home/End, position indicator; Enter on a review line scrolls to it (verdict view removed); list collapses under 70 cols | done | user request: everything on the dashboard, no separate views. Built from lead session + orders.json + reviews.json + registry; `(not recorded)` for legacy entries |
 
 ## P2b: immersive UI and pane space (user request)
 

@@ -106,7 +106,7 @@ export type ReviewRecord = {
   verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; p2?: number; findings?: string[];
   /** When it started and finished (ms); missing in RG-1 records. */
   at?: number; doneAt?: number;
-  /** The reviewer's output, cut to REVIEW_TEXT_MAX: the dashboard's full verdict. */
+  /** The reviewer's output, cut to REVIEW_TEXT_MAX: the dashboard timeline's full verdict. */
   text?: string;
 };
 /** A review target's size, for the auto hint. */
@@ -120,7 +120,7 @@ type Stat = { commits: number; files: number; added: number; deleted: number };
  * `capped`: passed on unreviewed past the round cap, after `rounds` of `max` reviews. `contractChanges`, `verification`:
  * the report's, for the reviewer's task. `at`: when it was decided (ms).
  */
-type Decision = {
+export type Decision = {
   child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string;
   lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; stat?: Stat;
   delivered?: boolean; delegated?: boolean; left?: ReviewMode; capped?: { rounds: number; max: number }; at?: number;
@@ -192,6 +192,12 @@ const reviewNumber = (id: string) => Number(id.slice(3)) || 0;
 /** A child's reviews, oldest first. */
 export function childReviews(registryDir: string | undefined, child: string): ReviewRecord[] {
   return Object.values(store(registryDir).reviews).filter((record) => record.child === child).sort((a, b) => reviewNumber(a.id) - reviewNumber(b.id));
+}
+
+/** The gate's decisions on a child's reports (reviews.json), oldest first, with each one's `<child>/<report file>` key: the dashboard timeline. */
+export function childDecisions(registryDir: string | undefined, child: string): Array<Decision & { envelope: string }> {
+  return Object.entries(store(registryDir).decisions).filter(([, decision]) => decision.child === child)
+    .map(([envelope, decision]) => ({ ...decision, envelope })).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
 }
 
 /** The most of a reviewer's output a review keeps (reviews.json). */
@@ -813,22 +819,6 @@ export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registr
   save(reviewer.registryDir);
   updateWidget();
   return { line: `Review ${ref.id} of ${ref.child}${ref.re ? ` ${ref.re}` : ""} @${short(ref.sha)}: ${verdictLine(record)}`, record };
-}
-
-/** A review's full verdict for the dashboard: what it reviewed, its chip, then the reviewer's own words. */
-export function verdictLines(registryDir: string | undefined, id: string): { title: string; lines: string[] } | undefined {
-  const record = store(registryDir).reviews[id];
-  if (!record) return;
-  const state = recordState(record);
-  return {
-    title: `Review ${record.id} of ${record.child}${record.re ? ` ${record.re}` : ""} @${short(record.sha)} · round ${record.round} · ${REVIEW_PALETTE[state.phase].glyph} ${state.text}`,
-    lines: [
-      `Range ${short(record.base)}..${short(record.sha)}${record.branch ? ` (${record.branch})` : ""}${record.reviewer ? ` · reviewer ${record.reviewer}` : ""}${record.note ? ` · focus: ${record.note}` : ""}`,
-      ...(record.error ? [`Error: ${record.error}`] : []),
-      "",
-      ...(record.text ? record.text.split("\n") : record.findings?.length ? record.findings : ["(the reviewer's output was not kept)"]),
-    ],
-  };
 }
 
 /** What a review message's renderer needs: ids, verdict counts, its chip and its P0/P1 headlines. */

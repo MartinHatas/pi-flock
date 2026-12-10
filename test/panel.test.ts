@@ -930,7 +930,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       "New order — new work for api, one report",
       "Info — context only, no turn, no report",
     ]);
-    assert.match(text, /Report on order 1  ◐ partial/);
+    assert.match(text, /━━ order 1[^]*◐ report partial/);
     assert.match(text, /cwd +\/r\/api/);
     assert.equal(sentMessages.length, 1);
     const note = sentMessages[0];
@@ -956,7 +956,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     registerChild(dir, sessionDir, "lead", "old");
     registerChild(dir, sessionDir, "other", "stranger");
     rmSync(registerChild(dir, sessionDir, "lead", "gone"));
-    assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", sessionFile: join(dir, "old.jsonl"), agent: "repo", autoExit: false, cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
+    assert.deepEqual(closedChildren(leadDir, new Set(["api"])), [{ name: "old", sessionFile: join(dir, "old.jsonl"), registryDir: leadDir, agent: "repo", autoExit: false, cwd: dir, intent: "fix-login", lastReport: undefined }], "running, other sessions' and unreopenable children are left out");
     assert.deepEqual(closedChildren(join(sessionDir, "artifacts", "nobody"), new Set()), []);
   }));
 
@@ -1053,7 +1053,9 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const view = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([], on, new Map(), closed), (pick: any) => picks.push(pick));
     const raw = view.render(110);
     const text = strip(raw).join("\n");
-    assert.match(text, /report +on order 1 ✓ done/);
+    assert.match(text, /○ old repo  closed  ✓ done/);
+    // DT-1: its timeline keeps the report; the registry never kept its text.
+    assert.match(text, /━━ order 1[^]*✓ report done\s*│\n│[^│]*│ +report text \(not recorded\)/);
     assert.match(text, /checkout removed; spawn a fresh child/);
     assert.doesNotMatch(text, /m reopens it/);
     assert.ok(raw.some((line: string) => line.includes(`${paletteModule.PALETTE.ready.ansi}m reopen`)), "m is unlit");
@@ -1106,10 +1108,10 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       runningMap.delete(child.id);
       steps.push((view) => view.handleInput("m"));
       await flock();
-      assert.match(screens[1], /│ › ○ svc +│ ○ svc  closed/);
-      assert.match(screens[1], /profile +repo/);
+      assert.match(screens[1], /│ › ○ svc +│ ○ svc repo  closed  ✓ done · branch b@abc1234/);
       assert.match(screens[1], /intent +fix-login/);
-      assert.match(screens[1], /report +on order 1 ✓ done · branch b@abc1234/);
+      // DT-1: the same timeline as a live child, from the lead's records.
+      assert.match(screens[1], /━━ order 1[^]*✓ report done · b@abc1234/);
       assert.doesNotMatch(screens[1], /stranger/, "another session's closed child");
       assert.deepEqual(editors, ["Order for svc (reopens its session in a new pane)"]);
 

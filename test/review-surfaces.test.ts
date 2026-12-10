@@ -94,7 +94,7 @@ describe("panel", () => {
 });
 
 describe("dashboard", () => {
-  it("child detail lists one line per review round; ↓ picks a line; Enter focuses a running reviewer or shows a done verdict", async () => {
+  it("child detail lists each review round in its timeline; ↓ picks a line; Enter focuses a running reviewer or scrolls to a done verdict", async () => {
     const t = await reviewing();
     const phases = t.phases;
     let view = dashboardView([t.api, t.rv], panel as any, phases);
@@ -106,7 +106,7 @@ describe("dashboard", () => {
     const picks: any[] = [];
     const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick));
     let screen = dash.render(140).map(strip);
-    assert.ok(screen.some((line) => /│ Reviews  ◉ reviewing rv-1/.test(line)), screen.join("\n"));
+    assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ◉ reviewing rv-1 · review-api · running since/.test(line)), screen.join("\n"));
     dash.handleInput("\x1b[B"); // ↓ onto rv-1
     screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => /│ +› ↳ rv-1 r1/.test(line)), screen.join("\n"));
@@ -118,22 +118,26 @@ describe("dashboard", () => {
     view = dashboardView([t.api], panel as any, phases);
     assert.match(strip(view.children[0].reviews![0].line), /^rv-1 r1 @\w{7} ✗ BLOCK 1·P1 · 0s$/);
     screen = dash.render(140).map(strip);
-    assert.ok(screen.some((line) => line.includes("P1, missing test")), "the latest P0/P1 headlines");
-    assert.ok(screen.some((line) => line.includes("Enter verdict")));
+    assert.ok(screen.some((line) => line.includes("Enter show")));
     dash.handleInput("\r");
-    assert.deepEqual(picks.at(-1), { action: "verdict", name: "api", review: "rv-1" });
+    assert.deepEqual(picks.at(-1), { action: "focus", name: "review-api" }, "no pick: the details scroll instead");
+    screen = dash.render(140).map(strip);
+    assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ✗ BLOCK 1·P1 · P0 0 · P1 1 · review-api/.test(line)), screen.join("\n"));
+    assert.ok(screen.some((line) => line.includes("Finding: P1, missing test")), "the reviewer's findings");
     dash.handleInput("\x1b[A"); // back on the child
     dash.handleInput("r");
     assert.deepEqual(picks.at(-1), { action: "reviewNow", name: "api" });
   });
 
-  it("the verdict view shows the reviewer's full output", async () => {
+  it("the timeline shows the reviewer's full output", async () => {
     const t = await reviewing();
     completionMessage(t.rv, { name: t.rv.name, task: "", summary: "## Review\nAll good.\n- Finding: P2, naming\n- Merge verdict: OK", exitCode: 0, elapsed: 1 });
-    const { verdictLines } = await import("../pi-extension/subagents/review.ts");
-    const verdict = verdictLines(registryDir(), "rv-1")!;
-    assert.match(verdict.title, /^Review rv-1 of api wo-1 @\w{7} · round 1 · ✓ OK \+1 notes$/);
-    assert.ok(verdict.lines.includes("All good."));
+    const { timelineLines } = await import("../pi-extension/subagents/timeline.ts");
+    const view = dashboardView([t.api], panel as any, t.phases);
+    const lines = timelineLines(view.timeline!("api")!, 100).lines.map(strip);
+    const at = lines.findIndex((line) => / rv-1 round 1 ✓ OK \+1 notes · P0 0 · P1 0 · review-api · \d+s$/.test(line));
+    assert.ok(at >= 0, lines.join("\n"));
+    assert.deepEqual(lines.slice(at + 1, at + 3), ["    ## Review", "    All good."]);
   });
 });
 
