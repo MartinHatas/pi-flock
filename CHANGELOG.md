@@ -4,6 +4,7 @@
 
 - Added: `Alt+1` … `Alt+9` in the lead focus the pane of the child numbered `1›` … `9›` on its panel row and in the dashboard list (the panel's order, ready-to-close rows last; live children only), also while the dashboard is open. `Alt+N` past the last child does nothing; child panes have no Alt keys. The legend and the dashboard's `?` help list it. Terminals that send Option as a character (Warp by default) need "Option as Meta" for it; the dashboard's `f` works everywhere.
 - Changed: a finished child's context gauge (`18.0%/200k` under its result) takes the context window from Pi's model registry for the provider and model the child ran; the old guess by model family (claude 200k, gemini 1M, gpt-4o/4.1 128k) is only a fallback when the registry has no entry, and for results saved before this change.
+- Changed: README reworked into a short front page (pitch, Mermaid diagrams of the flock, a child's life and the review gate, quick start, daily workflow, essential commands and keys, settings, profiles, top troubleshooting). The detail moved to `docs/`: `workflow.md`, `delivery.md`, `review-gate.md`, `ui.md`, `reference.md`, `migrating.md`.
 
 ## [0.5.0] - 2026-12-10
 

@@ -1,0 +1,226 @@
+# What you see
+
+The lead's panel and dashboard, each child's card, the settings panel, the footer and the tmux pane borders. Every surface takes its words, glyphs and colours from one place (`palette.ts`), so they always agree.
+
+- [Flock panel](#flock-panel)
+- [Child states](#child-states)
+- [Who acts on a report](#who-acts-on-a-report)
+- [Flock dashboard](#flock-dashboard)
+- [Settings panel](#settings-panel)
+- [Child card](#child-card)
+- [Pi's footer](#pis-footer)
+- [Pane borders](#pane-borders)
+- [Colours](#colours)
+- [Layout, peek and focus](#layout-peek-and-focus)
+
+## Flock panel
+
+The lead shows one panel above its editor. Children don't; they have their own [card](#child-card). A `worker` that runs helpers of its own shows the panel while they run, without the numbers.
+
+```
+╭ 🦆 ● flock · ◉ IN PROGRESS · 1⠸ 1? 1✓ ──────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
+│ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
+│ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
+│ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
+│    ↳ asks YOU in its pane: "Ship v1 or v2 of the odds API?" · /fl → f to answer there            │
+│ 3› ✓ 25:02  ◆7 docs                                ready to close · merged · /flock → c to close │
+╰ ? web needs your answer · /fl then f ────────────── ⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k ╯
+```
+
+| Part | Shows |
+| --- | --- |
+| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`, plus `· ABC-1234` with a ticket), and the child count per state (`1 working · 1 asking`). The duck waddles while a child works. When space runs short, the header drops `🦆 ● flock`, then shortens the counts to glyphs (`1⠸ 1?`), then drops the goal badge. |
+| Header, right | The switches: `● autospawn \| ○ autoclose \| review ask ×1`. Green `●` on, dim `○` off; the review mode in its colour, then the round cap. |
+| Goal line | `◎ <objective> · 2/5 checks` (`no checks` without any). No goal, no line. |
+| Recap line | `↳ recap · 3m: <text>`, the lead's latest [recap](workflow.md#recap). No recap, no line. |
+| Child rows | A dim number (`1›` … `9›`, see [Focus a child](#focus-a-child-alt19)), state glyph, elapsed time, badge and name, `⏰` after a reminder, open orders (`order 7 +2 queued`), the intent (or the profile when it isn't `repo`), and a state label on the right. No path: the checkout is on the card and in the dashboard. A question row lists its questions and `→ YOU` when one is for you. With up to 6 children, the latest assistant text (`↳`, up to 120 characters) follows inline or on its own line. Ready-to-close rows sort last. A running reviewer is a `↳ ⠋ rv-1 reviewing 41s` line under its child. |
+| Guide lines | What a child needs from you, in its state colour (see [Child states](#child-states)). |
+| Bottom line | The single most urgent next step, bold in its state colour: a question for you, an approval, `review?`, BLOCK, a child waiting for its next step, a failed or stalled child, a child to close. Else `/flock to open the dashboard`. |
+| Bottom right | [Pi's footer](#pis-footer): branch, model and thinking level, cost, context use. |
+
+- **Height:** at most 10 lines, frame included, or a third of the terminal's rows when that is less (never under 4). The recap line goes first. Then each child gets one line, the most urgent keeps its `↳` line, and the least urgent collapse into `+5 more · 3 working · 2 asking · /flock`.
+- **No children, no goal:** one line, `🦆 ● flock · no children · ○ autospawn | ○ autoclose | review ask ×1 · /fl`, with a dim recap line under it once there is one.
+- **Flock mode off:** one dim line, `🦆 ○ flock · /fl`, no recap.
+- A question from a child without a UI also pops a notification once: `web asks you: <question> — /flock then a, or answer in its pane`.
+
+### Focus a child: Alt+1…9
+
+In the lead, `Alt+N` focuses the pane of the child numbered `N›` on its panel row and in the dashboard list.
+
+- Numbers follow the panel's order (ready-to-close rows last), live children only, the first nine. A reviewer nested under its child has no number. An overflowing panel reorders and hides rows, but each row keeps its number.
+- It works with the dashboard open too, from the list or the details. `Alt+N` past the last child does nothing.
+- Child panes have no Alt keys.
+- Terminals that send Option as a character (Warp by default) need "Option as Meta" first: see [Troubleshooting](reference.md#troubleshooting). The dashboard works everywhere: `/fl`, select the child, `f`.
+
+## Child states
+
+| Glyph | State | Meaning | Guide line / next step |
+| --- | --- | --- | --- |
+| spinner `⠋` (blue) | working | Running a turn; the label shows the running tool and its time | `p` peeks, `x` cancels. A tool silent for 5 min reads `working · bash 6m silent · /flock → p`; it may hang or be slow, and never turns failed for time alone |
+| `?` (amber, pulsing) | asking | Waits for an answer | For you: `↳ asks YOU in its pane: "…" · /fl → f to answer there`. For the lead: `↳ asks the lead: "…"` (`a` answers it yourself). Without a UI: `↳ asks YOU: … · /flock → a to answer` |
+| `◆` (amber, pulsing) | needs approval | A launch of its own waits in its pane | `↳ asks YOU to approve a launch in its pane · /fl → f to approve there` |
+| `●` (magenta, pulsing) | waiting for next step | Reported; the lead's run ended without sending it anything | `↳ ✋ reported partial on order 3, the lead didn't reply: "…" · /fl → m order · c close · f pane · n ask lead` |
+| `◇` (blue) | lead reading | Reported; the lead's run has the report, or it's on its way | Nothing for you yet |
+| `◈` (blue) | next order queued | Reported; a message from the lead is on its way to it | Nothing |
+| `◌` (grey) | parked | Reported; the lead answered with an info and no order | `↳ parked by lead: "<first line>" · /flock → m order · c close` |
+| `●` (magenta) | reported | Reported, then you typed in its pane: it's yours | |
+| `○` (grey) | idle | No order running | |
+| `◌` (grey) | starting | Launching | |
+| `Ⅱ` (orange) | interrupted | Turn aborted | |
+| `✗` (red) | failed / stalled | Failed: the turn failed. Stalled: no readable activity file for 60 s (an old but valid file isn't a stall) | `↳ ✗ reported failed on order 3: "model error: …" · /fl → p peek` when that failure is the latest open order's, else `↳ ✗ failed · /fl → p peek` |
+| `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged | `· /flock → c to close` |
+| `✓` (green) | done · not merged | A worktree child finished; its branch isn't merged | Merge, then `c` |
+
+A report without a readable `Status:` line adds `· no status line`. Review chips (`◆ review?`, `◉ reviewing`, `✗ BLOCK`, …) are in [review-gate.md](review-gate.md#where-reviews-show).
+
+## Who acts on a report
+
+A child that reported publishes `reported` on its pane; the lead works out who acts next.
+
+- While the lead's run that took the report goes on: `◇ lead reading`, calm.
+- The lead sent an info and nothing that starts a turn: `◌ parked`, calm, read or not. The panel line, dashboard and card (`Parked by the lead · <first line>`) show the info's first line. `m` and `c` still apply.
+- The run ended and the lead sent nothing at all: `● waiting for next step`, pulsing. You act: `m` sends an order, `c` closes it, `f` opens its pane, `n` asks the lead. `n` sends the lead `"api" waits for your next step on wo-3 (partial: <first line>). Reply with an order, answer, or close it.` as a steer that starts a turn; the child reads `lead reading` until that run ends, so a second press sends nothing. If `n` never starts a lead run, the child waits again after 30 s idle.
+- A message on its way: `◈ next order queued`.
+- A turn you type in its pane, or an order, answer or cancel it took without reporting again: plain `reported`, calm, until the lead sends something or it reports again.
+- A new report starts over, except for what reached the child after it wrote that report. Each report carries a number, and each send records the latest number the child had written then, so a fast reply sent before the report was confirmed still counts. No clocks.
+- After a lead reload, the child's last report and what the lead sent after it come back from the lead's own record by report number, with the same rules (an order beats an info). With nothing on record, the child reads plain `reported` until a lead run settles, then `waiting for next step` if still nothing reached it. `n` works there too.
+- Any doubt reads calm. There is no pop-up.
+
+## Flock dashboard
+
+`/fl` (or `Ctrl+Alt+F`) in the lead opens the dashboard over the session. It updates live.
+
+**Layout.**
+
+- **Top:** the goal with `2/5 checks` and its numbered checks (`✓` accepted, `•` open; a long check wraps up to 3 rows), what the [lead may also](workflow.md#goal) do, `lead edits: <repo> N` once the lead changed a repo itself, a `⚠ fix worktrees.branchPattern …` line when the config is bad, and the lead's latest recap (or `No recap yet · /flock recap to write one`).
+- **Switches line:** `● autospawn | ○ autoclose | review ask ×1 · , settings`. Flock mode's dot is in the title (`🦆 ● flock`).
+- **Left, `Children`:** live children, numbered `1›` … `9›` like the panel, then children closed in this session (dimmed, `○ api`) while their session can still reopen. Under 70 columns the list collapses to a selector (`↑↓ 2/5 · Enter details · f focus pane`).
+- **Right, `Details`:** an open question first, in an amber box (`QUESTION 2 FOR YOU` or `QUESTION 2 FOR THE LEAD`, then `Press f to answer in its pane` or `Press a to answer`). A child waiting for its next step gets a magenta box instead: `✋ api reported partial on order 3 — the lead didn't reply`, its Open questions (else its first line), and `m send order · c close · f open pane · n ask lead`. Then the header: badge and name, profile, state and review chip, checkout, `branch <name>@<sha>`, worktree (`merged`, `unmerged`), model, when it opened (and closed) and how long it ran. Then its open orders (`7 · working · <first line>`, `8 · queued · …`, an accepted but unreported earlier one as `6 · accepted · …`, which `x` can't cancel), its `goal` and `recap` (read from its session every 10 s), latest text, open questions, `⏰` after a reminder, and its timeline.
+- **Opens on** the child that most needs you, in the panel's order, else the first.
+
+**Focus.** Keys drive one side. The dashboard opens on the list: ↑/↓ select. `Enter` or → moves into the details, where ↑/↓ (`k`/`j`) scroll a line, Page Up/Page Down a page, Home/End to the ends; ← or `Esc` goes back. The focused side has its title and edges in the accent colour. `f` and every other letter key work from both sides. Page Up/Page Down, Shift+↑/↓ and Home/End scroll the details or `?` help from the list too. Each child keeps its scroll position while the dashboard is open; `?` starts at the top. The bottom edge names the focused side's keys, for example `↑↓ select · Enter details · f focus pane · PgUp/Dn ⇧↑↓ Home/End scroll 12–40 of 130 · Esc close`.
+
+**Timeline.** Everything that happened with the child, oldest order first, all expanded:
+
+- each order (`━━ order 2 · <first line of its Goal>`) with who sent it, when, its full Goal and Acceptance;
+- each report with its status chip, time, `<branch>@<sha>` and full text (`Contract changes` in magenta, `Open questions` in amber, `follow-up typed in its pane` marked);
+- each review with round, verdict, P0/P1 counts, reviewer, duration and full output; the next report on another commit shows `↻ fixes rv-1 · abc1234..def5678` with `git log --oneline` and `git diff --stat` of that range (`(checkout removed)` without the checkout);
+- the gate's decisions (`◇ gate · held for you · you skipped the review`, `the lead skipped the review: docs only`, `– review cap (1/1): passed on unreviewed, merge on green tests`, `you started rv-2 by hand`);
+- questions with who answered and the answer; infos (`◌ parked by lead: …`); cancels; close notes.
+
+It's built only from records: the lead session, the child's `orders.json`, `reviews.json` and the name registry. What was never recorded reads `(not recorded)`. A closed child shows the same header and timeline, `m reopens it in a new pane: same session, name and cwd.`, or `checkout removed; spawn a fresh child` when its checkout is gone (`m` is then dim).
+
+**Keys.** The key that is the selected child's next step lights up in its state colour; keys that don't apply are dim and do nothing. All keys: [reference.md](reference.md#dashboard-keys).
+
+**What to do when a child…**
+
+| Child | Next step |
+| --- | --- |
+| `?` asking you | `f`, answer the dialog in its pane |
+| `?` asking the lead | Nothing: the lead answers. `a` answers it yourself |
+| `◆` needs approval | `f`, approve or cancel its launch in its pane |
+| `◆` review? | `f`, decide whether a reviewer checks it |
+| `✗` BLOCK | `m` sends the findings back (the lead usually does) |
+| `●` waiting for next step | `m` sends an order, `c` closes it, `f` reads its pane, `n` asks the lead |
+| `◇` lead reading / `◈` next order queued | Nothing: the lead has its report / its next message is on its way |
+| `◌` parked | Nothing: the lead waits on purpose; `m` sends an order, `c` closes it |
+| `✓` ready to close | `c` closes it |
+| `✓` done · not merged | Merge its worktree branch, then `c` |
+| `✗` failed or stalled | `p` peeks at what broke; `f` focuses its pane |
+| working | Nothing; `p` peeks, `x` cancels the order |
+
+Messages, answers and cancels from the dashboard take the same path as the lead's `subagent_message` (same ids and tracking). The lead gets a note without a turn, such as `You sent order wo-9 to "api": <first line>`; on screen it reads `You sent order 9 to api: <first line>`.
+
+## Settings panel
+
+`/fl settings` (or `,` in the dashboard) shows the lead's six settings:
+
+```
+╭ ⚙ flock settings ────────────────────────────────────────────╮
+│ › delegate     ● on                                          │
+│   autospawn    ○ off                                         │
+│   autoclose    ● on                                          │
+│   review       off  [ask]  auto  always                      │
+│   rounds       ‹ 1 ›                                         │
+│   recap        ● on · 120 s                                  │
+╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯
+```
+
+- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose and recap. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
+- Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`. Autospawn, review and rounds are dim while delegate is off.
+- The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` returns to the dashboard when you came from there.
+- Pi saves all six as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
+
+## Child card
+
+Each child shows a card above its editor:
+
+```
+╭ ◆5 api · ⠋ WORKING · order 7 ───────────────────────────────────────── ~/workspace/api ╮
+│ ◎ Ship odds-api v2 contract                                                            │
+│ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
+╰ /flock → Tools list ─────────────────────── claude-opus-5.5 • high · $0.84 · 8.1%/1.0M ╯
+```
+
+The header holds the badge and name, the phase in its state colour, the current order and the checkout. Below: the scoped goal (the work order's `Goal:` line), the latest recap with its age (or `No recap yet · /flock recap`), and the next step when the child needs you. The bottom edge names that next step and `/flock → Tools list`, then the model, cost and context use.
+
+| Phase | Next step on the card |
+| --- | --- |
+| `○ IDLE` | No order running, no report pending |
+| `◉ WORKING` | Running a turn |
+| `◆ NEEDS APPROVAL` | `approve or cancel the launch below` |
+| `? ASKING` | With a dialog open: `answer the question below`. Waiting for the lead: `Waiting for an answer · type it here, or /flock → a in the lead` |
+| `● REPORTED` | Reported anything but `done`. As the lead marks it (`@pi-child-step`): `The lead is reading this report` (no pulse), `Waiting for the lead's next step · type here to continue yourself, or /flock → Back to lead`, `Next order queued · it starts here shortly`, `Parked by the lead · <first line>`. Otherwise `Reported · type here to continue, or /flock → Back to lead`. A turn you type that ends in a `Status:` line goes to the lead as a follow-up report on the same order |
+| `✓ READY TO CLOSE` | `Ready to close · /quit closes this pane, or /flock → Back to lead` |
+| `✓ DONE · NOT MERGED` | In a flock worktree whose branch isn't merged into the main checkout's current branch, or with uncommitted changes (checked at most every 10 s): `Not merged · merge this worktree's branch, then /quit closes this pane` |
+| `Ⅱ INTERRUPTED` | `Interrupted · type here to continue, or /flock → Back to lead` |
+| `✗ FAILED` | `Failed · model error: <first line> (N attempts) · retry here, or /flock → Back to lead`, else `Failed · read the error above, retry here, …` |
+
+- Review phases (`◉ UNDER REVIEW`, `✗ BLOCK`, `◆ REVIEW?`, `◇ LEAD DECIDING`) replace `READY TO CLOSE`: see [review-gate.md](review-gate.md#where-reviews-show).
+- The last report's outcome stays through turns you type; the next work order replaces it.
+- Under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─ <footer> ╯`, with shorter next-step texts.
+- Auto-exit children get the same card. The tools list stays hidden: `/flock` → **Tools list** (or `Ctrl+Alt+O`) shows it.
+- `/flock` in a child offers **Back to lead** (also `/flock lead`), **Progress** (persistent children) and **Tools list**. `/flock recap` works there too.
+
+## Pi's footer
+
+pi-flock replaces Pi's two-line footer with an empty one in the lead and every child, so each pane gets 2 lines back. The useful parts move into flock's frames:
+
+- **Lead:** right end of the panel's bottom edge, or of its one-line form: `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k`.
+- **Child:** right end of the card's bottom edge, without the branch: `claude-opus-5.5 • high · $0.84 · 8.1%/1.0M`.
+
+The numbers are Pi's own: cost sums every entry, sub-agent usage included; context use is amber over 70%, red over 90%, `?%` right after a compaction. A narrow edge drops the branch, then the model, then the cost. Pi's token counts, the cwd line, the `(auto)` compaction mark and other extensions' `setStatus` texts no longer show. A session without a UI keeps Pi's footer.
+
+A finished child's result in the lead's transcript has its own context gauge (`18.0%/200k`). Its context window comes from Pi's model registry for the provider and model the child ran. Without a registry entry, on a registry error, or for a result saved by an older pi-flock (no provider recorded), pi-flock guesses by model family (claude 200k, gemini 1M, gpt-4o/4.1 128k); an unknown model shows a window-less `Nk ctx`.
+
+## Pane borders
+
+If your window has pane border status off, pi-flock turns on top borders and labels each child pane `◆<pane id> <name>` in a badge colour that tells children apart. The phase follows in its state colour:
+
+```
+── 🦆 lead · pi-flock ──────────────────────────── [⤢ zoom] [⧉ float]
+── [⤢] ◆2 api · ⠹ working ─────────────────────── [⧉ float] [✕ close]
+── [⤢] ● ◆4 web · asking ───────────────────────── [⧉ float] [✕ close]
+── [⤢] ◆3 events · ✓ READY TO CLOSE ────────────── [⧉ float] [✕ close]
+```
+
+- Phase words: `working` (with a spinner), `asking`, `needs approval`, `reported`, `✓ READY TO CLOSE`, `✓ DONE · NOT MERGED`, `interrupted`, `failed`, `idle`, and the review states `◉ REVIEWING`, `◆ REVIEW?`, `◇ LEAD DECIDING`, `✗ BLOCK`, `! REVIEW FAILED` in place of `✓ READY TO CLOSE`.
+- An unfocused child pane's border line takes the phase colour.
+- A child asking a question or with a report to read gets a reversed ` ● ` before its label.
+- An unmerged done child publishes `@pi-child-unmerged`; `@pi-child-phase` stays `done`. A pane from an older pi-flock that publishes `review` reads `reported`.
+- A reviewer pane reads `rv-1 ▸ api` in `api`'s badge colour. The lead pane reads `🦆 lead · <session name or directory>`, and shows `● NEEDS YOU` while its own dialog waits. Other panes keep their tmux label.
+- With tmux mouse mode on, the right side has buttons (tmux 3.8 draws them as `[f] [z] [x]`; pi-flock labels them): `[⤢ zoom]`/`[⤡ unzoom]` (on child panes the short `[⤢]` at the left edge), `[⧉ float]`/`[⧉ dock]` (tmux 3.8+), and `[✕ close]`, which asks before killing the child. The lead pane has no close button.
+- pi-flock leaves your own border format alone and upgrades formats written by earlier versions.
+
+## Colours
+
+One colour per state: blue working, amber asking and needs approval, magenta reported and waiting, green ready to close, orange interrupted, red failed, grey idle and parked. Asking, needs approval and waiting for next step pulse to bold-inverse; lead reading, next order queued, parked and a reported child you typed in stay calm; failed stays steady red. The `◆` badge colour says which child, not its state. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall.
+
+`l` in the dashboard (or `/fl legend`) shows the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck.
+
+## Layout, peek and focus
+
+- The lead keeps the left column. Children fill columns to its right, at most two panes per column; when every column is full a new one opens at the right edge. Columns share the width equally and panes in a column share its height, rebalanced when a child opens or closes.
+- `/fl peek [name]` (dashboard `p`) shows a child's screen in a large tmux popup without changing the layout; any key closes it. tmux older than 3.2 gets a Pi overlay instead.
+- `/fl focus [name]` (dashboard `f`) moves tmux focus to the child. Without a name, both commands let you pick.
+- In the lead, `Ctrl+O` expands collapsed result messages.

@@ -1,0 +1,143 @@
+# Review gate
+
+A review is always a `reviewer` agent checking a child's work. Your own reading of a report is not a review; that state is `reported`. The review gate decides whether a reviewer checks a child's finished work, and who decides.
+
+- [Modes](#modes)
+- [Which reports start the gate](#which-reports-start-the-gate)
+- [ask: the REVIEW? dialog](#ask-the-review-dialog)
+- [auto: the lead decides](#auto-the-lead-decides)
+- [Round cap](#round-cap)
+- [The reviewer](#the-reviewer)
+- [Review now](#review-now)
+- [Where reviews show](#where-reviews-show)
+- [Persistence and known gaps](#persistence-and-known-gaps)
+
+## Modes
+
+| Mode | A done report with new commits | Who decides |
+| --- | --- | --- |
+| `off` | Goes to the lead as it is: no hold, dialog or hint | Nobody |
+| `ask` (default) | Is held; a dialog in the lead pane asks you | You |
+| `auto` | Goes to the lead at once with a hint; the lead's model calls `subagent_review` | The lead |
+| `always` | Is held until the reviewer has launched, then goes on with its line | Nobody: always reviewed |
+
+- Set it with `/fl review off|ask|auto|always`. Cycle off → ask → auto → always with `/fl review` (`/fl rv`), dashboard `v` or `Ctrl+Alt+R`. The [settings panel](ui.md#settings-panel) moves either way with ←/→.
+- With flock mode off, the gate is off.
+- The header shows the mode in its colour (`off` dim, `ask` amber, `auto` blue, `always` teal) and the round cap: `review ask ×1`, `×∞` for unlimited.
+- Pi saves the mode per session with the other settings. Older entries still load: `{ mode, v: 2 }`, and an RG-1 entry with `auto` (which then meant "review without asking") loads as `always`.
+- `/fl review <child>` and dashboard `r` review by hand in every mode, `off` included.
+
+## Which reports start the gate
+
+All of these must hold:
+
+1. `Status:` is done, and the report isn't late, cancelled or for an unknown order.
+2. The child is persistent (`repo`, `ops`) and can write: its `tools` include `edit` or `write`, or aren't restricted. Read-only profiles (`scout`, `researcher`, `oracle`, `reviewer`, `evidence-auditor`) never start it, so a review is never reviewed. One-shot `worker` results and uncommitted changes aren't reviewed.
+3. `Branch/commit:` names a commit in the child's checkout with commits past the child's base: the commit its worktree started at, else the merge base with `origin/HEAD`, `main` or `master`.
+4. That commit wasn't reviewed or skipped for this child before. A later done report on a commit already under review, reviewed or skipped gets that review's line instead: one reviewer per commit.
+
+A held report keeps its place: the child's later reports and its close note wait behind it, so the lead gets them in order. Acks and notes go on.
+
+## ask: the REVIEW? dialog
+
+The report is held (its file stays in the child's `.reports/`) and the lead pane shows:
+
+```
+╭ ◆ REVIEW? · api · wo-7 · round 2 (last: BLOCK 1·P0 2·P1) ───────────────────╮
+│ pi-intent/api-1a2b@abc1234 · 3 commits · 5 files +120 −14                    │
+│ Goal: ship the odds endpoint                                                 │
+│                                                                              │
+│   abc1234 fix the cache invalidation                                         │
+│   9f8e7d6 add the contract test                                              │
+╰ Enter review · e note · d diff · l lead decides · s skip · a always ─ mode ask ╯
+```
+
+| Key | Does |
+| --- | --- |
+| `Enter` | Review |
+| `e` | Add a focus note for the reviewer, then decide again |
+| `d` | Show the diff: `git diff --stat`, then the patch. Read-only; ↑↓ PgUp/PgDn scroll, `Esc` back |
+| `l` | Hand this report to the lead: it goes on with the auto hint, and `subagent_review` is offered until the lead decides, whatever the mode |
+| `s` or `Esc` | Skip |
+| `a` | Review and switch the gate to `always` |
+
+- The dialog lists up to five commits.
+- Done reports a moment apart share one dialog (`◆ REVIEW? · 2 finished children`): `Enter` reviews all, `R` one by one, `l` hands all to the lead, `s` skips all, `a` reviews all and switches to always.
+- While it waits, the child's row carries an amber `◆ review?` and the panel's bottom line says `api waits for your review decision · /fl then f`. Dashboard `f` on that child opens the dialog.
+- After your decision the report reaches the lead with one more line: `Review rv-1 started (review-api); wait for its verdict before merging.` or `Review skipped by user.`
+- A dialog that fails lets the report go on with `Review not decided: the review dialog failed (…)`; it isn't asked again. Without a UI: `Review skipped: no UI to ask. /flock review api starts one.`
+
+## auto: the lead decides
+
+The report reaches the lead at once, ending in:
+
+```
+Review gate auto: 3 commits · 5 files +120 −14 @abc1234; call subagent_review({name:"api"}) to review, or subagent_review({name:"api", skip:true, reason:"…"}).
+```
+
+- `subagent_review({ name, note? })` starts the same reviewer as the gate (one active review per commit, `rv-N` ids, rounds). `subagent_review({ name, skip: true, reason })` records the skip (`– lead skipped: docs only`). With several waiting reports of one child on different commits, it needs `sha`.
+- It decides only a report the lead has received. For anything else (no report waiting, one still on its way, one held for your decision, a commit already decided, a child not running) it refuses, launches nothing and says `To review it anyway, ask the user to run /flock review <child>.`
+- The lead's rules: review changes to code logic, contracts, auth or secrets, data or infra, and anything not small; skip docs, typos and formatting; never spawn a raw `subagent` reviewer while `subagent_review` is there.
+- `subagent_review` and its rules exist only in `auto`, or while a report you handed over with `l` waits. Reports handed over with `l` stay the lead's to decide in any mode and across a restart.
+- If the lead's run ends without a decision on a report it received, it's recorded as `lead: no review`. Leaving `auto` records the reports still waiting the same way, and a report still queued for a busy lead then says `Review not started: the review gate switched from auto to off before the lead decided (lead: no review).` A lead that restarts outside `auto` does the same.
+- Meanwhile the row reads `◇ lead deciding` and autoclose waits.
+
+## Round cap
+
+`/fl review rounds <n|unlimited>` (`/fl rr`, settings panel ←/→: 1…9, then unlimited) sets how many reviews a child's fix loop gets. Default 1.
+
+- A report's round is 1 plus the finished blocking reviews (BLOCK or any P0/P1) in the child's current loop. A review still starting or running has no findings yet, so work reported meanwhile is round 1.
+- A loop ends with a clean verdict (OK, or OK with notes and no P0/P1), a skip (yours, the lead's, or `lead: no review`), or a report passed over by the cap.
+- A done report past the cap goes to the lead at once in `ask`, `auto` and `always`: no dialog, no lead decision, no reviewer. It ends in `Review cap reached (1/1 rounds): merge on green tests; /flock review api to review anyway.` with chip `– review cap`. Autoclose isn't held for it, and the child's next report starts a new loop. In `auto`, `subagent_review` re-checks the round when called and refuses an over-cap report with the same line.
+- The lead runs the tests and merges if they're green.
+- `/fl review <child>` and dashboard `r` ignore the cap.
+- A new session takes `flock.defaults.rounds` from [config.json](reference.md#config-file) (an integer ≥ 1 or `"unlimited"`), else `review.maxRounds`, else 1.
+
+## The reviewer
+
+pi-flock launches it itself, without the launch preview (your decision, or the mode, approved it):
+
+- Profile `reviewer` with its own model, named `review-<child>` (`-2`, … when taken), in the child's checkout. Its pane opens where any new child's would, badged `rv-1 ▸ api` in the child's badge colour.
+- An overridden `reviewer` profile must stay auto-exit and read-only: a `tools` list without `edit`, `write` or `bash`, and no `subagent_agents`. Otherwise the launch is refused and the report says so.
+- Its task holds: the round (`round 1 of max 1`), `Major issues only (see your profile)`, the order's `Goal:` line and Acceptance section, the diff range `<base>..<commit>`, the child's `Verification:` line (so it runs targeted tests, not the full suite again), the child's contract changes and your focus note. From round 2 it gets the previous verdict and P0/P1 findings and checks only those fixes and the regressions they cause.
+- The `reviewer` profile reports only what matters in normal use: P0 data loss, security, crash or a broken core flow; P1 a real bug or contract break a user or caller will hit; at most 3 one-line P2 notes (unlikely races, reload or interleaving sequences are at most P2). No style, naming, docs or test-structure nits. BLOCK only with a P0 or P1.
+- Review ids are `rv-N` per lead session. The result reaches the lead tagged `Review rv-1 of api wo-7 @abc1234: BLOCK · 1 P0 · 2 P1`, read from its `Merge verdict:` line and P0/P1 findings. An unreadable verdict shows as `unknown verdict "…"` or `no verdict`.
+- A reviewer that fails shows `FAILED` whatever it printed, and its commit counts as not reviewed. A reviewer's own report never starts a review.
+- The lead sends BLOCK or P0/P1 findings back to the same child as a new order and doesn't merge. The child's next done report (a new commit) goes through the gate again, up to the round cap. The lead merges after OK, or on green tests after `Review cap reached`.
+- In the lead's transcript the verdict is a box headed `Review rv-1 of api wo-7 @abc1234 · ✗ BLOCK 1·P0 2·P1` in the verdict's colour, P0/P1 findings below; expand it for the whole review. A report's review line shows as a chip (`◉ rv-1 started`, `– review skipped`, `◇ lead deciding`); the model's text is unchanged.
+
+## Review now
+
+`/fl review <child>` or dashboard `r` reviews the commit of the child's last report, in any mode and past the cap.
+
+- After a lead reload it takes the commit the lead kept in its registry; a child with no report gets its checkout's `HEAD`.
+- A commit with nothing past the child's base (HEAD at the default branch's tip), or a repo with no `origin/HEAD`, `main` or `master`, is reviewed as its own change: the reviewer gets `git diff <first parent> <sha>` (against the empty tree for a root commit), so a clean merge still gets a full review.
+- One review per commit at a time: a manual review of a commit under review joins it (`Review rv-1 of api @abc1234 is already running`). A done report on a commit whose review is still launching waits for the launch, then says how it went.
+- The lead gets a quiet note: `You started review rv-2 of "api" wo-7 @abc1234 (review-api)`.
+
+## Where reviews show
+
+Every surface uses the same review states:
+
+| Chip | Meaning |
+| --- | --- |
+| `◆ review?` (amber) | Waits for your decision; attention, after a question or an approval |
+| `◇ lead deciding` (blue) | `auto`: the lead decides |
+| `◉ reviewing rv-2` (teal) | A reviewer runs |
+| `✓ OK`, `✓ OK +2 notes` (green) | The latest review passed |
+| `✗ BLOCK 1·P0 2·P1` (red) | BLOCK, or any P0/P1; attention until a fix order goes out |
+| `! review failed` (orange) | The reviewer failed, was lost, or gave no verdict |
+| `– review skipped`, `– lead skipped: <reason>`, `– lead: no review`, `– review cap` (dim) | No review |
+
+- **Panel:** the child's row ends in its chip (`ready to close · /flock → c to close ◉ reviewing rv-1`). A running reviewer is a line under its child, not a row: `↳ ⠋ rv-1 reviewing 41s`. `review?` and BLOCK feed the bottom line: `api waits for your review decision · /fl then f`, `api review BLOCK 1·P0 2·P1 · send the findings: /flock then m`.
+- **Dashboard:** the selected child lists its reviews under it (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); ↓ moves onto them. `Enter` on a running review focuses its reviewer's pane; on a finished one, the details scroll to its timeline entry (round, verdict, P0/P1 counts, reviewer, duration, full output). The next report on another commit shows `↻ fixes rv-1 · abc1234..def5678`. The `?` help lists the modes and dialog keys; the Legend has a Reviews block.
+- **Child pane:** while its done work is under review the card reads `◉ UNDER REVIEW rv-1` (`↪ Under review rv-1 · a reviewer checks this work; wait for its verdict`), after BLOCK `✗ BLOCK` with `BLOCK — fix order expected`, and `◆ REVIEW?` or `◇ LEAD DECIDING` while one is decided. The border reads `◉ REVIEWING`, `✗ BLOCK`, `◆ REVIEW?`, `◇ LEAD DECIDING` or `! REVIEW FAILED`. `✓ READY TO CLOSE` shows only after OK, a skip, or when no review applies. The lead writes the state on the child's pane as `@pi-child-review` once a second; the child reads it at most every 2 s.
+
+Attention order everywhere: a question for you, an approval, `review?`, BLOCK, a report, a failure, a close.
+
+## Persistence and known gaps
+
+- Decisions and verdicts go to the lead session's `reviews.json` before the held report moves on. A lead that stops meanwhile finds the report file at start and delivers it with the same line, without asking again.
+- Shutting the lead down (quit, reload) closes an open review dialog, or one about to open, without deciding, and stops a reviewer launch still in its shell-ready delay (its pane closes, no command sent). The report stays in the child's `.reports/` and the next session asks again.
+- A reviewer that ends while the lead is away has no result to deliver, like any one-shot child. Its review then reads lost (`Review rv-1 was lost … /flock review api starts another.` on a report still held).
+- A close note that couldn't be saved to disk goes from memory and can still overtake a held report.
