@@ -222,8 +222,8 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | done (6442977) | P1 L |
 | DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | done (6442977) | P1 M |
 | DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | done (6442977) | P1 S |
-| DX-10 | `/` filter for the children list and feed | review (pi-intent/dash-find-ca48f201) | P2 S |
-| DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | review (pi-intent/dash-find-ca48f201) | P3 S |
+| DX-10 | `/` filter for the children list and feed | done (c1e314d) | P2 S |
+| DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | done (c1e314d) | P3 S |
 
 ## Log
 
