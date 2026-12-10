@@ -1,0 +1,322 @@
+[
+  {
+    "message": {
+      "customType": "subagent_report",
+      "content": "Sub-agent \"api\" [<ROOT>/repo] reports on wo-1 [partial · contract changes · branch pi-intent/x@<SHA7>]:\n\nStatus: partial\nChanges: x\nBranch/commit: pi-intent/x@<SHA>\nContract changes: GET /odds adds field `v`\n\nContract changes reported: pass them verbatim into each consumer's work order.\nCandidate consumers: none in this session yet; spawn one per consumer repo.",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "cwd": "<ROOT>/repo",
+        "aborted": false,
+        "re": "wo-1",
+        "fields": {
+          "status": "partial",
+          "contractChanges": "GET /odds adds field `v`",
+          "branch": "pi-intent/x",
+          "commit": "<SHA>"
+        },
+        "consumers": [],
+        "seq": 1,
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_question",
+      "content": "Sub-agent \"api\" asks q-3 (re wo-1) (<ELAPSED>):\n\nShip v1 or v2?\n\nThe child asked for the USER's decision: ask the user (ask_user_question) and relay the answer; do not answer yourself.\n\nReply with subagent_message({ name: \"api\", kind: \"answer\", re: \"q-3\", message: \"…\" }) — the same name works whether it is still running or has since exited. It stays open until you reply.",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "question": "Ship v1 or v2?",
+        "id": "q-3",
+        "re": "wo-1",
+        "audience": "user",
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_question",
+      "content": "Sub-agent \"api\" asks q-4 (<ELAPSED>):\n\nWhich port?\n\nReply with subagent_message({ name: \"api\", kind: \"answer\", re: \"q-4\", message: \"…\" }) — the same name works whether it is still running or has since exited. It stays open until you reply.",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "question": "Which port?",
+        "id": "q-4",
+        "audience": "orchestrator",
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_user_question",
+      "content": "Sub-agent \"api\": asks YOU in its pane q-5 (re wo-1): Merge now?",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "id": "q-5",
+        "state": "asked-user",
+        "re": "wo-1",
+        "question": "Merge now?",
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_takeover",
+      "content": "Sub-agent \"api\": User took over during wo-1",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "re": "wo-1",
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_inbox_note",
+      "content": "Sub-agent \"api\": 1 message(s) were taken before a restart …",
+      "display": true,
+      "details": {
+        "name": "api",
+        "agent": "repo",
+        "state": "maybe-delivered",
+        "ids": [
+          "wo-1"
+        ],
+        "envelope": "<ENVELOPE>"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_status",
+      "content": "Reminder: \"idle\" is idle with order wo-1 open and no report. Check its pane or send a follow-up.",
+      "display": true,
+      "details": {
+        "lines": [
+          "Reminder: \"idle\" is idle with order wo-1 open and no report. Check its pane or send a follow-up."
+        ],
+        "overflow": 0
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "flock_user_message",
+      "content": "You sent answer m-2 re q-4 to \"api\": Port 8080",
+      "display": true,
+      "details": {
+        "name": "api",
+        "kind": "answer",
+        "id": "m-2",
+        "re": "q-4",
+        "text": "Port 8080",
+        "full": "Port 8080\nand log it"
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "flock_user_message",
+      "content": "You reopened \"api\" with order wo-2: Fix rv-1 findings",
+      "display": true,
+      "details": {
+        "name": "api",
+        "kind": "order",
+        "id": "wo-2",
+        "reopened": true,
+        "text": "Fix rv-1 findings"
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "flock_ask_lead",
+      "content": "\"api\" waits for your next step on wo-1 (partial: Changes: x). Reply with an order, answer, or close it.",
+      "display": true,
+      "details": {
+        "name": "api",
+        "re": "wo-1"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "flock_review",
+      "content": "You started review rv-1 of \"api\" wo-1 @<SHA7> (review-api); its verdict arrives as the reviewer's result.",
+      "display": true,
+      "details": {
+        "id": "rv-1",
+        "child": "api",
+        "re": "wo-1",
+        "sha": "<SHA>",
+        "reviewer": "review-api"
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_review",
+      "content": "Review rv-1 of api wo-1 @<SHA7>: BLOCK · 0 P0 · 1 P1\n\nSub-agent \"review-api\" completed (1m 0s).\n\n- Finding: P1, missing test\n- Merge verdict: BLOCK\n\nFollow up with subagent_message({ name: \"review-api\", message: \"…\" })",
+      "display": true,
+      "details": {
+        "review": {
+          "id": "rv-1",
+          "child": "api",
+          "re": "wo-1",
+          "sha": "<SHA>",
+          "round": 1,
+          "verdict": "BLOCK",
+          "p0": 0,
+          "p1": 1,
+          "p2": 0,
+          "phase": "block",
+          "text": "BLOCK 1·P1",
+          "findings": [
+            "Finding: P1, missing test"
+          ]
+        },
+        "name": "review-api",
+        "task": "",
+        "agent": "reviewer",
+        "exitCode": 0,
+        "elapsed": 60
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_result",
+      "content": "Sub-agent \"worker\" completed (1m 15s).\n\nAll done.\nTwo files.\n\nFollow up with subagent_message({ name: \"worker\", message: \"…\" })",
+      "display": true,
+      "details": {
+        "name": "worker",
+        "task": "",
+        "agent": "repo",
+        "exitCode": 0,
+        "elapsed": 75,
+        "sessionFile": "<ROOT>/w.jsonl"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_result",
+      "content": "Sub-agent \"worker\" failed after 3s (provider/agent error — auto-retry exhausted).\n\nError: overloaded\n\nThe subagent did not produce a result. You can retry by spawning a new subagent or resume the session with subagent_message.\n\nFollow up with subagent_message({ name: \"worker\", message: \"…\" })",
+      "display": true,
+      "details": {
+        "name": "worker",
+        "task": "",
+        "agent": "repo",
+        "exitCode": 1,
+        "elapsed": 3,
+        "sessionFile": "<ROOT>/w.jsonl",
+        "errorMessage": "overloaded"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_result",
+      "content": "Sub-agent \"closer\" closed by the user",
+      "display": true,
+      "details": {
+        "name": "closer",
+        "agent": "repo",
+        "exitCode": 0,
+        "elapsed": 5,
+        "closed": true
+      }
+    },
+    "options": {
+      "triggerTurn": false
+    }
+  },
+  {
+    "message": {
+      "customType": "subagent_undelivered",
+      "content": "Sub-agent \"closer\" closed by the user with open work.\n\nOrders accepted but never reported:\n- wo-2 (accepted)\n\n1 undelivered message(s):\n\n1. [orchestrator order wo-3] Goal: later\n\nResend with subagent_message({ name: \"closer\", message: \"…\" }); it reopens the session.",
+      "display": true,
+      "details": {
+        "name": "closer",
+        "agent": "repo",
+        "exitCode": 0,
+        "elapsed": 5,
+        "closed": true,
+        "messages": [
+          "[orchestrator order wo-3] Goal: later"
+        ],
+        "openOrders": [
+          "wo-2 (accepted)"
+        ],
+        "undeliveredFile": "<ROOT>/c.jsonl.inbox.undelivered-7"
+      }
+    },
+    "options": {
+      "triggerTurn": true,
+      "deliverAs": "steer"
+    }
+  }
+]
