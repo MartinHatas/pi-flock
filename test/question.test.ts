@@ -385,8 +385,8 @@ describe("user questions in the child's own pane (U-8)", () => {
       const phases = new Map([[child.surface, "question"]]);
       const lines = strip(renderFlockPanelLines([child], 120, phases, { flockOn: true, autoSpawn: false }));
       assert.ok(lines.some((line) => /asking · question 3 → YOU │$/.test(line)));
-      assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
-      assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
+      assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/fl → f to answer there +│$/.test(line)), lines.join("\n"));
+      assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/fl then f ─+╯$/);
       const [row] = dashboardView([child], { flockOn: true, autoSpawn: false }, phases).children;
       assert.deepEqual(row.questions, [{ id: "q-3", re: "wo-7", audience: "user", question: "Ship v1 or v2?", inPane: true }]);
 
@@ -439,7 +439,7 @@ describe("user questions in the child's own pane (U-8)", () => {
       sendDueReminders(api, 10 * MIN, phases, config);
       sendDueReminders(api, 30 * MIN, phases, config);
       assert.deepEqual(sentMessages, [], "no steer to the model");
-      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /flock → Enter.']);
+      assert.deepEqual(notes, ['warning: Reminder: "api" has waited 10m for an answer to question 1 (re order 7). Answer it in its pane: /fl → f.']);
       assert.equal(bells(), 1, "one bell");
       await tmuxIdle();
       assert.match(tmuxLog(), /display-message -t %98 api still waits for your answer in its pane/);
@@ -473,8 +473,8 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.equal(runningMap.get("web").questions?.size ?? 0, 0, "a close settles the child's questions");
         const phases = new Map([["%5", "reported"], ["%6", "question"]]);
         const lines = strip(renderFlockPanelLines([...runningMap.values()], 120, phases, { flockOn: true, autoSpawn: false }));
-        assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/flock → Enter to answer there +│$/.test(line)), lines.join("\n"));
-        assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/flock then Enter ─+╯$/);
+        assert.ok(lines.some((line) => /^│   ↳ asks YOU in its pane: "Ship v1 or v2\?" · \/fl → f to answer there +│$/.test(line)), lines.join("\n"));
+        assert.match(lines.at(-1)!, /^╰ \? api needs your answer · \/fl then f ─+╯$/);
         const view = dashboardView([...runningMap.values()], { flockOn: true, autoSpawn: false }, phases);
         assert.equal(mostUrgent(view.children)?.name, "api", "the dashboard opens on the question, not web's report");
       } finally {

@@ -13,7 +13,8 @@ import { headerFields, timelineGit, timelineLines, type Timeline } from "./timel
  * selected child's details on the right, the goal on top and a key bar below.
  * It only picks an action; flock-command.ts runs it (and its sub-dialogs), then
  * reopens the dashboard on the same child. DT-1: the details end in the child's timeline (timeline.ts), built once per
- * selection or change, never per frame.
+ * selection or change, never per frame. DT-2: two focuses: the list (↑↓ select) and the details (↑↓ scroll); Enter/→
+ * moves into the details, ←/Esc back; `f` focuses the child's pane from either.
  */
 
 /** `inPane`: the child asks the user in a dialog in its own pane (U-8); answer there, not with `a`. */
@@ -95,7 +96,7 @@ export type DashboardView = {
 export const reviewSwitch = (mode: string | undefined, rounds: number | undefined) =>
   `${paintReviewMode(mode)}${mode && mode !== "off" && rounds ? ` ×${rounds === Infinity ? "∞" : rounds}` : ""}`;
 
-/** `decide`: Enter on a child whose done work waits for your review decision. */
+/** `decide`: `f` on a child whose done work waits for your review decision. */
 export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "settings" | "decide";
 /** The switches o/u/d/v flip in place; false when it must close first (delegate off asks). */
 export type DashboardToggle = (toggle: "flock" | "autospawn" | "autoclose" | "review") => boolean;
@@ -103,7 +104,7 @@ export type DashboardPick = { action: DashboardAction; name?: string };
 
 type Key = { key: KeyId; label: string; action: DashboardAction | "help"; text: string };
 export const DASHBOARD_KEYS: Key[] = [
-  { key: "enter", label: "Enter", action: "focus", text: "focus the child's pane; on a review? child, its review decision; on a review line, its reviewer's pane (running) or its verdict in the timeline (done)" },
+  { key: "f", label: "f", action: "focus", text: "focus the child's pane, from the list or the details; on a review? child, its review decision" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
   { key: "m", label: "m", action: "message", text: "send an order or info; reopens a closed child" },
   { key: "a", label: "a", action: "answer", text: "answer the child's question to the lead" },
@@ -167,10 +168,10 @@ export function answerable<T extends { inPane?: boolean }>(questions: T[]): T[] 
 
 /** The key that is this child's next step, and the state colour it lights up in. */
 export function recommendedKey(child: DashboardChild | undefined): { action: DashboardAction; phase: StatePhase } | undefined {
-  // A question in the child's pane is answered there: Enter focuses it.
+  // A question in the child's pane is answered there: f focuses it.
   if (child?.questions.length) return { action: firstQuestion(child.questions)?.inPane ? "focus" : "answer", phase: "question" };
   if (child?.attention === "approval") return { action: "focus", phase: "approval" };
-  // Review: Enter opens the decision; BLOCK: m sends the findings back. Amber and red, as in the review palette.
+  // Review: f opens the decision; BLOCK: m sends the findings back. Amber and red, as in the review palette.
   if (child?.attention === "decision") return { action: "focus", phase: "question" };
   if (child?.attention === "block") return { action: "message", phase: "failed" };
   if (child?.attention === "reported") return { action: "focus", phase: "reported" };
@@ -181,18 +182,18 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
 
 /** What to do for each state; the dashboard's `?` help and the README table say the same. */
 export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; glyph?: string }> = [
-  { phase: "question", when: `${PALETTE.question.word} you`, todo: "Enter → answer the dialog in its pane" },
+  { phase: "question", when: `${PALETTE.question.word} you`, todo: "f → answer the dialog in its pane" },
   { phase: "question", when: `${PALETTE.question.word} the lead`, todo: "nothing: the lead answers; a answers it yourself" },
-  { phase: "approval", when: PALETTE.approval.word, todo: "Enter → approve or cancel its launch in its pane" },
-  { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "Enter → decide whether a reviewer checks it" },
+  { phase: "approval", when: PALETTE.approval.word, todo: "f → approve or cancel its launch in its pane" },
+  { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "f → decide whether a reviewer checks it" },
   { phase: "failed", glyph: REVIEW_PALETTE.block.glyph, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
-  { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, Enter reads its pane, n asks the lead" },
+  { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, f reads its pane, n asks the lead" },
   { phase: "working", glyph: REPORTED_PALETTE.reading.glyph, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
   { phase: "working", glyph: REPORTED_PALETTE.queued.glyph, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },
   { phase: "ready", glyph: REPORTED_PALETTE.parked.glyph, when: REPORTED_PALETTE.parked.word, todo: "nothing: the lead answered with an info and waits on purpose; m sends an order, c closes it" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
-  { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; Enter focuses its pane" },
+  { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; f focuses its pane" },
   { phase: "working", when: PALETTE.working.word, todo: "nothing; p to peek, x to cancel the order" },
 ];
 
@@ -248,10 +249,13 @@ export class FlockDashboard {
   /** A review line of the selected child, picked with ↑↓ below it. */
   private selectedReview: string | undefined;
   private help = false;
-  /** UX2-08: the details/help column scrolls on its own (PgUp/PgDn, ⇧↑↓, Home/End); a new child or the help starts at the top. */
-  private detailOffset = 0;
+  /** DT-2: which side the keys drive: the list (↑↓ select) or the details (↑↓ scroll). The list on open. */
+  private focus: "list" | "detail" = "list";
+  /** The details/help column scrolls on its own; each child keeps its position while the dashboard is open, `?` starts at the top. */
+  private offsets = new Map<string, number>();
   private detailPage = 1;
-  private detailKey: string | undefined;
+  /** What the details show (a child's name, `?` for the help), as last rendered: the key of its scroll position. */
+  private detailKey = "";
   /** The last render was under NARROW_WIDTH: the list, its review rows included, is hidden. */
   private narrow = false;
   /** DT-1: Enter on a finished review line scrolls the details to its timeline entry on the next render. */
@@ -301,19 +305,34 @@ export class FlockDashboard {
   handleInput(data: string) {
     const view = this.view();
     const child = this.current(view);
-    if (matchesKey(data, "escape")) return this.done(undefined);
-    const scroll = matchesKey(data, "pageUp") ? -this.detailPage : matchesKey(data, "pageDown") ? this.detailPage
-      : matchesKey(data, "shift+up") ? -1 : matchesKey(data, "shift+down") ? 1
-      : matchesKey(data, "home") ? -Infinity : matchesKey(data, "end") ? Infinity : 0;
-    if (scroll) {
-      this.detailOffset = Math.max(0, this.detailOffset + scroll);
+    const detail = this.focus === "detail";
+    if (detail && (matchesKey(data, "escape") || matchesKey(data, "left"))) {
+      this.focus = "list";
       return this.tui.requestRender();
     }
-    if (matchesKey(data, "up") || matchesKey(data, "down") || data === "k" || data === "j") {
+    if (matchesKey(data, "escape")) return this.done(undefined);
+    const up = matchesKey(data, "up") || data === "k";
+    const down = matchesKey(data, "down") || data === "j";
+    const scroll = matchesKey(data, "pageUp") ? -this.detailPage : matchesKey(data, "pageDown") ? this.detailPage
+      : matchesKey(data, "shift+up") || (detail && up) ? -1 : matchesKey(data, "shift+down") || (detail && down) ? 1
+      : matchesKey(data, "home") ? -Infinity : matchesKey(data, "end") ? Infinity : 0;
+    if (scroll) {
+      this.offsets.set(this.detailKey, Math.max(0, (this.offsets.get(this.detailKey) ?? 0) + scroll));
+      return this.tui.requestRender();
+    }
+    if (matchesKey(data, "enter") || (!detail && matchesKey(data, "right"))) {
+      // A review line: its reviewer's pane while it runs, else its entry in the timeline.
+      const review = this.currentReview(child);
+      if (review?.running && matchesKey(data, "enter")) return this.done({ action: "focus", name: review.running });
+      if (review) this.jump = review.id;
+      this.focus = "detail";
+      return this.tui.requestRender();
+    }
+    if (up || down) {
       const items = this.items(view, child);
       const review = this.currentReview(child);
       const index = items.findIndex((item) => item.child === child && item.review === review);
-      const next = items[Math.max(0, Math.min(items.length - 1, index + (matchesKey(data, "up") || data === "k" ? -1 : 1)))];
+      const next = items[Math.max(0, Math.min(items.length - 1, index + (up ? -1 : 1)))];
       this.selected = next?.child.name;
       this.selectedReview = next?.review?.id;
       return this.tui.requestRender();
@@ -322,21 +341,14 @@ export class FlockDashboard {
     if (!key || !keyEnabled(key.action, view, child)) return;
     if (key.action === "help") {
       this.help = !this.help;
+      if (this.help) this.offsets.delete("?");
       return this.tui.requestRender();
     }
     // FS-1: the switches flip in place; delegate off that asks first closes the dashboard for its dialog.
     const toggle = key.action === "flock" || key.action === "autospawn" || key.action === "autoclose" || key.action === "review" ? key.action : undefined;
     if (toggle && this.toggle?.(toggle)) return this.tui.requestRender();
-    if (key.action === "focus" && child) {
-      // A review line: its reviewer's pane while it runs, else its entry in the timeline. A held decision: its dialog.
-      const review = this.currentReview(child);
-      if (review?.running) return this.done({ action: "focus", name: review.running });
-      if (review) {
-        this.jump = review.id;
-        return this.tui.requestRender();
-      }
-      if (child.attention === "decision") return this.done({ action: "decide", name: child.name });
-    }
+    // A held decision: its dialog.
+    if (key.action === "focus" && child?.attention === "decision") return this.done({ action: "decide", name: child.name });
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
   }
 
@@ -350,8 +362,13 @@ export class FlockDashboard {
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
     const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
-    const rule = (left: string, mid: string, right: string, split: number) =>
-      `${ACCENT}${left}${"─".repeat(split)}${mid}${"─".repeat(inner - split - 1)}${right}${RESET}`;
+    // DT-2: the focused side's edges and title in the accent, the other's dimmed.
+    const listOn = this.focus === "list";
+    const side = (span: number, label: string, on: boolean) => {
+      const colour = on ? ACCENT : DIM;
+      return truncateToWidth(`${colour}${label ? `─ ${on ? BOLD : ""}${label}${RESET}${colour} ` : ""}${"─".repeat(Math.max(0, span))}${RESET}`, Math.max(0, span), "");
+    };
+    const edge = (on: boolean) => `${on ? ACCENT : DIM}│${RESET}`;
 
     // Flock mode's dot is in the title (`🦆 ● flock`), so the switches leave it out.
     const switches = `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
@@ -368,30 +385,40 @@ export class FlockDashboard {
     const left = this.listLines(view, child, leftWidth, bodyHeight);
     const detailWidth = Math.max(1, rightWidth - 1);
     const { lines: details, anchors } = this.help ? { lines: wrapAll(helpLines(), detailWidth), anchors: new Map<string, number>() } : this.details(view, child, detailWidth);
-    const detailKey = this.help ? "?" : child?.name;
-    if (detailKey !== this.detailKey) this.detailOffset = 0;
-    this.detailKey = detailKey;
+    this.detailKey = this.help ? "?" : child?.name ?? "";
     const jumped = this.jump && !this.help ? anchors.get(this.jump) : undefined;
-    if (jumped !== undefined) this.detailOffset = jumped;
     this.jump = undefined;
     this.detailPage = bodyHeight;
-    this.detailOffset = Math.max(0, Math.min(this.detailOffset, details.length - bodyHeight));
-    const right = details.slice(this.detailOffset, this.detailOffset + bodyHeight);
+    const offset = Math.max(0, Math.min(jumped ?? this.offsets.get(this.detailKey) ?? 0, details.length - bodyHeight));
+    this.offsets.set(this.detailKey, offset);
+    const right = details.slice(offset, offset + bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) => narrow
       ? `${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`
-      : `${ACCENT}│${RESET}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`);
-    const scroll = details.length > bodyHeight
-      ? `${narrow ? "" : "PgUp/Dn ⇧↑↓ Home/End "}scroll ${this.detailOffset + 1}–${this.detailOffset + right.length} of ${details.length} · `
-      : "";
-    const position = narrow && child ? `${view.children.indexOf(child) + 1}/${view.children.length} ` : "";
-    const bottom = frameEdge(dim(`↑↓ select ${position}· ${scroll}Esc close`), "", width, "╰╯");
+      : `${edge(listOn)}${truncateToWidth(left[i] ?? "", leftWidth, "…", true)}${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${edge(!listOn)}`);
+    const scrolls = details.length > bodyHeight;
+    const lines = `${offset + 1}–${offset + right.length}${narrow ? "/" : " of "}${details.length}`;
+    const enter = this.currentReview(child)?.running ? "Enter reviewer pane" : "Enter details";
+    // Narrow: shorter, the position first; Esc stays on the key bar.
+    const hint = narrow
+      ? listOn
+        ? `↑↓ ${child ? `${view.children.indexOf(child) + 1}/${view.children.length} · ` : ""}${scrolls ? `${lines} · ` : ""}${enter} · f focus pane`
+        : `${scrolls ? `${lines} · ` : ""}↑↓ PgUp/Dn Home/End · ← back · f focus pane`
+      : listOn
+        ? `↑↓ select · ${enter} · f focus pane · ${scrolls ? `PgUp/Dn ⇧↑↓ Home/End scroll ${lines} · ` : ""}Esc close`
+        : `↑↓ scroll · PgUp/Dn page · Home/End · ← back · f focus pane${scrolls ? ` · ${lines}` : ""}`;
+    const bottom = frameEdge(dim(hint), "", width, "╰╯");
+    const labelSpan = Math.min(inner, "Children".length + 4);
 
     return [
       top,
       ...head,
-      narrow ? rule("├", "─", "┤", 0) : rule("├", "┬", "┤", leftWidth),
+      narrow
+        ? `${ACCENT}├${RESET}${side(labelSpan, "Children", listOn)}${side(inner - labelSpan, "Details", !listOn)}${ACCENT}┤${RESET}`
+        : `${ACCENT}├${RESET}${side(leftWidth, "Children", listOn)}${ACCENT}┬${RESET}${side(rightWidth, "Details", !listOn)}${ACCENT}┤${RESET}`,
       ...body,
-      narrow ? rule("├", "─", "┤", 0) : rule("├", "┴", "┤", leftWidth),
+      narrow
+        ? `${ACCENT}├${"─".repeat(inner)}┤${RESET}`
+        : `${ACCENT}├${RESET}${side(leftWidth, "", listOn)}${ACCENT}┴${RESET}${side(rightWidth, "", !listOn)}${ACCENT}┤${RESET}`,
       ...keys,
       bottom,
     ].map((line) => truncateToWidth(line, width));
@@ -439,7 +466,7 @@ export class FlockDashboard {
     const index = Math.max(0, items.findIndex((item) => item.child === child && item.review === review));
     const offset = Math.max(0, Math.min(index - height + 1, items.length - height));
     return items.slice(offset, offset + height).map((item) => {
-      const mark = item.child === child && item.review === review ? `${ACCENT}${BOLD}›${RESET}` : " ";
+      const mark = item.child === child && item.review === review ? `${this.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
       if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
       const label = item.child.closed ? dim(`${item.child.glyph} ${item.child.identity}`) : `${item.child.glyph} ${item.child.identity}`;
       return truncateToWidth(` ${mark} ${label}`, width, "…");
@@ -447,18 +474,16 @@ export class FlockDashboard {
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
-    const review = this.currentReview(child);
-    const next = review ? { action: "focus" as const, phase: "working" as const } : recommendedKey(child);
+    const next = recommendedKey(child);
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
       const word = action === "message" && child?.closed ? "reopen"
-        : action === "focus" && review ? (review.running ? "reviewer" : "show")
         : action === "focus" && child?.attention === "decision" ? "decide"
         : ACTION_WORDS[action];
       // The next step stands out: inverse in its state colour.
       if (action === next?.action) return `${PALETTE[next.phase].ansi}${INVERSE} ${label} ${word} ${RESET}`;
       return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
     });
-    return [...items, `${ACCENT}${BOLD}Esc${RESET} close`];
+    return [...items, `${ACCENT}${BOLD}Esc${RESET} ${this.focus === "list" ? "close" : "back"}`];
   }
 }
 
@@ -484,13 +509,13 @@ export function questionBanner(q: DashboardQuestion, width: number): string[] {
   return [
     `${amber}╭─${BOLD}${truncateToWidth(title, w - 3)}${RESET}${amber}${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}╮${RESET}`,
     ...wrapTextWithAnsi(oneLine(q.question ?? "") || "(no question text)", w - 4).map(row),
-    row(`${amber}${BOLD}${q.inPane ? "Press Enter to answer in its pane" : "Press a to answer"}${RESET}`),
+    row(`${amber}${BOLD}${q.inPane ? "Press f to answer in its pane" : "Press a to answer"}${RESET}`),
     `${amber}╰${"─".repeat(w - 2)}╯${RESET}`,
   ];
 }
 
 /** RX-1: the dashboard keys that move a child waiting for its next step. */
-export const WAITING_ACTIONS = "m send order · c close · Enter open pane · n ask lead";
+export const WAITING_ACTIONS = "m send order · c close · f open pane · n ask lead";
 
 /** RX-1: boxed banner for a child waiting for its next step: what it reported, its gist, and the keys that move it. */
 export function waitingBanner(name: string, waiting: NonNullable<DashboardChild["waiting"]>, width: number): string[] {
@@ -585,8 +610,10 @@ function helpLines(): string[] {
     "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
     "",
-    `${ACCENT}↑ ↓ j k${RESET}  select a child`,
-    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help; ⇧↑↓ a line, Home/End to the top or bottom`,
+    `${ACCENT}↑ ↓ j k${RESET}  in the list: select a child; in the details: scroll a line`,
+    `${ACCENT}${"Enter →".padEnd(8)}${RESET} into the details; on a review line, its entry in the timeline, or its reviewer's pane while it runs`,
+    `${ACCENT}${"← Esc".padEnd(8)}${RESET} from the details back to the list; each child keeps its scroll position`,
+    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help from either side; ⇧↑↓ a line, Home/End to the top or bottom`,
     ...DASHBOARD_KEYS.map(({ label, action, text }) => {
       const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
       return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;
@@ -599,7 +626,7 @@ function helpLines(): string[] {
     `${ACCENT}${"always".padEnd(8)}${RESET} a reviewer starts by itself; after 3 rounds of one child it asks you again`,
     dim("REVIEW? dialog: Enter review · e note · d diff · l lead decides · s skip · a always · Esc skip"),
     "",
-    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard`
+    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard (from the list)`
   ];
 }
 

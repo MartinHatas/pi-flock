@@ -99,8 +99,8 @@ describe("reported steps (RX-1)", () => {
     const state = widgetState(classifyStatus(api.statusState, 1_000_000), "reported", undefined, "waiting");
     assert.notEqual(widgetIcon(state, 0, false), widgetIcon(state, 700, false), "pulses");
     const lines = renderFlockPanelLines([api], 160, reported(api), on).map(strip);
-    assert.ok(lines.some((line) => /↳ ✋ reported partial on order 1, the lead didn't reply: "v1 or v2 of the schema\?" · \/flock → m order · c close · Enter pane · n ask lead/.test(line)), lines.join("\n"));
-    assert.match(lines.at(-1)!, /^╰ ✋ c\d+ reported partial on order 1 — the lead didn't reply · \/flock: m order · c close · Enter pane · n ask lead ─+╯$/);
+    assert.ok(lines.some((line) => /↳ ✋ reported partial on order 1, the lead didn't reply: "v1 or v2 of the schema\?" · \/fl → m order · c close · f pane · n ask lead/.test(line)), lines.join("\n"));
+    assert.match(lines.at(-1)!, /^╰ ✋ c\d+ reported partial on order 1 — the lead didn't reply · \/fl: m order · c close · f pane · n ask lead ─+╯$/);
   });
 
   it("status done with a lead message queued for it: `next order queued`, not attention", () => {
@@ -325,7 +325,7 @@ describe("reported steps (RX-1)", () => {
     const text = dash.render(140).map(strip).join("\n");
     assert.match(text, /✋ c\d+ reported partial on order 1 — the lead didn't reply/);
     assert.match(text, /v1 or v2 of the schema\?/);
-    assert.match(text, /m send order · c close · Enter open pane · n ask lead/);
+    assert.match(text, /m send order · c close · f open pane · n ask lead/);
     assert.match(text, /n ask lead/);
     dash.handleInput("n");
     assert.deepEqual(pick, { action: "askLead", name: api.name });

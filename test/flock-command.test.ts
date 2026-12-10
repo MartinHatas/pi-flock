@@ -32,7 +32,7 @@ describe("/flock command (flock-command.ts)", async () => {
 
   /**
    * Fake host + ui: `answers` feeds select/input/editor/confirm in order; `keys` holds the keys typed
-   * into each dashboard opening (Esc is pressed after them); every call is recorded.
+   * into each dashboard opening (Esc is pressed twice after them); every call is recorded.
    */
   function harness(state: any = {}, answers: unknown[] = [], keys: string[][] = [], data: any = dashboardData(), extra: any = {}) {
     const calls: string[] = [];
@@ -55,6 +55,8 @@ describe("/flock command (flock-command.ts)", async () => {
         const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
         for (const key of keys.shift() ?? []) view.handleInput(key);
         screens.push(view.render(120));
+        // Esc twice: the first leaves the details (DT-2) or closes; a second on a closed dashboard does nothing.
+        view.handleInput(ESC);
         view.handleInput(ESC);
       }),
     } } as any;
@@ -242,8 +244,10 @@ describe("/flock command (flock-command.ts)", async () => {
       await h.run("");
       return h.calls;
     };
-    // Enter focuses the pane and leaves the dashboard closed.
-    assert.deepEqual(await run(["\r"]), ["dashboard", "focus api"]);
+    // f focuses the pane and leaves the dashboard closed, from the list or the details (DT-2); Enter only moves into the details.
+    assert.deepEqual(await run(["f"]), ["dashboard", "focus api"]);
+    assert.deepEqual(await run(["\r", "f"]), ["dashboard", "focus api"]);
+    assert.deepEqual(await run(["\r"]), ["dashboard"]);
     assert.deepEqual(await run([DOWN, "p"]), ["dashboard", "peek web", "dashboard"]);
     assert.deepEqual(await run(["m"], ["New order — new work for api, one report", "  run the e2e suite\n"]), [
       "dashboard", "select:Message api [New order — new work for api, one report | Info — context only, no turn, no report]", "editor:Order for api", "message order api: run the e2e suite", "dashboard",
@@ -313,8 +317,8 @@ describe("/flock command (flock-command.ts)", async () => {
     ]);
     assert.deepEqual(await run([...down, "m"], [undefined]), ["dashboard", "editor:Order for old (reopens its session in a new pane)", "dashboard"]);
     assert.deepEqual(await run([...down, "m"], ["  "]), ["dashboard", "editor:Order for old (reopens its session in a new pane)", "dashboard"]);
-    // No pane: Enter, p, c, a and x do nothing on it.
-    for (const key of ["\r", "p", "c", "a", "x"]) assert.deepEqual(await run([...down, key], []), ["dashboard"], key);
+    // No pane: f, p, c, a and x do nothing on it.
+    for (const key of ["f", "p", "c", "a", "x"]) assert.deepEqual(await run([...down, key], []), ["dashboard"], key);
     // Opens on a live child, not the closed one.
     const h = harness({}, [], [["p"]], data);
     await h.run("");
@@ -378,7 +382,7 @@ describe("/flock command (flock-command.ts)", async () => {
     await ignored([DOWN, "x"]); // web has no open order
     await ignored(["z", "1", " ", "\t"]);
     await ignored(["s", "u"], dashboardData({ flockOn: false })); // spawn and autospawn need flock mode
-    await ignored(["\r", "p", "m", "a", "x", "c"], dashboardData({ children: [] })); // child keys need a child
+    await ignored(["f", "p", "m", "a", "x", "c"], dashboardData({ children: [] })); // child keys need a child
     await ignored([DOWN, DOWN, DOWN, "?", "?"]); // moving past the end and toggling help run nothing
   });
 
@@ -505,7 +509,7 @@ describe("/flock command (flock-command.ts)", async () => {
     const inverse = (phase: keyof typeof PALETTE, label: string) => `${PALETTE[phase].ansi}\x1b[1;7m ${label} \x1b[0m`;
     assert.ok(open([userQ]).bar.includes(inverse("question", "a answer")));
     assert.ok(open([leadQ]).bar.includes(inverse("question", "a answer")));
-    assert.ok(open([review]).bar.includes(inverse("reported", "Enter focus")));
+    assert.ok(open([review]).bar.includes(inverse("reported", "f focus")));
     assert.ok(open([done]).bar.includes(inverse("done", "c close")));
     assert.ok(open([failed]).bar.includes(inverse("failed", "p peek")), "UX-3: peek at what broke");
     assert.ok(!open([kid("api")]).bar.includes("\x1b[1;7m"), "no next step, no highlight");
@@ -529,7 +533,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.doesNotMatch(status.split("Questions")[1], /8080/, "only the first line of a listed question");
   });
 
-  it("a question in the child's pane highlights Enter; a stays for questions to the lead (U-8)", async () => {
+  it("a question in the child's pane highlights f; a stays for questions to the lead (U-8)", async () => {
     const { FlockDashboard } = await import("../pi-extension/subagents/flock-dashboard.ts");
     const { PALETTE } = paletteModule;
     const kid = (questions: any[]) => ({ name: "web", glyph: "?", identity: "web", status: "", queued: [], questions, reminded: false, attention: "question" });
@@ -538,10 +542,10 @@ describe("/flock command (flock-command.ts)", async () => {
     const render = (questions: any[]) => new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => dashboardData({ children: [kid(questions)] }), () => {}).render(120);
     const bar = (questions: any[]) => render(questions).find((line: string) => line.includes("peek"))!;
     const inverse = (label: string) => `${PALETTE.question.ansi}\x1b[1;7m ${label} \x1b[0m`;
-    assert.ok(bar([inPane]).includes(inverse("Enter focus")), "Enter is the next step");
+    assert.ok(bar([inPane]).includes(inverse("f focus")), "f is the next step");
     assert.ok(bar([inPane]).includes(`${PALETTE.ready.ansi}a answer`), "a is unlit");
-    assert.match(render([inPane]).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n"), /QUESTION 1 FOR YOU[\s\S]*Press Enter to answer in its pane/);
-    assert.ok(bar([inPane, toLead]).includes(inverse("Enter focus")), "the user's question leads");
+    assert.match(render([inPane]).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n"), /QUESTION 1 FOR YOU[\s\S]*Press f to answer in its pane/);
+    assert.ok(bar([inPane, toLead]).includes(inverse("f focus")), "the user's question leads");
     assert.ok(bar([toLead]).includes(inverse("a answer")));
     // `a` and `m` only offer the lead's question; with only a pane question, `a` does nothing.
     const data = dashboardData({ children: [{ ...dashboardData().children[1], questions: [inPane, toLead] }] });
@@ -583,7 +587,7 @@ describe("/flock command (flock-command.ts)", async () => {
     view.handleInput("?");
     const text = view.render(120).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     assert.match(text, /What to do when a child…/);
-    assert.match(text, /\? asking you +Enter → answer the dialog in its pane/);
+    assert.match(text, /\? asking you +f → answer the dialog in its pane/);
     assert.match(text, /\? asking the lead +nothing: the lead answers; a answers it yourself/);
     assert.match(text, /● waiting for next step the lead didn't reply: m sends an order, c closes it/);
     assert.match(text, /◇ lead reading +nothing: the lead's run has its report/);
@@ -614,7 +618,7 @@ describe("/flock command (flock-command.ts)", async () => {
     let lines = text();
     assert.equal(lines.length, 16);
     assert.doesNotMatch(lines.join("\n"), /Esc +close the dashboard/);
-    assert.match(lines.at(-1)!, /^╰ ↑↓ select · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+    assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
     let seen = lines.join("\n");
     for (let i = 0; i < 9; i++) {
       view.handleInput(PGDN);
@@ -635,11 +639,15 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.match(lines.join("\n"), /› \? ◆6 web/);
     assert.match(lines.join("\n"), /  ⠋ ◆5 api/);
     view.handleInput(PGUP);
-    view.handleInput("\r");
+    view.handleInput("f");
     assert.deepEqual(picks, [{ action: "focus", name: "web" }]);
-    // Another child starts at the top of its details.
+    const at = text().at(-1)!.match(/scroll (\d+)–/)![1];
+    assert.notEqual(at, "1");
+    // Another child starts at the top of its details; back on web, its position is kept (DT-2).
     view.handleInput("\x1b[A");
-    assert.match(text().at(-1)!, /^╰ ↑↓ select · (PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · )?Esc close ─+╯$/);
+    assert.match(text().at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · (PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · )?Esc close ─+╯$/);
+    view.handleInput("\x1b[B");
+    assert.equal(text().at(-1)!.match(/scroll (\d+)–/)![1], at);
   });
 
   it("opens the Legend from the dashboard and directly; it lists every palette state, the badge and ⏰", async () => {

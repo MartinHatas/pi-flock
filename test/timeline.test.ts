@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { buildTimeline, clock, timelineGit, timelineLines, type TimelineSource } from "../pi-extension/subagents/timeline.ts";
 import { FlockDashboard, type DashboardView } from "../pi-extension/subagents/flock-dashboard.ts";
+import { ACCENT, PALETTE } from "../pi-extension/subagents/palette.ts";
 import { parseReportFields } from "../pi-extension/subagents/child-report.ts";
-import { PALETTE } from "../pi-extension/subagents/palette.ts";
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const T0 = Date.parse("2026-12-10T07:00:00Z");
@@ -234,6 +234,7 @@ describe("detail pane (flock-dashboard.ts)", () => {
   const HOME = "\x1b[H";
   const END = "\x1b[F";
   const DOWN = "\x1b[B";
+  const ESC = "\x1b";
 
   /** A dashboard on two children with `src`'s timeline for api; counts timeline builds and git runs. */
   function dashboard(src: TimelineSource, rows = 30) {
@@ -256,13 +257,13 @@ describe("detail pane (flock-dashboard.ts)", () => {
     return { dash, view, builds, runs, renders, picks, restore: () => { timelineGit.run = run; } };
   }
   const screen = (dash: FlockDashboard, width = 120) => dash.render(width).map(strip);
-  const position = (lines: string[]) => lines.at(-1)!.match(/scroll (\d+)–(\d+) of (\d+)/)!.slice(1).map(Number);
+  const position = (lines: string[]) => lines.at(-1)!.match(/(\d+)–(\d+)(?: of |\/)(\d+)/)!.slice(1).map(Number);
 
-  it("PgUp/PgDn, Shift+↑↓ and Home/End scroll the timeline with a position indicator; another child starts at the top", async () => {
+  it("PgUp/PgDn, Shift+↑↓ and Home/End scroll the timeline with a position indicator; another child starts at the top, and keeps its own", async () => {
     const t = dashboard(source());
     try {
       let lines = screen(t.dash);
-      assert.match(lines.at(-1)!, /^╰ ↑↓ select · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
       const [, page, total] = position(lines);
       assert.ok(total > page, "taller than the pane");
       assert.match(lines.join("\n"), /Timeline · oldest first/);
@@ -286,31 +287,141 @@ describe("detail pane (flock-dashboard.ts)", () => {
       lines = screen(t.dash);
       assert.match(lines.join("\n"), /› ● ◆5 web/);
       assert.doesNotMatch(lines.at(-1)!, /scroll \d/, "web fits: no position");
-      t.dash.handleInput("k"); // back to api's rv-2 line: j/k move like ↑↓
-      assert.deepEqual(position(screen(t.dash)).slice(0, 1), [1]);
+      t.dash.handleInput("k"); // back to api's rv-2 line: j/k move like ↑↓; api's details where they were (DT-2)
+      assert.equal(position(screen(t.dash))[1], total);
     } finally {
       t.restore();
     }
   });
 
-  it("Enter on a finished review line scrolls the timeline to that review", async () => {
+  it("Enter on a finished review line scrolls the timeline to that review and moves into the details", async () => {
     const t = dashboard(source());
     try {
       screen(t.dash);
       t.dash.handleInput(DOWN);
       t.dash.handleInput(DOWN); // rv-2
       let lines = screen(t.dash);
-      assert.ok(lines.some((line) => line.includes("Enter show")), lines.join("\n"));
+      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane/, lines.join("\n"));
       t.dash.handleInput("\r");
       lines = screen(t.dash);
       assert.ok(position(lines)[0] > 1, "scrolled");
       assert.ok(lines.some((line) => /│ +◆ \S+ rv-2 round 2 ✓ OK/.test(line)), "rv-2 in view");
+      assert.match(lines.at(-1)!, /^╰ ↑↓ scroll · PgUp\/Dn page/, "in the details");
+      // Enter in the details jumps to the selected review line's entry again (DT-2).
+      t.dash.handleInput(HOME);
+      assert.equal(position(screen(t.dash))[0], 1);
+      t.dash.handleInput("\r");
+      assert.ok(screen(t.dash).some((line) => /│ +◆ \S+ rv-2 round 2 ✓ OK/.test(line)), "rv-2 in view again");
       // rv-1 sits higher up: its entry is the first line of the details.
+      t.dash.handleInput(ESC);
       t.dash.handleInput("\x1b[A");
       t.dash.handleInput("\r");
       lines = screen(t.dash);
       const body = lines.findIndex((line) => line.includes("├")) + 1;
       assert.match(lines[body], /│ +◆ \S+ rv-1 round 1 ✗ BLOCK/, "rv-1 at the top of the details");
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("DT-2: Enter/→ move into the details, ↑↓ j k scroll there, ← and Esc go back keeping the position, a second Esc closes; f from both", async () => {
+    const t = dashboard(source());
+    const LEFT = "\x1b[D";
+    const RIGHT = "\x1b[C";
+    const UP = "\x1b[A";
+    try {
+      let raw = t.dash.render(120);
+      let lines = raw.map(strip);
+      // List focus: its title in the accent, the details' dimmed; the edge names Enter and f.
+      const rule = raw.find((line) => strip(line).includes("Children"))!;
+      assert.ok(rule.includes(`${ACCENT}─ \x1b[1mChildren`) && rule.includes(`${PALETTE.ready.ansi}─ Details`), JSON.stringify(rule));
+      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+      assert.ok(lines.some((line) => /│ f focus /.test(line)) && lines.some((line) => /│ .*Esc close +│/.test(line)), "the key bar: f, Esc close");
+      t.dash.handleInput("\r");
+      raw = t.dash.render(120);
+      lines = raw.map(strip);
+      const focused = raw.find((line) => strip(line).includes("Children"))!;
+      assert.ok(focused.includes(`${PALETTE.ready.ansi}─ Children`) && focused.includes(`${ACCENT}─ \x1b[1mDetails`), "details focused");
+      assert.match(lines.at(-1)!, /^╰ ↑↓ scroll · PgUp\/Dn page · Home\/End · ← back · f focus pane · 1–\d+ of \d+ ─+╯$/);
+      assert.ok(lines.some((line) => /│ .*Esc back +│/.test(line)), "the key bar: Esc back");
+      // ↑↓ j k scroll a line; the selection stays on api.
+      for (const key of [DOWN, DOWN, "j"]) t.dash.handleInput(key);
+      assert.equal(position(screen(t.dash))[0], 4);
+      t.dash.handleInput("k");
+      t.dash.handleInput(UP);
+      assert.equal(position(screen(t.dash))[0], 2);
+      t.dash.handleInput(PGDN);
+      t.dash.handleInput(PGDN);
+      const kept = position(screen(t.dash))[0];
+      assert.match(screen(t.dash).join("\n"), /› ● ◆5 api/);
+      // ← back: ↓ selects again, the position kept; → back in, Esc back out.
+      t.dash.handleInput(LEFT);
+      assert.match(screen(t.dash).at(-1)!, /^╰ ↑↓ select /);
+      assert.equal(position(screen(t.dash))[0], kept);
+      t.dash.handleInput(RIGHT);
+      assert.match(screen(t.dash).at(-1)!, /^╰ ↑↓ scroll /);
+      t.dash.handleInput("f");
+      assert.deepEqual(t.picks, [{ action: "focus", name: "api" }], "f from the details");
+      t.dash.handleInput(ESC);
+      assert.equal(position(screen(t.dash))[0], kept);
+      assert.equal(t.picks.length, 1, "the first Esc only leaves the details");
+      // web and back: api's details where they were.
+      t.dash.handleInput(DOWN);
+      t.dash.handleInput(DOWN);
+      t.dash.handleInput(DOWN);
+      assert.match(screen(t.dash).join("\n"), /› ● ◆5 web/);
+      for (const key of [UP, UP, UP]) t.dash.handleInput(key);
+      assert.equal(position(screen(t.dash))[0], kept);
+      t.dash.handleInput("f");
+      assert.deepEqual(t.picks.at(-1), { action: "focus", name: "api" }, "f from the list");
+      // Other letter keys act from the details too.
+      t.dash.handleInput(RIGHT);
+      t.dash.handleInput("p");
+      assert.deepEqual(t.picks.at(-1), { action: "peek", name: "api" });
+      t.dash.handleInput(ESC);
+      t.dash.handleInput(ESC);
+      assert.equal(t.picks.at(-1), undefined, "the second Esc closes");
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("DT-2: Enter on a running reviewer line focuses its pane, from the list and the details; → on it only moves into the details", async () => {
+    const t = dashboard(source());
+    try {
+      (t.view.children[0].reviews![1] as any).running = "review-api";
+      screen(t.dash);
+      t.dash.handleInput(DOWN);
+      t.dash.handleInput(DOWN); // rv-2, running
+      assert.match(screen(t.dash).at(-1)!, /^╰ ↑↓ select · Enter reviewer pane · f focus pane/);
+      t.dash.handleInput("\r");
+      assert.deepEqual(t.picks, [{ action: "focus", name: "review-api" }]);
+      t.dash.handleInput("\x1b[C");
+      assert.match(screen(t.dash).at(-1)!, /^╰ ↑↓ scroll /);
+      t.dash.handleInput("\r");
+      assert.deepEqual(t.picks.at(-1), { action: "focus", name: "review-api" });
+      t.dash.handleInput("f");
+      assert.deepEqual(t.picks.at(-1), { action: "focus", name: "api" }, "f: the child's own pane");
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("DT-2: under 70 columns Enter goes straight into the details and ← returns to the collapsed selector", async () => {
+    const t = dashboard(source(), 30);
+    try {
+      let raw = t.dash.render(60);
+      assert.ok(raw.every((line) => visibleWidth(line) === 60));
+      assert.match(strip(raw.at(-1)!), /^╰ ↑↓ 1\/2 · 1–\d+\/\d+ · Enter details · f focus pane ─+╯$/);
+      assert.match(strip(raw.find((line) => strip(line).includes("Children"))!), /^├─ Children ── Details ─+┤$/);
+      t.dash.handleInput("\r");
+      raw = t.dash.render(60);
+      assert.match(strip(raw.at(-1)!), /^╰ 1–\d+\/\d+ · ↑↓ PgUp\/Dn Home\/End · ← back · f focus pane ─+╯$/);
+      t.dash.handleInput(DOWN);
+      assert.equal(position(screen(t.dash, 60))[0], 2, "↓ scrolls");
+      t.dash.handleInput("\x1b[D");
+      t.dash.handleInput(DOWN);
+      assert.match(screen(t.dash, 60).at(-1)!, /^╰ ↑↓ 2\/2 · /, "↓ selects again");
     } finally {
       t.restore();
     }
@@ -342,7 +453,7 @@ describe("detail pane (flock-dashboard.ts)", () => {
       const lines = raw.map(strip);
       assert.ok(raw.every((line) => visibleWidth(line) <= 60));
       assert.ok(!lines.some((line) => line.includes("┬")), "no list column");
-      assert.match(lines.at(-1)!, /^╰ ↑↓ select 1\/2 · scroll 1–\d+ of \d+ · Esc close ─+╯$/, "the position stays readable");
+      assert.match(lines.at(-1)!, /^╰ ↑↓ 1\/2 · 1–\d+\/\d+ · Enter details · f focus pane ─+╯$/, "the position stays readable");
       t.dash.handleInput(END);
       const all: string[] = [];
       for (let i = 0; i < 40; i++) {
@@ -356,21 +467,23 @@ describe("detail pane (flock-dashboard.ts)", () => {
     }
   });
 
-  it("rv-12 P1: under 70 columns ↑↓ skip the hidden review rows and Enter acts on the shown child", () => {
+  it("rv-12 P1: under 70 columns ↑↓ skip the hidden review rows and f acts on the shown child", () => {
     const t = dashboard(source(), 60);
     try {
       t.dash.render(60);
       t.dash.handleInput(DOWN);
-      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ select 2\/2/, "↓ goes to web, not api's rv-1");
+      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ 2\/2/, "↓ goes to web, not api's rv-1");
       t.dash.handleInput("\x1b[A");
-      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ select 1\/2/);
-      t.dash.handleInput("\r");
-      assert.deepEqual(t.picks, [{ action: "focus", name: "api" }], "Enter focuses the child, not a review");
-      // A review line picked wide is not acted on once the list is hidden.
+      assert.match(screen(t.dash, 60).at(-1)!, /↑↓ 1\/2/);
+      t.dash.handleInput("f");
+      assert.deepEqual(t.picks, [{ action: "focus", name: "api" }], "f focuses the child, not a review");
+      // A review line picked wide is not acted on once the list is hidden: Enter goes into the details, no jump.
       t.dash.render(120);
       t.dash.handleInput(DOWN);
-      assert.ok(screen(t.dash, 60).some((line) => line.includes("Enter focus")), "the key bar names the child's Enter, not show");
+      assert.match(screen(t.dash, 60).at(-1)!, /^╰ ↑↓ 1\/2 · 1–\d+\/\d+ · Enter details · f focus pane ─+╯$/);
       t.dash.handleInput("\r");
+      assert.match(screen(t.dash, 60).at(-1)!, /^╰ 1–\d+\/\d+ · ↑↓ PgUp\/Dn Home\/End · ← back · f focus pane ─+╯$/, "no jump: the top");
+      t.dash.handleInput("f");
       assert.deepEqual(t.picks.at(-1), { action: "focus", name: "api" });
     } finally {
       t.restore();

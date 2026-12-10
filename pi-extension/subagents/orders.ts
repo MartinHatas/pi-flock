@@ -288,7 +288,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
     for (const { line, question } of dueReminderItems(running.reminders ??= new Map(), { name: running.name, phase, order, questions }, now, config)) {
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
       if (question && running.questions?.get(question)?.inPane) {
-        live.ctx?.ui.notify(`${humanIds(line)} Answer it in its pane: /flock → Enter.`, "warning");
+        live.ctx?.ui.notify(`${humanIds(line)} Answer it in its pane: /fl → f.`, "warning");
         ringBell(`${running.name} still waits for your answer in its pane`);
       } else lines.push(line);
     }
