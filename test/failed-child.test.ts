@@ -3,7 +3,7 @@
 // message, panel row and dashboard timeline.
 import { createMockExtensionApi, createTestDir, loadChildExtension, piRun, setEnv } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
@@ -28,16 +28,20 @@ const OFFLINE = "Connection error.: getaddrinfo ENOTFOUND api.business.githubcop
 const OUTAGE = [[order, errored(OFFLINE)], ...Array.from({ length: 5 }, () => [errored(OFFLINE)]), [errored("Request timed out.\n    at retry (agent-session.js:812)")]];
 const MODEL_ERROR = "model error: Request timed out. (7 attempts)";
 
-/** A persistent `repo` child named api with session `sessionFile`, on order wo-1; no tmux pane. */
-async function bootChild(sessionFile: string) {
-  const restore = setEnv({ PI_SUBAGENT_SESSION: sessionFile, PI_SUBAGENT_NAME: "api", PI_SUBAGENT_AGENT: "repo", PI_SUBAGENT_AUTO_EXIT: undefined, PI_SUBAGENT_GOAL: undefined, PI_SUBAGENT_ORDER: "wo-1", TMUX_PANE: undefined });
+// Env each booted child set, put back after the test.
+const restores: Array<() => void> = [];
+afterEach(() => { while (restores.length) restores.pop()!(); });
+
+/** A persistent `repo` child named api with session `sessionFile`, on order wo-1; no tmux pane. `reason`: session_start's. */
+async function bootChild(sessionFile: string, reason?: string) {
+  restores.push(setEnv({ PI_SUBAGENT_SESSION: sessionFile, PI_SUBAGENT_NAME: "api", PI_SUBAGENT_AGENT: "repo", PI_SUBAGENT_AUTO_EXIT: undefined, PI_SUBAGENT_GOAL: undefined, PI_SUBAGENT_ORDER: "wo-1", TMUX_PANE: undefined }));
   const { handlers, closeAfterTest } = await loadChildExtension();
   const widgets = new Map<string, any>();
   const ctx = { hasUI: true, isIdle: () => true, sessionManager: { getBranch: () => [] }, ui: { setWidget: (key: string, w: any) => widgets.set(key, w), setStatus() {} }, shutdown() {} };
   const fire = (event: string, payload: any = {}) => { for (const fn of handlers.get(event) ?? []) fn(payload, ctx); };
-  closeAfterTest(() => { fire("session_shutdown"); restore(); });
-  fire("session_start");
-  fire("input", { text: "[orchestrator order wo-1]\nGoal: ship the odds endpoint", source: "extension" });
+  closeAfterTest(() => fire("session_shutdown"));
+  fire("session_start", reason ? { reason } : {});
+  if (!reason) fire("input", { text: "[orchestrator order wo-1]\nGoal: ship the odds endpoint", source: "extension" });
   const theme = { bold: (t: string) => t, fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, inverse: (t: string) => t };
   const card = () => strip(widgets.get("workflow-progress")(null, theme).render(160).join("\n"));
   return { fire, card };
@@ -96,6 +100,52 @@ describe("a child's model error reaches every surface (TS-1)", () => {
       assert.deepEqual(await reports([[order, errored(OFFLINE)], [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Status: done" }] }]]), [["Status: done", "done"]]);
       assert.deepEqual(await reports([[order, { role: "assistant", stopReason: "stop", content: [] }]]), [["(no assistant text)", "unknown"]]);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rv-15: /reload keeps the failed card's model error", async () => {
+    const dir = createTestDir("pi-model-error-");
+    try {
+      const sessionFile = join(dir, "api.jsonl");
+      const child = await bootChild(sessionFile);
+      piRun(child.fire, OUTAGE);
+      child.fire("session_shutdown", { reason: "reload" });
+      const reloaded = await bootChild(sessionFile, "reload");
+      assert.match(reloaded.card(), /✗ FAILED/);
+      assert.match(reloaded.card(), /Failed · model error: Request timed out\. \(7 attempts\) · retry here/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rv-15: the panel row shows a failed report's error only while the failure is that report's order", async () => {
+    const { queueReport } = await import("../pi-extension/subagents/reports.ts");
+    const dir = createTestDir("pi-model-error-");
+    try {
+      const lead = createMockExtensionApi();
+      (subagentsModule as any).default(lead.api);
+      lead.startSession();
+      const sessionFile = join(dir, "api.jsonl");
+      const registryDir = join(dir, "artifacts");
+      registerName(registryDir, "api", { sessionFile, sessionId: null, lastOrder: 2 });
+      const api: any = { id: "api", name: "api", agent: "repo", task: "", surface: "%5", startTime: Date.now() - 60_000, interactive: true, persistent: true, sessionFile, registryDir, statusState: createStatusState({ startTimeMs: Date.now() }) };
+      runningSubagents.set("api", api);
+      const failed = (re: string, text: string) => queueReport(sessionFile, { v: 2, re, state: "report", report: text, aborted: false, fields: { status: "failed" } });
+      const row = () => renderFlockPanelLines([api], 160, new Map([["%5", "failed"]])).map(strip).join("\n");
+      setOrderState(api, "wo-1", "accepted", "Goal: one");
+      failed("wo-1", "model error: Request timed out. (7 attempts)");
+      deliverPendingReport(api);
+      assert.match(row(), /↳ ✗ reported failed on order 1: "model error: Request timed out\. \(7 attempts\)"/);
+      // Order 2 runs and fails; its report hasn't reached the lead: not order 1's error.
+      setOrderState(api, "wo-2", "accepted", "Goal: two");
+      assert.doesNotMatch(row(), /model error|order 1/);
+      assert.match(row(), /↳ ✗ failed · \/fl → p peek/);
+      failed("wo-2", "model error: Connection error.");
+      deliverPendingReport(api);
+      assert.match(row(), /↳ ✗ reported failed on order 2: "model error: Connection error\."/);
+    } finally {
+      runningSubagents.clear();
       rmSync(dir, { recursive: true, force: true });
     }
   });

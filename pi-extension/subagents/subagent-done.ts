@@ -58,6 +58,7 @@ type ReloadState = {
   reportedOrder: string | undefined;
   scopedGoal: string;
   goalState: ChildPhase;
+  failedText: string | undefined;
   pendingQuestions: string[];
   takenOver: string[];
 };
@@ -260,7 +261,7 @@ export default function (pi: ExtensionAPI) {
     const reloaded = (globalThis as any)[RELOAD_STATE] as ReloadState | undefined;
     delete (globalThis as any)[RELOAD_STATE];
     if ((event as any)?.reason === "reload" && reloaded) {
-      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState } = reloaded);
+      ({ agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, failedText } = reloaded);
       pendingQuestions = new Set(reloaded.pendingQuestions);
       for (const id of reloaded.takenOver) takenOver.add(id);
     }
@@ -583,7 +584,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (event) => {
     if ((event as any)?.reason === "reload") {
-      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
+      const state: ReloadState = { agentStarted, initialTurnEnded, reportPending, openOrderId, cardOrder, cancelRequested, awaitingAnswer, lastReportStatus, reportedOrder, scopedGoal, goalState, failedText, pendingQuestions: [...pendingQuestions], takenOver: [...takenOver] };
       (globalThis as any)[RELOAD_STATE] = state;
     }
     if (inboxTimer) clearInterval(inboxTimer);
