@@ -21,7 +21,7 @@ A review is always a `reviewer` agent checking a child's work. Your own reading 
 | `auto` | Goes to the lead at once with a hint; the lead's model calls `subagent_review` | The lead |
 | `always` | Is held until the reviewer has launched, then goes on with its line | Nobody: always reviewed |
 
-- Set it with `/fl review off|ask|auto|always`. Cycle off → ask → auto → always with `/fl review` (`/fl rv`), dashboard `v` or `Ctrl+Alt+R`. The [settings panel](ui.md#settings-panel) moves either way with ←/→.
+- Set it with `/fl review off|ask|auto|always`. Cycle off → ask → auto → always with `/fl review` (`/fl rv`), dashboard `v` or `Ctrl+Alt+R`. The [Settings tab](ui.md#settings-tab) moves either way with ←/→.
 - With flock mode off, the gate is off.
 - The header shows the mode in its colour (`off` dim, `ask` amber, `auto` blue, `always` teal) and the round cap: `review ask ×1`, `×∞` for unlimited.
 - Pi saves the mode per session with the other settings. Older entries still load: `{ mode, v: 2 }`, and an RG-1 entry with `auto` (which then meant "review without asking") loads as `always`.
@@ -84,7 +84,7 @@ Review gate auto: 3 commits · 5 files +120 −14 @abc1234; call subagent_review
 
 ## Round cap
 
-`/fl review rounds <n|unlimited>` (`/fl rr`, settings panel ←/→: 1…9, then unlimited) sets how many reviews a child's fix loop gets. Default 1.
+`/fl review rounds <n|unlimited>` (`/fl rr`, Settings tab ←/→: 1…9, then unlimited) sets how many reviews a child's fix loop gets. Default 1.
 
 - A report's round is 1 plus the finished blocking reviews (BLOCK or any P0/P1) in the child's current loop. A review still starting or running has no findings yet, so work reported meanwhile is round 1.
 - A loop ends with a clean verdict (OK, or OK with notes and no P0/P1), a skip (yours, the lead's, or `lead: no review`), or a report passed over by the cap.

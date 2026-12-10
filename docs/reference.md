@@ -32,14 +32,15 @@ The spawning tools are active only while flock mode is on.
 | Command | Use |
 | --- | --- |
 | `/fl` | Open the [dashboard](ui.md#flock-dashboard) (`Ctrl+Alt+F`). |
-| `/fl settings` | The [settings panel](ui.md#settings-panel) (dashboard `,`). |
-| `/fl progress` | Scrollable text view: goal and checks, each child's status and open orders, the recap. |
-| `/fl legend` | What each state colour, glyph and mark means. |
+| `/fl settings` | The dashboard's [Settings tab](ui.md#settings-tab) (dashboard `,`). |
+| `/fl progress` | The dashboard on [Home](ui.md#home): goal and checks, what needs you, state counts, the latest events. |
+| `/fl feed` | The dashboard's [Feed](ui.md#feed) tab (dashboard `e`). |
+| `/fl legend` | The dashboard's Legend tab: what each state colour, glyph and mark means (dashboard `l`). |
 | `/fl focus [name]` / `peek [name]` | Focus a child's pane, or show its screen in a popup. |
 | `/fl close [name]` | Kill a child's pane after a confirmation. |
-| `/fl worktrees` | List flock worktrees; prune the merged, clean ones (asks first). See [workflow.md](workflow.md#close). |
+| `/fl worktrees` | The dashboard's [Worktrees tab](ui.md#worktrees-tab): prune the merged, clean ones (asks first). See [workflow.md](workflow.md#close). |
 | `/fl spawn <profile> [task]` | Ask the lead to spawn a profile; without a task an editor opens. Needs flock mode on. |
-| `/fl goal set\|check\|uncheck\|lead-may\|notes\|ticket\|show\|pause\|resume\|complete\|clear` | The goal. See [workflow.md](workflow.md#goal). |
+| `/fl goal set\|check\|uncheck\|lead-may\|notes\|ticket\|pause\|resume\|complete\|clear` | The goal. See [workflow.md](workflow.md#goal). `/fl goal` alone or `/fl goal show` opens the dashboard's [Goal tab](ui.md#goal-tab). |
 | `/fl recap` | Write a recap of this session now. |
 | `/fl recap on\|off\|status` | Automatic recaps on or off for this session, or show them, the idle delay and the model. |
 | `/fl recap delay <seconds>` | Idle seconds before an automatic recap (1–86400). |
@@ -55,13 +56,24 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 
 ## Dashboard keys
 
+**Every tab.**
+
 | Key | Action |
 | --- | --- |
-| `↑` / `↓`, `k` / `j` | In the list: select a child or one of its review lines. In the details: scroll a line. |
-| `Enter` / `→` | Move into the details. On a review line: scroll to that review; on a running one, `Enter` focuses its reviewer's pane. |
+| `Tab` / `Shift+Tab` | Next / previous tab: Children · Feed · Worktrees · Goal · Settings · Legend. |
+| `e` / `w` / `g` / `,` / `l` | Feed / Worktrees / Goal / Settings / Legend tab; on its own tab, back to Children. |
+| `?` | The current tab's keys, then these; on Children also what to do in each state. |
+| `Alt+1…9` | Focus the pane of the child numbered `N›`. |
+| `Esc` | On another tab: back to Children. On Children: from the details back to the list, from the list close the dashboard. |
+
+**Children tab.**
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓`, `k` / `j` | In the list: select `⌂ Home`, a child or one of its review lines. In the details: scroll a line; in Home's, pick one of the latest events. |
+| `Enter` / `→` | Move into the details. On a review line: scroll to that review; on a running one, `Enter` focuses its reviewer's pane. In Home's details, `Enter` opens the selected event like the Feed's `Enter`. |
 | `←` | From the details back to the list. |
 | `PgUp` / `PgDn`, `Shift+↑` / `Shift+↓`, `Home` / `End` | Scroll the details or `?` help, from either side. |
-| `Esc` | In the details: back to the list. In the list: close the dashboard. |
 | `f` | Focus the child's pane (closes the dashboard). On a `review?` child (`f decide`): open the review dialog. |
 | `p` | Peek at the child's screen. |
 | `m` | Message the child: answer (first while a question to the lead is open), new order or info. On a closed child, `m reopen` writes its next order and reopens it after the launch preview. When another live child in a different repo reported cross-repo contract changes, `m` also offers `Relay contract from <child> (order N)`. |
@@ -70,20 +82,23 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `c` | Close the child (asks first). |
 | `n` | Ask the lead for the next step of a child waiting for one; once per lead run. |
 | `r` | Review now: the commit of the child's last report, else its checkout's `HEAD`. |
-| `w` | List flock worktrees and prune the merged, clean ones (asks first). |
-| `g` | Goal: set, add a check, accept or uncheck, lead may also…, show, pause, resume, complete, clear. |
 | `s` | Spawn a profile: pick it, name the child (empty takes the free default such as `repo-2`; a taken name is asked again), write the task. |
-| `l` | Legend. |
 | `o` | Delegate (flock mode) on or off. Turning it off with children open or autospawn on asks first and says open children keep working and can still report. |
 | `u` | Autospawn on or off. |
 | `d` | Autoclose on or off. |
 | `v` | Review gate off → ask → auto → always. |
-| `,` | Settings panel; `Esc` there comes back. |
-| `e` | Feed: every flock event of every child instead of the list and details ([ui.md](ui.md#feed)). `e` or `Esc` goes back. In the feed: `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on). The dashboard's other keys don't apply in the feed. |
-| `?` | What to do in each state, and the key help. |
-| `Alt+1…9` | Focus the pane of the child numbered `N›`, from the list or the details. |
 
-`o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back on the same child.
+**Feed tab** ([ui.md](ui.md#feed)): `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry in Children, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on).
+
+**Worktrees tab** ([ui.md](ui.md#worktrees-tab)): `↑` / `↓`, `k` / `j` select; `Enter` prunes the selected worktree when it is merged, clean, idle and flock's (asks first), else says why it stays; `p` prunes all of those (asks first).
+
+**Goal tab** ([ui.md](ui.md#goal-tab)): `↑` / `↓`, `k` / `j` select a check; `a` add a check; `Space` accept or uncheck the selected one; `s` set a new objective; `t` ticket; `p` pause or resume; `C` complete (asks first); `X` clear (asks first).
+
+**Settings tab** ([ui.md](ui.md#settings-tab)): `↑` / `↓`, `k` / `j` choose; `Space`, `←` / `→` change.
+
+**Legend tab:** `↑` / `↓`, `k` / `j`, `PgUp` / `PgDn`, `Home` / `End` scroll.
+
+`o`, `u`, `d` and `v` flip in place; only delegate off, when it asks first, closes the dashboard for its question and reopens it. After each dialog the dashboard comes back where it was: same tab, child (or Home), side and scroll ([ui.md](ui.md#flock-dashboard)).
 
 ### Flock event log
 
@@ -140,7 +155,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 
-A saved session restores its own settings instead (see [ui.md](ui.md#settings-panel)).
+A saved session restores its own settings instead (see [ui.md](ui.md#settings-tab)).
 
 ## Environment variables
 

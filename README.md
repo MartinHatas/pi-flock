@@ -141,8 +141,10 @@ The round cap (default 1) limits reviews per fix loop. `/fl review <child>` or d
 | Command | Key | Does |
 | --- | --- | --- |
 | `/fl` (`Ctrl+Alt+F`) | | Open the dashboard |
+| | `Tab` / `⇧Tab` | Next / previous tab: Children · Feed · Worktrees · Goal · Settings · Legend; `Esc` back to Children |
 | | `↑↓` `Enter` `←` `Esc` | Select a child, move into its details, back, close |
-| `/fl goal set\|check\|ticket\|complete …` | `g` | Manage the goal |
+| `/fl progress` | `⌂ Home` | The list's top row: goal, what needs you, counts, the latest events ([details](docs/ui.md#home)) |
+| `/fl goal [set\|check\|ticket\|complete …]` | `g` | Goal tab: checks, ticket, pause, complete ([details](docs/ui.md#goal-tab)) |
 | `/fl focus [name]` | `f` | Go to the child's pane (answer its dialog there) |
 | | `Alt+1…9` | Focus child N (its `N›` number on the panel and dashboard rows), lead only |
 | `/fl peek [name]` | `p` | Show the child's screen in a popup |
@@ -150,16 +152,16 @@ The round cap (default 1) limits reviews per fix loop. `/fl review <child>` or d
 | | `n` | Ask the lead for a waiting child's next step |
 | `/fl review <child>` | `r` | Review the child's last commit now |
 | `/fl close [name]` | `c` | Close the child (asks first) |
-| `/fl worktrees` | `w` | List flock worktrees, prune merged clean ones |
-| `/fl settings` | `,` | Settings panel |
-| | `e` | Feed: every flock event of every child, newest at the bottom ([details](docs/ui.md#feed)) |
-| `/fl legend` | `l` / `?` | What each colour and glyph means / key help |
+| `/fl worktrees` | `w` | Worktrees tab: prune merged, clean ones |
+| `/fl settings` | `,` | Settings tab |
+| `/fl feed` | `e` | Feed tab: every flock event of every child, newest at the bottom ([details](docs/ui.md#feed)) |
+| `/fl legend` | `l` / `?` | Legend tab: what each colour and glyph means / the current tab's keys |
 
 `x` cancels an order, `s` spawns a profile. All commands and keys: [docs/reference.md](docs/reference.md#commands).
 
 ## Settings
 
-Change them in `/fl settings` (↑↓ choose, Space or ←→ change), with a command, a dashboard key or a lead shortcut. Pi saves them in the session; a new session starts from `flock.defaults` in [config.json](docs/reference.md#config-file).
+Change them in `/fl settings`, the dashboard's Settings tab (↑↓ choose, Space or ←→ change), with a command, a dashboard key or a lead shortcut. Pi saves them in the session; a new session starts from `flock.defaults` in [config.json](docs/reference.md#config-file).
 
 | Setting | What it does | Toggle | Default |
 | --- | --- | --- | --- |
@@ -204,7 +206,7 @@ The top five; the rest is in [docs/reference.md](docs/reference.md#troubleshooti
 - [docs/workflow.md](docs/workflow.md): goal, lead role, questions, recaps, closing, reload and reopen
 - [docs/delivery.md](docs/delivery.md): launch approval, work orders and reports, message kinds, worktrees and named branches, cloning
 - [docs/review-gate.md](docs/review-gate.md): modes, the REVIEW? dialog, rounds, the reviewer, review chips
-- [docs/ui.md](docs/ui.md): panel, states, dashboard, settings panel, child card, footer, pane borders
+- [docs/ui.md](docs/ui.md): panel, states, dashboard and its tabs, child card, footer, pane borders
 - [docs/reference.md](docs/reference.md): tools, commands, dashboard keys, config file, environment variables, profiles
 - [docs/migrating.md](docs/migrating.md): from `pi-interactive-subagents`, and upgrading
 - [PROTOCOL.md](PROTOCOL.md): the lead ↔ child protocol · [CHANGELOG.md](CHANGELOG.md) · [BACKLOG.md](BACKLOG.md)

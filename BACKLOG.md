@@ -213,15 +213,15 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| DX-1 | Flock event log (TUI-only `flock_event`, the single source for feed and unread) | review (pi-intent/dash-feed-cd63f4e5) | P0 M |
-| DX-2 | Dashboard Feed: chronological flock events for all children, filters child/kind, Enter jumps to the timeline entry | review (pi-intent/dash-feed-cd63f4e5) | P0 M |
-| DX-3 | Unread state: per-child lastSeen, `•` in list, `── new ──` in timeline, `• N new` in header, survives /reload | review (pi-intent/dash-feed-cd63f4e5) | P0 S |
-| DX-4 | Compact transcript: flock messages one line in the main pane, full text in the dashboard, LLM context byte-identical, setting `transcript: compact\|full` | todo | P0 M |
-| DX-5 | Toasts to feed: info/status notifies become events; toasts only for errors, refusals and key confirmations | todo | P1 S |
-| DX-6 | Compact tool boxes: subagent / subagent_message / subagent_review call+result one line | todo | P1 S |
-| DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | todo | P1 L |
-| DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | todo | P1 M |
-| DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | todo | P1 S |
+| DX-1 | Flock event log (TUI-only `flock_event`, the single source for feed and unread) | done (171d287) | P0 M |
+| DX-2 | Dashboard Feed: chronological flock events for all children, filters child/kind, Enter jumps to the timeline entry | done (171d287) | P0 M |
+| DX-3 | Unread state: per-child lastSeen, `•` in list, `── new ──` in timeline, `• N new` in header, survives /reload | done (171d287) | P0 S |
+| DX-4 | Compact transcript: flock messages one line in the main pane, full text in the dashboard, LLM context byte-identical, setting `transcript: compact\|full` | done (f783652) | P0 M |
+| DX-5 | Toasts to feed: info/status notifies become events; toasts only for errors, refusals and key confirmations | done (f783652) | P1 S |
+| DX-6 | Compact tool boxes: subagent / subagent_message / subagent_review call+result one line | done (f783652) | P1 S |
+| DX-7 | Dashboard tabs: Children · Feed · Worktrees · Goal · Settings · Legend; /fl progress\|legend\|worktrees\|goal show open their tab | review (pi-intent/dash-tabs-f41c4519) | P1 L |
+| DX-8 | Home view: goal + checks, needs-you queue, counts, last 5 events when nothing needs you | review (pi-intent/dash-tabs-f41c4519) | P1 M |
+| DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | review (pi-intent/dash-tabs-f41c4519) | P1 S |
 | DX-10 | `/` filter for the children list and feed | todo | P2 S |
 | DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | todo | P3 S |
 

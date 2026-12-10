@@ -4,19 +4,22 @@ import { ACCENT, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALET
 import { displayPath, hangingWrap, humanIds, oneLine } from "./display.ts";
 import { frameEdge } from "./frame.ts";
 import { goalChecks, type Goal } from "./goal.ts";
-// Cyclic with flock-command.ts: TOGGLE_SHORTCUTS is read only at render time, never at module load.
-import { TOGGLE_SHORTCUTS } from "./flock-command.ts";
+// Cyclic with flock-command.ts: TOGGLE_SHORTCUTS and worktreeLine are used only at render time, never at module load.
+import { TOGGLE_SHORTCUTS, worktreeLine } from "./flock-command.ts";
 import { headerFields, timelineGit, timelineLines, type Timeline } from "./timeline.ts";
 import type { FlockEvent } from "./events.ts";
-import { FlockFeed, type FeedSource } from "./feed.ts";
+import { eventLine, FlockFeed, type FeedJump, type FeedSource } from "./feed.ts";
+import { FlockSettings, SETTINGS_HINT, SETTINGS_ROWS, SETTINGS_SHORTCUTS, type SettingsChange, type SettingsRow, type SettingsView } from "./flock-settings.ts";
+import { canPrune, keepReason, type FlockWorktree } from "./worktree.ts";
 
 /**
  * `/flock` dashboard: a focused overlay with the child list on the left, the
  * selected child's details on the right, the goal on top and a key bar below.
  * It only picks an action; flock-command.ts runs it (and its sub-dialogs), then
- * reopens the dashboard on the same child. DT-1: the details end in the child's timeline (timeline.ts), built once per
+ * reopens the dashboard where it was (DX-9, DashboardPlace). DT-1: the details end in the child's timeline (timeline.ts), built once per
  * selection or change, never per frame. DT-2: two focuses: the list (↑↓ select) and the details (↑↓ scroll); Enter/→
- * moves into the details, ←/Esc back; `f` focuses the child's pane from either.
+ * moves into the details, ←/Esc back; `f` focuses the child's pane from either. DX-7: tabs (Children · Feed · Worktrees ·
+ * Goal · Settings · Legend); DX-8: the list's `⌂ Home` row shows the goal, what needs you, counts and the latest events.
  */
 
 /** `inPane`: the child asks the user in a dialog in its own pane (U-8); answer there, not with `a`. */
@@ -78,8 +81,14 @@ export type DashboardChild = {
  */
 export type DashboardReview = { id: string; line: string; running?: string; findings: string[] };
 export type DashboardView = {
-  /** Painted title: duck, goal badge, state counts. */
+  /** Painted `🦆 ● flock`: the title's start, before the tabs. */
+  name?: string;
+  /** Painted title after the tabs: goal badge, state counts, `• N new`. */
   title: string;
+  /** DX-8: painted state counts for Home, `2 working · 1 asking`. */
+  counts?: string;
+  /** DX-7: the Legend tab's lines. */
+  legend?: () => string[];
   goal?: Pick<Goal, "objective" | "criteria" | "leadMay" | "accepted" | "ticket"> & { status: string };
   recap?: string;
   /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
@@ -110,13 +119,18 @@ export type DashboardView = {
 export const reviewSwitch = (mode: string | undefined, rounds: number | undefined) =>
   `${paintReviewMode(mode)}${mode && mode !== "off" && rounds ? ` ×${rounds === Infinity ? "∞" : rounds}` : ""}`;
 
-/** `decide`: `f` on a child whose done work waits for your review decision. */
-export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "worktrees" | "goal" | "spawn" | "legend" | "flock" | "autospawn" | "autoclose" | "review" | "settings" | "decide";
+/**
+ * `decide`: `f` on a child whose done work waits for your review decision. The tabs' own picks: `prune` (Enter on a
+ * worktree, `path`), `pruneAll` (`p`), and the Goal tab's keys (`goalToggle` with the check's index in `check`).
+ */
+export type DashboardAction = "focus" | "peek" | "message" | "answer" | "cancel" | "close" | "askLead" | "reviewNow" | "spawn" | "flock" | "autospawn" | "autoclose" | "review" | "decide"
+  | "prune" | "pruneAll" | "goalCheck" | "goalToggle" | "goalSet" | "goalTicket" | "goalPause" | "goalComplete" | "goalClear";
 /** The switches o/u/d/v flip in place; false when it must close first (delegate off asks). */
 export type DashboardToggle = (toggle: "flock" | "autospawn" | "autoclose" | "review") => boolean;
-export type DashboardPick = { action: DashboardAction; name?: string };
+export type DashboardPick = { action: DashboardAction; name?: string; path?: string; check?: number };
 
-type Key = { key: KeyId; label: string; action: DashboardAction | "help" | "feed"; text: string };
+type Key = { key: KeyId; label: string; action: DashboardAction; text: string };
+/** The Children tab's action keys; the tab jumps, `?` and Esc are in GLOBAL_KEYS. */
 export const DASHBOARD_KEYS: Key[] = [
   { key: "f", label: "f", action: "focus", text: "focus the child's pane, from the list or the details; on a review? child, its review decision" },
   { key: "p", label: "p", action: "peek", text: "peek at the child's screen" },
@@ -126,23 +140,88 @@ export const DASHBOARD_KEYS: Key[] = [
   { key: "c", label: "c", action: "close", text: "close the child (asks first)" },
   { key: "n", label: "n", action: "askLead", text: "ask the lead for the next step of a child waiting for one (once per lead run)" },
   { key: "r", label: "r", action: "reviewNow", text: "review now: a reviewer checks the commit of the child's last report (else its checkout's HEAD), in any review mode" },
-  { key: "w", label: "w", action: "worktrees", text: "list flock worktrees, prune merged, clean ones (asks first)" },
-  { key: "g", label: "g", action: "goal", text: "set, check, pause or complete the goal" },
   { key: "s", label: "s", action: "spawn", text: "spawn an agent" },
-  { key: "l", label: "l", action: "legend", text: "what the colours mean" },
   { key: "o", label: "o", action: "flock", text: "delegate on/off (flock mode): on, the lead hands work to children; off, a plain pi session" },
   { key: "u", label: "u", action: "autospawn", text: "autospawn on/off: new launches skip the approval preview" },
   { key: "d", label: "d", action: "autoclose", text: "autoclose on/off: a child closes once it reports done" },
   { key: "v", label: "v", action: "review", text: "review gate off → ask → auto → always: who decides whether a reviewer checks a child's done work with new commits (nobody, you, the lead, always); ×N on the switches line: reviews per fix loop, set with /flock review rounds <n|unlimited>" },
-  { key: ",", label: ",", action: "settings", text: "settings panel: delegate, autospawn, autoclose, review, rounds, recap and transcript; ←→ change the review mode either way and the rounds" },
-  { key: "e", label: "e", action: "feed", text: "feed: every flock event, newest at the bottom (unseen in bold); c filters by child, k by kind, Enter opens the event's timeline entry or its full text; e or Esc back" },
-  { key: "?", label: "?", action: "help", text: "this key help" },
 ];
-const ACTION_WORDS: Record<Key["action"] | "decide", string> = {
-  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review", worktrees: "worktrees",
-  goal: "goal", spawn: "spawn", legend: "legend", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", settings: "settings", feed: "feed", help: "keys",
-  decide: "decide",
+const ACTION_WORDS: Partial<Record<DashboardAction, string>> = {
+  focus: "focus", peek: "peek", message: "message", answer: "answer", cancel: "cancel", close: "close", askLead: "ask lead", reviewNow: "review",
+  spawn: "spawn", flock: "delegate", autospawn: "autospawn", autoclose: "autoclose", review: "review gate", decide: "decide",
 };
+
+/** DX-7: the tabs, in their Tab order. */
+export const TABS = ["children", "feed", "worktrees", "goal", "settings", "legend"] as const;
+export type DashboardTab = (typeof TABS)[number];
+export const TAB_TITLES: Record<DashboardTab, string> = { children: "Children", feed: "Feed", worktrees: "Worktrees", goal: "Goal", settings: "Settings", legend: "Legend" };
+/** Each tab's direct key, from any tab; on its own tab it goes back to Children. */
+export const TAB_JUMPS: Record<string, DashboardTab> = { e: "feed", w: "worktrees", g: "goal", ",": "settings", l: "legend" };
+/** DX-8: the Children list's top row; the details show Home while it is selected. */
+export const HOME = "⌂";
+
+/** A key as the `?` help and the key-collision check list it: `key` is a pi-tui KeyId or the typed character. */
+export type TabKey = { key: string; label: string; text: string };
+/** Keys every tab reads before its own; Alt+1…9 too (focus the child numbered N). */
+export const GLOBAL_KEYS: TabKey[] = [
+  { key: "tab", label: "Tab", text: "next tab: Children · Feed · Worktrees · Goal · Settings · Legend" },
+  { key: "shift+tab", label: "⇧Tab", text: "previous tab" },
+  { key: "e", label: "e", text: "Feed: every flock event, newest at the bottom (unseen in bold); c filters by child, k by kind, Enter opens the event's timeline entry or its full text" },
+  { key: "w", label: "w", text: "Worktrees: the flock worktrees; Enter prunes a merged, clean one (asks first) or says why it stays, p prunes them all" },
+  { key: "g", label: "g", text: "Goal: objective, status, ticket and checks; set, check, pause or complete it" },
+  { key: ",", label: ",", text: "Settings: delegate, autospawn, autoclose, review, rounds, recap and transcript; ←→ change the review mode either way and the rounds" },
+  { key: "l", label: "l", text: "Legend: what the colours mean" },
+  { key: "?", label: "?", text: "this key help" },
+  { key: "escape", label: "Esc", text: "close the dashboard from Children's list; from the details back to the list; from any other tab back to Children" },
+];
+const NAV = (text: string): TabKey[] => [
+  { key: "up", label: "↑", text }, { key: "down", label: "↓", text }, { key: "k", label: "k", text }, { key: "j", label: "j", text },
+];
+const SCROLL: TabKey[] = [
+  { key: "pageUp", label: "PgUp", text: "a page up" }, { key: "pageDown", label: "PgDn", text: "a page down" },
+  { key: "home", label: "Home", text: "to the top" }, { key: "end", label: "End", text: "to the bottom" },
+];
+/** Each tab's own keys: what they do there (no key twice in a tab, none of them global; test/flock-command.test.ts checks). */
+export const TAB_KEYS: Record<DashboardTab, TabKey[]> = {
+  children: [
+    ...NAV("in the list: select a child; in the details: scroll a line"),
+    { key: "enter", label: "Enter", text: "into the details; on a review line, its entry in the timeline, or its reviewer's pane while it runs; in Home's details, open the selected event" },
+    { key: "right", label: "→", text: "into the details" },
+    { key: "left", label: "←", text: "from the details back to the list" },
+    ...SCROLL, { key: "shift+up", label: "⇧↑", text: "scroll the details a line up" }, { key: "shift+down", label: "⇧↓", text: "scroll the details a line down" },
+    ...DASHBOARD_KEYS.map(({ key, label, text }) => ({ key, label, text })),
+  ],
+  feed: [
+    ...NAV("select an event; its open text scrolls first").slice(0, 2), ...SCROLL,
+    { key: "enter", label: "Enter", text: "open the event's timeline entry in Children, or its full text here" },
+    { key: "c", label: "c", text: "filter by child: all → each child with events" },
+    { key: "k", label: "k", text: "filter by kind: all, reports, questions, reviews, errors" },
+  ],
+  worktrees: [
+    ...NAV("select a worktree"),
+    { key: "enter", label: "Enter", text: "prune the selected worktree when it is merged, clean, flock's and idle (asks first); else say why it stays" },
+    { key: "p", label: "p", text: "prune every merged, clean, idle flock worktree (asks first)" },
+  ],
+  goal: [
+    ...NAV("select a check"),
+    { key: "a", label: "a", text: "add an acceptance check" },
+    { key: "space", label: "Space", text: "accept the selected check, or uncheck it" },
+    { key: "s", label: "s", text: "set a new objective (its checks start over)" },
+    { key: "t", label: "t", text: "set the ticket key (ABC-1234), or none" },
+    { key: "p", label: "p", text: "pause the goal, or resume it" },
+    { key: "C", label: "C", text: "complete the goal (asks first)" },
+    { key: "X", label: "X", text: "clear the goal (asks first)" },
+  ],
+  settings: [
+    ...NAV("choose a setting"),
+    { key: "space", label: "Space", text: "change it: a switch flips, the review gate and rounds step forward" },
+    { key: "right", label: "→", text: "change it forward" },
+    { key: "left", label: "←", text: "change it back: the review gate and rounds step back" },
+  ],
+  legend: [...NAV("scroll a line"), ...SCROLL],
+};
+/** The Goal tab's picks, by key. */
+const GOAL_PICKS: Record<string, DashboardAction> = { a: "goalCheck", " ": "goalToggle", s: "goalSet", t: "goalTicket", p: "goalPause", C: "goalComplete", X: "goalClear" };
 
 /**
  * `approval`: the child's own launch approval dialog waits in its pane (P1-7). `decision`: its done work waits for your
@@ -260,23 +339,69 @@ const NARROW_WIDTH = 70;
 /** DX-3: a child's details in focus this long count as seen. */
 export const SEEN_MS = 1000;
 
+/** Home lists this many of the latest flock events. */
+export const HOME_EVENTS = 5;
+
 /** Lines wrapped to `width`; an empty line stays one. */
 const wrapAll = (lines: string[], width: number) => lines.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
 
-/** A list entry: a child, or one of the selected child's reviews nested under it. */
-type ListItem = { child: DashboardChild; review?: DashboardReview };
+/** A list entry: Home (no child), a child, or one of the selected child's reviews nested under it. */
+type ListItem = { child: DashboardChild | undefined; review?: DashboardReview };
+
+/** DX-8: a child that needs the user: a question for you, an approval, review?, BLOCK, waiting for its next step, failed. Not ready to close. */
+export const needsYou = (child: DashboardChild) => urgency(child) > ATTENTION_RANK.done;
+
+/**
+ * DX-9: where the dashboard is. flock-command.ts keeps one across the reopenings of a visit (after `m`, a dialog, …),
+ * so it comes back on the same tab, row, focus and scroll; Esc-to-close drops it and the next `/fl` starts fresh.
+ */
+export type DashboardPlace = {
+  tab: DashboardTab;
+  /** The selected row: a child's name or HOME; undefined on a fresh open (DX-8: the most urgent child, else Home). */
+  selected?: string;
+  /** A review line of the selected child, picked with ↑↓ below it. */
+  review?: string;
+  /** The selected row's place among Home and the children when last drawn: where the selection goes when its child is gone. */
+  row: number;
+  /** DT-2: which side the Children keys drive: the list (↑↓ select) or the details (↑↓ scroll). */
+  focus: "list" | "detail";
+  help: boolean;
+  /** Scroll positions: each child's details (by name), Home, `?` help, and each other tab's body (`tab:<tab>`, `?:<tab>`). */
+  offsets: Map<string, number>;
+  /** DX-3: each child's lastSeen when its details first showed in this visit: where its `── new ──` rule goes. */
+  seenAt: Map<string, number | undefined>;
+  feed?: FlockFeed;
+  /** Home's selected event, counted back from the newest. */
+  homeEvent: number;
+  settingsRow: SettingsRow;
+  worktreeRow: number;
+  /** The Worktrees tab's list: read (git) when the tab opens and again after a prune. */
+  worktrees?: FlockWorktree[];
+  /** The Worktrees tab: why the worktree Enter was pressed on stays, or that `p` has nothing to prune. */
+  note?: string;
+  goalRow: number;
+};
+
+export const dashboardPlace = (over: Partial<DashboardPlace> = {}): DashboardPlace => ({
+  tab: "children", row: 0, focus: "list", help: false, offsets: new Map(), seenAt: new Map(), homeEvent: 0, settingsRow: SETTINGS_ROWS[0], worktreeRow: 0, goalRow: 0, ...over,
+});
+
+/** What the dashboard needs beyond its view: the in-place switches, the Settings tab's state and setter, the flock worktrees. */
+export type DashboardDeps = {
+  toggle?: DashboardToggle;
+  settings?: { view: () => SettingsView; change: (change: SettingsChange) => boolean };
+  worktrees?: () => FlockWorktree[];
+};
+
+/** A one-column tab: its heading, body lines (or a renderer that fills `height` rows), the selected line kept in view, its keys and bottom hint. */
+type TabBody = { heading: string; lines?: string[]; fill?: (height: number) => string[]; cursor?: { start: number; end: number }; keys: string[]; hint: string; hintRight?: string };
 
 export class FlockDashboard {
-  private selected: string | undefined;
-  /** A review line of the selected child, picked with ↑↓ below it. */
-  private selectedReview: string | undefined;
-  private help = false;
-  /** DT-2: which side the keys drive: the list (↑↓ select) or the details (↑↓ scroll). The list on open. */
-  private focus: "list" | "detail" = "list";
-  /** The details/help column scrolls on its own; each child keeps its position while the dashboard is open, `?` starts at the top. */
-  private offsets = new Map<string, number>();
+  private readonly place: DashboardPlace;
   private detailPage = 1;
-  /** What the details show (a child's name, `?` for the help), as last rendered: the key of its scroll position. */
+  /** A one-column tab's page height, as last rendered. */
+  private tabPage = 1;
+  /** What the details show (a child's name, HOME, `?` for the help), as last rendered: the key of its scroll position. */
   private detailKey = "";
   /** The last render was under NARROW_WIDTH: the list, its review rows included, is hidden. */
   private narrow = false;
@@ -286,23 +411,22 @@ export class FlockDashboard {
   private built: { key: string; timeline?: Timeline } | undefined;
   /** Its rendered lines, per width and finished git reads. */
   private rendered: { key: string; lines: string[]; anchors: Map<string, number> } | undefined;
-  /** DX-2: the Feed, while `e` shows it instead of the list and details. */
-  private feed: FlockFeed | undefined;
+  /** The Settings tab's rows, on place.settingsRow. */
+  private settings: FlockSettings | undefined;
   /** DX-3: the child whose details are in focus, and the timer that marks it seen after SEEN_MS. */
   private viewing: { name: string; timer: ReturnType<typeof setTimeout> } | undefined;
-  /** DX-3: each child's lastSeen when its details first showed in this dashboard: where its `── new ──` rule goes. */
-  private readonly seenAt = new Map<string, number | undefined>();
   private readonly tui: { requestRender(): void; terminal: { rows: number } };
   private readonly view: () => DashboardView;
   private readonly done: (pick: DashboardPick | undefined) => void;
-  private readonly toggle: DashboardToggle | undefined;
+  private readonly deps: DashboardDeps;
 
+  /** `place`: where to open (DX-9), or just the selected child's name. */
   constructor(
     tui: { requestRender(): void; terminal: { rows: number } },
     view: () => DashboardView,
     done: (pick: DashboardPick | undefined) => void,
-    selected?: string,
-    toggle?: DashboardToggle,
+    place: DashboardPlace | string = dashboardPlace(),
+    deps: DashboardDeps = {},
   ) {
     this.tui = tui;
     this.view = view;
@@ -311,8 +435,8 @@ export class FlockDashboard {
       this.watchSeen(undefined, undefined);
       done(pick);
     };
-    this.selected = selected;
-    this.toggle = toggle;
+    this.place = typeof place === "string" ? dashboardPlace({ selected: place }) : place;
+    this.deps = deps;
     // A commit range read in the background repaints the open dashboard.
     timelineGit.changed = () => tui.requestRender();
   }
@@ -324,41 +448,97 @@ export class FlockDashboard {
     this.watchSeen(undefined, undefined);
   }
 
-  /** The selected child; on open (or when it has gone) the one that most needs the user, else the first. */
+  /**
+   * The selected child; undefined: Home. On a fresh open the child that most needs the user, else Home (DX-8); when the
+   * selected child has gone, the row now at its place (DX-9).
+   */
   private current(view: DashboardView): DashboardChild | undefined {
-    return view.children.find((child) => child.name === this.selected) ?? mostUrgent(view.children) ?? view.children[0];
+    const { selected } = this.place;
+    if (selected === HOME) return undefined;
+    const found = view.children.find((child) => child.name === selected);
+    if (found || selected === undefined) return found ?? mostUrgent(view.children.filter(needsYou));
+    return [undefined, ...view.children][Math.min(this.place.row, view.children.length)];
   }
 
   /** The selected review line of `child`, if one is picked, still there and shown (not in a collapsed list). */
   private currentReview(child: DashboardChild | undefined): DashboardReview | undefined {
-    return this.narrow ? undefined : child?.reviews?.find((review) => review.id === this.selectedReview);
+    return this.narrow ? undefined : child?.reviews?.find((review) => review.id === this.place.review);
   }
 
-  /** The list: every child, the selected one followed by its reviews; a collapsed list has no review rows to select. */
+  /** The list: Home, then every child, the selected one followed by its reviews; a collapsed list has no review rows to select. */
   private items(view: DashboardView, child: DashboardChild | undefined): ListItem[] {
-    return view.children.flatMap((item) => [{ child: item }, ...(item === child && !this.narrow ? (item.reviews ?? []).map((review) => ({ child: item, review })) : [])]);
+    return [{ child: undefined }, ...view.children.flatMap((item) => [{ child: item }, ...(item === child && !this.narrow ? (item.reviews ?? []).map((review) => ({ child: item, review })) : [])])];
   }
 
   handleInput(data: string) {
     const view = this.view();
-    const child = this.current(view);
-    const detail = this.focus === "detail";
+    const place = this.place;
     // Item 15 (rv-17): the overlay has the keyboard, so Pi's Alt+N shortcuts never fire here; same focus as `f`'s pane.
     const numbered = view.children.find((item) => item.key && matchesKey(data, `alt+${item.key}` as KeyId));
     if (numbered) return this.done({ action: "focus", name: numbered.name });
-    if (this.feed) return this.feedInput(view, data);
+    if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
+      const step = matchesKey(data, "shift+tab") ? -1 : 1;
+      return this.switchTab(TABS[(TABS.indexOf(place.tab) + step + TABS.length) % TABS.length]);
+    }
+    if (place.tab !== "children" && matchesKey(data, "escape")) return this.switchTab("children");
+    const jump = TAB_JUMPS[data];
+    if (jump) return this.switchTab(jump === place.tab ? "children" : jump);
+    if (data === "?") {
+      place.help = !place.help;
+      if (place.help) place.offsets.delete(this.helpKey());
+      return this.tui.requestRender();
+    }
+    if (place.tab === "children") return this.childrenInput(view, data);
+    if (place.help) return this.scrollInput(this.helpKey(), data);
+    if (place.tab === "feed") return this.feedInput(view, data);
+    if (place.tab === "worktrees") return this.worktreesInput(data);
+    if (place.tab === "goal") return this.goalInput(view, data);
+    if (place.tab === "legend") return this.scrollInput("tab:legend", data);
+    this.settingsPanel()?.handleInput(data);
+    this.keepSettingsRow();
+  }
+
+  private helpKey(): string {
+    return this.place.tab === "children" ? "?" : `?:${this.place.tab}`;
+  }
+
+  private switchTab(tab: DashboardTab) {
+    const place = this.place;
+    place.tab = tab;
+    place.help = false;
+    place.note = undefined;
+    // Each visit to Worktrees reads them again.
+    if (tab === "worktrees") place.worktrees = undefined;
+    if (tab === "feed") place.feed ??= new FlockFeed();
+    this.tui.requestRender();
+  }
+
+  private childrenInput(view: DashboardView, data: string) {
+    const place = this.place;
+    const child = this.current(view);
+    const detail = place.focus === "detail";
     if (detail && (matchesKey(data, "escape") || matchesKey(data, "left"))) {
-      this.focus = "list";
+      place.focus = "list";
       return this.tui.requestRender();
     }
     if (matchesKey(data, "escape")) return this.done(undefined);
     const up = matchesKey(data, "up") || data === "k";
     const down = matchesKey(data, "down") || data === "j";
+    // DX-8: in Home's details ↑↓ pick one of the latest events; Enter opens it as the Feed's Enter does.
+    if (!child && detail && !place.help && (up || down || matchesKey(data, "enter"))) {
+      const events = latestEvents(view);
+      if (matchesKey(data, "enter")) {
+        const event = events[events.length - 1 - Math.min(place.homeEvent, events.length - 1)];
+        return event ? this.openEvent(view, event) : undefined;
+      }
+      place.homeEvent = Math.max(0, Math.min(events.length - 1, place.homeEvent + (up ? 1 : -1)));
+      return this.tui.requestRender();
+    }
     const scroll = matchesKey(data, "pageUp") ? -this.detailPage : matchesKey(data, "pageDown") ? this.detailPage
       : matchesKey(data, "shift+up") || (detail && up) ? -1 : matchesKey(data, "shift+down") || (detail && down) ? 1
       : matchesKey(data, "home") ? -Infinity : matchesKey(data, "end") ? Infinity : 0;
     if (scroll) {
-      this.offsets.set(this.detailKey, Math.max(0, (this.offsets.get(this.detailKey) ?? 0) + scroll));
+      place.offsets.set(this.detailKey, Math.max(0, (place.offsets.get(this.detailKey) ?? 0) + scroll));
       return this.tui.requestRender();
     }
     if (matchesKey(data, "enter") || (!detail && matchesKey(data, "right"))) {
@@ -366,7 +546,7 @@ export class FlockDashboard {
       const review = this.currentReview(child);
       if (review?.running && matchesKey(data, "enter")) return this.done({ action: "focus", name: review.running });
       if (review) this.jump = [review.id];
-      this.focus = "detail";
+      place.focus = "detail";
       return this.tui.requestRender();
     }
     if (up || down) {
@@ -374,47 +554,112 @@ export class FlockDashboard {
       const review = this.currentReview(child);
       const index = items.findIndex((item) => item.child === child && item.review === review);
       const next = items[Math.max(0, Math.min(items.length - 1, index + (up ? -1 : 1)))];
-      this.selected = next?.child.name;
-      this.selectedReview = next?.review?.id;
+      place.selected = next?.child?.name ?? HOME;
+      place.review = next?.review?.id;
       return this.tui.requestRender();
     }
     const key = DASHBOARD_KEYS.find((item) => matchesKey(data, item.key) || data === item.key);
     if (!key || !keyEnabled(key.action, view, child)) return;
-    if (key.action === "feed") {
-      this.feed = new FlockFeed();
-      return this.tui.requestRender();
-    }
-    if (key.action === "help") {
-      this.help = !this.help;
-      if (this.help) this.offsets.delete("?");
-      return this.tui.requestRender();
-    }
     // FS-1: the switches flip in place; delegate off that asks first closes the dashboard for its dialog.
     const toggle = key.action === "flock" || key.action === "autospawn" || key.action === "autoclose" || key.action === "review" ? key.action : undefined;
-    if (toggle && this.toggle?.(toggle)) return this.tui.requestRender();
+    if (toggle && this.deps.toggle?.(toggle)) return this.tui.requestRender();
     // A held decision: its dialog.
     if (key.action === "focus" && child?.attention === "decision") return this.done({ action: "decide", name: child.name });
     this.done({ action: key.action, ...(child ? { name: child.name } : {}) });
   }
 
-  /** The Feed's keys: `e`/Esc back to the children; Enter on an event of a child with an id opens its timeline there. */
+  /** The Feed's keys; Enter on an event of a child with an id opens its timeline in Children. */
   private feedInput(view: DashboardView, data: string) {
-    if (matchesKey(data, "escape") || data === "e") {
-      this.feed = undefined;
+    const jump = this.place.feed?.handleInput(feedSource(view), data)?.jump;
+    if (jump) this.jumpTo(view, jump);
+    this.tui.requestRender();
+  }
+
+  /** DX-8: an event picked in Home: its timeline entry like the Feed's Enter, else the Feed with its full text. */
+  private openEvent(view: DashboardView, event: FlockEvent) {
+    if (event.child && event.re) this.jumpTo(view, { child: event.child, re: event.re, kind: event.kind, ...(event.envelope ? { envelope: event.envelope } : {}) });
+    else {
+      this.switchTab("feed");
+      this.place.feed!.show(event);
+    }
+    this.tui.requestRender();
+  }
+
+  /** Children, the event's child in the details, scrolled to its entry. */
+  private jumpTo(view: DashboardView, jump: FeedJump) {
+    const place = this.place;
+    place.tab = "children";
+    place.help = false;
+    place.selected = jump.child;
+    place.review = undefined;
+    place.focus = "detail";
+    // A report: its own entry, else its order's latest report, else the order.
+    this.jump = jump.kind === "report" ? [...(jump.envelope ? [`report:${jump.envelope}`] : []), `report:${jump.re}`, jump.re] : [jump.re];
+    // The rule stays where it was before this visit.
+    if (!place.seenAt.has(jump.child)) place.seenAt.set(jump.child, view.seen?.(jump.child));
+    view.markSeen?.(jump.child);
+  }
+
+  /** The worktrees on this tab, read once per visit. */
+  private worktreeList(): FlockWorktree[] {
+    return (this.place.worktrees ??= this.deps.worktrees?.() ?? []);
+  }
+
+  private worktreesInput(data: string) {
+    const place = this.place;
+    const list = this.worktreeList();
+    const up = matchesKey(data, "up") || data === "k";
+    if (up || matchesKey(data, "down") || data === "j") {
+      place.worktreeRow = Math.max(0, Math.min(list.length - 1, place.worktreeRow + (up ? -1 : 1)));
+      place.note = undefined;
       return this.tui.requestRender();
     }
-    const jump = this.feed?.handleInput(feedSource(view), data)?.jump;
-    if (jump) {
-      this.feed = undefined;
-      this.selected = jump.child;
-      this.selectedReview = undefined;
-      this.focus = "detail";
-      // A report: its own entry, else its order's latest report, else the order.
-      this.jump = jump.kind === "report" ? [...(jump.envelope ? [`report:${jump.envelope}`] : []), `report:${jump.re}`, jump.re] : [jump.re];
-      // The rule stays where it was before this visit.
-      if (!this.seenAt.has(jump.child)) this.seenAt.set(jump.child, view.seen?.(jump.child));
-      view.markSeen?.(jump.child);
+    if (matchesKey(data, "enter")) {
+      const worktree = list[Math.min(place.worktreeRow, list.length - 1)];
+      if (!worktree) return;
+      const kept = keepReason(worktree);
+      if (!kept) return this.done({ action: "prune", path: worktree.path });
+      place.note = `${worktree.branch} stays: ${kept}`;
+      return this.tui.requestRender();
     }
+    if (data === "p") {
+      if (list.some(canPrune)) return this.done({ action: "pruneAll" });
+      place.note = list.length ? "Nothing to prune: every worktree is unmerged, dirty, running or not flock's." : "No flock worktrees to prune.";
+      return this.tui.requestRender();
+    }
+  }
+
+  private goalInput(view: DashboardView, data: string) {
+    const place = this.place;
+    const goal = view.goal;
+    const up = matchesKey(data, "up") || data === "k";
+    if (up || matchesKey(data, "down") || data === "j") {
+      place.goalRow = Math.max(0, Math.min((goal?.criteria.length ?? 1) - 1, place.goalRow + (up ? -1 : 1)));
+      return this.tui.requestRender();
+    }
+    const action = GOAL_PICKS[matchesKey(data, "space") ? " " : data];
+    if (!action || !goalKeyEnabled(action, goal)) return;
+    this.done({ action, ...(action === "goalToggle" ? { check: Math.min(place.goalRow, goal!.criteria.length - 1) } : {}) });
+  }
+
+  /** The Settings tab's rows; a change that asks first (delegate off) closes the dashboard for its dialog, as `o` does. */
+  private settingsPanel(): FlockSettings | undefined {
+    const settings = this.deps.settings;
+    if (!settings) return;
+    return (this.settings ??= new FlockSettings(this.tui, settings.view, settings.change, () => this.done({ action: "flock" }), this.place.settingsRow));
+  }
+
+  private keepSettingsRow() {
+    if (this.settings) this.place.settingsRow = this.settings.row;
+  }
+
+  /** ↑↓ j k a line, PgUp/PgDn a page, Home/End: a one-column tab's body or its help. */
+  private scrollInput(key: string, data: string) {
+    const step = matchesKey(data, "up") || data === "k" ? -1 : matchesKey(data, "down") || data === "j" ? 1
+      : matchesKey(data, "pageUp") ? -this.tabPage : matchesKey(data, "pageDown") ? this.tabPage
+      : matchesKey(data, "home") ? -Infinity : matchesKey(data, "end") ? Infinity : 0;
+    if (!step) return;
+    this.place.offsets.set(key, Math.max(0, (this.place.offsets.get(key) ?? 0) + step));
     this.tui.requestRender();
   }
 
@@ -433,33 +678,47 @@ export class FlockDashboard {
     this.viewing = { name, timer };
   }
 
+  /**
+   * `╭ 🦆 ● flock · [Children] Feed Worktrees Goal Settings Legend · 1 active ─ switches ╮`; only `[Children]` when the
+   * tabs don't fit beside the switches, and no switches when even that doesn't.
+   */
+  private top(view: DashboardView, width: number): string {
+    const inner = width - 2;
+    const name = view.name ? [view.name] : [];
+    const fits = (left: string, right: string) => visibleWidth([...name, left].join(" · ")) + 2 <= inner - (right ? visibleWidth(right) + 2 : 0);
+    const tabs = tabBar(this.place.tab);
+    const short = tabBar(this.place.tab, true);
+    const switches = switchesLine(view);
+    const [bar, right] = fits(tabs, switches) ? [tabs, switches] : fits(short, switches) ? [short, switches] : [short, ""];
+    return frameEdge([...name, bar, view.title].filter(Boolean).join(" · "), right, width, "╭╮");
+  }
+
   render(width: number): string[] {
     if (width < 4) return [];
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
     const view = this.view();
-    if (this.feed) {
+    const place = this.place;
+    if (place.tab !== "children") {
       this.watchSeen(view, undefined);
-      return this.renderFeed(view, this.feed, width);
+      return this.renderTab(view, width);
     }
     const child = this.current(view);
-    this.selected = child?.name;
-    this.watchSeen(view, this.focus === "detail" && !this.help ? child?.name : undefined);
+    place.selected = child?.name ?? HOME;
+    place.row = child ? view.children.indexOf(child) + 1 : 0;
+    this.watchSeen(view, place.focus === "detail" && !place.help ? child?.name : undefined);
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
     const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
     // DT-2: the focused side's edges and title in the accent, the other's dimmed.
-    const listOn = this.focus === "list";
+    const listOn = place.focus === "list";
     const side = (span: number, label: string, on: boolean) => {
       const colour = on ? ACCENT : DIM;
       return truncateToWidth(`${colour}${label ? `─ ${on ? BOLD : ""}${label}${RESET}${colour} ` : ""}${"─".repeat(Math.max(0, span))}${RESET}`, Math.max(0, span), "");
     };
     const edge = (on: boolean) => `${on ? ACCENT : DIM}│${RESET}`;
 
-    // Flock mode's dot is in the title (`🦆 ● flock`), so the switches leave it out.
-    const switches = `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
-    const top = frameEdge(view.title, switches, width, "╭╮");
-
+    const top = this.top(view, width);
     const head = this.goalLines(view, inner).map(row);
     const keys = packKeys(this.keyBar(view, child), inner - 1).map((line) => row(` ${line}`));
     // DT-1: under 70 columns the list collapses (↑↓ still select) so the timeline keeps the width.
@@ -470,13 +729,14 @@ export class FlockDashboard {
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
     const detailWidth = Math.max(1, rightWidth - 1);
-    const { lines: details, anchors } = this.help ? { lines: wrapAll(helpLines(), detailWidth), anchors: new Map<string, number>() } : this.details(view, child, detailWidth);
-    this.detailKey = this.help ? "?" : child?.name ?? "";
-    const jumped = this.jump && !this.help ? this.jump.map((key) => anchors.get(key)).find((line) => line !== undefined) : undefined;
+    const { lines: details, anchors } = place.help ? { lines: wrapAll(helpLines("children"), detailWidth), anchors: new Map<string, number>() }
+      : child ? this.details(view, child, detailWidth) : { lines: wrapAll(this.homeLines(view), detailWidth), anchors: new Map<string, number>() };
+    this.detailKey = place.help ? "?" : child?.name ?? HOME;
+    const jumped = this.jump && !place.help ? this.jump.map((key) => anchors.get(key)).find((line) => line !== undefined) : undefined;
     this.jump = undefined;
     this.detailPage = bodyHeight;
-    const offset = Math.max(0, Math.min(jumped ?? this.offsets.get(this.detailKey) ?? 0, details.length - bodyHeight));
-    this.offsets.set(this.detailKey, offset);
+    const offset = Math.max(0, Math.min(jumped ?? place.offsets.get(this.detailKey) ?? 0, details.length - bodyHeight));
+    place.offsets.set(this.detailKey, offset);
     const right = details.slice(offset, offset + bodyHeight);
     const body = Array.from({ length: bodyHeight }, (_, i) => narrow
       ? `${ACCENT}│${RESET}${truncateToWidth(` ${right[i] ?? ""}`, rightWidth, "…", true)}${ACCENT}│${RESET}`
@@ -487,11 +747,11 @@ export class FlockDashboard {
     // Narrow: shorter, the position first; Esc stays on the key bar.
     const hint = narrow
       ? listOn
-        ? `↑↓ ${child ? `${view.children.indexOf(child) + 1}/${view.children.length} · ` : ""}${scrolls ? `${lines} · ` : ""}${enter} · f focus pane`
+        ? `↑↓ ${child ? `${view.children.indexOf(child) + 1}/${view.children.length}` : "Home"} · ${scrolls ? `${lines} · ` : ""}${enter} · f focus pane`
         : `${scrolls ? `${lines} · ` : ""}↑↓ PgUp/Dn Home/End · ← back · f focus pane`
       : listOn
-        ? `↑↓ select · ${enter} · f focus pane · ${scrolls ? `PgUp/Dn ⇧↑↓ Home/End scroll ${lines} · ` : ""}Esc close`
-        : `↑↓ scroll · PgUp/Dn page · Home/End · ← back · f focus pane${scrolls ? ` · ${lines}` : ""}`;
+        ? `↑↓ select · ${enter} · f focus pane · ${scrolls ? `PgUp/Dn ⇧↑↓ Home/End scroll ${lines} · ` : ""}Tab tabs · Esc close`
+        : `${child ? "↑↓ scroll" : "↑↓ event · Enter open"} · PgUp/Dn page · Home/End · ← back · f focus pane${scrolls ? ` · ${lines}` : ""}`;
     const bottom = frameEdge(dim(hint), "", width, "╰╯");
     const labelSpan = Math.min(inner, "Children".length + 4);
 
@@ -510,40 +770,158 @@ export class FlockDashboard {
     ].map((line) => truncateToWidth(line, width));
   }
 
-  /** DX-2: the frame, goal and switches as always, the Feed for a body, its keys below. */
-  private renderFeed(view: DashboardView, feed: FlockFeed, width: number): string[] {
+  /** DX-7: a one-column tab: the frame, goal (but on Goal) and switches as always, the tab's heading, body, keys and hint. */
+  private renderTab(view: DashboardView, width: number): string[] {
+    const tab = this.place.tab;
     const inner = width - 2;
     const height = Math.max(12, Math.floor(this.tui.terminal.rows * 0.8));
     const row = (text: string) => `${ACCENT}│${RESET}${truncateToWidth(text, inner, "…", true)}${ACCENT}│${RESET}`;
-    const switches = `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
-    const head = this.goalLines(view, inner).map(row);
-    const key = (label: string, word: string) => `${ACCENT}${BOLD}${label}${RESET} ${word}`;
-    const keys = packKeys([key("c", `child: ${feed.child ?? "all"}`), key("k", `kind: ${feed.kind}`), key("Enter", "open"), key("e", "back"), key("Esc", "back")], inner - 1).map((line) => row(` ${line}`));
+    const head = tab === "goal" ? [] : this.goalLines(view, inner).map(row);
+    const spec = this.place.help ? this.helpTab(inner - 1) : this.tabBody(view, inner - 1);
+    const keys = packKeys([...spec.keys, keyItem("Tab", "next tab"), keyItem("?", "keys"), keyItem("Esc", "back")], inner - 1).map((line) => row(` ${line}`));
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
-    const body = feed.render(feedSource(view), inner - 1, bodyHeight);
-    const title = feed.title();
+    const key = this.place.help ? this.helpKey() : `tab:${tab}`;
+    const lines = spec.fill ? spec.fill(bodyHeight) : spec.lines ?? [];
+    const body = spec.fill ? lines : this.scrolled(key, lines, bodyHeight, spec.cursor);
+    const offset = this.place.offsets.get(key) ?? 0;
+    const position = !spec.fill && lines.length > bodyHeight ? ` · ${offset + 1}–${offset + body.length} of ${lines.length}` : "";
+    const heading = truncateToWidth(spec.heading, Math.max(0, inner - 3), "…");
     return [
-      frameEdge(view.title, switches, width, "╭╮"),
+      this.top(view, width),
       ...head,
-      `${ACCENT}├─ ${BOLD}${truncateToWidth(title, Math.max(0, inner - 3), "…")}${RESET}${ACCENT} ${"─".repeat(Math.max(0, inner - 3 - visibleWidth(title)))}┤${RESET}`,
+      `${ACCENT}├─ ${BOLD}${heading}${RESET}${ACCENT} ${"─".repeat(Math.max(0, inner - 3 - visibleWidth(heading)))}┤${RESET}`,
       ...Array.from({ length: bodyHeight }, (_, i) => row(` ${body[i] ?? ""}`)),
       `${ACCENT}├${"─".repeat(inner)}┤${RESET}`,
       ...keys,
-      frameEdge(dim(feed.hint()), "", width, "╰╯"),
+      frameEdge(dim(`${spec.hint}${position}`), spec.hintRight ? dim(spec.hintRight) : "", width, "╰╯"),
     ].map((line) => truncateToWidth(line, width));
   }
 
+  /** `height` lines of `lines` from the saved scroll position, moved as little as needs be to show `cursor`. */
+  private scrolled(key: string, lines: string[], height: number, cursor?: { start: number; end: number }): string[] {
+    let offset = this.place.offsets.get(key) ?? 0;
+    if (cursor) offset = Math.min(cursor.start, Math.max(offset, cursor.end - height + 1));
+    offset = Math.max(0, Math.min(offset, lines.length - height));
+    this.place.offsets.set(key, offset);
+    this.tabPage = height;
+    return lines.slice(offset, offset + height);
+  }
+
+  private helpTab(width: number): TabBody {
+    return { heading: `${TAB_TITLES[this.place.tab]} · keys`, lines: wrapAll(helpLines(this.place.tab), width), keys: [], hint: "↑↓ PgUp/Dn Home/End scroll · ? back" };
+  }
+
+  private tabBody(view: DashboardView, width: number): TabBody {
+    switch (this.place.tab) {
+      case "feed": {
+        const feed = (this.place.feed ??= new FlockFeed());
+        const source = feedSource(view);
+        return {
+          heading: feed.title(), fill: (height) => feed.render(source, width, height), hint: feed.hint(),
+          keys: [keyItem("c", `child: ${feed.child ?? "all"}`), keyItem("k", `kind: ${feed.kind}`), keyItem("Enter", "open")],
+        };
+      }
+      case "worktrees": return this.worktreesTab(width);
+      case "goal": return this.goalTab(view, width);
+      case "settings": {
+        const panel = this.settingsPanel();
+        return { heading: "⚙ Settings", lines: panel?.lines() ?? [dim("Settings are unavailable here.")], keys: [keyItem("↑↓", "choose"), keyItem("Space/←→", "change")], hint: SETTINGS_HINT, hintRight: SETTINGS_SHORTCUTS };
+      }
+      default: return { heading: "Legend · what the colours mean", lines: wrapAll(view.legend?.() ?? [], width), keys: [keyItem("↑↓", "scroll")], hint: "↑↓ PgUp/Dn Home/End scroll · Esc back" };
+    }
+  }
+
+  private worktreesTab(width: number): TabBody {
+    const place = this.place;
+    const list = this.worktreeList();
+    place.worktreeRow = Math.max(0, Math.min(place.worktreeRow, list.length - 1));
+    const prunable = list.filter(canPrune).length;
+    const lines = list.length
+      ? list.map((worktree, i) => truncateToWidth(`${i === place.worktreeRow ? `${ACCENT}${BOLD}›${RESET}` : " "} ${worktreeLine(worktree)}`, width, "…"))
+      : [dim("No flock worktrees in the repos this session's children used.")];
+    const selected = list[place.worktreeRow];
+    const note = place.note ? ["", `${PALETTE.question.ansi}${place.note}${RESET}`] : [];
+    return {
+      heading: `Worktrees · ${list.length} · ${prunable} to prune`,
+      lines: [...lines, ...note],
+      cursor: list.length ? { start: place.worktreeRow, end: place.worktreeRow } : undefined,
+      keys: [keyItem("Enter", selected && canPrune(selected) ? "prune" : "why kept", !!selected), keyItem("p", "prune all merged", prunable > 0)],
+      hint: "↑↓ select · Enter prune or why it stays · p prune all merged · Esc back",
+    };
+  }
+
+  private goalTab(view: DashboardView, width: number): TabBody {
+    const place = this.place;
+    const goal = view.goal;
+    const enabled = (action: DashboardAction) => goalKeyEnabled(action, goal);
+    const keys = [
+      keyItem("a", "add check", enabled("goalCheck")), keyItem("Space", "accept/uncheck", enabled("goalToggle")), keyItem("s", goal ? "new objective" : "set goal"),
+      keyItem("t", "ticket", enabled("goalTicket")), keyItem("p", goal?.status === "paused" ? "resume" : "pause", enabled("goalPause")),
+      keyItem("C", "complete", enabled("goalComplete")), keyItem("X", "clear", enabled("goalClear")),
+    ];
+    if (!goal) return { heading: "Goal", lines: [dim("No goal yet · s to set one")], keys, hint: "s set a goal · Esc back" };
+    place.goalRow = Math.max(0, Math.min(place.goalRow, goal.criteria.length - 1));
+    const lines = [
+      ...hangingWrap("◎ ", oneLine(goal.objective), width),
+      "",
+      field("status", goal.status),
+      field("ticket", goal.ticket ?? dim("none · t to set one")),
+      ...(goal.leadMay?.length ? [field("lead may", oneLine(goal.leadMay.join(", ")))] : []),
+      "",
+      `${BOLD}Checks${RESET} ${dim(`· ${goalChecks(goal)}`)}`,
+    ];
+    if (!goal.criteria.length) lines.push(dim(" No checks yet · a to add one"));
+    let cursor: { start: number; end: number } | undefined;
+    goal.criteria.forEach((criterion, i) => {
+      const mark = i === place.goalRow ? `${ACCENT}${BOLD}›${RESET}` : " ";
+      const rows = hangingWrap(`${mark} ${goal.accepted?.[i] ? `${PALETTE.done.ansi}✓${RESET}` : "•"} ${i + 1}. `, criterion, width);
+      if (i === place.goalRow) cursor = { start: lines.length, end: lines.length + rows.length - 1 };
+      lines.push(...rows);
+    });
+    return { heading: `Goal · ${goalChecks(goal)}`, lines, cursor, keys, hint: "↑↓ select a check · Space accept/uncheck · Esc back" };
+  }
+
+  /** DX-8: Home: the goal, what needs you, the counts, the latest events and the switches. */
+  private homeLines(view: DashboardView): string[] {
+    const goal = view.goal;
+    const needs = view.children.filter(needsYou).sort((a, b) => urgency(b) - urgency(a));
+    const events = latestEvents(view);
+    const at = events.length - 1 - Math.min(this.place.homeEvent, events.length - 1);
+    const pick = this.place.focus === "detail";
+    const closed = view.children.filter((child) => child.closed).length;
+    return [
+      `${BOLD}${HOME} Home${RESET}`,
+      "",
+      field("goal", goal ? `◎ ${oneLine(goal.objective)} ${dim(`· ${goal.status} · ${goalChecks(goal)}`)}` : dim("none · g → s to set one")),
+      ...(goal ? [field("ticket", goal.ticket ?? dim("none"))] : []),
+      "",
+      `${BOLD}Needs you${RESET}`,
+      ...(needs.length ? needs.map((child) => {
+        const next = recommendedKey(child);
+        return ` ${child.glyph} ${child.identity}  ${child.status}${next ? dim(`  → ${next.action === "focus" && child.attention === "decision" ? "f decide" : `${DASHBOARD_KEYS.find((key) => key.action === next.action)?.label} ${ACTION_WORDS[next.action]}`}`) : ""}`;
+      }) : [dim(" Nothing needs you")]),
+      "",
+      field("children", `${view.counts ?? `${view.children.length - closed} open`}${closed ? dim(` · ${closed} closed`) : ""}`),
+      "",
+      `${BOLD}Latest events${RESET} ${dim("· e opens the Feed")}`,
+      ...(events.length ? events.map((event, i) => `${pick && i === at ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(feedSource(view), event)}`) : [dim(" No events yet.")]),
+      "",
+      field("switches", switchesLine(view)),
+      ...(view.children.length ? [] : ["", view.flockOn ? `Spawn agent ${ACCENT}${BOLD}(s)${RESET}` : dim("Flock mode is off · o to turn it on")]),
+    ];
+  }
+
   /** The selected child's details: its header and live state, then its timeline (cached; anchors shifted under the header). */
-  private details(view: DashboardView, child: DashboardChild | undefined, width: number): { lines: string[]; anchors: Map<string, number> } {
-    if (!child) return { lines: wrapAll(emptyLines(view), width), anchors: new Map() };
+  private details(view: DashboardView, child: DashboardChild, width: number): { lines: string[]; anchors: Map<string, number> } {
     const key = [child.name, child.closed ? "closed" : "", view.stamp ?? "", openOrderIds(child).join(","), child.report?.chip ?? "",
       (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}`).join(",")].join("|");
     if (this.built?.key !== key) this.built = { key, timeline: view.timeline?.(child.name) };
     const timeline = this.built.timeline;
     const head = wrapAll(child.closed ? closedLines(child, timeline) : detailLines(child, width - 1, timeline), width);
     if (!timeline) return { lines: head, anchors: new Map() };
-    if (!this.seenAt.has(child.name)) this.seenAt.set(child.name, view.seen?.(child.name));
-    const seen = this.seenAt.get(child.name);
+    const seenAt = this.place.seenAt;
+    if (!seenAt.has(child.name)) seenAt.set(child.name, view.seen?.(child.name));
+    const seen = seenAt.get(child.name);
     const renderKey = `${key}\0${width}\0${timelineGit.version}\0${seen ?? ""}`;
     if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, undefined, seen) };
     const top = head.length + 2;
@@ -572,7 +950,6 @@ export class FlockDashboard {
   }
 
   private listLines(view: DashboardView, child: DashboardChild | undefined, width: number, height: number): string[] {
-    if (!view.children.length) return [dim(" no children")];
     const items = this.items(view, child);
     const review = this.currentReview(child);
     const index = Math.max(0, items.findIndex((item) => item.child === child && item.review === review));
@@ -581,13 +958,15 @@ export class FlockDashboard {
     const keyed = view.children.some((item) => item.key);
     // DX-3: names line up whether or not a row has the unread `•`.
     const marks = view.children.some((item) => item.unread);
-    return items.slice(offset, offset + height).map((item) => {
-      const mark = item.child === child && item.review === review ? `${this.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
+    const lines = items.slice(offset, offset + height).map((item) => {
+      const mark = item.child === child && item.review === review ? `${this.place.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
+      if (!item.child) return truncateToWidth(` ${mark} ${keyed ? "   " : ""}${HOME} ${marks ? "  " : ""}Home`, width, "…");
       if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
       const unread = item.child.unread ? `${BOLD}•${RESET} ` : marks ? "  " : "";
       const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? (unread ? `${dim(item.child.glyph)} ${unread}${dim(item.child.identity)}` : dim(`${item.child.glyph} ${item.child.identity}`)) : `${item.child.glyph} ${unread}${item.child.identity}`}`;
       return truncateToWidth(` ${mark} ${label}`, width, "…");
     });
+    return view.children.length ? lines : [...lines, dim(" no children")];
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
@@ -595,14 +974,41 @@ export class FlockDashboard {
     const items = DASHBOARD_KEYS.map(({ label, action }) => {
       const word = action === "message" && child?.closed ? "reopen"
         : action === "focus" && child?.attention === "decision" ? "decide"
-        : ACTION_WORDS[action];
+        : ACTION_WORDS[action]!;
       // The next step stands out: inverse in its state colour.
       if (action === next?.action) return `${PALETTE[next.phase].ansi}${INVERSE} ${label} ${word} ${RESET}`;
-      return keyEnabled(action, view, child) ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`);
+      return keyItem(label, word, keyEnabled(action, view, child));
     });
-    return [...items, `${ACCENT}${BOLD}Esc${RESET} ${this.focus === "list" ? "close" : "back"}`];
+    const jumps = Object.entries(TAB_JUMPS).map(([key, tab]) => keyItem(key, TAB_TITLES[tab].toLowerCase()));
+    return [...items, ...jumps, keyItem("?", "keys"), keyItem("Esc", this.place.focus === "list" ? "close" : "back")];
   }
 }
+
+/** Up to HOME_EVENTS of the latest flock events, oldest first. */
+const latestEvents = (view: DashboardView): readonly FlockEvent[] => view.events?.().slice(-HOME_EVENTS) ?? [];
+
+/** Whether a Goal tab key applies to the goal as it is: only `s` without one; checks while active; pause or resume. */
+function goalKeyEnabled(action: DashboardAction, goal: DashboardView["goal"]): boolean {
+  if (action === "goalSet") return true;
+  if (!goal) return false;
+  if (action === "goalCheck" || action === "goalComplete") return goal.status === "active";
+  if (action === "goalToggle") return goal.status === "active" && goal.criteria.length > 0;
+  if (action === "goalPause") return goal.status !== "complete";
+  return true;
+}
+
+/** `p peek` in the key bar: the key bold in the accent, or all of it dim when it doesn't apply. */
+const keyItem = (label: string, word: string, on = true) => (on ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`));
+
+/** `[Children] Feed Worktrees Goal Settings Legend`, the current tab bold in the accent; `short`: the current one alone. */
+function tabBar(current: DashboardTab, short = false): string {
+  const tab = (name: DashboardTab) => (name === current ? `${ACCENT}${BOLD}[${TAB_TITLES[name]}]${RESET}` : dim(TAB_TITLES[name]));
+  return short ? tab(current) : TABS.map(tab).join(" ");
+}
+
+/** The switches on the top edge and in Home; flock mode's dot is in the title (`🦆 ● flock`). */
+const switchesLine = (view: DashboardView) =>
+  `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
 
 /** What the Feed reads, from this frame's view. */
 const feedSource = (view: DashboardView): FeedSource => ({
@@ -716,18 +1122,24 @@ function closedLines(child: DashboardChild, timeline?: Timeline): string[] {
   ];
 }
 
-function emptyLines(view: DashboardView): string[] {
-  return [
-    view.goal ? `◎ ${oneLine(view.goal.objective)}` : dim("No goal yet · g to set one"),
-    "",
-    view.flockOn ? `Spawn agent ${ACCENT}${BOLD}(s)${RESET}` : dim("Flock mode is off · o to turn it on"),
-  ];
-}
-
 /** `ctrl+alt+d` → `Ctrl+Alt+D`. */
 const shortcutLabel = (key: string) => key.replace(/\b\w/g, (c) => c.toUpperCase());
 
-function helpLines(): string[] {
+const helpKey = (label: string, text: string) => `${ACCENT}${label.padEnd(8)}${RESET} ${text}`;
+
+/** The keys that work in every tab; last in each tab's `?` help. */
+const globalHelp = (): string[] => [
+  `${BOLD}Every tab${RESET}`,
+  ...GLOBAL_KEYS.slice(0, -1).map(({ label, text }) => helpKey(label, text)),
+  helpKey("Alt+1…9", "focus the pane of the child numbered 1… in the list and the panel, from anywhere in the lead"),
+  helpKey("Esc", GLOBAL_KEYS.at(-1)!.text),
+];
+
+/** `?`: the tab's keys, then the ones every tab has; for Children first what to do in each state, and the review gate. */
+function helpLines(tab: DashboardTab): string[] {
+  if (tab !== "children") {
+    return [`${BOLD}${TAB_TITLES[tab]} keys${RESET}`, ...TAB_KEYS[tab].filter(({ key }) => key !== "k" && key !== "j").map(({ label, text }) => helpKey(label, text)), "", ...globalHelp()];
+  }
   return [
     `${BOLD}What to do when a child…${RESET}`,
     ...NEXT_STEPS.map(({ phase, when, todo, glyph }) => `${PALETTE[phase].ansi}${glyph ?? PALETTE[phase].glyph} ${when.padEnd(15)}${RESET} ${todo}`),
@@ -735,31 +1147,30 @@ function helpLines(): string[] {
     "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
     "",
-    `${ACCENT}↑ ↓ j k${RESET}  in the list: select a child; in the details: scroll a line`,
-    `${ACCENT}${"Enter →".padEnd(8)}${RESET} into the details; on a review line, its entry in the timeline, or its reviewer's pane while it runs`,
-    `${ACCENT}${"← Esc".padEnd(8)}${RESET} from the details back to the list; each child keeps its scroll position`,
-    `${ACCENT}${"PgUp/Dn".padEnd(8)}${RESET} scroll the details or this help from either side; ⇧↑↓ a line, Home/End to the top or bottom`,
-    `${ACCENT}${"Alt+1…9".padEnd(8)}${RESET} focus the pane of the child numbered 1… in the list and the panel, from anywhere in the lead`,
+    `${ACCENT}↑ ↓ j k${RESET}  in the list: select ${HOME} Home or a child; in the details: scroll a line (Home's: pick an event)`,
+    helpKey("Enter →", "into the details; on a review line, its entry in the timeline, or its reviewer's pane while it runs; on a Home event, its timeline entry or its text in the Feed"),
+    helpKey("← Esc", "from the details back to the list; each child keeps its scroll position"),
+    helpKey("PgUp/Dn", "scroll the details or this help from either side; ⇧↑↓ a line, Home/End to the top or bottom"),
     ...DASHBOARD_KEYS.map(({ label, action, text }) => {
       const shortcut = (TOGGLE_SHORTCUTS as Partial<Record<string, { key: string }>>)[action]?.key;
-      return `${ACCENT}${label.padEnd(8)}${RESET} ${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`;
+      return helpKey(label, `${text}${shortcut ? ` · ${shortcutLabel(shortcut)}` : ""}`);
     }),
     "",
     `${BOLD}Review gate${RESET} ${dim("· v cycles off → ask → auto → always; a review is always a reviewer agent's session")}`,
-    `${ACCENT}${"off".padEnd(8)}${RESET} no gate; r still reviews by hand`,
-    `${ACCENT}${"ask".padEnd(8)}${RESET} done work with new commits waits for your decision (${REVIEW_PALETTE.decision.glyph} ${REVIEW_PALETTE.decision.word})`,
-    `${ACCENT}${"auto".padEnd(8)}${RESET} the report goes on; the lead decides with subagent_review (${REVIEW_PALETTE.lead.glyph} ${REVIEW_PALETTE.lead.word})`,
-    `${ACCENT}${"always".padEnd(8)}${RESET} a reviewer starts by itself; after 3 rounds of one child it asks you again`,
+    helpKey("off", "no gate; r still reviews by hand"),
+    helpKey("ask", `done work with new commits waits for your decision (${REVIEW_PALETTE.decision.glyph} ${REVIEW_PALETTE.decision.word})`),
+    helpKey("auto", `the report goes on; the lead decides with subagent_review (${REVIEW_PALETTE.lead.glyph} ${REVIEW_PALETTE.lead.word})`),
+    helpKey("always", "a reviewer starts by itself; after 3 rounds of one child it asks you again"),
     dim("REVIEW? dialog: Enter review · e note · d diff · l lead decides · s skip · a always · Esc skip"),
     "",
-    `${ACCENT}${"Esc".padEnd(8)}${RESET} close the dashboard (from the list)`
+    ...globalHelp(),
   ];
 }
 
-/** Open the dashboard overlay; resolves with the picked action, or undefined on Esc. */
-export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, selected?: string, toggle?: DashboardToggle): Promise<DashboardPick | undefined> {
+/** Open the dashboard overlay at `place` (DX-9); resolves with the picked action, or undefined on Esc. */
+export function showDashboard(ctx: ExtensionContext, view: () => DashboardView, place: DashboardPlace, deps: DashboardDeps = {}): Promise<DashboardPick | undefined> {
   return ctx.ui.custom<DashboardPick | undefined>(
-    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, selected, toggle),
+    (tui, _theme, _keys, done) => new FlockDashboard(tui, view, done, place, deps),
     { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } },
   );
 }

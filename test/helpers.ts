@@ -389,3 +389,25 @@ export function fakeTmux(opts: { script?: (LOG_ARGS: string) => string; pane?: s
     },
   };
 }
+
+/**
+ * DX-7/9: a fake `ctx.ui.custom` for the dashboard overlay: `keys[i]` is typed into the i-th opening, its last render
+ * (ANSI stripped, `width` wide) goes to `screens`, then Esc up to three times: out of a tab or the details, then closed.
+ */
+export function dashboardUi(keys: string[][], screens: string[][] = [], width = 140, calls?: string[]) {
+  return (factory: Function) => new Promise((resolve) => {
+    calls?.push("dashboard");
+    // Closed (a pick), pi drops the overlay: no more keys reach it.
+    let closed = false;
+    const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, (pick: unknown) => { closed = true; resolve(pick); });
+    for (const key of keys.shift() ?? []) if (!closed) view.handleInput(key);
+    screens.push(view.render(width).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")));
+    for (let i = 0; i < 3 && !closed; i++) view.handleInput("\x1b");
+  });
+}
+
+/** The fields every fake FlockHost needs for the dashboard: empty data and settled dialogs. */
+export const dashboardHost = (data: any = {}) => ({
+  dashboard: () => ({ title: "", flockOn: true, autoSpawn: false, children: [], ...data }),
+  reviewDialogs: async () => {},
+});

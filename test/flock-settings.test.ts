@@ -14,11 +14,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+/** DX-7: the Settings tab's seven rows in a dashboard screen, the frame and padding cut: `› delegate     ● on`. */
+const settingRows = (screen: string[]) => {
+  const start = screen.findIndex((line) => line.startsWith("├─ ⚙ Settings"));
+  return screen.slice(start + 1, start + 8).map((line) => line.slice(2).replace(/\s+│$/, ""));
+};
 const [ESC, UP, DOWN, RIGHT, LEFT] = ["\x1b", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"];
 
 /**
  * A fake lead host whose setters change its state and record each call (one call = one notice). `keys`: the keys typed
- * into each overlay opening (Esc follows); `answers` feeds confirm. `screens` holds each opening's last render.
+ * into each overlay opening (Esc follows, up to three times, until it closes); `answers` feeds confirm. `screens` holds
+ * each opening's last render.
  */
 function lead(state: any = {}, keys: string[][] = [], answers: unknown[] = []) {
   const calls: string[] = [];
@@ -29,15 +35,17 @@ function lead(state: any = {}, keys: string[][] = [], answers: unknown[] = []) {
     confirm: async (title: string) => { calls.push(`confirm:${title}`); return answers.shift(); },
     custom: (factory: Function, options: any) => new Promise((done) => {
       calls.push(options?.overlay ? "overlay" : "overlay (not an overlay)");
-      const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, done);
-      for (const key of keys.shift() ?? []) view.handleInput(key);
-      screens.push(view.render(view instanceof FlockSettings ? 64 : 140).map(strip));
-      view.handleInput(ESC);
+      let closed = false;
+      const view = factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, (pick: unknown) => { closed = true; done(pick); });
+      for (const key of keys.shift() ?? []) if (!closed) view.handleInput(key);
+      screens.push(view.render(140).map(strip));
+      for (let i = 0; i < 3 && !closed; i++) view.handleInput(ESC);
     }),
   } };
   const host: any = {
     state: () => s,
-    dashboard: () => ({ title: "🦆 ● flock", flockOn: s.flockOn, autoSpawn: s.autoSpawn, autoClose: s.autoClose, reviewMode: s.reviewMode, reviewRounds: s.reviewRounds, children: [] }),
+    reviewDialogs: async () => {},
+    dashboard: () => ({ name: "🦆 ● flock", title: "no children", flockOn: s.flockOn, autoSpawn: s.autoSpawn, autoClose: s.autoClose, reviewMode: s.reviewMode, reviewRounds: s.reviewRounds, children: [] }),
     setFlock: (_: any, on: boolean) => { s.flockOn = on; if (!on) s.autoSpawn = false; calls.push(`delegate ${on}`); },
     setAutoSpawn: (_: any, on: boolean) => { s.autoSpawn = on; calls.push(`autospawn ${on}`); },
     setAutoClose: (_: any, on: boolean) => { s.autoClose = on; calls.push(`autoclose ${on}`); },
@@ -91,7 +99,7 @@ describe("commands: argument-free toggles and aliases", () => {
     assert.match(top["autoclose "], /^currently ● on · .*Ctrl\+Alt\+C$/);
     assert.match(top["review "], /^currently ask · cycle off → ask → auto → always.*Ctrl\+Alt\+R$/);
     assert.match(top.on, /currently ● on · Ctrl\+Alt\+D toggles/);
-    assert.match(top.settings, /^Settings panel: .*Ctrl\+Alt\+D\/S\/C\/R/);
+    assert.match(top.settings, /^Dashboard Settings tab: .*Ctrl\+Alt\+D\/S\/C\/R/);
     assert.deepEqual(complete("a")!.map((item) => item.split("|")[0]), ["autospawn ", "autoclose ", "as", "ac"]);
     assert.deepEqual(complete("as"), ["as|autospawn — currently ○ off · Ctrl+Alt+S"]);
     assert.deepEqual(complete("ac"), ["ac|autoclose — currently ● on · Ctrl+Alt+C"]);
@@ -127,7 +135,7 @@ describe("DX-4: /fl transcript [compact|full]", () => {
     const h = lead({}, [[UP, ...Array(6).fill(DOWN), " ", RIGHT, LEFT]]);
     await h.run("settings");
     assert.deepEqual(h.calls, ["overlay", "transcript full", "transcript compact", "transcript full"]);
-    assert.ok(h.screens[0].some((line) => /^│ › transcript   compact  \[full\] +│$/.test(line)), h.screens[0].join("\n"));
+    assert.equal(settingRows(h.screens[0])[6], " › transcript   compact  [full]", h.screens[0].join("\n"));
   });
 });
 
@@ -183,25 +191,26 @@ describe("/fl", () => {
   });
 });
 
-describe("the settings panel", () => {
-  it("renders every setting in the flock frame, with the keys and the Ctrl+Alt shortcuts on its bottom edge", async () => {
+describe("the Settings tab (FS-1 panel, DX-7)", () => {
+  it("renders every setting under the tab bar, with the keys and the Ctrl+Alt shortcuts on its bottom edge", async () => {
     const h = lead({ autoClose: true }, [[]]);
     await h.run("settings");
     assert.deepEqual(h.calls, ["overlay"]);
-    assert.deepEqual(h.screens[0], [
-      "╭ ⚙ flock settings ────────────────────────────────────────────╮",
-      "│ › delegate     ● on                                          │",
-      "│   autospawn    ○ off                                         │",
-      "│   autoclose    ● on                                          │",
-      "│   review       off  [ask]  auto  always                      │",
-      "│   rounds       ‹ 1 ›                                         │",
-      "│   recap        ● on · 120 s                                  │",
-      "│   transcript   [compact]  full                               │",
-      "╰ ↑↓ choose · Space/←→ change · Esc back ──── Ctrl+Alt+D/S/C/R ╯",
+    const screen = h.screens[0];
+    assert.match(screen[0], /^╭ 🦆 ● flock · Children Feed Worktrees Goal \[Settings\] Legend · no children ─+ ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
+    assert.deepEqual(settingRows(screen), [
+      " › delegate     ● on",
+      "   autospawn    ○ off",
+      "   autoclose    ● on",
+      "   review       off  [ask]  auto  always",
+      "   rounds       ‹ 1 ›",
+      "   recap        ● on · 120 s",
+      "   transcript   [compact]  full",
     ]);
+    assert.match(screen.at(-1)!, /^╰ ↑↓ choose · Space\/←→ change · Esc back ─+ Ctrl\+Alt\+D\/S\/C\/R ╯$/);
   });
 
-  it("↑↓ choose, Space and ←→ change in place (review both ways, rounds through unlimited), Esc closes", async () => {
+  it("↑↓ choose, Space and ←→ change in place (review both ways, rounds through unlimited), Esc goes back to Children", async () => {
     const keys = [DOWN, " ", DOWN, " ", DOWN, RIGHT, RIGHT, LEFT, LEFT, LEFT, DOWN, ...Array(9).fill(RIGHT), RIGHT, LEFT, DOWN, " ", UP, UP, UP, UP, UP, UP, UP];
     const h = lead({}, [keys]);
     await h.run("settings");
@@ -210,30 +219,31 @@ describe("the settings panel", () => {
       "rounds 2", "rounds 3", "rounds 4", "rounds 5", "rounds 6", "rounds 7", "rounds 8", "rounds 9", "rounds Infinity", "rounds 1", "rounds Infinity",
       "recap off",
     ], "one overlay: every change applied in place, one call (and notice) each");
-    assert.match(h.screens[0][1], /^│ › delegate/, "↑ stops at the first row");
-    assert.match(h.screens[0][4], /review {7}\[off\] {2}ask {2}auto {2}always/);
-    assert.match(h.screens[0][5], /rounds {7}‹ unlimited ›/);
-    assert.match(h.screens[0][6], /recap {8}○ off · 120 s/);
+    const rows = settingRows(h.screens[0]);
+    assert.match(rows[0], /^ › delegate/, "↑ stops at the first row");
+    assert.match(rows[3], /review {7}\[off\] {2}ask {2}auto {2}always/);
+    assert.match(rows[4], /rounds {7}‹ unlimited ›/);
+    assert.match(rows[5], /recap {8}○ off · 120 s/);
   });
 
-  it("delegate off still asks first: the panel closes for the dialog and reopens on the same row", async () => {
-    const h = lead({ children: [{ name: "api", label: "api" }] }, [[" "], [], [" "]], [false, true]);
+  it("delegate off still asks first: the dashboard closes for the dialog and reopens on the Settings tab, same row (DX-9)", async () => {
+    const h = lead({ children: [{ name: "api", label: "api" }] }, [[DOWN, DOWN, UP, UP, " "], [], [" "]], [false, true]);
     await h.run("settings");
     assert.deepEqual(h.calls, ["overlay", "confirm:Turn flock mode off?", "overlay"]);
     await h.run("settings");
     assert.deepEqual(h.calls.slice(3), ["overlay", "confirm:Turn flock mode off?", "delegate false", "overlay"]);
-    assert.match(h.screens.at(-1)![1], /^│ › delegate {5}○ off/);
+    assert.equal(settingRows(h.screens.at(-1)!)[0], " › delegate     ○ off");
     // On again, and off with nothing to keep running: no question.
     const quiet = lead({ flockOn: false }, [[" ", " "]]);
     await quiet.run("settings");
     assert.deepEqual(quiet.calls, ["overlay", "delegate true", "delegate false"]);
   });
 
-  it("opens from the dashboard with , and goes back to it with Esc", async () => {
-    const h = lead({}, [[","], [" "], []]);
+  it("opens from the dashboard with , in place, and Esc goes back to Children", async () => {
+    const h = lead({}, [[",", " ", ESC]]);
     await h.run("");
-    assert.deepEqual(h.calls, ["overlay", "overlay", "delegate false", "overlay"], "dashboard, settings, dashboard again");
-    assert.match(h.screens[0][0], /review ask ×1 · , settings ╮$/, "the switches line hints , settings");
+    assert.deepEqual(h.calls, ["overlay", "delegate false"], "one overlay: the tab switch and the change in place");
+    assert.match(h.screens[0][0], /\[Children\][^]*review ask ×1 · , settings ╮$/, "back on Children; the switches line hints , settings");
   });
 
   it("dashboard u, d, v and o flip in place without closing the dashboard", async () => {
@@ -272,16 +282,16 @@ describe("persistence across /reload", () => {
     const ctx: any = { hasUI: true, ui: {
       notify() {}, setWidget() {}, setStatus() {},
       custom: (factory: Function) => new Promise((done) => {
-        const view = factory({ requestRender() {} }, {}, {}, done);
-        screens.push(view.render(64).map(strip));
-        view.handleInput(ESC);
+        const view = factory({ requestRender() {}, terminal: { rows: 40 } }, {}, {}, done);
+        screens.push(view.render(140).map(strip));
+        for (let i = 0; i < 3; i++) view.handleInput(ESC);
       }),
     }, sessionManager: manager ?? { getBranch: () => branch, getEntries: () => [], getSessionId: () => "s-1" } };
     pi.fire("session_start", { type: "session_start", reason }, ctx);
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     const panel = async () => {
       await flock("settings");
-      return screens.at(-1)!.slice(1, 8).map((line) => line.replace(/^│ [› ] /, "").replace(/\s+│$/, "").replace(/\s+/g, " "));
+      return settingRows(screens.at(-1)!).map((line) => line.replace(/^ [› ] /, "").replace(/\s+/g, " "));
     };
     return { entries, flock, panel, active: () => active };
   }

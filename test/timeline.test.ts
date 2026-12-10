@@ -279,7 +279,7 @@ describe("detail pane (flock-dashboard.ts)", () => {
     const t = dashboard(source());
     try {
       let lines = screen(t.dash);
-      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Tab tabs · Esc close ─+╯$/);
       const [, page, total] = position(lines);
       assert.ok(total > page, "taller than the pane");
       assert.match(lines.join("\n"), /Timeline · oldest first/);
@@ -349,14 +349,14 @@ describe("detail pane (flock-dashboard.ts)", () => {
       let raw = t.dash.render(120);
       let lines = raw.map(strip);
       // List focus: its title in the accent, the details' dimmed; the edge names Enter and f.
-      const rule = raw.find((line) => strip(line).includes("Children"))!;
+      const rule = raw.find((line) => strip(line).startsWith("├─ Children"))!;
       assert.ok(rule.includes(`${ACCENT}─ \x1b[1mChildren`) && rule.includes(`${PALETTE.ready.ansi}─ Details`), JSON.stringify(rule));
-      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Esc close ─+╯$/);
+      assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Tab tabs · Esc close ─+╯$/);
       assert.ok(lines.some((line) => /│ f focus /.test(line)) && lines.some((line) => /│ .*Esc close +│/.test(line)), "the key bar: f, Esc close");
       t.dash.handleInput("\r");
       raw = t.dash.render(120);
       lines = raw.map(strip);
-      const focused = raw.find((line) => strip(line).includes("Children"))!;
+      const focused = raw.find((line) => strip(line).startsWith("├─ Children"))!;
       assert.ok(focused.includes(`${PALETTE.ready.ansi}─ Children`) && focused.includes(`${ACCENT}─ \x1b[1mDetails`), "details focused");
       assert.match(lines.at(-1)!, /^╰ ↑↓ scroll · PgUp\/Dn page · Home\/End · ← back · f focus pane · 1–\d+ of \d+ ─+╯$/);
       assert.ok(lines.some((line) => /│ .*Esc back +│/.test(line)), "the key bar: Esc back");
@@ -386,7 +386,8 @@ describe("detail pane (flock-dashboard.ts)", () => {
       t.dash.handleInput(DOWN);
       t.dash.handleInput(DOWN);
       assert.match(screen(t.dash).join("\n"), /› ● ◆5 web/);
-      for (const key of [UP, UP, UP]) t.dash.handleInput(key);
+      // One ↑: web's list has no review rows of api; a second ↑ would reach ⌂ Home (DX-8).
+      t.dash.handleInput(UP);
       assert.equal(position(screen(t.dash))[0], kept);
       t.dash.handleInput("f");
       assert.deepEqual(t.picks.at(-1), { action: "focus", name: "api" }, "f from the list");
@@ -429,7 +430,7 @@ describe("detail pane (flock-dashboard.ts)", () => {
       let raw = t.dash.render(60);
       assert.ok(raw.every((line) => visibleWidth(line) === 60));
       assert.match(strip(raw.at(-1)!), /^╰ ↑↓ 1\/2 · 1–\d+\/\d+ · Enter details · f focus pane ─+╯$/);
-      assert.match(strip(raw.find((line) => strip(line).includes("Children"))!), /^├─ Children ── Details ─+┤$/);
+      assert.match(strip(raw.find((line) => strip(line).startsWith("├─ Children"))!), /^├─ Children ── Details ─+┤$/);
       t.dash.handleInput("\r");
       raw = t.dash.render(60);
       assert.match(strip(raw.at(-1)!), /^╰ 1–\d+\/\d+ · ↑↓ PgUp\/Dn Home\/End · ← back · f focus pane ─+╯$/);

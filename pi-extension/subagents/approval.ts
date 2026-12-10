@@ -18,6 +18,8 @@ const AMBER = PALETTE.question.ansi;
 const BOLD = "\x1b[1m";
 const DIM = PALETTE.ready.ansi;
 let approvalQueue: Promise<unknown> = Promise.resolve();
+/** DX-9: settles once the launch and review dialogs queued so far are closed. */
+export const dialogsSettled = (): Promise<void> => approvalQueue.then(() => undefined, () => undefined);
 
 type Request = { signal?: AbortSignal; title: string; details: string[]; task: string; resolve: (task: string | undefined) => void; reject: (error: unknown) => void };
 type Batch = { ctx: ApprovalContext; events?: Events; requests: Request[]; timer?: ReturnType<typeof setTimeout> };

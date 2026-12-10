@@ -530,7 +530,11 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
   const { rows } = orderedChildRows(agents, phases, now);
   const liveNames = new Set(agents.map((agent) => agent.name));
   return {
-    title: panelTitle(rows.map((row) => row.state), now, panel),
+    // DX-7: the tabs go between the name and the rest of the title.
+    name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
+    title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
+    counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : "no children",
+    legend: legendLines,
     goal: panel.goal,
     recap: panel.recap && `${recapAt ? `${recapAt} · ` : ""}${panel.recap.text}`,
     leadEdits: panel.leadEdits,

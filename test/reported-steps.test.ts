@@ -239,7 +239,7 @@ describe("reported steps (RX-1)", () => {
     // Dashboard: the same line in its details, no banner, n unlit.
     const view = dashboardView([ops], on, reported(ops));
     let pick: any;
-    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (value) => { pick = value; });
+    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (value) => { pick = value; }, ops.name);
     const text = dash.render(160).map(strip).join("\n");
     assert.match(text, /↳ parked by lead: "Correct call: that 0\.0\.70 order was stale, don't run it\." · m send order · c close/);
     assert.doesNotMatch(text, /the lead didn't reply/);

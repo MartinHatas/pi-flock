@@ -1,10 +1,10 @@
-import { approvePane } from "./approval.ts";
+import { approvePane, dialogsSettled } from "./approval.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
-import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type ProgressState } from "./progress.ts";
-import { checkLines, goalBadgeLabel, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { latestRecap, PROGRESS_CHANGED } from "./progress.ts";
+import { goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
@@ -95,13 +95,10 @@ import {
 } from "./watch.ts";
 
 import {
-  childRows,
   FOCUS_KEYS,
   orderedChildRows,
   childWidgetState,
   dashboardView,
-  formatStateCounts,
-  legendLines,
   panelStateAt,
   setAutoCloser,
   setPanelStateReader,
@@ -238,27 +235,6 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
 
 export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
-  function progressState(ctx: ExtensionContext): ProgressState {
-    const goal = readGoal(ctx);
-    const now = Date.now();
-    // The dashboard's rows: same state, status label and open orders.
-    const rows = childRows([...runningSubagents.values()], live.childPhases, now);
-    const counts = formatStateCounts(rows.map((row) => row.state));
-    const badge = goal ? goalBadges[goal.status] : { label: "🦆 flock", color: "accent" } as const;
-    return {
-      title: goal ? goalBadgeLabel(goal) : badge.label, color: badge.color, objective: goal && `${goal.objective} · ${goalChecks(goal)}`,
-      spinning: rows.some(({ snapshot }) => snapshot.kind === "active"),
-      summary: counts || "No open children",
-      details: [
-        ...(goal ? checkLines(goal) : []),
-        ...rows.map(({ agent: child, label, orders: { accepted, queued } }) => {
-          const orders = [...accepted.map((id) => `${humanIds(id)} accepted`), ...queued.map((id) => `${humanIds(id)} queued`)].join(", ");
-          return `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}${child.intent ? ` · ${child.intent}` : ""} · ${label.trim()}${orders ? ` · open orders: ${orders}` : ""}${child.cwd ? ` · ${displayPath(child.cwd)}` : ""}`;
-        }),
-      ],
-    };
-  }
-
   /** A launched child (a spawn, or the review gate's reviewer): its first order, the panel and status ticks, and its watcher. */
   const watchLaunched = (running: RunningSubagent, registryDir: string) => {
     running.registryDir = registryDir;
@@ -1114,12 +1090,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
-    progress: (ctx) => showProgress(ctx, progressState(ctx)),
     recap: async (ctx, args) => {
       await recap?.(args, ctx);
       if (/^\s*(on|off)\s*$/i.test(args)) saveSettings();
     },
-    legend: (ctx) => showScrollView(ctx, (theme) => theme.bold("Legend · what the colours mean"), legendLines()),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
@@ -1160,6 +1134,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
+    reviewDialogs: dialogsSettled,
     dashboard: (ctx) => {
       if (Date.now() - panelStateAt() >= SLOW_WIDGET_TICK_MS) updateWidget();
       // shortcut: reads the registry and loadouts on every dashboard frame; cache per slow tick if it ever shows in a profile.
