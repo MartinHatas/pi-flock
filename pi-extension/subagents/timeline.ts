@@ -23,7 +23,7 @@ import { live, runningSubagents, type OrderRecord, type RunningSubagent } from "
 type Who = "lead" | "you";
 export type TimelineEvent = { at?: number; re?: string } & (
   | { kind: "report"; envelope?: string; status: ReportStatus; chip: string; text: string; fields?: ReportFields; followUp?: boolean; late?: boolean; aborted?: boolean; fixes?: { review: string; from: string; to: string } }
-  | { kind: "review"; id: string; record?: ReviewRecord; text?: string }
+  | { kind: "review"; id: string; record?: ReviewRecord; text?: string; doneAt?: number }
   | { kind: "gate"; text: string; sha?: string }
   | { kind: "question"; id: string; audience?: string; text?: string; settled?: boolean; answers: Array<{ at?: number; who: string; text: string }> }
   | { kind: "info"; who: Who; text: string }
@@ -193,11 +193,11 @@ export function buildTimeline(src: TimelineSource): Timeline {
   // After the gate decisions, so a decision shows before the review it started.
   for (const record of reviews) {
     const verdict = verdicts.get(record.id);
-    events.push({ kind: "review", at: record.at ?? verdict?.at, re: record.re, id: record.id, record, text: record.text ?? verdict?.text });
+    events.push({ kind: "review", at: record.at ?? verdict?.at, re: record.re, id: record.id, record, text: record.text ?? verdict?.text, doneAt: record.doneAt ?? verdict?.at });
     verdicts.delete(record.id);
   }
   // A verdict in the lead session whose record reviews.json no longer has.
-  for (const [id, verdict] of verdicts) events.push({ kind: "review", at: verdict.at, id, text: verdict.text });
+  for (const [id, verdict] of verdicts) events.push({ kind: "review", at: verdict.at, id, text: verdict.text, doneAt: verdict.at });
 
   // Changes after a review: the first report after a finished review, on another commit, fixes it.
   const used = new Set<string>();
@@ -444,6 +444,8 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         const ref = event.fields?.branch || event.fields?.commit ? ` · ${event.fields.branch ?? ""}${event.fields.commit ? `@${short(event.fields.commit)}` : ""}` : "";
         const flags = [event.followUp ? `${AMBER}follow-up typed in its pane${RESET}` : "", event.late ? "late, ignored" : "", event.aborted ? "aborted" : ""].filter(Boolean).join(" · ");
         lines.push("");
+        // Each report by its handoff envelope (the feed's Enter); `report:wo-N` is the order's latest.
+        if (event.envelope) anchors.set(`report:${event.envelope}`, lines.length);
         if (event.re) anchors.set(`report:${event.re}`, lines.length);
         head(`${paint(badge.phase, `${badge.glyph} ${time}report ${event.chip}`)}${ref}${flags ? ` · ${flags}` : ""}`);
         if (event.fixes) {
@@ -473,6 +475,8 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         head(`${BOLD}◆ ${time}${event.id}${record ? ` round ${record.round}` : ""}${RESET} ${chip}${meta ? ` ${dim(`· ${meta}`)}` : ""}`);
         if (record?.note) head(dim(`focus: ${record.note}`), 4);
         if (record?.error) head(`${REVIEW_PALETTE.failed.ansi}${record.error}${RESET}`, 4);
+        // A verdict after the review's start may be new on its own (rv-18).
+        rule(event.doneAt);
         if (event.text) block(event.text, 4, (line) => (/\bP[01]\b/.test(line) ? REVIEW_PALETTE.block.ansi : undefined));
         else if (record?.state === "done" || !record) lines.push(dim("    verdict (not recorded)"));
         return;
@@ -486,6 +490,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         head(`${AMBER}? ${time}${humanIds(event.id)} ${to}${RESET}`);
         block(event.text ?? "(not recorded)", 4);
         for (const answer of event.answers) {
+          rule(answer.at);
           head(`${PALETTE.done.ansi}↳ ${clock(answer.at, now)}${answer.at !== undefined ? " " : ""}${answer.who} answered${RESET}`, 4);
           block(answer.text, 6);
         }

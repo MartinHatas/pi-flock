@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { FlockDashboard, SEEN_MS, type DashboardChild, type DashboardView } from "../pi-extension/subagents/flock-dashboard.ts";
 import { FEED_PAGE } from "../pi-extension/subagents/feed.ts";
-import { buildTimeline, clock } from "../pi-extension/subagents/timeline.ts";
+import { buildTimeline, clock, timelineLines } from "../pi-extension/subagents/timeline.ts";
 import { dashboardView, panelHeader } from "../pi-extension/subagents/panel.ts";
 import { flockEvents, hasUnread, lastSeen, loadEvents, markSeen, recordEvent, unreadChildren, type FlockEvent } from "../pi-extension/subagents/events.ts";
 import { live } from "../pi-extension/subagents/state.ts";
@@ -140,6 +140,35 @@ describe("Feed (DX-2)", () => {
     assert.deepEqual(t.marked, ["api"]);
   });
 
+  it("rv-18 #1: Enter on an earlier report of an order opens that report, not the order's latest (its handoff envelope)", () => {
+    const reports = [
+      event(5, { kind: "report", child: "api", re: "wo-1", envelope: "001-a.json", text: "api ◐ reported partial on order 1" }),
+      event(9, { kind: "report", child: "api", re: "wo-1", envelope: "002-b.json", text: "api ✓ reported done on order 1" }),
+    ];
+    const timeline = buildTimeline({
+      name: "api",
+      entries: [
+        { type: "message", timestamp: at(1), message: { role: "assistant", content: [{ type: "toolCall", id: "c1", arguments: { task: "Goal: ship" } }] } },
+        { type: "message", timestamp: at(1), message: { role: "toolResult", toolName: "subagent", toolCallId: "c1", details: { name: "api", messageId: "wo-1" } } },
+        { type: "custom_message", timestamp: at(5), customType: "subagent_report", content: `Sub-agent "api" reports on wo-1:\n\nStatus: partial\n${"more\n".repeat(20)}`, details: { name: "api", re: "wo-1", envelope: "001-a.json", fields: { status: "partial" } } },
+        { type: "custom_message", timestamp: at(9), customType: "subagent_report", content: `Sub-agent "api" reports on wo-1:\n\nStatus: done\n${"more\n".repeat(20)}`, details: { name: "api", re: "wo-1", envelope: "002-b.json", fields: { status: "done" } } },
+      ],
+    });
+    const anchors = timelineLines(timeline, 80, () => [], ms(30)).anchors;
+    assert.notEqual(anchors.get("report:001-a.json"), anchors.get("report:002-b.json"));
+    const t = setup({ events: reports, rows: 18 });
+    const view = (t.dash as any).view;
+    (t.dash as any).view = () => ({ ...view(), timeline: () => timeline });
+    const first = () => t.screen().filter((line) => line.startsWith("│") && line.includes("│ ")).map((line) => line.split("│")[2] ?? "").find((line) => line.trim())!;
+    t.dash.handleInput("e");
+    t.dash.handleInput(UP); // the partial report
+    t.dash.handleInput("\r");
+    assert.match(first(), /◐ \S+ report partial/);
+    t.dash.handleInput("e");
+    t.dash.handleInput("\r"); // the done report
+    assert.match(first(), /✓ \S+ report done/);
+  });
+
   it("Enter on an event without a child or id expands its full text inline; Enter again folds it", () => {
     const t = setup();
     t.dash.handleInput("e");
@@ -157,6 +186,27 @@ describe("Feed (DX-2)", () => {
     t.dash.handleInput("\r");
     assert.match(feedRows(t.screen()).join("\n"), /db ✗ pane gone\n +Sub-agent "db" error: pane gone/);
     assert.ok(t.screen().some((line) => line.startsWith("├─ Feed")), "still in the feed");
+  });
+
+  it("rv-18 #4: a long expanded text scrolls to its end with ↓, PgDn and End, and back with ↑ and PgUp", () => {
+    const detail = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\n");
+    const t = setup({ events: [event(1, { kind: "close", child: "db", text: "db ○ closed", detail })], rows: 18 });
+    t.dash.handleInput("e");
+    t.dash.handleInput("\r");
+    const shown = () => feedRows(t.screen()).map((row) => row.trim());
+    assert.ok(shown().includes("line 1") && !shown().includes("line 25"), "taller than the body");
+    for (let i = 0; i < 30; i++) t.dash.handleInput(DOWN);
+    assert.equal(shown().at(-1), "line 25", "↓ reaches the end");
+    t.dash.handleInput(UP);
+    assert.equal(shown().at(-1), "line 24", "↑ scrolls back a line");
+    t.dash.handleInput(HOME);
+    assert.match(shown()[0], /db ○ closed$/);
+    for (let i = 0; i < 4; i++) t.dash.handleInput("\x1b[6~"); // PgDn
+    assert.equal(shown().at(-1), "line 25", "PgDn reaches the end");
+    for (let i = 0; i < 4; i++) t.dash.handleInput("\x1b[5~"); // PgUp
+    assert.match(shown()[0], /db ○ closed$/, "PgUp back to its heading");
+    t.dash.handleInput("\x1b[F"); // End
+    assert.equal(shown().at(-1), "line 25", "End reaches the end");
   });
 
   it(`renders at most the last ${FEED_PAGE} events; moving above them loads ${FEED_PAGE} more`, () => {
@@ -201,6 +251,45 @@ describe("unread (DX-3)", () => {
     const rule = details.findIndex((row) => / ── new ─+/.test(row));
     const review = details.findIndex((row) => /◆ \S+ rv-1/.test(row));
     assert.ok(report > 0 && report < rule && rule < review, `rule between the seen report and the unseen review:\n${details.join("\n")}`);
+  });
+
+  it("rv-18 #2: the rule also goes before an unseen answer to a seen question, and an unseen verdict of a seen review", () => {
+    const timeline = buildTimeline({
+      name: "api",
+      entries: [
+        { type: "message", timestamp: at(1), message: { role: "assistant", content: [{ type: "toolCall", id: "c1", arguments: { task: "Goal: ship" } }] } },
+        { type: "message", timestamp: at(1), message: { role: "toolResult", toolName: "subagent", toolCallId: "c1", details: { name: "api", messageId: "wo-1" } } },
+        { type: "custom_message", timestamp: at(5), customType: "subagent_question", details: { name: "api", id: "q-1", re: "wo-1", question: "Which port?" } },
+        { type: "custom_message", timestamp: at(20), customType: "flock_user_message", details: { name: "api", kind: "answer", id: "m-2", re: "q-1", text: "8080" } },
+      ],
+      reviews: [{ id: "rv-1", child: "api", re: "wo-1", sha: "abc1234", base: "", round: 1, state: "done", verdict: "OK", p0: 0, p1: 0, at: ms(6), doneAt: ms(22), text: "Merge verdict: OK" } as any],
+    });
+    const lines = timelineLines(timeline, 80, () => [], ms(30), ms(10)).lines.map(strip);
+    const rule = lines.findIndex((line) => line.startsWith("── new"));
+    const question = lines.findIndex((line) => /\? \S+ question 1/.test(line));
+    const answer = lines.findIndex((line) => /↳ \S+ you answered/.test(line));
+    assert.ok(question >= 0 && question < rule && rule < answer, lines.join("\n"));
+    assert.equal(lines.filter((line) => line.startsWith("── new")).length, 1);
+    // The question answered earlier, the verdict new: the rule before the verdict.
+    const verdictOnly = timelineLines(timeline, 80, () => [], ms(30), ms(21)).lines.map(strip);
+    const rule2 = verdictOnly.findIndex((line) => line.startsWith("── new"));
+    const review = verdictOnly.findIndex((line) => /◆ \S+ rv-1/.test(line));
+    const verdict = verdictOnly.findIndex((line) => line.includes("Merge verdict: OK"));
+    assert.ok(review >= 0 && review < rule2 && rule2 < verdict, verdictOnly.join("\n"));
+  });
+
+  it("rv-18 #5: dispose (Pi drops the overlay without done) cancels the seen timer", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const t = setup();
+      t.dash.handleInput("\r");
+      t.screen();
+      t.dash.dispose();
+      mock.timers.tick(SEEN_MS * 2);
+      assert.deepEqual(t.marked, []);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it("no rule when nothing before it was seen, nor when nothing is new", () => {

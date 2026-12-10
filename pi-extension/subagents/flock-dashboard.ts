@@ -280,8 +280,8 @@ export class FlockDashboard {
   private detailKey = "";
   /** The last render was under NARROW_WIDTH: the list, its review rows included, is hidden. */
   private narrow = false;
-  /** DT-1: Enter on a finished review line scrolls the details to its timeline entry on the next render. */
-  private jump: string | undefined;
+  /** DT-1: Enter on a finished review line (or a feed event) scrolls the details to its timeline entry on the next render: the first of these anchors there is. */
+  private jump: string[] | undefined;
   /** The selected child's timeline, built when its key (child, lead session leaf, open orders, report, reviews) changes. */
   private built: { key: string; timeline?: Timeline } | undefined;
   /** Its rendered lines, per width and finished git reads. */
@@ -318,6 +318,11 @@ export class FlockDashboard {
   }
 
   invalidate() {}
+
+  /** Pi can drop the overlay without `done` (reload, session switch): a pending seen timer goes with it. */
+  dispose() {
+    this.watchSeen(undefined, undefined);
+  }
 
   /** The selected child; on open (or when it has gone) the one that most needs the user, else the first. */
   private current(view: DashboardView): DashboardChild | undefined {
@@ -360,7 +365,7 @@ export class FlockDashboard {
       // A review line: its reviewer's pane while it runs, else its entry in the timeline.
       const review = this.currentReview(child);
       if (review?.running && matchesKey(data, "enter")) return this.done({ action: "focus", name: review.running });
-      if (review) this.jump = review.id;
+      if (review) this.jump = [review.id];
       this.focus = "detail";
       return this.tui.requestRender();
     }
@@ -404,7 +409,8 @@ export class FlockDashboard {
       this.selected = jump.child;
       this.selectedReview = undefined;
       this.focus = "detail";
-      this.jump = jump.kind === "report" ? `report:${jump.re}` : jump.re;
+      // A report: its own entry, else its order's latest report, else the order.
+      this.jump = jump.kind === "report" ? [...(jump.envelope ? [`report:${jump.envelope}`] : []), `report:${jump.re}`, jump.re] : [jump.re];
       // The rule stays where it was before this visit.
       if (!this.seenAt.has(jump.child)) this.seenAt.set(jump.child, view.seen?.(jump.child));
       view.markSeen?.(jump.child);
@@ -466,7 +472,7 @@ export class FlockDashboard {
     const detailWidth = Math.max(1, rightWidth - 1);
     const { lines: details, anchors } = this.help ? { lines: wrapAll(helpLines(), detailWidth), anchors: new Map<string, number>() } : this.details(view, child, detailWidth);
     this.detailKey = this.help ? "?" : child?.name ?? "";
-    const jumped = this.jump && !this.help ? anchors.get(this.jump) ?? anchors.get(this.jump.replace(/^report:/, "")) : undefined;
+    const jumped = this.jump && !this.help ? this.jump.map((key) => anchors.get(key)).find((line) => line !== undefined) : undefined;
     this.jump = undefined;
     this.detailPage = bodyHeight;
     const offset = Math.max(0, Math.min(jumped ?? this.offsets.get(this.detailKey) ?? 0, details.length - bodyHeight));

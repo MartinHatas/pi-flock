@@ -36,6 +36,7 @@ describe("events from messages to the lead (one per send, when it lands)", () =>
     await until(() => pi.events().length === 1, "the event");
     const [event] = pi.events();
     assert.deepEqual(brief(event), { kind: "report", level: "info", child: "api", re: "wo-1", text: `api ✓ reported done on order 1 · pi-intent/x@${sha.slice(0, 7)}` });
+    assert.match(event.envelope!, /\.json$/, "rv-18 #1: its handoff envelope, to open this report and not the order's latest");
     assert.match(event.detail!, /^Status: done\nChanges: x/);
     oneLineChip(event);
     assert.deepEqual(flockEvents(), pi.events(), "indexed as recorded");
@@ -179,6 +180,9 @@ describe("the lead's own sends (tools)", () => {
     assert.deepEqual(toolEvent("subagent", { name: "api", task: "Goal: x\nmore" }, { name: "api", status: "started", messageId: "wo-1" }), { kind: "order", level: "info", child: "api", re: "wo-1", text: "api ← lead: spawned with order 1 · Goal: x", detail: "Goal: x\nmore" });
     assert.equal(toolEvent("subagent_message", { name: "api", message: "Goal: y" }, { name: "api", status: "started", messageId: "wo-4" })?.text, "api ← lead: reopened with order 4 · Goal: y");
     assert.equal(toolEvent("subagent", { name: "api", task: "x" }, { error: "approval required" }), undefined);
+    // rv-18 #3: an answer to a closed child reopens it with a new order: an order event, not an answer.
+    assert.deepEqual(toolEvent("subagent_message", { name: "api", kind: "answer", re: "q-2", message: "port 8080" }, { name: "api", status: "started", messageId: "wo-5" }), { kind: "order", level: "info", child: "api", re: "wo-5", text: "api ← lead: reopened with order 5 · port 8080", detail: "port 8080" });
+    assert.deepEqual(messageEvent({ customType: "flock_user_message", content: "x", details: { name: "api", kind: "answer", id: "wo-6", re: "q-2", reopened: true, text: "yes" } })!.kind, "order");
     assert.deepEqual(toolEvent("subagent_review", { name: "api" }, { name: "api", id: "rv-3", sha: "abcdef12345" }), { kind: "gate", level: "info", child: "api", re: "rv-3", text: "api ◇ lead started review rv-3 @abcdef1" });
     assert.equal(toolEvent("subagent_review", { name: "api", skip: true }, { name: "api", skipped: true, reason: "docs only" })?.text, "api ◇ lead skipped the review: docs only");
     assert.equal(toolEvent("subagent_review", { name: "api" }, { name: "api", error: "nothing waits" }), undefined);

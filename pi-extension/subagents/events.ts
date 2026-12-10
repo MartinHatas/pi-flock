@@ -12,7 +12,8 @@ import { live } from "./state.ts";
  */
 
 export type FlockEventKind = "report" | "result" | "review" | "gate" | "question" | "answer" | "order" | "info" | "status" | "undelivered" | "takeover" | "close" | "note" | "error";
-export type FlockEvent = { v: 1; ts: number; kind: FlockEventKind; level: "info" | "warn" | "error"; child?: string; re?: string; text: string; detail?: string };
+/** `envelope`: a report's handoff envelope (its file in the child's `.reports/`), so the feed opens that report, not its order's latest. */
+export type FlockEvent = { v: 1; ts: number; kind: FlockEventKind; level: "info" | "warn" | "error"; child?: string; re?: string; text: string; detail?: string; envelope?: string };
 export type FlockEventInput = Omit<FlockEvent, "v" | "ts"> & { ts?: number };
 
 export const EVENT_ENTRY = "flock_event";
@@ -49,8 +50,8 @@ function index(event: FlockEvent): void {
 /** Record one event: a `flock_event` entry in the lead's session and the in-memory index. A child records nothing. */
 export function recordEvent(e: FlockEventInput): void {
   if (isChild()) return;
-  const { ts, kind, level, child, re, text, detail } = e;
-  const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}) };
+  const { ts, kind, level, child, re, text, detail, envelope } = e;
+  const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}), ...(envelope ? { envelope } : {}) };
   try {
     live.pi?.appendEntry(EVENT_ENTRY, event);
   } catch {} // Not saved: still in this session's feed.
@@ -138,11 +139,12 @@ export function messageEvent(message: Message): FlockEventInput | undefined {
       const glyph = (REPORT_BADGES[status] ?? REPORT_BADGES.unknown).glyph;
       const on = d.re ? ` on ${ids(d.re)}` : "";
       const level = status === "failed" ? "error" : status === "blocked" ? "warn" : "info";
-      if (d.late) return { kind: "report", level: "info", child: name, re: d.re, text: `${who} ${glyph} late report${on}, ignored: already closed`, detail: body(content) };
+      const envelope = typeof d.envelope === "string" ? d.envelope : undefined;
+      if (d.late) return { kind: "report", level: "info", child: name, re: d.re, envelope, text: `${who} ${glyph} late report${on}, ignored: already closed`, detail: body(content) };
       const word = d.fields?.status ?? d.status ?? "unknown";
       const ref = d.fields?.branch || d.fields?.commit ? ` · ${d.fields.branch ?? ""}${d.fields.commit ? `@${short(d.fields.commit)}` : ""}` : "";
       const flags = [d.followUp ? "follow-up" : "", d.aborted ? "aborted" : ""].filter(Boolean).join(", ");
-      return { kind: "report", level, child: name, re: d.re, text: `${who} ${glyph} reported ${word}${on}${flags ? ` (${flags})` : ""}${ref}`, detail: body(content) };
+      return { kind: "report", level, child: name, re: d.re, envelope, text: `${who} ${glyph} reported ${word}${on}${flags ? ` (${flags})` : ""}${ref}`, detail: body(content) };
     }
     case "subagent_result": {
       if (d.closed) return { kind: "close", level: "info", child: name, text: `${who} ○ ${d.autoClosed ? `auto-closed: ${d.autoClosed}` : "closed by you"}`, detail: content };
@@ -199,7 +201,8 @@ export function sendEvent(from: "you" | "lead", child: string, kind: string | un
     : kind === "info" ? "info"
     : kind === "cancel" ? `cancel ${ids(re ?? "")}`
     : ids(id ?? "order");
-  const eventKind: FlockEventKind = kind === "answer" ? "answer" : kind === "info" ? "info" : "order";
+  // A reopen is a new order whatever was sent: an answer to a closed child reopens it with one (launch.ts resumeSubagent).
+  const eventKind: FlockEventKind = reopened ? "order" : kind === "answer" ? "answer" : kind === "info" ? "info" : "order";
   return { kind: eventKind, level: "info", child, re: kind === "order" || !kind || reopened ? id : re, text: `${child} ← ${from}: ${what}${first ? ` · ${first}` : ""}`, detail: text.trim() };
 }
 

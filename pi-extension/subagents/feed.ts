@@ -33,7 +33,7 @@ export type FeedSource = {
   since?: number;
 };
 /** Enter on an event of a child with an id: open its timeline there. */
-export type FeedJump = { child: string; re: string; kind: FlockEvent["kind"] };
+export type FeedJump = { child: string; re: string; kind: FlockEvent["kind"]; envelope?: string };
 
 const DIM = PALETTE.ready.ansi;
 const BOLD = "\x1b[1m";
@@ -54,6 +54,10 @@ export class FlockFeed {
   private limit = FEED_PAGE;
   private offset = Infinity;
   private page = 1;
+  /** Where the selected event and its expanded text were in the last render, and the body's height. */
+  private shown: { line: number; end: number; height: number } | undefined;
+  /** Just expanded: show as much of its text as fits on the next render. */
+  private reveal = false;
   private readonly expanded = new Set<FlockEvent>();
   private cache: { events: readonly FlockEvent[]; length: number; child?: string; kind: FeedKind; list: FlockEvent[] } | undefined;
 
@@ -82,19 +86,31 @@ export class FlockFeed {
     const list = this.list(source);
     const at = this.index(list);
     const move = (to: number) => {
-      const first = list.length - this.limit;
       // Above the rendered window: load the next page of older events.
-      if (to < Math.max(0, first)) this.limit += FEED_PAGE;
+      if (to < Math.max(0, list.length - this.limit)) this.limit += FEED_PAGE;
       const next = Math.max(0, Math.min(list.length - 1, to));
       this.selected = next === list.length - 1 ? undefined : list[next];
+      // The first rendered event also shows what is above it (older ones to load, or the log's start).
+      if (next !== at && next === Math.max(0, list.length - this.limit)) this.offset = 0;
       return {};
     };
-    if (matchesKey(data, "up")) return move(at - 1);
-    if (matchesKey(data, "down")) return move(at + 1);
-    if (matchesKey(data, "pageUp")) return move(at - this.page);
-    if (matchesKey(data, "pageDown")) return move(at + this.page);
-    if (matchesKey(data, "home")) return move(Math.max(0, list.length - this.limit));
-    if (matchesKey(data, "end")) return move(list.length - 1);
+    // rv-18: the selected event's expanded text scrolls first; past its end (or above its heading) the selection moves.
+    const shown = this.shown;
+    const below = shown ? shown.end - (this.offset + shown.height - 1) : 0;
+    const above = shown ? this.offset - shown.line : 0;
+    const scroll = (offset: number) => ((this.offset = offset), {});
+    if (matchesKey(data, "up")) return above > 0 ? scroll(this.offset - 1) : move(at - 1);
+    if (matchesKey(data, "down")) return below > 0 ? scroll(this.offset + 1) : move(at + 1);
+    if (matchesKey(data, "pageUp")) return above > 0 ? scroll(this.offset - Math.min(above, this.page)) : move(at - this.page);
+    if (matchesKey(data, "pageDown")) return below > 0 ? scroll(this.offset + Math.min(below, this.page)) : move(at + this.page);
+    if (matchesKey(data, "home")) {
+      move(Math.max(0, list.length - this.limit));
+      return scroll(0);
+    }
+    if (matchesKey(data, "end")) {
+      move(list.length - 1);
+      return scroll(Infinity);
+    }
     if (data === "c") {
       const names = this.children(source);
       this.child = names[(names.indexOf(this.child ?? "") + 1) % (names.length + 1)];
@@ -107,8 +123,8 @@ export class FlockFeed {
     if (matchesKey(data, "enter")) {
       const event = list[at];
       if (!event) return {};
-      if (event.child && event.re) return { jump: { child: event.child, re: event.re, kind: event.kind } };
-      if (event.detail) this.expanded.has(event) ? this.expanded.delete(event) : this.expanded.add(event);
+      if (event.child && event.re) return { jump: { child: event.child, re: event.re, kind: event.kind, ...(event.envelope ? { envelope: event.envelope } : {}) } };
+      if (event.detail) this.expanded.has(event) ? this.expanded.delete(event) : (this.expanded.add(event), (this.reveal = true));
       return {};
     }
   }
@@ -157,10 +173,13 @@ export class FlockFeed {
       }
       if (chosen) selectedEnd = lines.length - 1;
     }
-    // Keep the selection (and its expanded text) in view, moving as little as possible; the end on open.
-    const offset = Math.max(Math.min(this.offset, Math.max(0, lines.length - height)), selectedEnd - height + 1);
-    // The first rendered event also shows what is above it (older ones to load, or the log's start).
-    this.offset = Math.max(0, Math.min(offset, at === first ? 0 : selectedLine));
+    // Part of the selected event always in view: its heading no lower than the last row, the end of its text no higher
+    // than the first; else moving as little as possible (the end on open). Just expanded: as much of its text as fits.
+    let offset = Math.min(this.offset, Math.max(0, lines.length - height));
+    if (this.reveal) offset = Math.min(selectedLine, Math.max(offset, selectedEnd - height + 1));
+    this.reveal = false;
+    this.offset = Math.max(0, selectedLine - height + 1, Math.min(offset, selectedEnd));
+    this.shown = { line: selectedLine, end: selectedEnd, height };
     return lines.slice(this.offset, this.offset + height);
   }
 }

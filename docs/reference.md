@@ -78,7 +78,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | `d` | Autoclose on or off. |
 | `v` | Review gate off → ask → auto → always. |
 | `,` | Settings panel; `Esc` there comes back. |
-| `e` | Feed: every flock event of every child instead of the list and details ([ui.md](ui.md#feed)). `e` or `Esc` goes back. In the feed: `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry, on any other event shows its full text under it (again folds it). The dashboard's other keys don't apply in the feed. |
+| `e` | Feed: every flock event of every child instead of the list and details ([ui.md](ui.md#feed)). `e` or `Esc` goes back. In the feed: `↑` / `↓` select an event (no `j`/`k`), `PgUp` / `PgDn`, `Home` / `End`; `c` cycles the child filter (all → each child with events → all); `k` cycles the kind filter (all → reports → questions → reviews → errors); `Enter` on an event of a child with an id opens that child's timeline at its entry, on any other event shows its full text under it (again folds it; the keys above scroll through a long one before they move on). The dashboard's other keys don't apply in the feed. |
 | `?` | What to do in each state, and the key help. |
 | `Alt+1…9` | Focus the pane of the child numbered `N›`, from the list or the details. |
 
@@ -86,7 +86,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 
 ### Flock event log
 
-The lead keeps one TUI-only `flock_event` entry per flock event in its session (`pi.appendEntry`, never sent to the model): `{ v: 1, ts, kind, level, child?, re?, text, detail? }`. `kind` is one of `report`, `result`, `review`, `gate`, `question`, `answer`, `order`, `info`, `status`, `undelivered`, `takeover`, `close`, `note`, `error`; `level` is `info`, `warn` or `error`; `re` is the order, question or review id (`wo-3`, `q-2`, `rv-1`); `text` is one line of at most 120 characters (`api ✓ reported done on order 3 · feat/x@abc1234`); `detail` is the full text. What each message to the lead records:
+The lead keeps one TUI-only `flock_event` entry per flock event in its session (`pi.appendEntry`, never sent to the model): `{ v: 1, ts, kind, level, child?, re?, text, detail?, envelope? }`. `kind` is one of `report`, `result`, `review`, `gate`, `question`, `answer`, `order`, `info`, `status`, `undelivered`, `takeover`, `close`, `note`, `error`; `level` is `info`, `warn` or `error`; `re` is the order, question or review id (`wo-3`, `q-2`, `rv-1`); `text` is one line of at most 120 characters (`api ✓ reported done on order 3 · feat/x@abc1234`); `detail` is the full text; `envelope`, on report events only, is the report's handoff envelope (its file name in the child's `.reports/`), so `Enter` in the feed opens that report and not the order's latest (events without it open the order's latest report). What each message to the lead records:
 
 | Message to the lead | Event kind |
 | --- | --- |

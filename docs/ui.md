@@ -149,7 +149,7 @@ It's built only from records: the lead session, the child's `orders.json`, `revi
 ```
 
 - `c` filters by child: all, then each child with events in the list's order, then all again. `k` filters by kind: all, reports, questions (and their answers), reviews (and gate decisions), errors.
-- `Enter` on an event of a child with an id (an order, question, review or report) closes the feed onto that child's details, scrolled to its timeline entry, and counts the child as seen. On any other event it shows the event's full text under it; `Enter` again folds it.
+- `Enter` on an event of a child with an id (an order, question, review or report) closes the feed onto that child's details, scrolled to its timeline entry, and counts the child as seen. On any other event it shows the event's full text under it; `Enter` again folds it. ↑/↓, Page Up/Page Down and End scroll through a long text first, then move to the next event.
 - Only the last 500 events are drawn. Moving above the first one loads 500 more (`↑ 700 older events: move up to load`).
 - `e` or `Esc` goes back to the children.
 
