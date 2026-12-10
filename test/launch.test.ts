@@ -538,7 +538,8 @@ describe("multi-repo orchestration", () => {
     assert.deepEqual([...active].sort(), ["bash", "read", "subagent", "subagent_message", "subagents_list"]);
     await cmd.handler("off", ctx);
     assert.deepEqual(active, ["read", "bash"]);
-    assert.deepEqual(entries.map((e) => e.data.on), [true, false]);
+    // FS-1: one flock-settings entry per change, with every setting.
+    assert.deepEqual(entries.map((e) => [e.customType, e.data.delegate]), [["flock-settings", true], ["flock-settings", false]]);
   });
 
   it("Ctrl+Alt+D/S/C toggle delegate, autospawn and autoclose through the dashboard's host path", async () => {

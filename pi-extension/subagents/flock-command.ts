@@ -7,10 +7,13 @@ import { displayPath, humanIds } from "./display.ts";
 import { parseReportFields } from "./child-report.ts";
 import { contractConsumers, isInternalContract } from "./reports.ts";
 import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type ReviewMode, type ReviewRounds } from "./review.ts";
+import { FlockSettings, SETTINGS_ROWS, stepReviewMode, stepRounds, type SettingsChange, type SettingsRow } from "./flock-settings.ts";
 
-/** The single `/flock` command: the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
+/** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
 export const FLOCK_SHORTCUT = "ctrl+alt+f";
+/** FS-1: `/fl` is `/flock`, same handler and completions, lead and child. */
+export const FLOCK_COMMANDS = ["flock", "fl"] as const;
 /** Lead-only one-key toggles; each runs the same path as its dashboard key (o, u, d). */
 export const TOGGLE_SHORTCUTS = {
   flock: { key: "ctrl+alt+d", description: "Toggle delegate (flock mode)" },
@@ -34,6 +37,8 @@ export type FlockState = {
   reviewMode?: ReviewMode;
   /** Reviews per fix loop (Infinity: unlimited). */
   reviewRounds?: ReviewRounds;
+  /** Automatic recaps and their idle delay (the settings panel). */
+  recap?: { on: boolean; delaySeconds: number };
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -99,12 +104,32 @@ const ACTIONS: Array<{ name: string; description: string; args?: boolean }> = [
   { name: "worktrees", description: "List flock worktrees; prune merged, clean ones (asks first)" },
   { name: "goal", description: "Set, check, pause or complete the goal", args: true },
   { name: "spawn", description: "Start an agent profile with a task", args: true },
-  { name: "on", description: "Flock mode on (spawning tools)" },
-  { name: "off", description: "Flock mode off" },
-  { name: "autospawn", description: "Autospawn on|off: launch without the approval preview", args: true },
-  { name: "autoclose", description: "Autoclose on|off: close finished children", args: true },
-  { name: "review", description: "Review gate off|ask|auto|always, rounds <n|unlimited>, or review <child>'s last reported commit now", args: true },
 ];
+/** `ctrl+alt+d` → `Ctrl+Alt+D`. */
+export const shortcutLabel = (key: string) => key.replace(/\b\w/g, (c) => c.toUpperCase());
+const shortcut = (toggle: FlockToggle) => shortcutLabel(TOGGLE_SHORTCUTS[toggle].key);
+const onOff = (on: boolean | undefined) => (on ? "● on" : "○ off");
+/** FS-1: short aliases of the setting actions; `rr <n>` is `review rounds <n>`. */
+const ALIASES: Record<string, string> = { as: "autospawn", ac: "autoclose", rv: "review", rr: "rounds" };
+
+/** The setting actions and their aliases, each description led by the current value. */
+function settingActions(state: FlockState): typeof ACTIONS {
+  const review = `currently ${state.reviewMode ?? "off"}`;
+  const rounds = `currently ${roundsText(state.reviewRounds ?? 1)}`;
+  return [
+    { name: "on", description: `Delegate (flock mode) on: spawning tools — currently ${onOff(state.flockOn)} · ${shortcut("flock")} toggles` },
+    { name: "off", description: `Delegate (flock mode) off — currently ${onOff(state.flockOn)} · ${shortcut("flock")} toggles` },
+    { name: "autospawn", description: `currently ${onOff(state.autoSpawn)} · toggle, or on|off: launches skip the approval preview · ${shortcut("autospawn")}`, args: true },
+    { name: "autoclose", description: `currently ${onOff(state.autoClose)} · toggle, or on|off: close finished children · ${shortcut("autoclose")}`, args: true },
+    { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
+    { name: "settings", description: `Settings panel: delegate, autospawn, autoclose, review, rounds, recap · ${SETTING_SHORTCUTS} toggle without it` },
+    { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
+    { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },
+    { name: "rv", description: `review — ${review} · cycle, or off|ask|auto|always · ${shortcut("review")}`, args: true },
+    { name: "rr", description: `rounds — ${rounds} · <n|unlimited>: reviews per fix loop`, args: true },
+  ];
+}
+const SETTING_SHORTCUTS = "Ctrl+Alt+D/S/C/R";
 const GOAL_DESCRIPTIONS: Record<GoalCommand, string> = {
   set: "Set a new objective", check: "Add an acceptance check, or accept check <n>", uncheck: "Uncheck check <n>", "lead-may": "What the lead may also do itself (comma list, or none)", notes: "Lead notes file for every work order", show: "Show the goal",
   pause: "Pause the goal", resume: "Resume a paused goal", complete: "Mark done (asks first)", clear: "Remove the goal (asks first)",
@@ -155,12 +180,16 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     return hits.length ? hits : null;
   };
   if (!space) {
-    const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 3 : 2) : ACTIONS;
+    const actions = state.inChild ? CHILD_ACTIONS.slice(0, state.inChild.persistent ? 3 : 2) : [...ACTIONS, ...settingActions(state)];
     return pick(actions.map((item) => ({ value: item.args ? `${item.name} ` : item.name, label: item.name, description: item.description })), action);
   }
-  const rounds = action === "review" && rest.match(/^rounds\s+(\S*)$/)?.[1];
+  const kind = state.inChild ? action : ALIASES[action] ?? action;
+  if (kind === "rounds" && !rest.includes(" ")) {
+    return pick(REVIEW_ROUNDS.map(({ name, description }) => ({ value: `${action} ${name}`, label: name, description })), rest);
+  }
+  const rounds = kind === "review" && rest.match(/^rounds\s+(\S*)$/)?.[1];
   if (typeof rounds === "string") {
-    return pick(REVIEW_ROUNDS.map(({ name, description }) => ({ value: `review rounds ${name}`, label: name, description })), rounds);
+    return pick(REVIEW_ROUNDS.map(({ name, description }) => ({ value: `${action} rounds ${name}`, label: name, description })), rounds);
   }
   if (rest.includes(" ")) return null;
   const sub = (names: Array<{ name: string; description?: string }>) =>
@@ -170,9 +199,9 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "focus" || action === "peek" || action === "close") return sub(state.children.map(({ name, label }) => ({ name, description: label })));
   if (action === "goal") return sub(GOAL_COMMANDS.map((name) => ({ name, description: GOAL_DESCRIPTIONS[name] })));
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
-  if (action === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
-  if (action === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
-  if (action === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), { name: "rounds", description: `Reviews per fix loop, now ${roundsText(state.reviewRounds ?? 1)}` }, ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
+  if (kind === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
+  if (kind === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
+  if (kind === "review") return sub([...REVIEW_MODES.map((name) => ({ name, description: REVIEW_MODE_TEXT[name] })), { name: "rounds", description: `Reviews per fix loop, now ${roundsText(state.reviewRounds ?? 1)}` }, ...state.children.map(({ name, label }) => ({ name, description: `review now · ${label}` }))]);
   return null;
 }
 
@@ -192,8 +221,12 @@ const REVIEW_ROUNDS = [
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
 export async function runFlock(args: string, ctx: ExtensionContext, host: FlockHost): Promise<void> {
-  const [, action = "", arg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
+  const [, typed = "", typedArg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
   const state = host.state(ctx);
+  // Lead-only aliases: `rr <n>` is `review rounds <n>`.
+  const alias = state.inChild ? undefined : ALIASES[typed];
+  const action = alias === "rounds" ? "review" : alias ?? typed;
+  const arg = alias === "rounds" ? `rounds ${typedArg}`.trim() : typedArg;
   if (state.inChild) {
     if (action === "lead") return host.backToLead?.(ctx);
     if (action === "progress" && state.inChild.persistent) return host.progress(ctx);
@@ -225,21 +258,24 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
       return void (await spawnFlow(ctx, host, known ? profile : undefined));
     }
     case "on": case "off": return host.setFlock(ctx, action === "on");
+    case "settings": return settingsPanel(ctx, host);
     case "autospawn":
+      if (!arg) return host.setAutoSpawn(ctx, !state.autoSpawn);
       if (arg === "on" || arg === "off") return host.setAutoSpawn(ctx, arg === "on");
       break;
     case "autoclose":
+      if (!arg) return host.setAutoClose(ctx, !state.autoClose);
       if (arg === "on" || arg === "off") return host.setAutoClose(ctx, arg === "on");
       break;
     case "review":
+      if (!arg) return host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
       if ((REVIEW_MODES as readonly string[]).includes(arg)) return host.setReview(ctx, arg as ReviewMode);
       if (/^rounds\b/.test(arg)) {
         const rounds = parseReviewRounds(arg.slice(6).trim());
         if (rounds !== undefined) return host.setReviewRounds(ctx, rounds);
         return ctx.ui.notify(`Review rounds: ${roundsText(state.reviewRounds ?? 1)}. /flock review rounds <n|unlimited>: reviews per fix loop, n ≥ 1.`, arg.slice(6).trim() ? "warning" : "info");
       }
-      if (arg) return host.reviewChild(ctx, arg);
-      return ctx.ui.notify(`Review gate: ${state.reviewMode ?? "off"}, rounds ${roundsText(state.reviewRounds ?? 1)}. /flock review off|ask|auto|always, /flock review rounds <n|unlimited>, or /flock review <child> to review its last reported commit now.`, "info");
+      return host.reviewChild(ctx, arg);
   }
   return dashboard(ctx, host);
 }
@@ -257,7 +293,7 @@ async function childMenu(ctx: ExtensionContext, host: FlockHost, inChild: NonNul
 async function dashboard(ctx: ExtensionContext, host: FlockHost): Promise<void> {
   let selected: string | undefined;
   for (;;) {
-    const pick = await showDashboard(ctx, () => host.dashboard(ctx), selected);
+    const pick = await showDashboard(ctx, () => host.dashboard(ctx), selected, (toggle) => toggleNow(ctx, host, toggle));
     if (!pick) return;
     selected = pick.name ?? selected;
     // Focus leaves the lead, so the dashboard stays closed.
@@ -281,6 +317,7 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
     case "legend": return host.legend(ctx);
     case "worktrees": return worktreesFlow(ctx, host);
     case "flock": case "autospawn": case "autoclose": case "review": return toggleFlock(ctx, host, action);
+    case "settings": return settingsPanel(ctx, host);
     case "reviewNow": return host.reviewChild(ctx, name);
     case "message": {
       // Relays: a new order pre-filled with another child's latest contract changes, verbatim.
@@ -330,17 +367,53 @@ async function dashboardAction(ctx: ExtensionContext, host: FlockHost, pick: Das
 
 /** Dashboard o/u/d/v and their shortcuts: flip one switch (cycle the review gate); delegate off asks first like `o`. */
 export async function toggleFlock(ctx: ExtensionContext, host: FlockHost, toggle: FlockToggle): Promise<void> {
+  if (toggleNow(ctx, host, toggle)) return;
+  if (await confirmFlockOff(ctx, host.state(ctx))) host.setFlock(ctx, false);
+}
+
+/** Flip one switch now; false (nothing done) for delegate off that must ask first, which an open overlay would hide. */
+function toggleNow(ctx: ExtensionContext, host: FlockHost, toggle: FlockToggle): boolean {
   const state = host.state(ctx);
-  if (toggle === "autospawn") return host.setAutoSpawn(ctx, !state.autoSpawn);
-  if (toggle === "autoclose") return host.setAutoClose(ctx, !state.autoClose);
-  if (toggle === "review") return host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
-  if (state.flockOn && !(await confirmFlockOff(ctx, state))) return;
-  host.setFlock(ctx, !state.flockOn);
+  if (toggle === "autospawn") host.setAutoSpawn(ctx, !state.autoSpawn);
+  else if (toggle === "autoclose") host.setAutoClose(ctx, !state.autoClose);
+  else if (toggle === "review") host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
+  else if (state.flockOn && offAsks(state)) return false;
+  else host.setFlock(ctx, !state.flockOn);
+  return true;
+}
+
+/** Delegate off asks first while children are open or autospawn is on. */
+const offAsks = ({ children, autoSpawn }: FlockState) => children.length > 0 || autoSpawn;
+
+/** One settings panel change, in place; false for delegate off that must ask first (toggleFlock asks, after the panel closes). */
+function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: SettingsChange): boolean {
+  const state = host.state(ctx);
+  if (row === "delegate") return toggleNow(ctx, host, "flock");
+  if (row === "autospawn" || row === "autoclose") return toggleNow(ctx, host, row);
+  if (row === "review") host.setReview(ctx, stepReviewMode(state.reviewMode ?? "off", step));
+  else if (row === "rounds") host.setReviewRounds(ctx, stepRounds(state.reviewRounds ?? 1, step));
+  else void host.recap(ctx, state.recap?.on ? "off" : "on");
+  return true;
+}
+
+/** FS-1: `/flock settings` and dashboard `,`. A change that asks first closes the panel, asks, then reopens it on the same row. */
+async function settingsPanel(ctx: ExtensionContext, host: FlockHost): Promise<void> {
+  let row: SettingsRow = SETTINGS_ROWS[0];
+  for (;;) {
+    const pending = await ctx.ui.custom<SettingsChange | undefined>(
+      (tui, _theme, _keys, done) => new FlockSettings(tui, () => host.state(ctx), (change) => changeSetting(ctx, host, change), done, row),
+      { overlay: true, overlayOptions: { width: 64, anchor: "center" } },
+    );
+    if (!pending) return;
+    row = pending.row;
+    await toggleFlock(ctx, host, "flock");
+  }
 }
 
 /** `o` turning flock off: asks first when children are open or autospawn is on, and says what keeps running. */
-async function confirmFlockOff(ctx: ExtensionContext, { children, autoSpawn }: FlockState): Promise<boolean> {
-  if (!children.length && !autoSpawn) return true;
+async function confirmFlockOff(ctx: ExtensionContext, state: FlockState): Promise<boolean> {
+  if (!offAsks(state)) return true;
+  const { children, autoSpawn } = state;
   const open = children.length === 1 ? "1 child stays open in its pane, keeps working and can still report." : `${children.length} children stay open in their panes, keep working and can still report.`;
   return ctx.ui.confirm("Turn flock mode off?", [
     ...(children.length ? [open] : []),

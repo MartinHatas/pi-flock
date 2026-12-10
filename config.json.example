@@ -2,7 +2,13 @@
   "status": {
     "enabled": true
   },
-  "review": {
-    "maxRounds": 1
+  "flock": {
+    "defaults": {
+      "delegate": true,
+      "autospawn": false,
+      "autoclose": false,
+      "review": "ask",
+      "rounds": 1
+    }
   }
 }

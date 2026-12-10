@@ -101,8 +101,9 @@ export function buildTimeline(src: TimelineSource): Timeline {
 
   for (const entry of src.entries as Entry[]) {
     const at = Date.parse(entry?.timestamp ?? "") || undefined;
-    if (entry?.type === "custom" && entry.customType === "flock-review") {
-      const mode = savedReviewMode(entry.data);
+    // FS-1 saves the mode in `flock-settings` (`review`); earlier sessions in `flock-review` (`mode`).
+    if (entry?.type === "custom" && (entry.customType === "flock-review" || entry.customType === "flock-settings")) {
+      const mode = entry.customType === "flock-review" ? savedReviewMode(entry.data) : savedReviewMode({ mode: entry.data?.review, v: 2 });
       if (mode && at) modes.push({ at, mode });
       continue;
     }

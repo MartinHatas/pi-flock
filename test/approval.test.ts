@@ -272,6 +272,7 @@ describe("lead needs you (UX-1)", () => {
     await flock.handler("autospawn on", ctx);
     await flock.handler("off", ctx);
     pi.fire("session_start", {}, ctx);
+    // The last line is session_start publishing the session's switch: off (FS-1); a saved on is published as on.
     assert.deepEqual(tmux(), [
       "set-option -p -t %98 @pi-lead-autospawn 1",
       "set-option -p -u -t %98 @pi-lead-autospawn",
@@ -279,6 +280,8 @@ describe("lead needs you (UX-1)", () => {
       "set-option -p -u -t %98 @pi-lead-autospawn",
       "set-option -p -u -t %98 @pi-lead-autospawn",
     ]);
+    pi.fire("session_start", { reason: "reload" }, { ...ctx, sessionManager: { getBranch: () => [{ type: "custom", customType: "flock-settings", data: { v: 1, delegate: true, autospawn: true } }] } });
+    assert.equal(tmux().at(-1), "set-option -p -t %98 @pi-lead-autospawn 1", "a reload restores autospawn on the pane too");
   }));
 
   it("marks the border while the lead's ask_user_question dialog is open", withFakeLeadTmux(async ({ attention, messages }) => {

@@ -284,6 +284,7 @@ export function createMockExtensionApi() {
         return [];
       },
       setActiveTools() {},
+      appendEntry() {},
     } as any,
   };
 }

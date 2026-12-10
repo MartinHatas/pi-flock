@@ -1,5 +1,5 @@
 import { registerProgress, showProgress, type ProgressState } from "./progress.ts";
-import { FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
+import { FLOCK_COMMANDS, FLOCK_SHORTCUT, flockCompletions, runFlock, type FlockHost } from "./flock-command.ts";
 /**
  * Extension loaded into sub-agents.
  * - Shows agent identity + available tools as a styled widget above the editor (toggle with /flock → Tools list)
@@ -610,8 +610,8 @@ export default function (pi: ExtensionAPI) {
     },
   };
   const openFlock = (args: string, ctx: ExtensionContext) => runFlock(args, ctx, flockHost as FlockHost);
-  pi.registerCommand("flock", {
-    description: "Flock menu: back to lead, progress, recap, tools list",
+  for (const name of FLOCK_COMMANDS) pi.registerCommand(name, {
+    description: name === "flock" ? "Flock menu: back to lead, progress, recap, tools list" : "Alias of /flock",
     getArgumentCompletions: (prefix) => flockCompletions(prefix, childState(), () => []),
     handler: openFlock,
   });

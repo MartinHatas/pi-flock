@@ -569,9 +569,8 @@ export function markLeadPane(surface: string, name: string): void {
   try {
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead", "1"]);
     execFileSync("tmux", ["set-option", "-p", "-t", surface, "@pi-lead-name", safeLabel(name)]);
-    // A dialog that was open when pi reloaded or crashed no longer waits; a new session starts with autospawn off.
+    // A dialog that was open when pi reloaded or crashed no longer waits. Autospawn: session_start publishes the restored switch (FS-1).
     execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-attention"]);
-    execFileSync("tmux", ["set-option", "-p", "-u", "-t", surface, "@pi-lead-autospawn"]);
     installBorderFormat(surface, false);
   } catch {
     // Cosmetic: the pane may be gone.

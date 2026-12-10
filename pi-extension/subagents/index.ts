@@ -7,7 +7,7 @@ import { latestRecap, PROGRESS_CHANGED, showProgress, showScrollView, type Progr
 import { checkLines, goalBadges, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
-import { FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
+import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
 import { createIntentWorktree, flockWorktrees, pruneFlockWorktree } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
@@ -129,13 +129,19 @@ export { registerToolExtension };
 
 onWidgetRefresh(updateWidget);
 
-/** Custom session entry recording flock mode on/off (`/flock on|off`). */
+/** Before FS-1: custom session entry recording flock mode on/off (`/flock on|off`); still read. */
 const ORCHESTRATE_ENTRY = "subagents-orchestrate";
 /**
- * Custom session entry recording the review gate mode (`/flock review off|ask|auto|always`) and round cap (`/flock review
- * rounds <n|unlimited>`): `{ mode, v: 2, rounds }` (savedReviewMode); entries without `rounds` keep the default.
+ * Before FS-1: custom session entry recording the review gate mode and round cap: `{ mode, v: 2, rounds }`
+ * (savedReviewMode); entries without `rounds` keep the default. Still read, here and by the timeline.
  */
 const REVIEW_ENTRY = "flock-review";
+/**
+ * FS-1: the lead's six settings, written whole on every change:
+ * `{ v: 1, delegate, autospawn, autoclose, review, rounds, recap }` (`rounds`: a number or "unlimited").
+ * The latest entry of the branch wins over older ones and the two above.
+ */
+export const SETTINGS_ENTRY = "flock-settings";
 /** The lead's review decision in review gate auto; active only in that mode. */
 const REVIEW_TOOL = "subagent_review";
 
@@ -190,6 +196,31 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
   }), { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%" } });
 }
 
+type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean };
+/** The settings saved in a session branch, oldest entry first so the latest wins; fields never saved stay undefined. */
+export function savedSettings(branch: any[]): SavedSettings {
+  const saved: SavedSettings = {};
+  const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
+  for (const entry of branch) {
+    if (entry?.type !== "custom") continue;
+    const data = entry.data ?? {};
+    if (entry.customType === ORCHESTRATE_ENTRY) saved.delegate = !!data.on;
+    if (entry.customType === REVIEW_ENTRY) {
+      saved.review = savedReviewMode(data) ?? saved.review;
+      saved.rounds = parseReviewRounds(data.rounds) ?? saved.rounds;
+    }
+    if (entry.customType === SETTINGS_ENTRY && data.v === 1) {
+      saved.delegate = flag(data.delegate) ?? saved.delegate;
+      saved.autospawn = flag(data.autospawn) ?? saved.autospawn;
+      saved.autoclose = flag(data.autoclose) ?? saved.autoclose;
+      saved.review = savedReviewMode({ mode: data.review, v: 2 }) ?? saved.review;
+      saved.rounds = parseReviewRounds(data.rounds) ?? saved.rounds;
+      saved.recap = flag(data.recap) ?? saved.recap;
+    }
+  }
+  return saved;
+}
+
 export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
   function progressState(ctx: ExtensionContext): ProgressState {
@@ -224,12 +255,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     reportWhenDone(running);
   };
 
+  /** `/flock autospawn` and the rest: the lead's settings, saved in the session (SETTINGS_ENTRY), defaults from config.json `flock.defaults`. */
   let autoSpawn = false;
-  /** `/flock autoclose`: close finished persistent children; off at every session start, never persisted. */
+  /** `/flock autoclose`: close finished persistent children. */
   let autoClose = false;
-  /** `/flock review`: the user's review gate mode, persisted per session branch; in effect only while flock mode is on. */
+  /** `/flock review`: the user's review gate mode; in effect only while flock mode is on. */
   let reviewMode: ReviewMode = "ask";
-  /** `/flock review rounds`: reviews per fix loop, persisted with the mode; default config.json `review.maxRounds`. */
+  /** `/flock review rounds`: reviews per fix loop; default config.json `flock.defaults.rounds` (or `review.maxRounds`). */
   let reviewRounds: ReviewRounds = statusConfig.reviewMaxRounds;
   // Children read the lead's mode from its pane when they launch children of their own (P1-7).
   const applyAutoSpawn = (on: boolean) => {
@@ -281,32 +313,31 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
 
   // Capture the UI context for widget updates
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     live.ctx = ctx;
     // Handoffs belong to the session that sent them; their files are read again for this one.
     dropHandoffs();
-    autoSpawn = false;
-    autoClose = false;
     // Review decisions and verdicts are read again from this session's reviews.json.
     forgetReviewStores();
-    // Restore flock mode and the review gate mode persisted in this session branch.
-    let orchestrate: boolean | undefined;
-    reviewMode = "ask";
-    reviewRounds = statusConfig.reviewMaxRounds;
-    for (const entry of ctx.sessionManager.getBranch() as any[]) {
-      if (entry?.type === "custom" && entry.customType === ORCHESTRATE_ENTRY) {
-        orchestrate = !!entry.data?.on;
-      }
-      if (entry?.type === "custom" && entry.customType === REVIEW_ENTRY) {
-        reviewMode = savedReviewMode(entry.data) ?? reviewMode;
-        reviewRounds = parseReviewRounds(entry.data?.rounds) ?? reviewRounds;
-      }
+    // Restore the settings saved in this session branch (/reload, resume); a new session gets config.json flock.defaults.
+    const saved = savedSettings(ctx.sessionManager.getBranch() as any[]);
+    const defaults = statusConfig.flockDefaults;
+    autoClose = saved.autoclose ?? defaults.autoclose;
+    reviewMode = saved.review ?? defaults.review;
+    reviewRounds = saved.rounds ?? statusConfig.reviewMaxRounds;
+    if (saved.recap !== undefined) recap?.restore(saved.recap);
+    // Subagents (PI_SUBAGENT_SESSION) keep whatever their --tools allowlist grants and show no flock panel; autospawn and autoclose stay off.
+    if (!process.env.PI_SUBAGENT_SESSION) {
+      const delegate = saved.delegate ?? defaults.delegate;
+      // Autospawn skips the launch preview: a fork starts from the default, never from the session it copies.
+      applyAutoSpawn(delegate && ((event?.reason === "fork" ? undefined : saved.autospawn) ?? defaults.autospawn));
+      setOrchestrating(delegate, true);
+    } else {
+      autoSpawn = false;
+      autoClose = false;
     }
-    // Default: on for top-level sessions. Subagents (PI_SUBAGENT_SESSION) keep
-    // whatever their --tools allowlist grants and show no flock panel.
-    if (!process.env.PI_SUBAGENT_SESSION) setOrchestrating(orchestrate ?? true, true);
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
-    else if (orchestrate !== undefined) setOrchestrating(orchestrate);
+    else if (saved.delegate !== undefined) setOrchestrating(saved.delegate);
     applyReviewMode();
     // pi runs multiple sessions in one process. A prior session's shutdown
     // aborts the shared module poll-abort controller; install a fresh one so
@@ -974,11 +1005,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         autoClose,
         reviewMode: reviewGate.mode,
         reviewRounds: reviewGate.maxRounds,
+        recap: recap?.settings(),
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
     progress: (ctx) => showProgress(ctx, progressState(ctx)),
-    recap: async (ctx, args) => recap?.(args, ctx),
+    recap: async (ctx, args) => {
+      await recap?.(args, ctx);
+      if (/^\s*(on|off)\s*$/i.test(args)) saveSettings();
+    },
     legend: (ctx) => showScrollView(ctx, (theme) => theme.bold("Legend · what the colours mean"), legendLines()),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
@@ -1053,7 +1088,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     setFlock: (ctx, on) => {
       setOrchestrating(on, true);
-      pi.appendEntry(ORCHESTRATE_ENTRY, { on });
+      saveSettings();
       ctx.ui.notify(`Flock mode ${on ? "on" : "off"}`, "info");
     },
     setAutoSpawn: (ctx, on) => {
@@ -1062,11 +1097,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return;
       }
       applyAutoSpawn(on);
+      saveSettings();
       updateWidget();
       ctx.ui.notify(autoSpawn ? "Autospawn on: new children and worktrees can launch without asking." : "Autospawn off: new launches require approval.", "info");
     },
     setAutoClose: (ctx, on) => {
       autoClose = on;
+      saveSettings();
       updateWidget();
       ctx.ui.notify(on ? "Autoclose on: a child closes once it reports done." : "Autoclose off: finished children stay open until you close them.", "info");
     },
@@ -1075,7 +1112,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       if (!isOrchestrating()) return ctx.ui.notify("The review gate requires flock mode in the parent pane.", "warning");
       reviewRounds = rounds;
       applyReviewMode();
-      saveReview();
+      saveSettings();
       updateWidget();
       ctx.ui.notify(rounds === Infinity
         ? "Review rounds unlimited: every fix report of a child goes through the review gate."
@@ -1101,11 +1138,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     }
     reviewMode = mode;
     applyReviewMode();
-    saveReview();
+    saveSettings();
     updateWidget();
     ctx.ui.notify(REVIEW_NOTES[mode], "info");
   }
-  const saveReview = () => pi.appendEntry(REVIEW_ENTRY, { mode: reviewMode, v: 2, rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds });
+  /** One SETTINGS_ENTRY with all six settings; savedSettings reads it back. */
+  function saveSettings() {
+    pi.appendEntry(SETTINGS_ENTRY, {
+      v: 1, delegate: isOrchestrating(), autospawn: autoSpawn, autoclose: autoClose, review: reviewMode,
+      rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds, recap: recap?.settings().on ?? true,
+    });
+  }
   // The review dialog's `a` always.
   reviewGate.always = () => { if (live.ctx) setReviewMode(live.ctx, "always"); };
   /**
@@ -1151,8 +1194,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Autoclose goes through dashboard `c`'s close, so the close note is the same.
   setAutoCloser((agent) => { if (live.ctx) flockHost.close(live.ctx, agent.name); });
   if (!process.env.PI_SUBAGENT_SESSION) {
-    pi.registerCommand("flock", {
-      description: "Flock dashboard: children, messages, goal, spawn, modes",
+    for (const name of FLOCK_COMMANDS) pi.registerCommand(name, {
+      description: name === "flock" ? "Flock dashboard: children, messages, goal, spawn, settings" : "Alias of /flock",
       getArgumentCompletions: (prefix) => live.ctx ? flockCompletions(prefix, flockHost.state(live.ctx), flockHost.profiles) : null,
       handler: (args, ctx) => runFlock(args, ctx, flockHost),
     });
