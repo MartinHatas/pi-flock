@@ -9,7 +9,7 @@ import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
 import { branchError, createIntentWorktree, flockWorktrees, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
-import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteIsEmpty, withReadFirst } from "./checkout.ts";
+import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteDefaultBranch, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
 import {
@@ -39,6 +39,7 @@ import {
   unregisterName,
 } from "./session.ts";
 import {
+  branchPatternProblem,
   createStatusState,
 } from "./status.ts";
 import {
@@ -340,6 +341,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoSpawn = false;
       autoClose = false;
     }
+    const patternProblem = branchPatternProblem(statusConfig);
+    if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
     else if (saved.delegate !== undefined) setOrchestrating(saved.delegate);
     applyReviewMode();
@@ -544,6 +547,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const existing = params.intent && cwd
           ? children.find((r) => r.intent === params.intent && (r.sourceCwd === cwd || (r.cwd && canonicalDir(r.cwd) === cwd)))
           : occupied;
+        // rv-16: `branch` is decided before any route: a launch that can't honour it is refused, never sent to a running child.
+        if (params.branch !== undefined) {
+          const problem = branchPatternProblem(statusConfig);
+          if (problem) return fail(`Named-branch launches are off: ${problem}. No pane or worktree created.`, "invalid branch");
+          const reused = empty && (existing || occupied) ? (existing || occupied) : existing && !params.worktree ? existing : undefined;
+          if (reused) {
+            return fail(`branch ${params.branch} can't be honoured: this launch would go to the running child "${reused.name}" in ${cwd} instead of a new worktree. Pass worktree: true (with a new intent, if any), or drop branch. Nothing sent; no pane or worktree created.`, "invalid branch");
+          }
+          const isolates = !empty && Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
+          if (!isolates) {
+            return fail(`branch names a new worktree's branch, but this launch creates no worktree${empty ? " (the repository has no commits yet)" : ""}. Pass worktree: true, or drop branch. No pane or worktree created.`, "invalid branch");
+          }
+          // A clone that doesn't exist yet: its name and the pattern now, and the remote's default branch, which the clone creates.
+          const fresh = clone && !clone.exists;
+          const invalid = branchError(params.branch, fresh ? undefined : cwd, statusConfig.branchPattern)
+            ?? (fresh && (await remoteDefaultBranch(params.repo!.trim())) === params.branch ? `Branch ${params.branch} is the default branch of ${params.repo!.trim()}: the clone creates it locally.` : undefined);
+          if (invalid) return fail(`${invalid} No pane or worktree created.`, "invalid branch");
+        }
         if (empty && (existing || occupied)) return handleOccupiedSpawn(params, (existing || occupied)!, cwd!);
         if (existing && !params.worktree) return handleOccupiedSpawn(params, existing, cwd!);
         if (existing && params.intent) {
@@ -554,14 +575,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text", text: `A matching child is already launching in ${cwd}. Send a follow-up after launch.` }], details: { error: "directory launch in progress" } };
         }
         let isolate = !empty && Boolean(params.worktree || (cwd && params.intent && (occupied || launchingDirectories.has(cwd))));
-        if (params.branch !== undefined) {
-          if (!isolate) {
-            return fail(`branch names a new worktree's branch, but this launch creates no worktree${empty ? " (the repository has no commits yet)" : ""}. Pass worktree: true, or drop branch. No pane or worktree created.`, "invalid branch");
-          }
-          // A clone that doesn't exist yet has no branches: its name and the pattern are checked now, the rest after cloning.
-          const invalid = branchError(params.branch, clone && !clone.exists ? undefined : cwd, statusConfig.branchPattern);
-          if (invalid) return fail(`${invalid} No pane or worktree created.`, "invalid branch");
-        }
         const launchModel = resolveLaunchModel(ctx, { model: params.model ?? spawnDefs?.model ?? null, thinking: spawnDefs?.thinking ?? null, explicit: !!params.model });
         if ("error" in launchModel) return fail(launchModel.error, "model unavailable");
 

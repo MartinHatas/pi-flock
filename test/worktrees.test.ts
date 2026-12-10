@@ -277,6 +277,37 @@ describe("flock worktrees (UX-9, item 19)", async () => {
       }
     });
 
+    it("rv-16 P1-1: a flock worktree switched to another branch is not flock's: listed as such, never pruned, also when it switches after the list", async () => {
+      const { worktreeLine } = await import("../pi-extension/subagents/flock-command.ts");
+      const switched = createIntentWorktree(repo, "switched", { branch: "feat/ABC-301" });
+      git(switched.path, "switch", "-q", "-c", "feat/PERSONAL-1");
+      const generated = createIntentWorktree(repo, "generated-switch");
+      git(generated.path, "switch", "-q", "-c", "feat/PERSONAL-2");
+      const late = createIntentWorktree(repo, "late", { branch: "feat/ABC-302" });
+
+      const byPath = Object.fromEntries(flockWorktrees([repo]).map((wt) => [wt.path, wt]));
+      for (const [made, branch] of [[switched, "feat/PERSONAL-1"], [generated, "feat/PERSONAL-2"]] as const) {
+        const listed = byPath[made.path];
+        assert.equal(listed?.branch, branch, made.path);
+        assert.match(worktreeLine(listed), new RegExp(`^• keep {3}\\S+ · ${branch} · not flock's \\(branch changed\\) · no child running$`));
+        assert.equal(flockWorktreeAt(made.cwd), undefined, "not flock's for left-behind lines and merge checks");
+        assert.equal(flockWorktreeRoot(made.cwd), undefined);
+      }
+      const stale = byPath[late.path];
+      assert.equal(stale.branch, "feat/ABC-302");
+      git(late.path, "switch", "-q", "-c", "feat/PERSONAL-3");
+      assert.match(pruneFlockWorktree(stale)!, /^not flock's \(branch changed to feat\/PERSONAL-3\)$/);
+
+      const ctx = { ui: { confirm: async () => true, notify() {} } } as any;
+      const host = { state: () => ({ children: [], flockOn: true, autoSpawn: false }), worktrees: () => flockWorktrees([repo]), pruneWorktree: (_: unknown, wt: any) => pruneFlockWorktree(wt) } as any;
+      await runFlock("worktrees", ctx, host);
+      for (const [made, branch] of [[switched, "feat/PERSONAL-1"], [generated, "feat/PERSONAL-2"], [late, "feat/PERSONAL-3"]] as const) {
+        assert.ok(existsSync(made.path) && branchExists(repo, branch), branch);
+        git(repo, "worktree", "remove", made.path);
+        git(repo, "branch", "-D", branch, made.branch);
+      }
+    });
+
     it("RG-1c: only the creator of a named-branch worktree lists it as left behind", () => {
       const made = createIntentWorktree(repo, "owned", { branch: "refactor/ABC-77" });
       const registryDir = join(dir, "named-artifacts");

@@ -401,6 +401,8 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     const view = { title: "FLOCK", flockOn: true, autoSpawn: false, children: [], goal };
     const lines = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => view, () => {}).render(100).map(strip).join("\n");
     assert.match(lines, /◎ ship it · active · ABC-1234 · no checks/);
+    const broken = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, configError: "fix worktrees.branchPattern in config.json: bad" }), () => {}).render(100).map(strip).join("\n");
+    assert.match(broken, /⚠ fix worktrees\.branchPattern in config\.json: bad/, "rv-16 P1-2: the dashboard top shows the config problem");
     assert.match(strip(panelHeader([], 120, 0, { goal, flockOn: true, autoSpawn: false })), /◉ IN PROGRESS · ABC-1234/);
     const state = { children: [], flockOn: true, autoSpawn: false, goal } as any;
     assert.deepEqual(flockCompletions("goal ti", state, () => [])?.map((item) => item.value), ["goal ticket"]);

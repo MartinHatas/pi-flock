@@ -31,7 +31,7 @@ function readExclude(path: string): string {
 /** Directory and default-branch slug of a worktree for child `name`. */
 export const worktreeSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "child";
 
-/** Flock's mark in a worktree's own git dir (`<common dir>/worktrees/<id>/`); git deletes it with the worktree. */
+/** Flock's mark in a worktree's own git dir (`<common dir>/worktrees/<id>/`), holding the branch flock created; git deletes it with the worktree. */
 const FLOCK_MARK = "pi-flock-worktree";
 
 /**
@@ -88,8 +88,9 @@ export function createIntentWorktree(cwd: string, name: string, opts: { branch?:
  * A flock-made worktree (see isFlockEntry) and what removing it would lose.
  * `target`: the main checkout's current branch (`HEAD` when detached); `merged`: the branch is in that HEAD;
  * `dirty`: why it isn't clean (undefined when clean); `live`: a running child works in it.
+ * `changed`: flock made it, but it is now on another branch than the one flock created: not flock's, never pruned.
  */
-export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: string | undefined; live: boolean };
+export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: string | undefined; live: boolean; changed?: true };
 
 const gitOut = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -162,22 +163,27 @@ function inspectWorktree(root: string, target: string, path: string, branch: str
   return { path, branch, root, target, merged, dirty, live };
 }
 
-/** True when the worktree at `path` carries flock's mark in its git dir (its `.git` file names that dir). */
-function hasFlockMark(path: string): boolean {
+/** The branch in flock's mark of the worktree at `path` (its `.git` file names its git dir); undefined without a mark. */
+function markedBranch(path: string): string | undefined {
   try {
     const gitDir = readFileSync(join(path, ".git"), "utf8").match(/^gitdir: (.+)$/m)?.[1]?.trim();
-    return !!gitDir && existsSync(join(resolve(path, gitDir), FLOCK_MARK));
+    const mark = gitDir && join(resolve(path, gitDir), FLOCK_MARK);
+    return mark && existsSync(mark) ? readFileSync(mark, "utf8").trim() : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
+const inWorktreesDir = (root: string, path: string) => dirname(path) === join(root, ".worktrees");
+/** Flock owns `branch` in the worktree at `path`: a `pi-intent/*` branch (all flock versions), or the branch its mark names. */
+const ownsBranch = (path: string, branch: string) => branch.startsWith("pi-intent/") || markedBranch(path) === branch;
+
 /**
- * A flock-made worktree: `<main checkout>/.worktrees/<dir>` on a branch that is `pi-intent/*` (all flock versions)
- * or any branch with flock's mark (written since named branches). A user's own worktree has neither.
+ * A flock-made worktree: `<main checkout>/.worktrees/<dir>` on a branch flock owns (ownsBranch). A user's own worktree,
+ * or a flock worktree someone switched to another branch, is not.
  */
 const isFlockEntry = (root: string, { path, branch }: { path: string; branch?: string }) =>
-  !!branch && dirname(path) === join(root, ".worktrees") && (branch.startsWith("pi-intent/") || hasFlockMark(path));
+  !!branch && inWorktreesDir(root, path) && ownsBranch(path, branch);
 
 /** Flock-made worktrees of the repos containing `cwds`, once each (only the one holding `within`, if given); repos git can't read are skipped. */
 export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string[] = [], within?: string): FlockWorktree[] {
@@ -194,6 +200,8 @@ export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string
     for (const { path, branch } of entries.slice(1)) {
       if (within && !inside(within, path)) continue;
       if (isFlockEntry(root, { path, branch })) found.set(path, inspectWorktree(root, target, path, branch!, liveCwds));
+      // Flock made it, but it's on another branch now: listed so the user sees why it stays.
+      else if (!within && branch && inWorktreesDir(root, path) && markedBranch(path)) found.set(path, { ...inspectWorktree(root, target, path, branch, liveCwds), changed: true });
     }
   }
   return [...found.values()];
@@ -215,10 +223,11 @@ export function flockWorktreeAt(cwd: string): FlockWorktree | undefined {
   return flockWorktrees([cwd], [], canonicalDir(cwd))[0];
 }
 
-export const canPrune = (worktree: FlockWorktree) => worktree.merged && !worktree.dirty && !worktree.live;
+export const canPrune = (worktree: FlockWorktree) => !worktree.changed && worktree.merged && !worktree.dirty && !worktree.live;
 
 /** `merged into main · clean`: the state a cleanup depends on; a dirty one names why (`ignored files`, …). */
 export function worktreeState(worktree: FlockWorktree): string {
+  if (worktree.changed) return "not flock's (branch changed)";
   return `${worktree.merged ? "merged" : "not merged"} into ${worktree.target} · ${worktree.dirty ?? "clean"}`;
 }
 
@@ -235,10 +244,15 @@ export function leftBehindLines(worktree: FlockWorktree): string[] {
  * (never forced). The state is checked again first. Returns why it was kept, or undefined once removed.
  */
 export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly string[] = []): string | undefined {
+  if (worktree.changed) return "not flock's (branch changed)";
   const now = inspectWorktree(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds);
   if (now.live) return "a child is running in it";
   if (now.dirty) return `not clean: ${now.dirty}`;
   if (!now.merged) return `not merged into ${now.target}`;
+  // Still on the branch flock made: a switch since the list must not get someone's own branch deleted.
+  let current: string;
+  try { current = gitOut(now.path, "symbolic-ref", "--quiet", "--short", "HEAD"); } catch { current = "a detached HEAD"; }
+  if (current !== now.branch || !ownsBranch(now.path, current)) return `not flock's (branch changed to ${current})`;
   try {
     const link = join(now.path, "node_modules");
     if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);

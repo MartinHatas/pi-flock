@@ -9,7 +9,7 @@ import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
 import { humanIds, oneLine } from "./display.ts";
 import { reportGist } from "./child-report.ts";
-import { classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
+import { branchPatternProblem, classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import { canAskLead, childReportSeq, currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
@@ -518,6 +518,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     goal: panel.goal,
     recap: panel.recap && `${recapAt ? `${recapAt} · ` : ""}${panel.recap.text}`,
     leadEdits: panel.leadEdits,
+    configError: branchPatternProblem(statusConfig),
     flockOn: panel.flockOn,
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,

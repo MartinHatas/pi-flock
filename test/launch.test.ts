@@ -1155,6 +1155,70 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     }
   });
 
+  it("rv-16 P1-2: a bad worktrees.branchPattern refuses named-branch launches only, and the lead is told at startup and in the dashboard", async () => {
+    const { statusConfig } = await import("../pi-extension/subagents/state.ts");
+    const { dashboardView } = await import("../pi-extension/subagents/panel.ts");
+    const repo = join(root, "svc");
+    mkdirSync(repo);
+    await git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "seed\n");
+    await git(repo, "add", "README.md");
+    await git(repo, "commit", "-qm", "seed");
+    statusConfig.branchPatternError = "Invalid regular expression: /(/: Unterminated group";
+    try {
+      const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: repo, worktree: true, branch: "feat/ABC-1" });
+      assert.equal(result.details.error, "invalid branch");
+      assert.equal(result.content[0].text, "Named-branch launches are off: fix worktrees.branchPattern in config.json: Invalid regular expression: /(/: Unterminated group. No pane or worktree created.");
+      assert.equal(previews.length, 0);
+      assert.equal(existsSync(join(repo, ".worktrees")), false);
+      const notes: string[] = [];
+      const { api, fire } = createMockExtensionApi();
+      api.getActiveTools = () => [];
+      api.setActiveTools = () => {};
+      (subagentsModule as any).default(api);
+      const saved = process.env.PI_SUBAGENT_SESSION;
+      delete process.env.PI_SUBAGENT_SESSION;
+      try {
+        fire("session_start", {}, { hasUI: true, ui: { setStatus() {}, setWidget() {}, notify: (text: string, level: string) => notes.push(`${level}:${text}`) }, sessionManager: { getBranch: () => [] } });
+      } finally {
+        restoreEnvVar("PI_SUBAGENT_SESSION", saved);
+      }
+      assert.deepEqual(notes, ["warning:pi-flock config: fix worktrees.branchPattern in config.json: Invalid regular expression: /(/: Unterminated group. Named-branch worktree launches are refused until then."]);
+      assert.equal(dashboardView([], { flockOn: true, autoSpawn: false }).configError, "fix worktrees.branchPattern in config.json: Invalid regular expression: /(/: Unterminated group");
+      if (!hasTmux()) return;
+      const plain = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: repo, worktree: true });
+      assert.equal(plain.result.details.error, "approval required", "launches without branch still work");
+    } finally {
+      delete statusConfig.branchPatternError;
+    }
+  });
+
+  it("rv-16 P1-3: a branch that can't be honoured is refused, never sent to the child already in the checkout", async () => {
+    const repo = join(root, "busy");
+    mkdirSync(repo);
+    await git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "seed\n");
+    await git(repo, "add", "README.md");
+    await git(repo, "commit", "-qm", "seed");
+    runningMap.set("b1", { id: "b1", name: "svc", intent: "api", persistent: true, cwd: repo, sessionFile: join(root, "b1.jsonl"), statusState: createStatusState({ startTimeMs: 0 }) });
+    for (const extra of [{}, { name: "svc" }, { name: "svc", intent: "api" }]) {
+      const { result, previews } = await runTool("subagent", { agent: "repo", task: "Goal: x", cwd: repo, branch: "feat/ABC-1", ...extra });
+      assert.equal(result.details.error, "invalid branch", JSON.stringify(extra));
+      assert.match(result.content[0].text, /^branch feat\/ABC-1 can't be honoured: this launch would go to the running child "svc" in \S+busy instead of a new worktree\. Pass worktree: true \(with a new intent, if any\), or drop branch\. Nothing sent; no pane or worktree created\.$/, JSON.stringify(extra));
+      assert.equal(previews.length, 0);
+    }
+    assert.equal((await import("../pi-extension/subagents/child-inbox.ts")).inboxPending(join(root, "b1.jsonl")), false, "no order queued for svc");
+  });
+
+  it("rv-16 P1-4: a repo launch refuses the remote's default branch before cloning", async () => {
+    const url = await bareRemote("seeded-default", true);
+    const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", repo: url, worktree: true, branch: "main" });
+    assert.equal(result.details.error, "invalid branch");
+    assert.equal(result.content[0].text, "Branch main is the default branch of " + url + ": the clone creates it locally. No pane or worktree created.");
+    assert.equal(previews.length, 0);
+    assert.equal(existsSync(join(root, "workspace", "seeded-default")), false, "nothing cloned");
+  });
+
   it("builds the preview lines with a home-relative clone path, worktree note and read-first list", async () => {
     const { launchPreviewLines, EMPTY_REPO_PREVIEW } = await checkout();
     const clonePath = join(homedir(), "workspace", "svc");

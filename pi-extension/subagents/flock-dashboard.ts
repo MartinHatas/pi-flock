@@ -78,6 +78,8 @@ export type DashboardView = {
   recap?: string;
   /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
   leadEdits?: string;
+  /** A config.json problem the user must fix (`fix worktrees.branchPattern in config.json: …`). */
+  configError?: string;
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
@@ -455,6 +457,7 @@ export class FlockDashboard {
         ...(view.goal.leadMay?.length ? [dim(`   Lead may also: ${oneLine(view.goal.leadMay.join(", "))}`)] : [])]
       : [dim(" No goal · g to set one")];
     if (view.leadEdits) lines.push(`${PALETTE.question.ansi} ✎ ${view.leadEdits}${RESET}`);
+    if (view.configError) lines.push(`${PALETTE.question.ansi} ⚠ ${view.configError}${RESET}`);
     lines.push(view.recap ? ` ↳ ${oneLine(view.recap)}` : dim(" ↳ No recap yet · /flock recap to write one"));
     return lines.map((line) => truncateToWidth(line, inner, "…"));
   }

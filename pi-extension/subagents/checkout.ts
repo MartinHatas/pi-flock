@@ -100,6 +100,12 @@ export async function remoteIsEmpty(url: string): Promise<boolean> {
   catch { return false; }
 }
 
+/** The branch the remote's HEAD points to (the one a clone creates locally), or undefined when it can't be read. */
+export async function remoteDefaultBranch(url: string): Promise<string | undefined> {
+  try { return (await gitAsync(undefined, "ls-remote", "--symref", "--", url, "HEAD")).match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1]; }
+  catch { return undefined; }
+}
+
 /** Resolve `context_files` (absolute or `~/`) and name any that are missing or unreadable. */
 export function checkContextFiles(paths: string[]): { files: string[]; error?: string } {
   const files = paths.map((path) => expandHome(path.trim()));

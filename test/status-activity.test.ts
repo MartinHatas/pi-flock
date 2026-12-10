@@ -69,8 +69,15 @@ describe("status.ts", () => {
     const pattern = parse({ branchPattern: "^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$" }).branchPattern!;
     assert.ok(pattern.test("feat/ABC-1234"));
     assert.ok(!pattern.test("feat/abc-1234") && !pattern.test("feat/ABC-1234-summary"));
-    assert.throws(() => parse({ branchPattern: "(" }), /worktrees\.branchPattern is not a valid regex/);
-    for (const bad of ["", 3]) assert.throws(() => parse({ branchPattern: bad }), /worktrees\.branchPattern must be a non-empty regex string/);
+    // rv-16 P1-2: a bad pattern never stops flock from loading; named-branch launches are refused instead.
+    const broken = parse({ branchPattern: "(" });
+    assert.equal(broken.branchPattern, undefined);
+    assert.match(broken.branchPatternError!, /^Invalid regular expression: .*/);
+    for (const bad of ["", 3]) assert.equal(parse({ branchPattern: bad }).branchPatternError, "worktrees.branchPattern must be a non-empty regex string", String(bad));
+    withTempDir((dir) => {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ status: { enabled: true }, worktrees: { branchPattern: "(" } }));
+      assert.match(loadStatusConfig(join(dir, "config.json"), join(dir, "missing")).branchPatternError!, /Invalid regular expression/);
+    });
     assert.throws(() => parse({ pattern: "x" }), /worktrees has unsupported key\(s\): pattern/);
     // The example's commented pattern is valid.
     const example = JSON.parse(readFileSync(fileURLToPath(new URL("../config.json.example", import.meta.url)), "utf8"))["//"];
