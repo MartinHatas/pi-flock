@@ -115,6 +115,8 @@ export type DashboardView = {
   /** DX-3: when the user last looked at a child, and marking it seen now. */
   seen?: (child: string) => number | undefined;
   markSeen?: (child: string) => void;
+  /** The clock the feed and timeline times are shown against (today's as `HH:MM`, older `MM-DD HH:MM`); Date.now by default. */
+  now?: () => number;
 };
 
 /** `ask ×1`, `always ×∞`: the review switch, its round cap after a gate that is on. */
@@ -1177,7 +1179,7 @@ export class FlockDashboard {
     if (!seenAt.has(child.name)) seenAt.set(child.name, view.seen?.(child.name));
     const seen = seenAt.get(child.name);
     const renderKey = `${key}\0${width}\0${timelineGit.version}\0${seen ?? ""}`;
-    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, undefined, seen) };
+    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, view.now?.(), seen) };
     const top = head.length + 2;
     return {
       lines: [...head, "", `${BOLD}Timeline${RESET} ${dim("· oldest first")}`, ...this.rendered.lines],
@@ -1292,6 +1294,7 @@ const feedSource = (view: DashboardView): FeedSource => ({
   children: () => view.children.map((child) => child.name),
   seen: (child) => view.seen?.(child),
   since: view.eventsSince,
+  now: view.now,
 });
 
 /** Key bar items packed into lines; an item never breaks across lines. */

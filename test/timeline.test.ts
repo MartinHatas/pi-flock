@@ -237,7 +237,7 @@ describe("timeline (timeline.ts)", () => {
       orders: new Map([["wo-2", { state: "reported" as const }]]),
       registry: { sessionFile: "/s", sessionId: null, lastReport: { re: "wo-2", status: "done", chip: "done · branch b@abc1234" } },
     });
-    const text = timelineLines(timeline, 80).lines.map(strip).join("\n");
+    const text = timelineLines(timeline, 80, undefined, ms(30)).lines.map(strip).join("\n");
     assert.match(text, /━━ order 2\n {3}reported\n {3}Goal \(not recorded\)\n\n {2}✓ report done · branch b@abc1234\n {4}report text \(not recorded\)/);
     assert.match(text, /━━ order 3 · Rename the odds route\.\n {3}sent by you · \S+\n {3}Acceptance\n {5}- old route redirects/);
   });
@@ -266,6 +266,8 @@ describe("detail pane (flock-dashboard.ts)", () => {
         child("web"),
       ],
       timeline: (name) => (builds.push(name), name === "api" ? buildTimeline(src) : undefined),
+      // The fixture's day: entry times read `HH:MM` whatever today is.
+      now: () => ms(70),
     };
     const renders: number[] = [];
     const picks: unknown[] = [];

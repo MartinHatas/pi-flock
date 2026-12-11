@@ -32,6 +32,8 @@ export type FeedSource = {
   seen: (child: string) => number | undefined;
   /** The log started then; the branch has flock messages from before it. */
   since?: number;
+  /** The clock event times are shown against: today's as `HH:MM`, older ones `MM-DD HH:MM`. Date.now by default. */
+  now?: () => number;
 };
 /** Enter on an event of a child with an id: open its timeline there. */
 export type FeedJump = { child: string; re: string; kind: FlockEvent["kind"]; envelope?: string };
@@ -48,9 +50,9 @@ const dateTime = (at: number) => {
 };
 
 /** `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error. */
-export function eventLine(source: Pick<FeedSource, "seen">, event: FlockEvent): string {
+export function eventLine(source: Pick<FeedSource, "seen" | "now">, event: FlockEvent): string {
   const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
-  return `${dim(clock(event.ts))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${RESET}`;
+  return `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${RESET}`;
 }
 
 export class FlockFeed {
