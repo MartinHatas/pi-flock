@@ -1,6 +1,6 @@
 {
   "name": "pi-flock",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "One lead Pi session coordinating persistent per-repo agents in tmux panes: work orders, reports, questions, worktrees and a live flock panel.",
   "keywords": [
     "pi-package",

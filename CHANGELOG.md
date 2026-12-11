@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
 - Changed: the goal badge in the panel header and the dashboard title is a short goal status: `◎ goal active`, `Ⅱ goal paused` and `✓ goal done`, in place of `◉ IN PROGRESS`, `Ⅱ PAUSED` and `✓ DONE`, which read as flock activity; it never shows the objective (the goal line, Home, the Goal tab and `/fl goal show` do). The ticket (`· ABC-1234`), the colours and the narrow drop order stay.
 - Changed: `• N new` in the panel header and the dashboard title reads `• N unread` (children, closed ones included, with events you haven't seen); a narrow header shortens it to `•N` with the glyph counts, and drops it last as before.
 - Added: dashboard `M` (any tab) marks every child seen now: `• N unread`, the list's `•`, the timelines' `── new ──` rules and the Feed's bold go, saved in `flock_seen` entries so it survives `/reload`. The bottom edge says `marked 2 children seen` (`nothing unread` when there was nothing). Home shows `unread   • 2 unread · M mark all seen` while any child has unread events; `?` lists it with the keys every tab has.
