@@ -1,13 +1,15 @@
 // DX-2 Feed and DX-3 unread state: the dashboard's `e` view of the flock event log, its filters, Enter, the 500 cap,
-// and the unread marks (list `•`, timeline `── new ──`, header `• N new`) with the seen rule and its persistence.
+// and the unread marks (list `•`, timeline `── new ──`, header `• N unread`) with the seen rule, and HL-1's `M` mark all seen and its persistence.
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { FlockDashboard, SEEN_MS, type DashboardChild, type DashboardView } from "../pi-extension/subagents/flock-dashboard.ts";
+import { FlockDashboard, HOME as HOME_ROW, SEEN_MS, type DashboardChild, type DashboardView } from "../pi-extension/subagents/flock-dashboard.ts";
 import { FEED_PAGE } from "../pi-extension/subagents/feed.ts";
 import { buildTimeline, clock, timelineLines } from "../pi-extension/subagents/timeline.ts";
 import { dashboardView, panelHeader } from "../pi-extension/subagents/panel.ts";
 import { flockEvents, hasUnread, lastSeen, loadEvents, markSeen, recordEvent, unreadChildren, type FlockEvent } from "../pi-extension/subagents/events.ts";
+import { createStatusState } from "../pi-extension/subagents/status.ts";
+import { fakeTmux } from "./helpers.ts";
 import { live } from "../pi-extension/subagents/state.ts";
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -58,6 +60,11 @@ function setup(opts: { events?: FlockEvent[]; seen?: Record<string, number>; sin
     eventsSince: opts.since,
     seen: (name) => seen.get(name),
     markSeen: (name) => { marked.push(name); seen.set(name, Date.now()); },
+    markAllSeen: () => {
+      const unread = ["api", "web", "db"].filter((name) => events.some((e) => e.child === name && e.ts > (seen.get(name) ?? 0)));
+      for (const name of unread) seen.set(name, Math.max(Date.now(), NOW));
+      return unread.length;
+    },
     now: () => opts.now ?? NOW,
   });
   const picks: unknown[] = [];
@@ -377,21 +384,73 @@ describe("unread (DX-3)", () => {
     assert.deepEqual(entries.filter((entry) => entry.customType === "flock_seen").map((entry) => entry.data), [{ v: 1, child: "api", ts: ms(5) }]);
   });
 
-  it("header: `• N new` (children with unread events) in the panel and the dashboard title; dropped before the switches", () => {
+  it("header: `• N unread` (children with unread events) in the panel and the dashboard title; `•N` when narrow, dropped before the switches", () => {
     live.pi = { appendEntry() {} } as any;
     const panel = { flockOn: true, autoSpawn: false, reviewMode: "ask" };
-    assert.doesNotMatch(strip(panelHeader(["working"], 120, ms(0), panel)), /new/);
+    assert.doesNotMatch(strip(panelHeader(["working"], 120, ms(0), panel)), /unread|•/);
     recordEvent({ kind: "report", level: "info", child: "api", text: "api ✓ reported done" });
     recordEvent({ kind: "report", level: "info", child: "web", text: "web ✓ reported done" });
-    assert.match(strip(panelHeader(["working", "working"], 120, ms(0), panel)), /^╭ .*● flock · 2 working · • 2 new ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);
-    assert.match(strip(dashboardView([], panel as any, new Map(), []).title), /• 2 new$/);
-    // Narrow: the counts shorten first, then `• N new` goes; the switches stay.
-    const narrow = strip(panelHeader(["working", "working"], 52, ms(0), panel));
-    assert.doesNotMatch(narrow, /new/, narrow);
+    assert.match(strip(panelHeader(["working", "working"], 120, ms(0), panel)), /^╭ .*● flock · 2 working · • 2 unread ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);
+    assert.match(strip(dashboardView([], panel as any, new Map(), []).title), /• 2 unread$/);
+    // Narrower: the name goes, then the counts and unread shorten to glyphs; the switches stay.
+    assert.match(strip(panelHeader(["working", "working"], 64, ms(0), panel)), /^╭ 2\S+ · •2 ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);
+    const narrow = strip(panelHeader(["working", "working"], 48, ms(0), panel));
+    assert.doesNotMatch(narrow, /unread|•/, narrow);
     assert.match(narrow, /○ autospawn \| ○ autoclose \| review ask ╮$/);
     markSeen("api");
     markSeen("web");
-    assert.doesNotMatch(strip(panelHeader(["working"], 120, Date.now(), panel)), /new/);
+    assert.doesNotMatch(strip(panelHeader(["working"], 120, Date.now(), panel)), /unread|•/);
+  });
+
+  it("HL-1: M marks every child seen, live and closed: • N unread, the list marks, the ── new ── rules and the Feed's bold go; saved for /reload", () => {
+    const entries: any[] = [];
+    live.pi = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }) } as any;
+    const panel = { flockOn: true, autoSpawn: false };
+    const closed = [{ name: "db", sessionFile: "/nonexistent/db.jsonl", autoExit: false }];
+    const api = { id: "api", name: "api", agent: "repo", task: "", surface: "%5", startTime: 0, interactive: true, persistent: true, sessionFile: "/nonexistent/api.jsonl", statusState: createStatusState({ startTimeMs: 0 }) };
+    const tmux = fakeTmux({ pane: null, script: () => "exit 0" });
+    try {
+      recordEvent({ ts: ms(1), kind: "report", level: "info", child: "api", text: "api ✓ reported done" });
+      recordEvent({ ts: ms(2), kind: "close", level: "info", child: "db", text: "db ○ closed by you" });
+      markSeen("api", ms(0));
+      entries.length = 0;
+      const view = () => ({ ...dashboardView([api] as any, panel, new Map(), closed), events: flockEvents, now: () => NOW });
+      const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, view, () => {}, HOME_ROW);
+      assert.match(strip(view().title), /• 2 unread$/);
+      assert.deepEqual(view().children.map((child) => [child.name, !!child.unread, !!child.closed]), [["api", true, false], ["db", true, true]]);
+      // Home: the count with its key, only while something is unread.
+      assert.match(dash.render(140).map(strip).join("\n"), /unread +• 2 unread · M mark all seen/);
+      dash.handleInput("e");
+      assert.ok(dash.render(140).some((line) => line.includes(BOLD) && strip(line).includes("api ✓ reported done")), "bold while unseen");
+      dash.handleInput("M");
+      assert.match(strip(dash.render(140).at(-1)!), /marked 2 children seen/);
+      assert.deepEqual(unreadChildren(), []);
+      assert.doesNotMatch(strip(view().title), /unread/);
+      assert.ok(!dash.render(140).some((line) => line.includes(BOLD) && strip(line).includes("api ✓ reported done")), "no bold once seen");
+      assert.deepEqual(view().children.map((child) => !!child.unread), [false, false]);
+      dash.handleInput("e");
+      assert.doesNotMatch(dash.render(140).map(strip).join("\n"), /M mark all seen/, "Home: no unread line");
+      // Nothing left: says so, writes nothing.
+      dash.handleInput("M");
+      assert.match(strip(dash.render(140).at(-1)!), /nothing unread/);
+      assert.deepEqual(entries.map((entry) => [entry.customType, entry.data.child]), [["flock_seen", "api"], ["flock_seen", "db"]]);
+      // /reload: the flock_seen entries keep them seen.
+      loadEvents([...flockEvents().map((data) => ({ type: "custom", customType: "flock_event", data })), ...entries]);
+      assert.deepEqual(unreadChildren(), []);
+      assert.ok(lastSeen("api")! >= ms(1) && lastSeen("db")! >= ms(2));
+    } finally {
+      tmux.restore();
+    }
+  });
+
+  it("HL-1: M clears an open timeline's ── new ── rule", () => {
+    const t = setup({ seen: { api: ms(10), web: ms(30), db: ms(30) } });
+    t.dash.handleInput(UP); // api
+    assert.match(t.screen().join("\n"), / ── new ─+/);
+    t.dash.handleInput("M");
+    const screen = t.screen();
+    assert.doesNotMatch(screen.join("\n"), / ── new ─+/);
+    assert.match(screen.at(-1)!, /marked 1 child seen/);
   });
 });
 

@@ -18,7 +18,7 @@ The lead's panel and dashboard with its tabs, each child's card, the footer and 
 The lead shows one panel above its editor. Children don't; they have their own [card](#child-card). A `worker` that runs helpers of its own shows the panel while they run, without the numbers.
 
 ```
-╭ 🦆 ● flock · ◉ IN PROGRESS · 1⠸ 1? 1✓ ──────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
+╭ 🦆 ● flock · ◎ goal · 1⠸ 1? 1✓ · •2 ────────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
 │ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
 │ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
 │ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
@@ -29,7 +29,7 @@ The lead shows one panel above its editor. Children don't; they have their own [
 
 | Part | Shows |
 | --- | --- |
-| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◉ IN PROGRESS`, `Ⅱ PAUSED`, `✓ DONE`, plus `· ABC-1234` with a ticket), and the child count per state (`1 working · 1 asking`). The duck waddles while a child works. When space runs short, the header drops `🦆 ● flock`, then shortens the counts to glyphs (`1⠸ 1?`), then drops the goal badge. |
+| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◎ goal: <objective>` cut to 24 columns, `Ⅱ goal paused: <objective>`, `✓ goal done`, plus `· ABC-1234` with a ticket; it is the goal's status, not the flock's activity), the child count per state (`1 working · 1 asking`) and `• 2 unread` (see [Unread](#unread)). The duck waddles while a child works. When space runs short, the header drops the goal's objective (`◎ goal`), then `🦆 ● flock`, then shortens the counts and unread to glyphs (`1⠸ 1? · •2`), then drops the goal badge, then `•2`. |
 | Header, right | The switches: `● autospawn \| ○ autoclose \| review ask ×1`. Green `●` on, dim `○` off; the review mode in its colour, then the round cap. |
 | Goal line | `◎ <objective> · 2/5 checks` (`no checks` without any). No goal, no line. |
 | Recap line | `↳ recap · 3m: <text>`, the lead's latest [recap](workflow.md#recap). No recap, no line. |
@@ -101,7 +101,7 @@ A child that reported publishes `reported` on its pane; the lead works out who a
 | Settings | `,` | `/fl settings` | The seven settings ([Settings tab](#settings-tab)) |
 | Legend | `l` | `/fl legend` | What each colour and glyph means, scrollable |
 
-`Tab` and `Shift+Tab` cycle the tabs. `e`, `w`, `g`, `,` and `l` jump from any tab; on their own tab they go back to Children. `Esc` on any other tab goes back to Children; on Children it closes the dashboard (from the details it goes back to the list first). In each tab the letter keys are that tab's own; `?` shows them, then the keys every tab has (`Tab`, `Shift+Tab`, the jumps, `Alt+1…9`, `Esc`). `/fl goal <subcommand> …` still runs directly.
+`Tab` and `Shift+Tab` cycle the tabs. `e`, `w`, `g`, `,` and `l` jump from any tab; on their own tab they go back to Children. `Esc` on any other tab goes back to Children; on Children it closes the dashboard (from the details it goes back to the list first). In each tab the letter keys are that tab's own; `?` shows them, then the keys every tab has (`Tab`, `Shift+Tab`, the jumps, `M`, `Alt+1…9`, `Esc`). `/fl goal <subcommand> …` still runs directly.
 
 **Back where you were.** A key that needs a dialog (`m`, `a`, `x`, `c`, `r`, `n`, `p`, `s`, a review decision, the Goal tab's editors, a prune confirmation, delegate off) closes the dashboard for it. Afterwards the dashboard reopens on the same tab, the same child (or Home), the same side (list or details) and the same scroll position of each child and each tab; the Feed keeps its filters and selection. When the selected child is gone, the row now in its place is selected. `Esc` forgets all that: the next `/fl` opens fresh.
 
@@ -172,6 +172,7 @@ The details of the `⌂ Home` row: what the flock is at, when nothing needs you.
 │                                │  Nothing needs you                                                        │
 │                                │                                                                           │
 │                                │ children 2 working · 1 idle                                               │
+│                                │ unread   • 1 unread · M mark all seen                                     │
 │                                │                                                                           │
 │                                │ Latest events · e opens the Feed                                          │
 │                                │   08:01 api ← lead: spawned with order 1 · Goal: ship the odds endpoint   │
@@ -303,7 +304,8 @@ A child has unread events when something happened with it after you last looked 
 - The list puts `•` before its name: `● • ◆3 api`.
 - Its timeline has an amber `── new ──` rule before the first entry you haven't seen, kept where it was until you close the dashboard with `Esc`. There is none when you have never looked at the child or nothing is new.
 - The feed shows its unseen events bold.
-- The panel header and the dashboard title end in `• 2 new`: how many children have unread events. A narrow panel drops it after the name, short counts and goal badge, before the switches.
+- The panel header and the dashboard title end in `• 2 unread`: how many children, closed ones included, have unread events. A narrow panel shortens it to `•2` with the counts, and drops it after the name and goal badge, before the switches.
+- `M` on any dashboard tab marks every child seen now (`marked 2 children seen` on the bottom edge): the count, the list's `•`, the `── new ──` rules and the Feed's bold go. Home shows `unread   • 2 unread · M mark all seen` under the counts while any child has unread events.
 
 When you last looked at each child is saved in the session (`flock_seen`), so it survives `/reload`.
 

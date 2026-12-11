@@ -17,7 +17,7 @@ import { childReviews, recordState, reviewerOf, reviewHoldsClose, reviewModel, r
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
 import { childTimeline } from "./timeline.ts";
-import { eventsStartedAt, flockEvents, hasUnread, lastSeen, markSeen, unreadChildren } from "./events.ts";
+import { eventsStartedAt, flockEvents, hasUnread, lastSeen, markAllSeen, markSeen, unreadChildren } from "./events.ts";
 import {
   live,
   refreshChildPhases,
@@ -234,19 +234,19 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
   return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
 }
 
-/** Header title: duck, flock mode's dot and name, the goal badge, the state counts (glyph counts when `short`) and DX-3's `• N new`. */
-function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean; unread?: boolean } = {}): string {
+/** Header title: duck, flock mode's dot and name, the goal badge (HL-1; without its objective when `objective` is false), the state counts (glyph counts when `short`) and DX-3's `• N unread` (`•N` when `short`). */
+function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; objective?: boolean; name?: boolean; unread?: boolean } = {}): string {
   const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
-  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
+  const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal, { objective: opts.objective })) : "";
   const unread = opts.unread !== false ? unreadChildren().length : 0;
-  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}• ${unread} new${RST}` : ""].filter(Boolean).join(" · ");
+  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `• ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
 }
 
-/** Top border; when the title doesn't fit, drop the name, then abbreviate counts to glyphs, then drop the goal badge, then `• N new`, then truncate; the switches stay. */
+/** Top border; when the title doesn't fit, drop the goal's objective, then the name, then abbreviate counts and unread to glyphs, then drop the goal badge, then `•N`, then truncate; the switches stay. */
 export function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
   const right = panelSwitches(panel);
   const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
-  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
+  const titles = [{}, { objective: false }, { objective: false, name: false }, { objective: false, short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
     .map((opts) => panelTitle(states, now, panel, opts));
   return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
 }
@@ -573,6 +573,8 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     eventsSince: eventsStartedAt(),
     seen: lastSeen,
     markSeen: (child) => markSeen(child),
+    unread: unreadChildren().length,
+    markAllSeen: () => markAllSeen(),
     reviewRounds: panel.reviewRounds,
     // A live reviewer of a closed child is listed under that child's row (its reviews).
     children: [...rows.filter((row) => !(row.reviewing && closedNames.has(row.reviewing.child))).map(({ agent, state, label, review, attention, key, reviewing, orders: { accepted, queued } }) => {

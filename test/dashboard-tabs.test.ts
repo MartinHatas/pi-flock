@@ -192,6 +192,7 @@ describe("DX-7: tabs", () => {
     assert.match(help, /├─ Goal · keys/);
     assert.match(help, /Goal keys[^]*a +add an acceptance check[^]*Space +accept the selected check[^]*C +complete the goal \(asks first\)[^]*X +clear the goal/);
     assert.match(help, /Every tab[^]*Tab +next tab[^]*⇧Tab +previous tab[^]*e +Feed[^]*w +Worktrees[^]*Alt\+1…9 +focus the pane[^]*Esc +close the dashboard/);
+    assert.match(help, /Every tab[^]*M +mark all seen/, "HL-1: M in the help");
     t.keys("a");
     assert.deepEqual(t.picks, [], "the help is up: tab keys wait");
     t.keys("?");

@@ -118,6 +118,13 @@ export function unreadChildren(): string[] {
   return [...newest.keys()].filter(hasUnread);
 }
 
+/** HL-1: mark every child with unread events seen up to now (or its newest event, if later); returns how many. */
+export function markAllSeen(now = Date.now()): number {
+  const unread = unreadChildren();
+  for (const child of unread) markSeen(child, Math.max(now, newest.get(child) ?? 0));
+  return unread.length;
+}
+
 // ── Messages to the lead → events ──
 
 type Message = { customType: string; content: unknown; details?: any };

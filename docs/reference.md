@@ -62,6 +62,7 @@ In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so E
 | --- | --- |
 | `Tab` / `Shift+Tab` | Next / previous tab: Children · Feed · Worktrees · Goal · Settings · Legend. |
 | `e` / `w` / `g` / `,` / `l` | Feed / Worktrees / Goal / Settings / Legend tab; on its own tab, back to Children. |
+| `M` | Mark all seen: every child, live or closed, counts as seen now; `• N unread`, the list's `•`, the `── new ──` rules and the Feed's bold go. Saved like any other seen mark (`flock_seen`). |
 | `?` | The current tab's keys, then these; on Children also what to do in each state. |
 | `Alt+1…9` | Focus the pane of the child numbered `N›`. |
 | `Esc` | A kept `/` filter on the tab: clear it first. Then on another tab: back to Children. On Children: from the details back to the list, from the list close the dashboard. |

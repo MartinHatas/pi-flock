@@ -47,7 +47,7 @@ describe("panel", () => {
     assert.match(lines[row + 1], /^│   ↳ \S rv-1 reviewing 41s · gpt-6\.2-sol +│$/);
     assert.ok(!lines.some((line) => line.includes("review-api")), "no top-level reviewer row");
     // DX-3: the report api sent is unread.
-    assert.match(lines[0], /· 1 ready to close · • 1 new ─/);
+    assert.match(lines[0], /· 1 ready to close · • 1 unread ─/);
     assert.ok(raw.join("").includes(`${REVIEW_PALETTE.reviewing.ansi}◉ reviewing rv-1`), "the chip in its swatch");
     assert.ok(raw[0].includes(`review ${REVIEW_PALETTE.reviewing.ansi}always`), "the mode, coloured");
     // RN-1: a reviewer whose child is not live is one labelled row: `rv-1 of api`.

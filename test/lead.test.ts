@@ -377,7 +377,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     await runGoal(api, ctx, "ticket", "DISCOIO-1234");
     assert.equal(notes.at(-1), "Goal ticket: DISCOIO-1234");
     assert.equal(readGoal(ctx)?.ticket, "DISCOIO-1234");
-    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◉ IN PROGRESS · DISCOIO-1234");
+    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◎ goal: ship it · DISCOIO-1234");
     await runGoal(api, ctx, "show");
     assert.equal(notes.at(-1), "Goal (active) · no checks: ship it\nTicket: DISCOIO-1234");
     const section = await prompt();
@@ -391,8 +391,27 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     await runGoal(api, ctx, "ticket", "none");
     assert.equal(notes.at(-1), "Goal ticket cleared.");
     assert.equal("ticket" in readGoal(ctx)!, false);
-    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◉ IN PROGRESS");
+    assert.equal(goalBadgeLabel(readGoal(ctx)!), "◎ goal: ship more");
     assert.doesNotMatch(await prompt(), /Ticket|branch:/);
+  });
+
+  it("HL-1: the goal badge says goal, with the objective cut to 24 columns, the ticket, and a narrow form without the objective", async () => {
+    const { goalBadgeLabel } = await import("../pi-extension/subagents/goal.ts");
+    const objective = "Ship the odds-api v2 contract\nto prod";
+    const cases: Array<[string, string | undefined, string, string]> = [
+      ["active", undefined, "◎ goal: Ship the odds-api v2 co…", "◎ goal"],
+      ["active", "ABC-1234", "◎ goal: Ship the odds-api v2 co… · ABC-1234", "◎ goal · ABC-1234"],
+      ["paused", undefined, "Ⅱ goal paused: Ship the odds-api v2 co…", "Ⅱ goal paused"],
+      ["paused", "ABC-1234", "Ⅱ goal paused: Ship the odds-api v2 co… · ABC-1234", "Ⅱ goal paused · ABC-1234"],
+      ["complete", undefined, "✓ goal done", "✓ goal done"],
+      ["complete", "ABC-1234", "✓ goal done · ABC-1234", "✓ goal done · ABC-1234"],
+    ];
+    for (const [status, ticket, wide, narrow] of cases) {
+      const goal = { objective, status: status as any, ...(ticket ? { ticket } : {}) };
+      assert.equal(goalBadgeLabel(goal), wide, `${status} ${ticket ?? ""}`);
+      assert.equal(goalBadgeLabel(goal, { objective: false }), narrow, `${status} ${ticket ?? ""} narrow`);
+    }
+    assert.equal(goalBadgeLabel({ objective: "short", status: "active" }), "◎ goal: short", "a short objective whole");
   });
 
   it("JB-1: the panel header, dashboard goal line and /flock completion show the goal ticket", async () => {
@@ -406,7 +425,7 @@ describe("lead role and mutation nudge (LD-1, LD-3, LD-7)", async () => {
     assert.match(lines, /◎ ship it · active · ABC-1234 · no checks/);
     const broken = new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => ({ ...view, configError: "fix worktrees.branchPattern in config.json: bad" }), () => {}).render(100).map(strip).join("\n");
     assert.match(broken, /⚠ fix worktrees\.branchPattern in config\.json: bad/, "rv-16 P1-2: the dashboard top shows the config problem");
-    assert.match(strip(panelHeader([], 120, 0, { goal, flockOn: true, autoSpawn: false })), /◉ IN PROGRESS · ABC-1234/);
+    assert.match(strip(panelHeader([], 120, 0, { goal, flockOn: true, autoSpawn: false })), /◎ goal: ship it · ABC-1234/);
     const state = { children: [], flockOn: true, autoSpawn: false, goal } as any;
     assert.deepEqual(flockCompletions("goal ti", state, () => [])?.map((item) => item.value), ["goal ticket"]);
     assert.deepEqual(flockCompletions("goal ticket ", state, () => []), [{ value: "goal ticket none", label: "none", description: "Clear ABC-1234" }]);
