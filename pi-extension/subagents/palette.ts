@@ -53,9 +53,10 @@ export const REPORTED_PALETTE: Record<Exclude<ReportedStep, "local">, Swatch> = 
 /**
  * What a reviewer's check of a child's work stands at; "review" only ever means a reviewer agent's session.
  * `decision`: the user decides (counts as attention); `lead`: the lead decides (auto); `reviewing`: a reviewer runs;
- * `ok`, `block` (BLOCK or any P0/P1), `failed` (failed, lost or no verdict), `skipped` (by the user or the lead).
+ * `ok`, `block` (BLOCK or any P0/P1), `fixing` (RC-1: a blocking verdict whose findings went back to the child in an
+ * order or answer; expected progress, not attention), `failed` (failed, lost or no verdict), `skipped` (by the user or the lead).
  */
-export type ReviewPhase = "decision" | "lead" | "reviewing" | "ok" | "block" | "failed" | "skipped";
+export type ReviewPhase = "decision" | "lead" | "reviewing" | "ok" | "block" | "fixing" | "failed" | "skipped";
 
 export const REVIEW_PALETTE: Record<ReviewPhase, Swatch> = {
   decision: { tmux: "colour214", ansi: fg(214), glyph: "◆", word: "review?", meaning: "a reviewer could check its done work; waits for your decision" },
@@ -63,6 +64,7 @@ export const REVIEW_PALETTE: Record<ReviewPhase, Swatch> = {
   reviewing: { tmux: "colour37", ansi: fg(37), glyph: "◉", word: "reviewing", meaning: "a reviewer checks its work; wait for the verdict before merging" },
   ok: { tmux: "colour42", ansi: fg(42), glyph: "✓", word: "OK", meaning: "the latest review passed (OK, or OK with notes)" },
   block: { tmux: "colour203", ansi: fg(203), glyph: "✗", word: "BLOCK", meaning: "BLOCK or a P0/P1 finding: send the findings to the child" },
+  fixing: { tmux: "colour39", ansi: fg(39), glyph: "↻", word: "fixing", meaning: "the findings went back to the child; it works on the fix until its next report" },
   failed: { tmux: "colour208", ansi: fg(208), glyph: "!", word: "review failed", meaning: "the reviewer failed, was lost or gave no verdict" },
   skipped: { tmux: "colour244", ansi: fg(244), glyph: "–", word: "review skipped", meaning: "no review: skipped by you or the lead" },
 };

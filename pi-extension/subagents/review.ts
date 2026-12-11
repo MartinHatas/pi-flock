@@ -935,11 +935,19 @@ function skipState(decision: Decision): ReviewState | undefined {
   if (decision.skipped) return { phase: "skipped", text: REVIEW_PALETTE.skipped.word };
 }
 
+/** RC-1: `fixing rv-3 · 1 P0 4 P1`: a blocking review whose findings went back to the child. */
+function fixingState(record: ReviewRecord): ReviewState {
+  const counts = [record.p0 ? `${record.p0} P0` : "", record.p1 ? `${record.p1} P1` : ""].filter(Boolean).join(" ");
+  return { id: record.id, record, phase: "fixing", text: `fixing ${record.id}${counts ? ` · ${counts}` : ""}` };
+}
+
 /**
  * Where a child's review stands: a decision the user must make (`review?`), the lead deciding (auto), a reviewer
- * running, else the latest outcome: its last review's verdict, or a later skip. Undefined when its work never met the gate.
+ * running, else the latest outcome: its last review's verdict, or a later skip. A blocking verdict reads `fixing` once an
+ * order or answer reached the child after it finished (RX-1 `reply`, which the child's next report clears). Undefined
+ * when its work never met the gate.
  */
-export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir"> & Partial<Pick<RunningSubagent, "lastReport">>): ReviewState | undefined {
+export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir"> & Partial<Pick<RunningSubagent, "lastReport" | "reply">>): ReviewState | undefined {
   if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile)) return { phase: "decision", text: REVIEW_PALETTE.decision.word };
   if (leadPending(child.registryDir, child.name).length) return { phase: "lead", text: REVIEW_PALETTE.lead.word };
   const reviews = childReviews(child.registryDir, child.name);
@@ -953,6 +961,9 @@ export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" 
   // An outcome about an older commit than the child's last report says nothing about its current work.
   const commit = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
   if (outcome && commit && !(outcome.sha.startsWith(commit) || commit.startsWith(outcome.sha))) return;
+  const record = outcome?.state?.record;
+  const reply = child.reply;
+  if (record && outcome.state!.phase === "block" && reply?.kind === "turn" && record.doneAt && (reply.at ?? 0) > record.doneAt) return fixingState(record);
   return outcome?.state;
 }
 

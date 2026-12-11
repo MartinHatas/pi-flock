@@ -193,7 +193,7 @@ describe("vocabulary: `review` is only a reviewer's session", () => {
 
   it("review states have one glyph, colour and word each, shared by every surface", () => {
     assert.deepEqual(Object.fromEntries(Object.entries(REVIEW_PALETTE).map(([phase, swatch]) => [phase, `${swatch.glyph} ${swatch.word}`])), {
-      decision: "◆ review?", lead: "◇ lead deciding", reviewing: "◉ reviewing", ok: "✓ OK", block: "✗ BLOCK", failed: "! review failed", skipped: "– review skipped",
+      decision: "◆ review?", lead: "◇ lead deciding", reviewing: "◉ reviewing", ok: "✓ OK", block: "✗ BLOCK", fixing: "↻ fixing", failed: "! review failed", skipped: "– review skipped",
     });
     assert.equal(REVIEW_PALETTE.decision.ansi, PALETTE.question.ansi, "amber like every decision the user owes");
     const record = (extra: Record<string, unknown>) => ({ id: "rv-2", child: "api", sha: "abc", base: "", round: 2, state: "done" as const, ...extra });

@@ -208,7 +208,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
   const info = kind === "info" ? orderFirstLine(message) : undefined;
   // Read after the send: a report the child wrote meanwhile counts as answered (calm), never the other way round.
   const seq = childReportSeq(running);
-  recordReply(running, info === undefined ? "turn" : "info", seq, info);
+  recordReply(running, info === undefined ? "turn" : "info", seq, info, now);
   // Mirrors the child: an answer `re q-N` settles that question; any other answer, order or cancel settles all.
   if (kind !== "info") {
     if (kind === "answer" && re && running.questions?.has(re)) running.questions.delete(re);
@@ -501,10 +501,10 @@ export function childReportSeq(running: Pick<RunningSubagent, "sessionFile" | "r
  * RX-1: something reached the child after its report `seq`. A reply to a later report replaces one to an earlier report;
  * among replies to the same report an info never replaces a turn (an order still on its way wins).
  */
-export function recordReply(running: Pick<RunningSubagent, "reply">, kind: NonNullable<RunningSubagent["reply"]>["kind"], seq: number, text?: string): void {
+export function recordReply(running: Pick<RunningSubagent, "reply">, kind: NonNullable<RunningSubagent["reply"]>["kind"], seq: number, text?: string, at?: number): void {
   const current = running.reply;
   if (current && (current.seq > seq || (current.seq === seq && kind === "info" && current.kind === "turn"))) return;
-  running.reply = { kind, seq, ...(text !== undefined ? { text } : {}) };
+  running.reply = { kind, seq, ...(text !== undefined ? { text } : {}), ...(at !== undefined ? { at } : {}) };
 }
 
 /** Dashboard `n` is out until a lead run settles after it, or no run took it up within ATTEMPT_TIMEOUT_MS while the lead was idle (as inFlight). */
@@ -612,7 +612,7 @@ export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "qu
  */
 export function restoreReply(running: Pick<RunningSubagent, "name" | "sessionFile" | "reply" | "reportSeq" | "lastReport" | "unsure">, branch: readonly unknown[]): void {
   const args = new Map<string, any>();
-  for (const entry of branch as Array<{ type?: string; customType?: string; content?: unknown; details?: any; message?: any }>) {
+  for (const entry of branch as Array<{ type?: string; customType?: string; content?: unknown; details?: any; message?: any; timestamp?: string }>) {
     const message = entry?.type === "message" ? entry.message : undefined;
     if (message?.role === "assistant") for (const part of message.content ?? []) if (part?.type === "toolCall") args.set(part.id, part.arguments);
     const details = entry?.type === "custom_message" ? entry.details : message?.role === "toolResult" && message.toolName === "subagent_message" ? message.details : undefined;
@@ -626,9 +626,11 @@ export function restoreReply(running: Pick<RunningSubagent, "name" | "sessionFil
       running.lastReport = (fields?.status ?? status) === "done" ? undefined : { re, status: fields?.status ?? (status === "cancelled" ? "cancelled" : "unknown"), chip: fields ? formatReportChip(fields) : status ?? "reported", text: content.slice(content.indexOf(":\n\n") + 3) };
       if (typeof details.seq === "number") running.reportSeq = Math.max(running.reportSeq ?? 0, details.seq);
     } else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string" && typeof details.seq === "number") {
+      // RC-1: when it was sent, from the entry; none known, no fix counts as sent after a verdict.
+      const at = Date.parse(entry.timestamp ?? "") || (typeof message?.timestamp === "number" ? message.timestamp : undefined);
       // Older results carry no `text`: the info is the call's `message` argument.
-      if (details.kind === "info") recordReply(running, "info", details.seq, orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")));
-      else recordReply(running, "turn", details.seq);
+      if (details.kind === "info") recordReply(running, "info", details.seq, orderFirstLine(String(details.text ?? args.get(message?.toolCallId)?.message ?? "")), at);
+      else recordReply(running, "turn", details.seq, undefined, at);
     }
   }
   const latest = childReportSeq(running);
