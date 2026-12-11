@@ -96,11 +96,16 @@ export async function waitForPair(client: BotClient, code: PairCode, options: { 
   const { dir = TELEGRAM_DIR, signal, pollSeconds = POLL_SECONDS } = options;
   if (code.used) return { status: "used" };
   let offset: number | undefined;
+  const confirm = (next: number) => client.call("getUpdates", { offset: next, timeout: 0, limit: 1, allowed_updates: ["message"] }, { signal });
   try {
     for (;;) {
       if (signal?.aborted) return { status: "aborted" };
       const left = code.expiresAt - Date.now();
-      if (left <= 0) return { status: "expired" };
+      if (left <= 0) {
+        // The last batch read is confirmed, so TG-2's poller never sees it again.
+        if (offset !== undefined) await confirm(offset);
+        return { status: "expired" };
+      }
       const timeout = Math.min(pollSeconds, Math.ceil(left / 1000));
       const updates = await client.call<Update[]>("getUpdates", { offset, timeout, allowed_updates: ["message"] }, { timeoutMs: (timeout + 10) * 1000, signal });
       let match: Update | undefined;
@@ -109,15 +114,18 @@ export async function waitForPair(client: BotClient, code: PairCode, options: { 
         if (!match && Date.now() <= code.expiresAt && pairsWith(update, code.code)) match = update;
       }
       if (!match) continue;
+      // A cancel (new pair, revoke) that landed with this batch: nothing is written.
+      if (signal?.aborted) return { status: "aborted" };
       code.used = true;
       const { from, chat } = match.message as Required<Message>;
       const pairing: Pairing = { userId: from.id, chatId: chat.id, ...(from.username ? { username: from.username } : {}), pairedAt: new Date().toISOString() };
       savePairing(dir, pairing);
       try {
         // Confirms the batch the match came in, then says so in the chat.
-        await client.call("getUpdates", { offset, timeout: 0, limit: 1, allowed_updates: ["message"] });
-        await client.call("sendMessage", { chat_id: chat.id, text: PAIRED_REPLY });
+        await confirm(offset!);
+        await client.call("sendMessage", { chat_id: chat.id, text: PAIRED_REPLY }, { signal });
       } catch (error) {
+        if (signal?.aborted) return { status: "aborted" };
         return { status: "paired", pairing, replyError: (error as Error).message };
       }
       return { status: "paired", pairing };

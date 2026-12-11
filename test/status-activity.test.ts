@@ -71,7 +71,10 @@ describe("status.ts", () => {
     assert.equal(parse({}).telegramBaseUrl, "https://api.telegram.org");
     assert.equal(parse({ baseUrl: "https://tg.hat.monster/" }).telegramBaseUrl, "https://tg.hat.monster");
     assert.equal(parse({ baseUrl: "http://127.0.0.1:8080/tg//" }).telegramBaseUrl, "http://127.0.0.1:8080/tg");
-    for (const bad of ["", "tg.hat.monster", "ftp://tg.hat.monster", 3]) assert.throws(() => parse({ baseUrl: bad }), /flock\.telegram\.baseUrl must be an http\(s\) URL/, String(bad));
+    assert.equal(parse({ baseUrl: "http://localhost:8080" }).telegramBaseUrl, "http://localhost:8080");
+    assert.equal(parse({ baseUrl: "http://[::1]:8080" }).telegramBaseUrl, "http://[::1]:8080");
+    // rv-25 P0: the token is in the path, so a remote proxy must be https.
+    for (const bad of ["", "tg.hat.monster", "ftp://tg.hat.monster", "http://tg.hat.monster", "http://10.0.0.1:80", 3]) assert.throws(() => parse({ baseUrl: bad }), /flock\.telegram\.baseUrl must be an https URL \(http only for localhost\)/, String(bad));
     assert.throws(() => parse({ token: "x" }), /flock\.telegram has unsupported key\(s\): token/, "never a token in config");
   });
 

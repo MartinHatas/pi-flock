@@ -9,6 +9,27 @@ const DEFAULT_RETRIES = 3;
 /** Never wait longer than this on one 429, whatever retry_after says. */
 const MAX_RETRY_AFTER_S = 60;
 
+/** Hosts that may be reached over plain http: the token never leaves the machine. */
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** Why `baseUrl` can't carry the token: it must be https, or http on loopback (local tests, a local proxy). */
+export function baseUrlProblem(baseUrl: string): string | undefined {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))) return undefined;
+  } catch {}
+  return "must be an https URL (http only for localhost)";
+}
+
+/** NODE_DEBUG sections (wildcards too) that make Node print fetch's request URLs, token included, before any redaction. */
+export function debugLogsRequests(nodeDebug = process.env.NODE_DEBUG ?? ""): boolean {
+  return nodeDebug.split(",").map((section) => section.trim()).filter(Boolean).some((section) => {
+    const glob = section.replace(/[.+?^$|()[\]{}\\]/g, "\\$&").replace(/\*/g, ".*");
+    const pattern = new RegExp(`^${glob}$`, "i");
+    return pattern.test("undici") || pattern.test("fetch");
+  });
+}
+
 /** A failed call: `code` is Telegram's error_code (or the HTTP status), `retryAfter` its 429 wait in seconds. */
 export class TelegramError extends Error {
   readonly method: string;
@@ -43,6 +64,20 @@ const chain = (error: unknown): string => {
   return parts.join(": ");
 };
 
+/** Sleeps `ms`; rejects at once when `signal` aborts. */
+const wait = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(() => {
+    signal?.removeEventListener("abort", stop);
+    resolve();
+  }, ms);
+  const stop = () => {
+    clearTimeout(timer);
+    reject(signal!.reason);
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+});
+
 export function createBotClient(options: {
   baseUrl?: string;
   token: string;
@@ -56,6 +91,9 @@ export function createBotClient(options: {
   const fail = (method: string, message: string, code?: number, retryAfter?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter);
 
   async function once(method: string, params: object, ms: number, signal?: AbortSignal): Promise<{ reply: BotReply; status: number }> {
+    const problem = baseUrlProblem(base);
+    if (problem) throw fail(method, `base URL ${problem}: the token is part of every request path`);
+    if (debugLogsRequests()) throw fail(method, "refused while NODE_DEBUG logs undici/fetch requests: they print the request URL, which holds the bot token. Unset NODE_DEBUG (or drop undici/fetch from it) and restart pi");
     const timeout = AbortSignal.timeout(ms);
     let response: Response;
     let text: string;
@@ -64,12 +102,15 @@ export function createBotClient(options: {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),
+        // Bot API calls never redirect; following one could take the token elsewhere, or to plain http.
+        redirect: "error",
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       });
       text = await response.text();
     } catch (error) {
       if (timeout.aborted) throw fail(method, `timed out after ${ms} ms`);
       if (signal?.aborted) throw fail(method, "aborted");
+      if (/redirect/i.test(chain(error))) throw fail(method, "refused a redirect: Bot API calls never redirect");
       throw fail(method, `request failed: ${chain(error)}`);
     }
     try {
@@ -87,7 +128,9 @@ export function createBotClient(options: {
         const code = reply.error_code ?? status;
         const retryAfter = reply.parameters?.retry_after;
         if (code === 429 && attempt < retries) {
-          await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfter ?? 1, MAX_RETRY_AFTER_S) * 1000));
+          await wait(Math.min(retryAfter ?? 1, MAX_RETRY_AFTER_S) * 1000, callOptions.signal).catch(() => {
+            throw fail(method, "aborted");
+          });
           continue;
         }
         throw fail(method, `${code} ${reply.description ?? "failed"}`, code, retryAfter);

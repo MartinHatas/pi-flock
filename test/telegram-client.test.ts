@@ -2,7 +2,7 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { createBotClient, redact, TelegramError } from "../pi-extension/telegram/client.ts";
+import { baseUrlProblem, createBotClient, redact, TelegramError } from "../pi-extension/telegram/client.ts";
 import { forgetToken, getToken, loadToken, TOKEN_SERVICE } from "../pi-extension/telegram/token.ts";
 import { FAKE_TOKEN, fakeBotApi, type FakeBotApi } from "./telegram-fake.ts";
 
@@ -89,6 +89,69 @@ describe("Telegram Bot API client (TG-1)", () => {
     const error = await thrown(() => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("getMyName"));
     assert.match(error.message, /getMyName.*HTTP 502/);
     assert.ok(!leaks(error));
+  });
+});
+
+describe("transport (rv-25)", () => {
+  it("baseUrlProblem: https anywhere, http only on loopback", () => {
+    for (const ok of ["https://api.telegram.org", "https://tg.hat.monster/", "http://localhost:8080", "http://127.0.0.1:9", "http://[::1]:9"]) assert.equal(baseUrlProblem(ok), undefined, ok);
+    for (const bad of ["http://tg.hat.monster", "http://10.0.0.1", "http://localhost.evil.com", "ftp://x", "tg.hat.monster", "http://exa mple"]) assert.match(baseUrlProblem(bad) ?? "", /https/, bad);
+  });
+
+  it("the client refuses a remote http base before any request: the token would cross in cleartext", async () => {
+    let fetched = false;
+    const client = createBotClient({ baseUrl: "http://tg.hat.monster", token: FAKE_TOKEN, fetch: async () => { fetched = true; return new Response("{}"); } });
+    const error = await thrown(() => client.call("getMe"));
+    assert.match(error.message, /getMe.*https/);
+    assert.equal(fetched, false);
+    assert.ok(!leaks(error));
+  });
+
+  it("refuses redirects: the target is never asked", async () => {
+    const api = await fakeBotApi();
+    try {
+      api.on("moved", () => ({ status: 302, text: "", headers: { location: `${api.baseUrl}/bot${FAKE_TOKEN}/getMe` } }));
+      const error = await thrown(() => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("moved"));
+      assert.match(error.message, /moved.*redirect/i);
+      assert.ok(!leaks(error), error.message);
+      assert.deepEqual(api.requests.map((req) => req.method), ["moved"]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("refuses token-bearing calls while NODE_DEBUG logs fetch/undici requests (raw URL, token in it)", async () => {
+    const saved = process.env.NODE_DEBUG;
+    let fetched = false;
+    const client = createBotClient({ baseUrl: "https://api.example", token: FAKE_TOKEN, fetch: async () => { fetched = true; return new Response('{"ok":true,"result":1}'); } });
+    try {
+      for (const debug of ["undici", "fetch", "net,UNDICI", "*", "und*"]) {
+        process.env.NODE_DEBUG = debug;
+        const error = await thrown(() => client.call("getMe"));
+        assert.match(error.message, /NODE_DEBUG/, debug);
+        assert.equal(fetched, false, debug);
+      }
+      process.env.NODE_DEBUG = "net,http";
+      assert.equal(await client.call("getMe"), 1);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_DEBUG;
+      else process.env.NODE_DEBUG = saved;
+    }
+  });
+
+  it("an abort stops a 429 wait", async () => {
+    const api = await fakeBotApi();
+    try {
+      api.on("slow", () => ({ ok: false, error_code: 429, description: "Too Many Requests: retry after 30", parameters: { retry_after: 30 } }));
+      const abort = new AbortController();
+      const started = Date.now();
+      setTimeout(() => abort.abort(), 100);
+      const error = await thrown(() => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("slow", {}, { signal: abort.signal }));
+      assert.match(error.message, /aborted/);
+      assert.ok(Date.now() - started < 5_000);
+    } finally {
+      await api.close();
+    }
   });
 });
 

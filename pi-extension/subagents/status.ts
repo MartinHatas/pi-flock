@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_BASE_URL } from "../telegram/client.ts";
+import { baseUrlProblem, DEFAULT_BASE_URL } from "../telegram/client.ts";
 
 /** `stalled`: no readable activity file (missing, invalid, wrong id) or stuck at start for this long. A valid but old file is not stalled. */
 export const SNAPSHOT_STALLED_AFTER_MS = 60_000;
@@ -231,11 +231,8 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
 }
 
 function parseBaseUrl(value: unknown, source: string): string {
-  let url: URL | undefined;
-  try {
-    url = typeof value === "string" ? new URL(value) : undefined;
-  } catch {}
-  if (url?.protocol !== "https:" && url?.protocol !== "http:") invalidStatusConfig(source, "flock.telegram.baseUrl must be an http(s) URL");
+  const problem = typeof value === "string" ? baseUrlProblem(value) : "must be an https URL (http only for localhost)";
+  if (problem) invalidStatusConfig(source, `flock.telegram.baseUrl ${problem}: the bot token is part of every request path`);
   return (value as string).replace(/\/+$/, "");
 }
 

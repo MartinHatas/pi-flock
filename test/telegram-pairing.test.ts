@@ -11,6 +11,17 @@ import { pairingDone, runTelegram, stopPairing, TELEGRAM_SUBCOMMANDS } from "../
 import { FAKE_TOKEN, fakeBotApi, groupMessage, privateMessage, type FakeBotApi } from "./telegram-fake.ts";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
+/** Waits until `check` holds (or fails after 5 s). */
+async function until(check: () => boolean) {
+  for (const started = Date.now(); !check(); await new Promise((resolve) => setTimeout(resolve, 10))) {
+    if (Date.now() - started > 5_000) assert.fail("timed out waiting");
+  }
+}
+/** A BotClient stub: `getUpdates` runs `updates(params)`, everything else returns true; records every call. */
+const stubClient = (updates: (params: any) => unknown[]) => {
+  const calls: Array<{ method: string; params: any }> = [];
+  return { calls, call: async (method: string, params: any = {}) => { calls.push({ method, params }); return (method === "getUpdates" ? updates(params) : true) as any; } };
+};
 
 describe("Telegram pairing (TG-1)", () => {
   let api: FakeBotApi;
@@ -95,6 +106,40 @@ describe("Telegram pairing (TG-1)", () => {
     const waiting = waitForPair(client(), newPairCode(), { dir, signal: abort.signal });
     setTimeout(() => abort.abort(), 100);
     assert.equal((await waiting).status, "aborted");
+  });
+
+  it("rv-25: a cancel that lands with the matching batch writes no pairing", async () => {
+    const code = newPairCode();
+    const abort = new AbortController();
+    const client = stubClient(() => { abort.abort(); return [{ update_id: 9, ...privateMessage(`/pair ${code.code}`) }]; });
+    assert.equal((await waitForPair(client, code, { dir, signal: abort.signal })).status, "aborted");
+    assert.equal(readPairing(dir), undefined);
+    assert.deepEqual(client.calls.map((call) => call.method), ["getUpdates"], "no confirmation or reply after the cancel");
+  });
+
+  it("rv-25: a batch read as the code expires is still confirmed", async () => {
+    const code = { ...newPairCode(), expiresAt: Date.now() + 60_000 };
+    const client = stubClient((params) => {
+      if (params.timeout === 0) return [];
+      code.expiresAt = Date.now() - 1;
+      return [{ update_id: 9, ...privateMessage("/pair wrong123") }];
+    });
+    assert.equal((await waitForPair(client, code, { dir })).status, "expired");
+    assert.deepEqual(client.calls.map((call) => [call.method, call.params.offset, call.params.timeout]), [["getUpdates", undefined, 25], ["getUpdates", 10, 0]]);
+  });
+
+  it("rv-25: a cancel stops the offset confirmation too", async () => {
+    api.slowConfirm(2_000);
+    const code = newPairCode();
+    const abort = new AbortController();
+    api.push(privateMessage(`/pair ${code.code}`));
+    const waiting = waitForPair(client(), code, { dir, signal: abort.signal });
+    await until(() => api.requests.some((req) => req.method === "getUpdates" && req.params.timeout === 0));
+    const started = Date.now();
+    abort.abort();
+    assert.equal((await waiting).status, "aborted");
+    assert.ok(Date.now() - started < 1_000, "did not sit out the slow confirmation");
+    assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, 0);
   });
 
   it("save, read and clear: a second save keeps 0600, clear says whether there was one", () => {
@@ -205,6 +250,45 @@ describe("/fl telegram pair | revoke | status (TG-1)", () => {
     api.push(privateMessage(`/pair ${second}`, { id: 7, username: "second" }));
     await pairingDone();
     assert.equal(readPairing(dir)?.userId, 7);
+  });
+
+  it("rv-25: a second pair waits for the first to stop: never two getUpdates at once, no stale notice", async () => {
+    api.slowConfirm(400);
+    await runTelegram("pair", ui, deps());
+    const first = said().match(/\/pair ([a-z2-9]{8})/)![1];
+    api.push(privateMessage(`/pair ${first}`));
+    await until(() => api.requests.some((req) => req.method === "getUpdates" && req.params.timeout === 0));
+    await runTelegram("pair", ui, deps());
+    const second = notes.at(-1)!.text.match(/\/pair ([a-z2-9]{8})/)![1];
+    assert.notEqual(first, second);
+    api.slowConfirm(0);
+    api.push(privateMessage(`/pair ${second}`, { id: 7, username: "second" }));
+    await pairingDone();
+    assert.equal(api.maxPolls(), 1);
+    assert.equal(readPairing(dir)?.userId, 7);
+    assert.deepEqual(notes.filter((note) => note.text.startsWith("Paired with")).map((note) => note.text.match(/user \d+/)![0]), ["user 7"]);
+  });
+
+  it("rv-25: revoke during the offset confirmation: no pairing, no success notice", async () => {
+    api.slowConfirm(400);
+    await runTelegram("pair", ui, deps());
+    api.push(privateMessage(`/pair ${said().match(/\/pair ([a-z2-9]{8})/)![1]}`));
+    await until(() => api.requests.some((req) => req.method === "getUpdates" && req.params.timeout === 0));
+    await runTelegram("revoke", ui, deps());
+    await pairingDone();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(readPairing(dir), undefined);
+    assert.ok(!said().includes("Paired with"), said());
+    assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, 0);
+  });
+
+  it("rv-25: pair, then pair at once again: the first never polls after the second starts", async () => {
+    const first = runTelegram("pair", ui, deps());
+    const second = runTelegram("pair", ui, deps());
+    await Promise.all([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(api.maxPolls(), 1);
+    assert.equal(notes.filter((note) => /send \/pair/.test(note.text)).length, 1, "only the live attempt shows a code");
   });
 
   it("revoke: deletes the pairing and confirms; stops a running pair", async () => {

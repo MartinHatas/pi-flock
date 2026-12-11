@@ -6,8 +6,8 @@ import type { AddressInfo } from "node:net";
 export const FAKE_TOKEN = "123456789:AAF-fake_TOKEN-for-tests-only_xyz";
 
 export type FakeRequest = { token: string; method: string; params: any; contentType?: string };
-/** A method's handler: the JSON reply body, or a raw `{ status, text }` reply, or never (`"hang"`). */
-type Reply = object | { status: number; text: string } | "hang";
+/** A method's handler: the JSON reply body, or a raw `{ status, text, headers? }` reply, or never (`"hang"`). */
+type Reply = object | { status: number; text: string; headers?: Record<string, string> } | "hang";
 export type FakeBotApi = {
   baseUrl: string;
   requests: FakeRequest[];
@@ -17,6 +17,10 @@ export type FakeBotApi = {
   push(update: object): void;
   /** The highest offset getUpdates was called with: every update below it is confirmed. */
   confirmedOffset(): number;
+  /** The most getUpdates requests open at once (a closed connection counts as done): one poller means 1. */
+  maxPolls(): number;
+  /** Delay the offset confirmation (getUpdates with timeout 0) by this many ms. */
+  slowConfirm(ms: number): void;
   close(): Promise<void>;
 };
 
@@ -31,12 +35,16 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   const updates: Array<{ update_id: number }> = [];
   let nextId = 1000;
   let confirmed = 0;
+  let polls = 0;
+  let maxPolls = 0;
+  let confirmDelay = 0;
   const handlers = new Map<string, (params: any, req: FakeRequest) => Reply | Promise<Reply>>();
   const ok = (result: unknown) => ({ ok: true, result });
   handlers.set("getMe", () => ok({ id: 777, is_bot: true, first_name: "flock", username: "flock27_bot" }));
   handlers.set("sendMessage", (params) => ok({ message_id: 5, chat: { id: params.chat_id, type: "private" }, text: params.text }));
   handlers.set("getUpdates", async (params) => {
     const offset = params.offset ?? 0;
+    if (!params.timeout && confirmDelay) await new Promise((resolve) => setTimeout(resolve, confirmDelay));
     confirmed = Math.max(confirmed, offset);
     // A real long poll waits up to `timeout` s; a short wait keeps the tests fast.
     for (let waited = 0; ; waited += 20) {
@@ -53,10 +61,14 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     if (!match) return void res.writeHead(404).end("not found");
     const request: FakeRequest = { token: decodeURIComponent(match[1]), method: match[2], params: body ? JSON.parse(body) : {}, contentType: req.headers["content-type"] };
     requests.push(request);
+    if (request.method === "getUpdates") {
+      maxPolls = Math.max(maxPolls, ++polls);
+      res.on("close", () => polls--);
+    }
     const handler = handlers.get(request.method);
     const reply: Reply = handler ? await handler(request.params, request) : { ok: false, error_code: 404, description: "Not Found: method not found" };
     if (reply === "hang") return;
-    if ("status" in reply && "text" in reply) return void res.writeHead(reply.status as number, { "content-type": "text/html" }).end(reply.text);
+    if ("status" in reply && "text" in reply) return void res.writeHead(reply.status as number, { "content-type": "text/html", ...(reply as any).headers }).end(reply.text);
     res.writeHead("ok" in reply && reply.ok === false ? (reply as any).error_code ?? 400 : 200, { "content-type": "application/json" }).end(JSON.stringify(reply));
   });
   server.on("connection", (socket) => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
@@ -68,6 +80,8 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     on: (method, handler) => void handlers.set(method, handler),
     push: (update) => void updates.push({ update_id: nextId++, ...update }),
     confirmedOffset: () => confirmed,
+    maxPolls: () => maxPolls,
+    slowConfirm: (ms) => void (confirmDelay = ms),
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
   };
 }

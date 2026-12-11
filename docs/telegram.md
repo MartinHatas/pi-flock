@@ -41,7 +41,7 @@ The Bot API is reached at `https://api.telegram.org` by default. To go through a
 { "status": { "enabled": true }, "flock": { "telegram": { "baseUrl": "https://tg.example.net" } } }
 ```
 
-It must be an `http(s)` URL; a trailing slash is dropped. It is one setting per machine, not saved in sessions. A proxy that only forwards outgoing calls rules out webhooks, so pi-flock always long-polls `getUpdates`.
+It must be an `https` URL, since the token is part of every request path; plain `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`. A trailing slash is dropped. It is one setting per machine, not saved in sessions. A proxy that only forwards outgoing calls rules out webhooks, so pi-flock always long-polls `getUpdates`.
 
 ### 4. Pair
 
@@ -52,7 +52,7 @@ It must be an `http(s)` URL; a trailing slash is dropped. It is one setting per 
 | Command | Use |
 | --- | --- |
 | `/fl telegram` or `/fl telegram status` | Base URL host, token source (`keychain`, `env` or `none`; never the token), the bot's username (`getMe`), and paired `yes · user <id> (@name)` or `no`. |
-| `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`; a second `pair` replaces the code. |
+| `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`; a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
 | `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`) and stop a running pair. |
 
 Nothing Telegram runs until one of these is typed. TG-2 onward add `/fl telegram on|off` per session.
@@ -102,7 +102,7 @@ The same as in the terminal.
 
 - Pairing: `/fl telegram pair` shows a one-time code in the TUI; `/pair <code>` to the bot saves your user ID as the only one allowed (`{ userId, chatId, username?, pairedAt }` in `~/.pi/flock/telegram/pairing.json`, file `0600`, directory `0700`).
 - An update is allowed only from a private chat whose `chat.id` is the paired chat and whose `from.id` is the paired user (`isAllowed` in `pi-extension/telegram/pairing.ts`). Anything else is dropped and logged without a reply. During pairing, wrong codes and other chats are ignored the same way.
-- Token: Keychain first, then `PI_FLOCK_TELEGRAM_TOKEN`; never in config. Every error and log line passes through redaction, because the request URL holds the token.
+- Token: Keychain first, then `PI_FLOCK_TELEGRAM_TOKEN`; never in config. Every error and log line passes through redaction, because the request URL holds the token. The client also refuses a non-`https` base (loopback aside), never follows a redirect, and refuses to call while `NODE_DEBUG` includes `undici` or `fetch` (Node would log the raw URL).
 - `/fl telegram revoke` clears the paired ID.
 
 ### 7. Phone and terminal at once
@@ -123,7 +123,7 @@ A module `pi-extension/telegram/` inside pi-flock, behind a narrow interface to 
 
 | File | Holds |
 | --- | --- |
-| `client.ts` | `createBotClient({ baseUrl, token })`: `call(method, params)`, JSON over `fetch`, `ok: false` → `TelegramError`, 429 waits `retry_after`, a timeout per call; `redact()`. |
+| `client.ts` | `createBotClient({ baseUrl, token })`: `call(method, params)`, JSON over `fetch`, `ok: false` → `TelegramError`, 429 waits `retry_after` (an abort stops the wait), a timeout per call, https only (loopback aside), no redirects, no calls under `NODE_DEBUG=undici`/`fetch`; `redact()`. |
 | `token.ts` | Keychain (`security find-generic-password -s pi-flock-telegram -w`, no shell), then the env var; cached in memory. |
 | `pairing.ts` | Pair codes, `waitForPair`, `pairing.json`, `isAllowed`. |
 | `command.ts` | `/fl telegram status\|pair\|revoke`. |
