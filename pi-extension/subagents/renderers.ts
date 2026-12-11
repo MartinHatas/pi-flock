@@ -3,7 +3,7 @@ import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { stateFg } from "./progress.ts";
 import { REVIEW_PALETTE, type ReviewPhase, type StatePhase } from "./palette.ts";
-import { displayPath, humanIds, oneLine } from "./display.ts";
+import { displayPath, humanIds, modelText, oneLine } from "./display.ts";
 import { formatReportChip, isInternalContract, type ReportStatus } from "./reports.ts";
 import type { SessionStats } from "./session.ts";
 import { live, PANE_CLOSED } from "./state.ts";
@@ -410,14 +410,14 @@ export function reviewFg(phase: ReviewPhase, text: string): string {
 export const reviewChipText = (chip: { phase: ReviewPhase; text: string }) => reviewFg(chip.phase, `${(REVIEW_PALETTE[chip.phase] ?? REVIEW_PALETTE.failed).glyph} ${chip.text}`);
 
 /**
- * `subagent_review` box: `Review rv-2 of api wo-3 @abc1234 · ✗ BLOCK 1·P0 2·P1` coloured by the verdict; collapsed, the
+ * `subagent_review` box: `Review rv-2 of api wo-3 @abc1234 · ✗ BLOCK 1·P0 2·P1 · gpt-5` coloured by the verdict; collapsed, the
  * P0/P1 headlines; expanded, the reviewer's whole result (the content the lead reads, unchanged).
  */
 export function renderReviewLines(details: any, content: string, expanded: boolean, width: number, theme: any): string[] {
   const review = details.review ?? {};
   const phase: ReviewPhase = review.phase in REVIEW_PALETTE ? review.phase : "failed";
   const target = `Review ${review.id ?? "?"} of ${review.child ?? "?"}${review.re ? ` ${review.re}` : ""}${review.sha ? ` @${String(review.sha).slice(0, 7)}` : ""}`;
-  const header = `${theme.fg("toolTitle", theme.bold(target))}${theme.fg("dim", " · ")}${reviewChipText({ phase, text: review.text ?? "no verdict" })}`;
+  const header = `${theme.fg("toolTitle", theme.bold(target))}${theme.fg("dim", " · ")}${reviewChipText({ phase, text: review.text ?? "no verdict" })}${theme.fg("dim", ` · ${modelText(typeof review.model === "string" ? review.model : undefined, true)}`)}`;
   const by = theme.fg("dim", `${details.name ?? "reviewer"}${review.round ? ` · round ${review.round}` : ""}${details.elapsed != null ? ` · ${formatElapsed(details.elapsed)}` : ""}`);
   const lineWidth = Math.max(0, width - 6);
   const lines = [truncateToWidth(header, Math.max(0, width - 4)), by];

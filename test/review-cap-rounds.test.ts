@@ -42,7 +42,7 @@ describe("rv-11: only completed blocking reviews count", () => {
     const releases: Array<() => void> = [];
     reviewGate.launch = (spec) => {
       t.launches.push(spec);
-      return new Promise((resolve) => releases.push(() => resolve(spec.name)));
+      return new Promise((resolve) => releases.push(() => resolve({ name: spec.name })));
     };
     const tool = t.registeredTools.find((item) => item.name === "subagent_review");
     const review = async (params: Record<string, unknown> = {}) => (await tool.execute("call", { name: "api", ...params })).content[0].text as string;

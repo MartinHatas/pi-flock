@@ -62,7 +62,7 @@ async function payloads(mode: "compact" | "full") {
   take();
 
   // flock_review: the user reviews by hand
-  reviewGate.launch = async (spec) => spec.name;
+  reviewGate.launch = async (spec) => ({ name: spec.name, model: "github-copilot/gpt-6.2-sol" });
   await reviewNow(api);
   take();
 

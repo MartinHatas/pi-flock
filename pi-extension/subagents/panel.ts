@@ -7,13 +7,13 @@ import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
 import { paneBadge, setChildReviewMark, setChildStepMark, syncLeadAttention } from "./tmux.ts";
-import { humanIds, oneLine } from "./display.ts";
+import { humanIds, modelText, oneLine } from "./display.ts";
 import { reportGist } from "./child-report.ts";
 import { branchPatternProblem, classifyStatus, formatElapsedDuration, silentToolMs, type StatusSnapshot } from "./status.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import { canAskLead, childReportSeq, currentOrderGoal, openOrders, openOrdersLabel, recordReply, reportedStep } from "./orders.ts";
 import { inboxPending } from "./child-inbox.ts";
-import { childReviews, recordState, reviewHoldsClose, reviewState, type ReviewState } from "./review.ts";
+import { childReviews, recordState, reviewerOf, reviewHoldsClose, reviewModel, reviewRecord, reviewState, type ReviewState } from "./review.ts";
 import type { ClosedChild } from "./session.ts";
 import { isWorktreeMerged, runGit } from "./worktree.ts";
 import { childTimeline } from "./timeline.ts";
@@ -380,13 +380,17 @@ function agentState(agent: RunningSubagent, snapshot: StatusSnapshot, phase: str
   return widgetState(snapshot, phase, worktreeMerged(agent), phase === "reported" ? reportedStep(agent) : undefined);
 }
 
-/** One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label, review, attention and every open order. */
+/**
+ * One row per child, shared by the panel, the dashboard and `/flock progress`: state, status label, review, attention and
+ * every open order. `reviewing`: the review a gate reviewer runs (review.ts reviewerOf).
+ */
 export function childRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   return agents.map((agent) => {
     const snapshot = classifyStatus(agent.statusState, now);
     const state = agentState(agent, snapshot, phases.get(agent.surface));
-    const review = agent.review ? undefined : reviewState(agent);
-    return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent), review, attention: rowAttention(agent, state, review) };
+    const reviewing = reviewerOf(agent);
+    const review = reviewing ? undefined : reviewState(agent);
+    return { agent, snapshot, state, label: childStatusLabel(agent, state, snapshot, now), orders: openOrders(agent), review, attention: rowAttention(agent, state, review), reviewing };
   });
 }
 
@@ -396,20 +400,22 @@ export const FOCUS_KEYS = 9;
 /**
  * Item 15: the lead's child rows in panel order (ready rows last), reviewers of live children nested. The dashboard
  * lists them in this order, and `key` (1…9, lead only) is the Alt+N that focuses the row's pane; an overflowing panel
- * reorders and hides rows but keeps their numbers.
+ * reorders and hides rows but keeps their numbers. RN-1: a reviewer left at the top (its subject is not live) never
+ * takes a number.
  */
 export function orderedChildRows(agents: RunningSubagent[], phases: Map<string, string>, now: number) {
   const { rows, nested } = nestReviewers(childRows(agents, phases, now));
   const keyed = !process.env.PI_SUBAGENT_SESSION;
-  return { rows: sortWidgetRows(rows, false).map((row, i) => ({ ...row, key: keyed && i < FOCUS_KEYS ? i + 1 : undefined })), nested };
+  let n = 0;
+  return { rows: sortWidgetRows(rows, false).map((row) => ({ ...row, key: keyed && !row.reviewing && n < FOCUS_KEYS ? ++n : undefined })), nested };
 }
 
 /** Rows without the reviewers of live children; those come back by subject name, nested under its row. */
-export function nestReviewers<T extends { agent: RunningSubagent }>(rows: T[]): { rows: T[]; nested: Map<string, T[]> } {
+export function nestReviewers<T extends { agent: RunningSubagent; reviewing?: { child: string } }>(rows: T[]): { rows: T[]; nested: Map<string, T[]> } {
   const names = new Set(rows.map((row) => row.agent.name));
   const nested = new Map<string, T[]>();
   const top = rows.filter((row) => {
-    const subject = row.agent.review?.child;
+    const subject = row.reviewing?.child;
     if (!subject || subject === row.agent.name || !names.has(subject)) return true;
     nested.set(subject, [...(nested.get(subject) ?? []), row]);
     return false;
@@ -417,11 +423,17 @@ export function nestReviewers<T extends { agent: RunningSubagent }>(rows: T[]): 
   return { rows: top, nested };
 }
 
-/** `   ↳ rv-2 reviewing 41s` under its subject's row, in the reviewing colour; a stalled or failed reviewer says so. */
-function reviewerLine({ agent, state }: PanelRow, width: number, now: number): string {
+/**
+ * `   ↳ rv-2 reviewing 41s · gpt-5` under its subject's row, in the reviewing colour; a stalled or failed reviewer says so.
+ * RN-1 `top`: a reviewer whose subject has no row here: ` ⠋ rv-2 of api reviewing 41s · gpt-5` on its own row.
+ */
+function reviewerLine({ agent, state, reviewing }: PanelRow, width: number, now: number, top = false): string {
   const glyph = WIDGET_PHASE[state] === "working" ? widgetGlyph(state, now) : REVIEW_PALETTE.reviewing.glyph;
   const trouble = WIDGET_PHASE[state] === "working" ? "" : ` · ${WIDGET_STATE_NAMES[state]}`;
-  return frameRow(paintReview("reviewing", `   ↳ ${glyph} ${agent.review!.id} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))}${trouble} `), "", width);
+  const record = reviewRecord(agent.registryDir, reviewing!.id);
+  const model = modelText(record && reviewModel(agent.registryDir, record), true);
+  const head = top ? ` ${glyph} ${reviewing!.id} of ${reviewing!.child}` : `   ↳ ${glyph} ${reviewing!.id}`;
+  return frameRow(paintReview("reviewing", `${head} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))} · ${model}${trouble} `), "", width);
 }
 
 /** Panel line budget for a terminal `rows` tall (10 when unknown); never under 4: header, goal, one line, bottom. */
@@ -437,6 +449,8 @@ const rowUrgency = ({ agent, attention }: PanelRow) => urgency({ attention, ques
  * `full`: the guide for a question or approval only; `guide`: one line plus its guide; `line`: one line.
  */
 function panelRowLines(row: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line", reviewers: PanelRow[] = []): string[] {
+  // RN-1: a reviewer whose subject isn't live: one labelled line, whatever the mode.
+  if (row.reviewing) return [reviewerLine(row, width, now, true)];
   const lines = rowLines(row, width, now, mode);
   // The running reviewer of this child, only where the budget counted it (detailed, full); over budget the row's chip says it.
   return mode === "line" || mode === "guide" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
@@ -529,6 +543,15 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
   const recapAt = panel.recap && recapAge(panel.recap.timestamp, now);
   const { rows } = orderedChildRows(agents, phases, now);
   const liveNames = new Set(agents.map((agent) => agent.name));
+  const closedNames = new Set(closed.map((child) => child.name));
+  const known = new Set([...liveNames, ...closedNames]);
+  // RN-1: a closed gate reviewer is no row, its review is under its subject; one whose subject is unknown is labelled.
+  // The name rule only for loadouts from before the gate stamped its reviewers (`review` missing, not null).
+  const closedRows = closed.flatMap((child) => {
+    const ref = reviewerOf(child, false);
+    if (ref) return known.has(ref.child) ? [] : [{ child, ref }];
+    return child.review === undefined && child.agent === "reviewer" && legacySubject(child.name, known) ? [] : [{ child, ref }];
+  });
   return {
     // DX-7: the tabs go between the name and the rest of the title.
     name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
@@ -551,14 +574,15 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     seen: lastSeen,
     markSeen: (child) => markSeen(child),
     reviewRounds: panel.reviewRounds,
-    children: [...rows.map(({ agent, state, label, review, attention, key, orders: { accepted, queued } }) => {
+    // A live reviewer of a closed child is listed under that child's row (its reviews).
+    children: [...rows.filter((row) => !(row.reviewing && closedNames.has(row.reviewing.child))).map(({ agent, state, label, review, attention, key, reviewing, orders: { accepted, queued } }) => {
       const report = agent.lastReport;
       const badge = report && (REPORT_BADGES[report.status] ?? REPORT_BADGES.unknown);
       return {
         name: agent.name,
         key,
         glyph: widgetIcon(state, now),
-        identity: childIdentity(agent),
+        identity: reviewing ? paintReview("reviewing", `${reviewing.id} of ${reviewing.child}`) : childIdentity(agent),
         status: `${paintState(state, label.trim(), now)}${review ? ` ${reviewChip(review)}` : ""}`,
         cwd: agent.cwd,
         branch: agent.branch,
@@ -584,27 +608,41 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
         ...(REPORTED_STATES.has(state) && canAskLead(agent) ? { askLead: true } : {}),
         ...(hasUnread(agent.name) ? { unread: true } : {}),
       };
-    }), ...closed.map(({ name, agent, cwd, intent, lastReport, checkoutRemoved }) => {
+    }), ...closedRows.map(({ child, ref }) => {
+      const { name, agent, cwd, intent, lastReport, checkoutRemoved } = child;
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
+      const running = childReviews(child.registryDir, name).filter((record) => record.state === "starting" || record.state === "running").at(-1);
       return {
-        name, closed: true, checkoutRemoved, glyph: "○", identity: name, status: "closed", cwd, intent, agent, queued: [], questions: [], reminded: false, ...(hasUnread(name) ? { unread: true } : {}),
+        name, closed: true, checkoutRemoved, glyph: "○", identity: ref ? `${ref.id} of ${ref.child}` : name, status: "closed",
+        ...(running ? { reviewChip: reviewChip(recordState(running)) } : {}),
+        cwd, intent, agent, queued: [], questions: [], reminded: false, ...(hasUnread(name) ? { unread: true } : {}),
         report: lastReport && badge ? { re: lastReport.re, chip: paint(badge.phase, `${badge.glyph} ${lastReport.chip}`), text: "" } : undefined,
+        reviews: dashboardReviews(child, liveNames, now),
       };
     })],
   };
 }
 
-/** `rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`: each review of the child, oldest first; `running` names a live reviewer. */
-export function dashboardReviews(agent: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir">, live: ReadonlySet<string>, now: number): DashboardReview[] {
+/** RN-1: the subject among `known` of a legacy reviewer with no review record, by its name `review-<subject>[-N]`. */
+export function legacySubject(name: string, known: ReadonlySet<string>): string | undefined {
+  const base = name.match(/^review-(.+)$/)?.[1];
+  const stem = base?.match(/^(.+)-\d+$/)?.[1];
+  return base && known.has(base) ? base : stem && known.has(stem) ? stem : undefined;
+}
+
+/** `rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · gpt-5 · 3m`: each review of the child, oldest first; `running` names a live reviewer. */
+export function dashboardReviews(agent: Pick<RunningSubagent, "name" | "registryDir">, live: ReadonlySet<string>, now: number): DashboardReview[] {
   return childReviews(agent.registryDir, agent.name).map((record) => {
     const state = recordState(record);
     const active = state.phase === "reviewing";
     const chip = paintReview(state.phase, `${REVIEW_PALETTE[state.phase].glyph} ${active ? REVIEW_PALETTE.reviewing.word : state.text}`);
     const since = active ? record.at : record.doneAt ?? record.at;
     const age = since ? ` ${ICON_DIM}· ${formatElapsedDuration(Math.max(0, now - since))}${RST}` : "";
+    const model = reviewModel(agent.registryDir, record);
     return {
       id: record.id,
-      line: `${record.id} r${record.round} @${record.sha.slice(0, 7)} ${chip}${age}`,
+      line: `${record.id} r${record.round} @${record.sha.slice(0, 7)} ${chip} ${ICON_DIM}· ${modelText(model, true)}${RST}${age}`,
+      ...(model ? { model } : {}),
       ...(active && record.reviewer && live.has(record.reviewer) ? { running: record.reviewer } : {}),
       findings: record.findings ?? [],
     };

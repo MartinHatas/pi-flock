@@ -1,4 +1,4 @@
-import { humanIds, oneLine } from "./display.ts";
+import { humanIds, modelText, oneLine, shortModel } from "./display.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import type { ReportStatus } from "./reports.ts";
 import { live } from "./state.ts";
@@ -157,9 +157,11 @@ export function messageEvent(message: Message): FlockEventInput | undefined {
     case "subagent_review": {
       const r = d.review ?? {};
       const child = typeof r.child === "string" ? r.child : name;
-      const verdict = content.split("\n")[0].replace(/^Review \S+ of \S+\s*/, "").replace(/^(wo-\d+)/, "on $1");
+      // RN-1: the tag's `· by <provider/model>` in its short form.
+      const verdict = content.split("\n")[0].replace(/^Review \S+ of \S+\s*/, "").replace(/ · (?:by \S+|model not recorded)$/, "").replace(/^(wo-\d+)/, "on $1");
+      const model = typeof r.model === "string" && r.model ? `by ${shortModel(r.model)}` : modelText(undefined);
       const level = r.phase === "failed" ? "error" : r.verdict === "BLOCK" || r.p0 || r.p1 ? "warn" : "info";
-      return { kind: "review", level, child, re: r.id, text: `${child ?? who} ◆ review ${r.id ?? ""} ${ids(verdict)}`.replace(/\s+/g, " "), detail: content };
+      return { kind: "review", level, child, re: r.id, text: `${child ?? who} ◆ review ${r.id ?? ""} ${ids(verdict)} · ${model}`.replace(/\s+/g, " "), detail: content };
     }
     case "flock_review":
       return { kind: "review", level: "info", child: d.child, re: d.id, text: `${d.child ?? who} ◆ you started review ${d.id}${d.re ? ` on ${ids(d.re)}` : ""}${d.sha ? ` @${short(d.sha)}` : ""}${d.reviewer ? ` (${d.reviewer})` : ""}`, detail: content };

@@ -71,7 +71,7 @@ export function lead(opts: { ui?: boolean; failUi?: boolean; tools?: string[] } 
   (subagentsModule as any).default(pi.api);
   pi.startSession();
   const launches: any[] = [];
-  reviewGate.launch = async (spec) => { launches.push(spec); return `${spec.name}`; };
+  reviewGate.launch = async (spec) => { launches.push(spec); return { name: spec.name, model: "github-copilot/gpt-6.2-sol" }; };
   const always: string[] = [];
   reviewGate.always = () => { always.push("always"); reviewGate.mode = "always"; };
   const dialogs: string[][] = [];

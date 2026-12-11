@@ -4,15 +4,16 @@ import { child, commit, fixture, lead, registryDir, report, repo } from "./revie
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { childOrders, deliverPendingReport, setOrderState } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
-import { registerName } from "../pi-extension/subagents/session.ts";
+import { closedChildren, readSubagentLoadout, registerName, writeSubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { launchSubagent } from "../pi-extension/subagents/launch.ts";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
-import { isFinished } from "../pi-extension/subagents/panel.ts";
+import { dashboardView, isFinished } from "../pi-extension/subagents/panel.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
 import { parseReview, reviewGate, reviewHoldsClose, reviewStatus, reviewTrigger } from "../pi-extension/subagents/review.ts";
 import { keyEnabled } from "../pi-extension/subagents/flock-dashboard.ts";
@@ -36,7 +37,7 @@ describe("no recursion, rounds, verdicts", () => {
     assert.equal(launches.length, 1);
     const summary = "## Review\n- Correct: tests\n- Finding: P0, cache never invalidated, api.ts:12\n- **Finding:** P1, missing test\n- Finding: P2, naming\n- Merge verdict: **BLOCK**";
     const final = completionMessage(reviewer, { name: "review-api", task: "", summary, exitCode: 0, elapsed: 60 });
-    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1\n\nSub-agent "review-api" completed`));
+    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1 · by github-copilot/gpt-6.2-sol\n\nSub-agent "review-api" completed`));
     assert.equal(final.message.details.review.verdict, "BLOCK");
     assert.equal(reviewStatus(api), "BLOCK 1·P0 1·P1");
     // Round 2 carries round 1's verdict and findings.
@@ -183,7 +184,7 @@ describe("mode switch and manual review", () => {
   it("/flock review <child> reviews its last report's commit in any mode and leaves the lead a quiet note", async () => {
     const pi = boot([]);
     const launches: any[] = [];
-    reviewGate.launch = async (spec) => { launches.push(spec); return spec.name; };
+    reviewGate.launch = async (spec) => { launches.push(spec); return { name: spec.name }; };
     await pi.flock("review off");
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
@@ -245,8 +246,9 @@ describe("the reviewer launch", () => {
     try {
       const { cwd, sha } = repo();
       registerName(join(sessionDir, "artifacts", "lead"), "review-api", { sessionFile: join(fixture.root, "old.jsonl"), sessionId: null });
-      const name = await reviewGate.launch({ name: "review-api", cwd, task: "Review it", review: { id: "rv-1", child: "api", re: "wo-1", sha } });
+      const { name, model } = await reviewGate.launch({ name: "review-api", cwd, task: "Review it", review: { id: "rv-1", child: "api", re: "wo-1", sha } });
       assert.equal(name, "review-api-2", "unique against every registered name");
+      assert.equal(model, "openai-codex/gpt-6.2-sol:high", "RN-1: the launch model goes to the review record");
       assert.equal(previews, 0, "the review decision is the approval");
       const reviewer = [...runningSubagents.values()].find((running) => running.name === name)!;
       assert.deepEqual([reviewer.agent, reviewer.persistent, reviewer.cwd, reviewer.review], ["reviewer", false, cwd, { id: "rv-1", child: "api", re: "wo-1", sha }]);
@@ -258,6 +260,21 @@ describe("the reviewer launch", () => {
       assert.ok(fixture.tmux.calls().some((line) => line.includes('"review":{"id":"rv-1"')), "pane metadata");
       // RG-2: its badge names the review and its child.
       assert.ok(fixture.tmux.calls().some((line) => line.endsWith("@pi-child-label rv-1 ▸ api")), fixture.tmux.text());
+      // rv-22 #1: the loadout says whose launch it was, for after it exits: the gate's carries its review, any other null.
+      assert.deepEqual(readSubagentLoadout(reviewer.sessionFile)!.review, { id: "rv-1", child: "api" });
+      const raw = await launchSubagent({ agent: "reviewer", name: "review-api-3", task: "Look at it", cwd }, ctx);
+      assert.equal(readSubagentLoadout(raw.sessionFile)!.review, null);
+      // Both exit beside a closed api: the gate's reviewer is no row, the raw one stays (and keeps its reopen).
+      const dir = join(sessionDir, "artifacts", "lead");
+      const apiFile = join(fixture.root, "api-closed.jsonl");
+      writeSubagentLoadout(apiFile, { ...readSubagentLoadout(raw.sessionFile)!, agent: "repo", review: null });
+      registerName(dir, "api", { sessionFile: apiFile, sessionId: null });
+      registerName(dir, "review-api-3", { sessionFile: raw.sessionFile, sessionId: null });
+      for (const file of [apiFile, reviewer.sessionFile, raw.sessionFile]) writeFileSync(file, "");
+      const closed = closedChildren(dir, new Set());
+      assert.deepEqual(closed.map((item) => item.name).sort(), ["api", "review-api-2", "review-api-3"]);
+      assert.deepEqual(dashboardView([], { flockOn: true, autoSpawn: false } as any, new Map(), closed).children.map((item) => item.name), ["api", "review-api-3"]);
+      raw.abortController?.abort();
       reviewer.abortController?.abort();
     } finally {
       for (const running of runningSubagents.values()) running.abortController?.abort();

@@ -264,6 +264,12 @@ export function resolveLaunchModel(
   return { model: name, thinking, notes };
 }
 
+/** RN-1: the model a child launches with, `provider/model[:thinking]`; without one, the user's default (Pi starts it on the lead's model). */
+export function launchModelName(launch: Pick<LaunchModel, "model" | "thinking">, fallback: { provider: string; id: string } | undefined | null): string | undefined {
+  const model = launch.model ?? (fallback ? `${fallback.provider}/${fallback.id}` : undefined);
+  return model && launch.thinking ? `${model}:${launch.thinking}` : model;
+}
+
 /** The launch preview's model line (UX-11). No model: Pi starts the child on the user's default, the lead's model. */
 export function launchModelLine(launch: LaunchModel, fallback: { provider: string; id: string } | undefined | null): string {
   if (!launch.model) return `Model: ${fallback ? `${fallback.provider}/${fallback.id} (your default)` : "your default"}`;
@@ -312,7 +318,8 @@ type LaunchContext = { sessionManager: { getSessionFile(): string | null | undef
  * `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel.
  * `signal`: aborted before the command is sent (e.g. a lead reload during the shell-ready delay), the launch fails and its pane is closed.
  */
-type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal };
+/** `review`: the gate's reviewer launch, stamped on its loadout (RN-1). */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal; review?: { id: string; child: string } };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -517,6 +524,7 @@ async function launchInPane(
     intent: params.intent,
     ...(params.context_files?.length ? { contextFiles: params.context_files } : {}),
     agentDir: resolvedAgentDir,
+    review: options?.review ? { id: options.review.id, child: options.review.child } : null,
   };
   writeSubagentLoadout(subagentSessionFile, loadout);
 

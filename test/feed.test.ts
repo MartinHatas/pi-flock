@@ -14,6 +14,10 @@ const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const BOLD = "\x1b[1m";
 const T0 = Date.parse("2026-12-10T07:00:00Z");
 const ms = (minutes: number) => T0 + minutes * 60_000;
+/** The dashboard's clock in these tests: the fixture's day, so times read `HH:MM` whatever today is. */
+const NOW = ms(30);
+/** `2026-12-10` in local time, as the feed's `events before` note writes it. */
+const day = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const at = (minutes: number) => new Date(ms(minutes)).toISOString();
 const DOWN = "\x1b[B";
 const UP = "\x1b[A";
@@ -41,7 +45,7 @@ const apiTimeline = () => buildTimeline({
   ],
 });
 
-function setup(opts: { events?: FlockEvent[]; seen?: Record<string, number>; since?: number; rows?: number } = {}) {
+function setup(opts: { events?: FlockEvent[]; seen?: Record<string, number>; since?: number; rows?: number; now?: number } = {}) {
   const events = [...(opts.events ?? EVENTS)];
   const seen = new Map(Object.entries(opts.seen ?? {}));
   const marked: string[] = [];
@@ -54,6 +58,7 @@ function setup(opts: { events?: FlockEvent[]; seen?: Record<string, number>; sin
     eventsSince: opts.since,
     seen: (name) => seen.get(name),
     markSeen: (name) => { marked.push(name); seen.set(name, Date.now()); },
+    now: () => opts.now ?? NOW,
   });
   const picks: unknown[] = [];
   const dash = new FlockDashboard({ terminal: { rows: opts.rows ?? 40 }, requestRender() {} }, view, (pick) => picks.push(pick), "web");
@@ -69,6 +74,27 @@ const feedRows = (lines: string[]) => {
 beforeEach(() => loadEvents([]));
 
 describe("Feed (DX-2)", () => {
+  it("times against the dashboard's clock: `HH:MM` on the events' day, `MM-DD HH:MM` on a later one (feed, Home and timeline)", () => {
+    const hm = (at: number) => clock(at, at);
+    const md = (at: number) => day(at).slice(5);
+    for (const [now, prefix] of [[NOW, ""], [Date.parse("2027-01-15T12:00:00Z"), `${md(ms(9))} `]] as const) {
+      const t = setup({ now });
+      // Home's latest events.
+      t.dash.handleInput(UP);
+      t.dash.handleInput(UP);
+      assert.ok(t.screen().some((line) => line.includes(`${prefix}${hm(ms(16))} api ◆ review rv-1`)), `Home at ${new Date(now).toISOString()}`);
+      t.dash.handleInput("e");
+      assert.ok(feedRows(t.screen()).includes(`   ${prefix}${hm(ms(9))} api ✓ reported done on order 1 · feat/x@abc1234`), `Feed at ${new Date(now).toISOString()}`);
+      // The timeline in the details.
+      t.dash.handleInput(UP);
+      t.dash.handleInput(UP);
+      t.dash.handleInput(UP);
+      t.dash.handleInput("\r");
+      assert.ok(t.screen().some((line) => line.includes(`✓ ${prefix}${hm(ms(9))} report done · feat/x@abc1234`)), `timeline at ${new Date(now).toISOString()}`);
+      assert.ok(timelineLines(apiTimeline(), 80, () => [], now).lines.map(strip).some((line) => line.includes(`✓ ${prefix}${hm(ms(9))} report done`)));
+    }
+  });
+
   it("`e` opens it: every child's events, oldest first, the newest selected at the bottom, `HH:MM text`, level colours; e/Esc back", () => {
     const t = setup({ since: ms(0) });
     t.screen();
@@ -76,13 +102,13 @@ describe("Feed (DX-2)", () => {
     const lines = t.screen();
     assert.match(lines.find((line) => line.startsWith("├─ Feed"))!, /^├─ Feed · all children · all kinds ─+┤$/);
     assert.deepEqual(feedRows(lines), [
-      ` (events before ${new Date(ms(0)).getFullYear()}-12-10 ${clock(ms(0))} are in each child's timeline)`,
-      `   ${clock(ms(1))} api ← lead: spawned with order 1 · Goal: ship the odds endpoint`,
-      `   ${clock(ms(5))} web ? asks YOU question 1: Which port?`,
-      `   ${clock(ms(9))} api ✓ reported done on order 1 · feat/x@abc1234`,
-      `   ${clock(ms(12))} ⏰ Reminder: "web" has waited 12m for an answer`,
-      `   ${clock(ms(15))} db ✗ pane gone`,
-      ` › ${clock(ms(16))} api ◆ review rv-1 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1`,
+      ` (events before ${day(ms(0))} ${clock(ms(0), ms(0))} are in each child's timeline)`,
+      `   ${clock(ms(1), NOW)} api ← lead: spawned with order 1 · Goal: ship the odds endpoint`,
+      `   ${clock(ms(5), NOW)} web ? asks YOU question 1: Which port?`,
+      `   ${clock(ms(9), NOW)} api ✓ reported done on order 1 · feat/x@abc1234`,
+      `   ${clock(ms(12), NOW)} ⏰ Reminder: "web" has waited 12m for an answer`,
+      `   ${clock(ms(15), NOW)} db ✗ pane gone`,
+      ` › ${clock(ms(16), NOW)} api ◆ review rv-1 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1`,
     ]);
     assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter open · c child: all · k kind: all · PgUp\/Dn Home\/End · e\/Esc back ─*╯$/);
     assert.ok(lines.some((line) => /c child: all {2}k kind: all {2}Enter open {2}\/ filter {2}y copy {2}Tab next tab {2}\? keys {2}Esc back/.test(line)), "its key bar");

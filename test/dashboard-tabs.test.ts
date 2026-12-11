@@ -38,6 +38,8 @@ const data = (over: any = {}) => {
   ],
   timeline: (name: string) => buildTimeline({ name, entries: [], lastReport: name === "web" ? { re: "wo-2", status: "partial", chip: "partial", text: longReport } : undefined }),
   events: () => events,
+  // The events' day: their times read `HH:MM` whatever today is.
+  now: () => Date.parse("2026-12-10T07:30:00Z"),
   legend: () => Array.from({ length: 60 }, (_, i) => `legend line ${i + 1}`),
   ...over,
   };

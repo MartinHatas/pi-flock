@@ -64,7 +64,7 @@ describe("round 2, finding 2: one active review per commit, gate and manual", ()
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
     let launched!: () => void;
-    reviewGate.launch = (spec) => { launches.push(spec); return new Promise((resolve) => { launched = () => resolve(spec.name); }); };
+    reviewGate.launch = (spec) => { launches.push(spec); return new Promise((resolve) => { launched = () => resolve({ name: spec.name }); }); };
     const manual = reviewNow(api);
     reviewGate.mode = "always";
     queueReport(api.sessionFile, report(sha));

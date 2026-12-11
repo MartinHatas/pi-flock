@@ -40,3 +40,9 @@ export function humanIds(text: string): string {
     .replace(/\bq-(\d+)\b/g, "question $1")
     .replace(/ ?\bm-\d+\b/g, "");
 }
+
+/** RN-1: a model in narrow places: the part after the last `/`, thinking kept (`github-copilot/gpt-5:high` → `gpt-5:high`). */
+export const shortModel = (model: string) => model.slice(model.lastIndexOf("/") + 1);
+
+/** RN-1: what a review shows for its model: the full or short form, or `model not recorded`. */
+export const modelText = (model: string | undefined, short = false) => (model ? (short ? shortModel(model) : model) : "model not recorded");

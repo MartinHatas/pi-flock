@@ -1,6 +1,7 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -67,6 +68,11 @@ export interface SubagentLoadout {
   contextFiles?: string[];
   /** PI_CODING_AGENT_DIR the subagent resolved config/extensions from, or null. */
   agentDir: string | null;
+  /**
+   * RN-1: the review a gate-launched reviewer runs; null for every other launch since RN-1. Missing only in older
+   * loadouts, where the dashboard falls back to the name rule (`review-<child>[-N]` with the reviewer profile).
+   */
+  review?: { id: string; child: string } | null;
 }
 
 /** Path of the loadout sidecar written next to a subagent session file. */
@@ -238,7 +244,7 @@ export function recordLastReport(artifactDir: string, name: string, lastReport: 
 }
 
 /** `checkoutRemoved`: its saved cwd is gone (a pruned worktree), so it can't be reopened. `registryDir`: the spawner's artifact dir (its reviews). */
-export type ClosedChild = { name: string; sessionFile: string; registryDir?: string; agent?: string; autoExit: boolean; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"]; checkoutRemoved?: boolean };
+export type ClosedChild = { name: string; sessionFile: string; registryDir?: string; agent?: string; autoExit: boolean; cwd?: string; intent?: string; lastReport?: NameRegistryEntry["lastReport"]; checkoutRemoved?: boolean; review?: SubagentLoadout["review"] };
 
 /**
  * Children of this spawner session that are not running: registered, with
@@ -249,7 +255,7 @@ export function closedChildren(artifactDir: string, running: ReadonlySet<string>
     if (running.has(name) || typeof entry?.sessionFile !== "string" || !existsSync(entry.sessionFile)) return [];
     const loadout = readSubagentLoadout(entry.sessionFile);
     if (!loadout) return [];
-    return [{ name, sessionFile: entry.sessionFile, registryDir: artifactDir, agent: loadout.agent ?? undefined, autoExit: !!loadout.autoExit, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport, ...(loadout.cwd && !existsSync(loadout.cwd) ? { checkoutRemoved: true } : {}) }];
+    return [{ name, sessionFile: entry.sessionFile, registryDir: artifactDir, agent: loadout.agent ?? undefined, autoExit: !!loadout.autoExit, cwd: loadout.cwd ?? undefined, intent: loadout.intent, lastReport: entry.lastReport, ...(loadout.cwd && !existsSync(loadout.cwd) ? { checkoutRemoved: true } : {}), ...(loadout.review !== undefined ? { review: loadout.review } : {}) }];
   });
 }
 
@@ -379,6 +385,57 @@ export function findLastAssistantMessage(entries: SessionEntry[]): string | null
     }
   }
   return null;
+}
+
+/** RN-1: the most of a session file sessionModel reads: its start (where Pi records the launch model and thinking level) and its end. */
+export const SESSION_MODEL_HEAD = 64 * 1024;
+export const SESSION_MODEL_TAIL = 256 * 1024;
+
+/** The whole lines of a session file's first SESSION_MODEL_HEAD and last SESSION_MODEL_TAIL bytes, in order. */
+function boundedLines(sessionFile: string): string[] {
+  const fd = openSync(sessionFile, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const read = (start: number, length: number) => {
+      const buf = Buffer.allocUnsafe(length);
+      return buf.toString("utf8", 0, readSync(fd, buf, 0, length, start));
+    };
+    if (size <= SESSION_MODEL_HEAD + SESSION_MODEL_TAIL) return read(0, size).split("\n");
+    // A line cut at either edge is dropped, not parsed.
+    return [...read(0, SESSION_MODEL_HEAD).split("\n").slice(0, -1), ...read(size - SESSION_MODEL_TAIL, SESSION_MODEL_TAIL).split("\n").slice(1)];
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * RN-1: the model a session ran on, `provider/model` from its last `model_change` or assistant message, and its last
+ * thinking level (`off` included: it is not the same as no level recorded). Reads at most the file's start and end
+ * (boundedLines), so a long session costs the same as a short one; a change only in between is not seen. Undefined when
+ * the file can't be read or those parts name no model.
+ */
+export function sessionModel(sessionFile: string): { model: string; thinking?: string } | undefined {
+  let lines: string[];
+  try {
+    lines = boundedLines(sessionFile);
+  } catch {
+    return undefined;
+  }
+  let model: string | undefined;
+  let thinking: string | undefined;
+  for (const line of lines) {
+    if (!/"(?:model_change|thinking_level_change|assistant)"/.test(line)) continue;
+    let entry: { type?: string; provider?: unknown; modelId?: unknown; thinkingLevel?: unknown; message?: { role?: string; provider?: unknown; model?: unknown } };
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const pair = entry.type === "model_change" ? [entry.provider, entry.modelId] : entry.type === "message" && entry.message?.role === "assistant" ? [entry.message.provider, entry.message.model] : undefined;
+    if (pair && typeof pair[1] === "string" && pair[1]) model = typeof pair[0] === "string" && pair[0] ? `${pair[0]}/${pair[1]}` : pair[1];
+    if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") thinking = entry.thinkingLevel;
+  }
+  return model ? { model, ...(thinking ? { thinking } : {}) } : undefined;
 }
 
 export interface SessionStats {

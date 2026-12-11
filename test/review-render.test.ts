@@ -42,10 +42,10 @@ describe("subagent_review renderer", () => {
     const final = completionMessage(reviewer, { name: "review-api", task: "", summary: SUMMARY, exitCode: 0, elapsed: 60 });
     assert.equal(final.message.customType, "subagent_review");
     // What the lead model reads: unchanged tag line, then the result.
-    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${t.sha.slice(0, 7)}: BLOCK · 1 P0 · 2 P1\n\nSub-agent "review-api" completed`));
+    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${t.sha.slice(0, 7)}: BLOCK · 1 P0 · 2 P1 · by github-copilot/gpt-6.2-sol\n\nSub-agent "review-api" completed`));
     const collapsed = t.render(final.message);
     const body = collapsed.join("\n");
-    assert.ok(body.includes(`Review rv-1 of api wo-1 @${t.sha.slice(0, 7)} · ✗ BLOCK 1·P0 2·P1`), body);
+    assert.ok(body.includes(`Review rv-1 of api wo-1 @${t.sha.slice(0, 7)} · ✗ BLOCK 1·P0 2·P1 · gpt-6.2-sol`), body);
     assert.ok(body.includes("P0, cache never invalidated, api.ts:12") && body.includes("P1, retry unbounded"));
     assert.ok(!body.includes("P2, naming") && !body.includes("Correct: tests"), "collapsed: only P0/P1");
     const raw = t.registeredMessageRenderers.find((item) => item.name === "subagent_review").renderer(final.message, { expanded: false }, theme).render(110).join("");

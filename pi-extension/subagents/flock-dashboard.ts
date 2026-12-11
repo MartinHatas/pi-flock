@@ -78,10 +78,10 @@ export type DashboardChild = {
   unread?: boolean;
 };
 /**
- * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
- * name while its pane is live; `findings`: its P0/P1 headlines.
+ * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · gpt-5 · 3m`); `running`: its reviewer's
+ * name while its pane is live; `findings`: its P0/P1 headlines; `model`: the one it ran, when known.
  */
-export type DashboardReview = { id: string; line: string; running?: string; findings: string[] };
+export type DashboardReview = { id: string; line: string; running?: string; findings: string[]; model?: string };
 export type DashboardView = {
   /** Painted `🦆 ● flock`: the title's start, before the tabs. */
   name?: string;
@@ -115,6 +115,8 @@ export type DashboardView = {
   /** DX-3: when the user last looked at a child, and marking it seen now. */
   seen?: (child: string) => number | undefined;
   markSeen?: (child: string) => void;
+  /** The clock the feed and timeline times are shown against (today's as `HH:MM`, older `MM-DD HH:MM`); Date.now by default. */
+  now?: () => number;
 };
 
 /** `ask ×1`, `always ×∞`: the review switch, its round cap after a gate that is on. */
@@ -1168,7 +1170,8 @@ export class FlockDashboard {
   /** The selected child's details: its header and live state, then its timeline (cached; anchors shifted under the header). */
   private details(view: DashboardView, child: DashboardChild, width: number): { lines: string[]; anchors: Map<string, number>; entries?: TimelineEntry[] } {
     const key = [child.name, child.closed ? "closed" : "", view.stamp ?? "", openOrderIds(child).join(","), child.report?.chip ?? "",
-      (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}`).join(",")].join("|");
+      // A legacy review's model is read in the background (RN-1): the timeline is rebuilt once it is in.
+      (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}:${review.model ?? ""}`).join(",")].join("|");
     if (this.built?.key !== key) this.built = { key, timeline: view.timeline?.(child.name) };
     const timeline = this.built.timeline;
     const head = wrapAll(child.closed ? closedLines(child, timeline) : detailLines(child, width - 1, timeline), width);
@@ -1177,7 +1180,7 @@ export class FlockDashboard {
     if (!seenAt.has(child.name)) seenAt.set(child.name, view.seen?.(child.name));
     const seen = seenAt.get(child.name);
     const renderKey = `${key}\0${width}\0${timelineGit.version}\0${seen ?? ""}`;
-    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, undefined, seen) };
+    if (this.rendered?.key !== renderKey) this.rendered = { key: renderKey, ...timelineLines(timeline, width, undefined, view.now?.(), seen) };
     const top = head.length + 2;
     return {
       lines: [...head, "", `${BOLD}Timeline${RESET} ${dim("· oldest first")}`, ...this.rendered.lines],
@@ -1292,6 +1295,7 @@ const feedSource = (view: DashboardView): FeedSource => ({
   children: () => view.children.map((child) => child.name),
   seen: (child) => view.seen?.(child),
   since: view.eventsSince,
+  now: view.now,
 });
 
 /** Key bar items packed into lines; an item never breaks across lines. */
@@ -1389,7 +1393,7 @@ function detailLines(child: DashboardChild, width: number, timeline?: Timeline):
 /** A closed child: what it was, its header, and how `m` reopens it; its timeline follows. */
 function closedLines(child: DashboardChild, timeline?: Timeline): string[] {
   return [
-    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}`,
+    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}${child.reviewChip ? `  ${child.reviewChip}` : ""}`,
     "",
     ...headerLines(child, timeline),
     ...(child.intent ? [field("intent", child.intent)] : []),
