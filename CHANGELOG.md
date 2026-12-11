@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Changed: a child that closes is marked seen up to its close, whatever closed it (you, autoclose, its own exit or crash, an auto-exit child finishing, a reviewer's verdict, a close note at lead start), so `• N unread` no longer counts closed children whose work the lead already handled. A late report or a reopen after the close is unread again. Sessions from before are not backfilled: press `M` once.
+
 ## [0.6.1] - 2026-12-11
 
 - Changed: the goal badge in the panel header and the dashboard title is a short goal status: `◎ goal active`, `Ⅱ goal paused` and `✓ goal done`, in place of `◉ IN PROGRESS`, `Ⅱ PAUSED` and `✓ DONE`, which read as flock activity; it never shows the objective (the goal line, Home, the Goal tab and `/fl goal show` do). The ticket (`· ABC-1234`), the colours and the narrow drop order stay.

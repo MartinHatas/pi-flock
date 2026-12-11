@@ -47,8 +47,8 @@ function index(event: FlockEvent): void {
   if (event.child) newest.set(event.child, Math.max(newest.get(event.child) ?? 0, event.ts));
 }
 
-/** Record one event: a `flock_event` entry in the lead's session and the in-memory index. A child records nothing. */
-export function recordEvent(e: FlockEventInput): void {
+/** Record one event: a `flock_event` entry in the lead's session and the in-memory index; returns it. A child records nothing. */
+export function recordEvent(e: FlockEventInput): FlockEvent | undefined {
   if (isChild()) return;
   const { ts, kind, level, child, re, text, detail, envelope } = e;
   const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}), ...(envelope ? { envelope } : {}) };
@@ -56,6 +56,7 @@ export function recordEvent(e: FlockEventInput): void {
     live.pi?.appendEntry(EVENT_ENTRY, event);
   } catch {} // Not saved: still in this session's feed.
   index(event);
+  return event;
 }
 
 /** The current branch's events, oldest first. Cached: no session read. */
@@ -216,9 +217,9 @@ export function sendEvent(from: "you" | "lead", child: string, kind: string | un
 }
 
 /** Record the event for a message sent to the lead; `extra` overrides fields the message can't tell (a status line's child). */
-export function recordMessage(message: Message, extra: Partial<FlockEventInput> = {}): void {
+export function recordMessage(message: Message, extra: Partial<FlockEventInput> = {}): FlockEvent | undefined {
   const event = messageEvent(message);
-  if (event) recordEvent({ ...event, ...extra });
+  return event && recordEvent({ ...event, ...extra });
 }
 
 /** The lead's own send, from a tool result: a spawn, an order/answer/info/cancel or reopen, a review decision; a failed send is an error. */
