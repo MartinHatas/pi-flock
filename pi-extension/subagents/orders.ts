@@ -333,6 +333,8 @@ const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
 /** A child's terminal messages: they reach the lead in the order queued (drainHandoffs). */
 const TERMINAL = new Set(["subagent_report", "subagent_result", "subagent_undelivered", "subagent_review"]);
+/** UC-1: the terminal messages that close a child (close note, result card, a reviewer's verdict), whatever closed it. */
+const CLOSES = new Set(["subagent_result", "subagent_undelivered", "subagent_review"]);
 /** A send no lead run took up (its run failed to start) counts as lost after this long. */
 const ATTEMPT_TIMEOUT_MS = 30_000;
 let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -350,7 +352,10 @@ function confirmHandoff(envelope: string, handoff: Handoff): boolean {
   handoffs.delete(envelope);
   handoff.apply();
   // DX-1: one event per message, when it lands; one sent by an earlier lead session (before a /reload) recorded its own.
-  if (handoff.sends) recordMessage(handoff.message);
+  const event = handoff.sends ? recordMessage(handoff.message) : undefined;
+  // UC-1: the lead handled the closed child's work, so it is seen up to its close; anything later is unread again.
+  const name = handoff.message.details?.name;
+  if (CLOSES.has(handoff.message.customType) && typeof name === "string") markSeen(name, event?.ts ?? Date.now());
   try {
     unlinkSync(handoff.file);
   } catch {} // Gone already; a leftover file is read again and confirmed without a resend.
