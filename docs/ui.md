@@ -71,7 +71,7 @@ In the lead, `Alt+N` focuses the pane of the child numbered `N›` on its panel 
 | `✓` (green) | ready to close | Done; `· merged` when its worktree branch is merged | `· /flock → c to close` |
 | `✓` (green) | done · not merged | A worktree child finished; its branch isn't merged | Merge, then `c` |
 
-A report without a readable `Status:` line adds `· no status line`. Review chips (`◆ review?`, `◉ reviewing`, `✗ BLOCK`, …) are in [review-gate.md](review-gate.md#where-reviews-show).
+A report without a readable `Status:` line adds `· no status line`. Review chips (`◆ review?`, `◉ reviewing`, `✗ BLOCK`, `↻ fixing`, …) are in [review-gate.md](review-gate.md#where-reviews-show).
 
 ## Who acts on a report
 
@@ -148,6 +148,7 @@ It's built only from records: the lead session, the child's `orders.json`, `revi
 | `◆` needs approval | `f`, approve or cancel its launch in its pane |
 | `◆` review? | `f`, decide whether a reviewer checks it |
 | `✗` BLOCK | `m` sends the findings back (the lead usually does) |
+| `↻` fixing | Nothing: its findings went back; its next report decides |
 | `●` waiting for next step | `m` sends an order, `c` closes it, `f` reads its pane, `n` asks the lead |
 | `◇` lead reading / `◈` next order queued | Nothing: the lead has its report / its next message is on its way |
 | `◌` parked | Nothing: the lead waits on purpose; `m` sends an order, `c` closes it |
@@ -373,7 +374,7 @@ The header holds the badge and name, the phase in its state colour, the current 
 | `Ⅱ INTERRUPTED` | `Interrupted · type here to continue, or /flock → Back to lead` |
 | `✗ FAILED` | `Failed · model error: <first line> (N attempts) · retry here, or /flock → Back to lead`, else `Failed · read the error above, retry here, …` |
 
-- Review phases (`◉ UNDER REVIEW`, `✗ BLOCK`, `◆ REVIEW?`, `◇ LEAD DECIDING`) replace `READY TO CLOSE`: see [review-gate.md](review-gate.md#where-reviews-show).
+- Review phases (`◉ UNDER REVIEW`, `✗ BLOCK`, `↻ FIXING rv-1`, `◆ REVIEW?`, `◇ LEAD DECIDING`) replace `READY TO CLOSE`: see [review-gate.md](review-gate.md#where-reviews-show).
 - The last report's outcome stays through turns you type; the next work order replaces it.
 - Under 70 columns or 20 rows the card shrinks to its two edges: `╭ ⠋ ◆5 api · order 7 ─╮` over `╰ <next step, else goal, else /flock → Tools list> ─ <footer> ╯`, with shorter next-step texts.
 - Auto-exit children get the same card. The tools list stays hidden: `/flock` → **Tools list** (or `Ctrl+Alt+O`) shows it.
@@ -401,7 +402,7 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 ── [⤢] ◆3 events · ✓ READY TO CLOSE ────────────── [⧉ float] [✕ close]
 ```
 
-- Phase words: `working` (with a spinner), `asking`, `needs approval`, `reported`, `✓ READY TO CLOSE`, `✓ DONE · NOT MERGED`, `interrupted`, `failed`, `idle`, and the review states `◉ REVIEWING`, `◆ REVIEW?`, `◇ LEAD DECIDING`, `✗ BLOCK`, `! REVIEW FAILED` in place of `✓ READY TO CLOSE`.
+- Phase words: `working` (with a spinner), `asking`, `needs approval`, `reported`, `✓ READY TO CLOSE`, `✓ DONE · NOT MERGED`, `interrupted`, `failed`, `idle`, and the review states `◉ REVIEWING`, `◆ REVIEW?`, `◇ LEAD DECIDING`, `✗ BLOCK`, `↻ FIXING`, `! REVIEW FAILED` in place of `✓ READY TO CLOSE`.
 - An unfocused child pane's border line takes the phase colour.
 - A child asking a question or with a report to read gets a reversed ` ● ` before its label.
 - An unmerged done child publishes `@pi-child-unmerged`; `@pi-child-phase` stays `done`. A pane from an older pi-flock that publishes `review` reads `reported`.

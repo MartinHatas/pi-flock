@@ -109,9 +109,10 @@ export interface RunningSubagent {
    * RX-1: what reached the child since its latest report, for who acts next (orders.ts reportedStep): `turn` an order,
    * answer or cancel; `info` an info (`text`: its first line); `local` a turn the user typed in its pane. `seq`: the number
    * of the latest report the child had written then (reports.ts readReportSeq); it answers reports up to that one, and a
-   * report with a higher number clears it. Among replies to one report an info never replaces a turn.
+   * report with a higher number clears it. Among replies to one report an info never replaces a turn. `at`: when it was
+   * sent (ms; from the lead's branch after a reload): a turn after a blocking verdict means the fix is under way (RC-1).
    */
-  reply?: { kind: "turn" | "info" | "local"; seq: number; text?: string };
+  reply?: { kind: "turn" | "info" | "local"; seq: number; text?: string; at?: number };
   /** RX-1: the number of the child's latest report the lead took (its `seq`). */
   reportSeq?: number;
   /** RX-1: reconnected after a lead reload with no reply established for its latest report: calm until a lead run settles. */

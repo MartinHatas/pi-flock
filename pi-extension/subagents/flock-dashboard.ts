@@ -60,7 +60,7 @@ export type DashboardChild = {
   recap?: { text: string; age: string };
   /** Latest report: painted status chip and its prose. */
   report?: { re?: string; chip: string; text: string };
-  /** Painted review chip in its swatch: `◆ review?`, `◉ reviewing rv-2`, `✗ BLOCK 1·P0` (review.ts reviewState). */
+  /** Painted review chip in its swatch: `◆ review?`, `◉ reviewing rv-2`, `✗ BLOCK 1·P0`, `↻ fixing rv-2 · 1 P0` (review.ts reviewState). */
   reviewChip?: string;
   /** Its reviews, oldest first, one per round. */
   reviews?: DashboardReview[];
@@ -303,6 +303,7 @@ export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; 
   { phase: "approval", when: PALETTE.approval.word, todo: "f → approve or cancel its launch in its pane" },
   { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "f → decide whether a reviewer checks it" },
   { phase: "failed", glyph: REVIEW_PALETTE.block.glyph, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
+  { phase: "working", glyph: REVIEW_PALETTE.fixing.glyph, when: REVIEW_PALETTE.fixing.word, todo: "nothing: its findings went back; its next report decides" },
   { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, f reads its pane, n asks the lead" },
   { phase: "working", glyph: REPORTED_PALETTE.reading.glyph, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
   { phase: "working", glyph: REPORTED_PALETTE.queued.glyph, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },

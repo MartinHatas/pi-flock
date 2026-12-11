@@ -110,17 +110,19 @@ export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedS
 }
 /**
  * RG-2: a done child's card while the lead's review mark (`@pi-child-review`) holds its close: title, next step and the
- * review swatch. Undefined for OK, a skip, or no mark: the card reads READY TO CLOSE.
+ * review swatch; RC-1 `fixing`: the BLOCK's findings went back to it. Undefined for OK, a skip, or no mark: the card reads READY TO CLOSE.
  */
 export function reviewCard(mark: { phase: ReviewPhase; text: string } | undefined): { title: string; next: { full: string; short: string }; swatch: { glyph: string; ansi: string } } | undefined {
   if (!mark) return;
   const swatch = REVIEW_PALETTE[mark.phase];
-  const id = mark.text.replace(/^reviewing /, "");
+  const id = mark.text.replace(/^(?:reviewing|fixing) /, "").replace(/ · .*$/, "");
+  const counts = mark.text.match(/ · (.+)$/)?.[1];
   const cards: Partial<Record<ReviewPhase, { title: string; next: { full: string; short: string } }>> = {
     decision: { title: "REVIEW?", next: { full: "Review? · the user decides in the lead whether a reviewer checks this work", short: "review? · decided in the lead" } },
     lead: { title: "LEAD DECIDING", next: { full: "Lead deciding · the lead decides whether a reviewer checks this work", short: "the lead decides on a review" } },
     reviewing: { title: `UNDER REVIEW ${id}`, next: { full: `Under review ${id} · a reviewer checks this work; wait for its verdict`, short: `under review ${id}` } },
     block: { title: "BLOCK", next: { full: `BLOCK — fix order expected (${mark.text})`, short: "BLOCK — fix order expected" } },
+    fixing: { title: `FIXING ${id}`, next: { full: `Fixing ${id} · its findings${counts ? ` (${counts})` : ""} were sent back; the next report decides`, short: `fixing ${id} · findings sent back` } },
     failed: { title: "REVIEW FAILED", next: { full: "Review failed · the lead can start another with /flock review", short: "review failed" } },
   };
   const card = cards[mark.phase];

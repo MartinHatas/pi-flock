@@ -300,7 +300,7 @@ describe("tmux pane chrome", () => {
     assert.ok(unmerged.includes(`#[fg=${PALETTE.done.tmux}]`));
     // RG-2: a done child under review, BLOCKed, with a failed review or a decision pending is not READY TO CLOSE.
     const { REVIEW_PALETTE } = await import("../pi-extension/subagents/palette.ts");
-    const reviewWords: Record<string, string> = { reviewing: "◉ REVIEWING", block: "✗ BLOCK", decision: "◆ REVIEW?", lead: "◇ LEAD DECIDING", failed: "! REVIEW FAILED", ok: "✓ READY TO CLOSE", skipped: "✓ READY TO CLOSE" };
+    const reviewWords: Record<string, string> = { reviewing: "◉ REVIEWING", block: "✗ BLOCK", fixing: "↻ FIXING", decision: "◆ REVIEW?", lead: "◇ LEAD DECIDING", failed: "! REVIEW FAILED", ok: "✓ READY TO CLOSE", skipped: "✓ READY TO CLOSE" };
     for (const [mark, word] of Object.entries(reviewWords)) {
       const out = renderBorder(format, { ...child, "@pi-child-phase": "done", "@pi-child-review": mark, mouse: "" });
       assert.equal(plain(out).trim(), `◆5 api · ${word}`, mark);
@@ -339,6 +339,16 @@ describe("tmux pane chrome", () => {
 
   it("upgrades every earlier pi-flock border format and leaves custom ones alone", async () => {
     const { childBorderFormat, ourBorderFallback } = await import("../pi-extension/subagents/tmux.ts");
+    /** The format without its `fixing` conditional: its head and the brace that closes it. */
+    const withoutFixing = (format: string) => {
+      const head = "#{?#{==:#{@pi-child-review},fixing},#[fg=colour39]↻ FIXING,";
+      const start = format.indexOf(head);
+      assert.ok(start >= 0);
+      let depth = 1;
+      let end = start + head.length;
+      for (; depth; end++) depth += format.startsWith("#{", end) ? 1 : format[end] === "}" ? -1 : 0;
+      return format.slice(0, start) + format.slice(start + head.length, end - 1) + format.slice(end);
+    };
     const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
     const RG1 = `#{?@pi-child-label,#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}#[fg=#{@pi-child-color}]#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]asking,#{?#{==:#{@pi-child-phase},approval},#[fg=colour214]needs approval,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]reported,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]#{?@pi-child-unmerged,✓ DONE · NOT MERGED,✓ READY TO CLOSE},#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold]#{?@pi-lead-attention,#[fg=colour214]#[reverse] ● NEEDS YOU #[noreverse],} 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`;
     const earlier = [
@@ -352,6 +362,8 @@ describe("tmux pane chrome", () => {
       RG1.replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
       RG1.replace(/#\{\?@pi-child-unmerged,[^,]*,(✓ READY TO CLOSE)\}/, "$1"),
       childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
+      // Before RC-1's `↻ FIXING`.
+      withoutFixing(childBorderFormat(user)),
       childBorderFormat(user),
     ];
     assert.notEqual(earlier.at(-2), earlier.at(-1));

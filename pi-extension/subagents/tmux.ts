@@ -673,7 +673,7 @@ const LEGACY_BORDER_PREFIXES = [
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
   // Current layout, then the right-aligned-zoom layout (with today's and earlier phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
-  const layouts: Array<[PhaseWord[], string]> = [[PHASE_WORDS, ATTENTION], ...[PHASE_WORDS_BEFORE_REPORTED, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS].map((words): [PhaseWord[], string] => [words, RG1_ATTENTION])];
+  const layouts: Array<[PhaseWord[], string]> = [[PHASE_WORDS, ATTENTION], [PHASE_WORDS_BEFORE_FIXING, ATTENTION], ...[PHASE_WORDS_BEFORE_REPORTED, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS].map((words): [PhaseWord[], string] => [words, RG1_ATTENTION])];
   for (const [words, attention] of layouts) for (const zoomLeft of [true, false]) {
     const [head, tail] = childBorderFormat("\0", zoomLeft, words, attention).split("\0");
     for (const ours of [head, head.replace(attention, legacyAttention(attention))].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
@@ -694,19 +694,23 @@ const phaseWord = (phase: StatePhase): string =>
 /** A2-22: a done child whose worktree branch isn't merged sets `@pi-child-unmerged`; its border reads like its card (`✓ DONE · NOT MERGED`). */
 const unmergedWord = (word: string) => `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}`;
 /**
- * RG-2: a done child whose work waits for a review decision, is under review, got BLOCK or a failed review reads that
- * (`◉ REVIEWING`, in its review colour) instead of `✓ READY TO CLOSE`, which only an OK, a skip or no review leaves.
+ * RG-2: a done child whose work waits for a review decision, is under review, got BLOCK (RC-1: or is fixing its
+ * findings) or a failed review reads that (`◉ REVIEWING`, in its review colour) instead of `✓ READY TO CLOSE`, which only
+ * an OK, a skip or no review leaves.
  */
-const REVIEW_HOLDS: ReviewPhase[] = ["decision", "lead", "reviewing", "block", "failed"];
-const reviewWord = (word: string) => REVIEW_HOLDS.reduceRight(
+const REVIEW_HOLDS: ReviewPhase[] = ["decision", "lead", "reviewing", "block", "fixing", "failed"];
+const reviewWord = (word: string, holds = REVIEW_HOLDS) => holds.reduceRight(
   (rest, phase) => `#{?#{==:#{@pi-child-review},${phase}},#[fg=${REVIEW_PALETTE[phase].tmux}]${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.toUpperCase()},${rest}}`,
   word,
 );
-/** Today's words; a pane still publishing the pre-RG-2 `review` reads `reported` too. */
-const PHASE_WORDS: PhaseWord[] = (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
-  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase))) : phaseWord(phase)];
+/** Today's words (`holds`: the review phases a done border reads); a pane still publishing the pre-RG-2 `review` reads `reported` too. */
+const phaseWords = (holds = REVIEW_HOLDS): PhaseWord[] => (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
+  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase)), holds) : phaseWord(phase)];
   return phase === "reported" ? [word, ["review", PALETTE.reported.tmux, PALETTE.reported.word]] : [word];
 });
+const PHASE_WORDS = phaseWords();
+/** The words before RC-1's `fixing`, so those borders are still recognised and upgraded. */
+const PHASE_WORDS_BEFORE_FIXING = phaseWords(REVIEW_HOLDS.filter((phase) => phase !== "fixing"));
 /** RG-1's phases (the human phase `reported` was published as `review`), with and before A2-22's unmerged word. */
 const RG1_PHASES: Array<[string, StatePhase]> = [["working", "working"], ["question", "question"], ["approval", "approval"], ["review", "reported"], ["done", "done"], ["interrupted", "interrupted"], ["failed", "failed"], ["ready", "ready"]];
 const PHASE_WORDS_BEFORE_REPORTED: PhaseWord[] = RG1_PHASES.map(([value, phase]) => [value, PALETTE[phase].tmux, phase === "done" ? unmergedWord(phaseWord(phase)) : phaseWord(phase)]);
