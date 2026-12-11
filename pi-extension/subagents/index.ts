@@ -66,6 +66,7 @@ import {
 
 import {
   firstLineQuoted,
+  liveText,
   modeRow,
   registerMessageRenderers,
   reviewChipText,
@@ -742,8 +743,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           : "";
         // DX-6 compact: one line while it launches; the result row replaces it once launched.
         const preview = firstLineQuoted(task);
-        const launching = emojiOn() ? `${QUACK.incubating} incubating ${theme.fg("toolTitle", theme.bold(name))}…` : `${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}`;
-        const compact = toolLine(`${launching}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
+        const launching = () => (emojiOn() ? `${QUACK.incubating} incubating ${theme.fg("toolTitle", theme.bold(name))}…` : `${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}`);
+        const compact = toolLine(() => `${launching()}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
         let text =
           "○ " +
           theme.fg("toolTitle", theme.bold(name)) +
@@ -779,12 +780,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           if (details?.status !== "started") return undefined;
           const args = (context?.args ?? {}) as Record<string, unknown>;
           const agent = details.agent && details.agent !== name ? theme.fg("dim", ` (${details.agent})`) : "";
-          const where = details.worktree
+          const where = () => details.worktree
             ? theme.fg("dim", ` on ${details.worktree.branch} · ${flair(`${QUACK.nest} nest`, "worktree")} …/${basename(details.worktree.path)}`)
             : typeof args.cwd === "string" && args.cwd ? theme.fg("dim", ` in ${displayPath(args.cwd)}`) : "";
           const title = theme.fg("toolTitle", theme.bold(name));
-          const line = emojiOn() ? `${QUACK.hatched} ${title} hatched${agent}${where}` : `${theme.fg("accent", "⊕")} launched ${title}${agent}${where}`;
-          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
+          const line = () => (emojiOn() ? `${QUACK.hatched} ${title} hatched${agent}${where()}` : `${theme.fg("accent", "⊕")} launched ${title}${agent}${where()}`);
+          return details.modelNotes?.length ? liveText(() => line() + modelNoteLines(details, theme)) : toolLine(line);
         }
 
         function fullRow() {
@@ -803,7 +804,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
           // Fallback: a refusal or an error, whole.
           const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-          return new Text(theme.fg("dim", refusalText(text, details)), 0, 0);
+          return liveText(() => theme.fg("dim", refusalText(text, details)));
         }
       },
     }));
@@ -971,13 +972,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const re = typeof details.re === "string" ? humanIds(details.re) : "";
           const what = details.kind === "answer" ? `answer${re ? ` to ${re}` : ""}` : details.kind === "cancel" ? `cancel of ${re}` : details.kind === "info" ? "info" : humanIds(details.messageId ?? "order");
           // QO-1: an order that sends a BLOCK's findings back reads `· 🩹 patching` (its recorded event says so).
-          const event = details.messageId ? flockEvents().findLast((item) => item.kind === "order" && item.child === (details.name ?? args.name) && item.re === details.messageId) : undefined;
-          const said = event ? eventQuip(event, flockEvents()) : "";
-          const quip = said && theme.fg("dim", said);
-          const line = details.status === "started"
-            ? `${emojiOn() ? QUACK.hatched : theme.fg("accent", "⊕")} reopened ${name}${theme.fg("dim", ` · ${humanIds(details.messageId ?? "order")} queued`)}${tail}`
-            : `${theme.fg("accent", "→")} ${name} ${what} queued${tail}${quip}`;
-          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
+          // shortcut: looks the order's event up on every render of the row (one findLast); cache it once found if long logs show it.
+          const line = () => {
+            const event = details.messageId && emojiOn() ? flockEvents().findLast((item) => item.kind === "order" && item.child === (details.name ?? args.name) && item.re === details.messageId) : undefined;
+            const said = event ? eventQuip(event, flockEvents()) : "";
+            const quip = said && theme.fg("dim", said);
+            return details.status === "started"
+              ? `${emojiOn() ? QUACK.hatched : theme.fg("accent", "⊕")} reopened ${name}${theme.fg("dim", ` · ${humanIds(details.messageId ?? "order")} queued`)}${tail}`
+              : `${theme.fg("accent", "→")} ${name} ${what} queued${tail}${quip}`;
+          };
+          return details.modelNotes?.length ? liveText(() => line() + modelNoteLines(details, theme)) : toolLine(line);
         }
 
         function fullRow() {
@@ -1006,7 +1010,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
           // Fallback / error
           const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-          return new Text(theme.fg("dim", refusalText(text, details)), 0, 0);
+          return liveText(() => theme.fg("dim", refusalText(text, details)));
         }
       },
 
@@ -1053,10 +1057,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
       const compact = decided ? toolLine(details.skipped
         ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
-        : `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}${emojiOn() ? theme.fg("dim", ` · ${QUIPS.reading}`) : ""}`) : undefined;
+        : () => `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}${emojiOn() ? theme.fg("dim", ` · ${QUIPS.reading}`) : ""}`) : undefined;
       const full = details.skipped ? new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0)
         : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0)
-        : new Text(theme.fg("dim", refusalText(text, details)), 0, 0);
+        : liveText(() => theme.fg("dim", refusalText(text, details)));
       return modeRow(opts.expanded, compact, full);
     },
     async execute(_toolCallId, params) {

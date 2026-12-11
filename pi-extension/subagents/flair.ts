@@ -1,3 +1,4 @@
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { FlockEvent } from "./events.ts";
 
 /**
@@ -25,16 +26,50 @@ export const QUACK = {
   fish: "🐟", ghost: "👻", search: "🔍", feather: "🪶",
 } as const;
 
+/** `render()` with emoji off, whatever the switch says. */
+export function plainly<T>(render: () => T): T {
+  if (!on) return render();
+  on = false;
+  try {
+    return render();
+  } finally {
+    on = true;
+  }
+}
+
+/**
+ * Flair is the first thing to drop when space is short: `render()` as the switch says while `fits` takes its result,
+ * else `render()` plain (and only then does the normal cut happen).
+ */
+export function fitted<T>(render: () => T, fits: (rich: T) => boolean): T {
+  if (!on) return render();
+  const rich = render();
+  return fits(rich) ? rich : plainly(render);
+}
+/** fitted for a text that must fit `width` columns. */
+export const fit = (width: number, render: () => string): string => fitted(render, (rich) => visibleWidth(rich) <= width);
+
+/** A text drawn later at a width not known yet: both forms, or one string when they're the same. */
+export type Flaired = string | { rich: string; plain: string };
+export function both(render: () => string): Flaired {
+  if (!on) return render();
+  const rich = render();
+  const plain = plainly(render);
+  return rich === plain ? rich : { rich, plain };
+}
+/** The form of `text` to draw in `width` columns: the rich one when it fits. */
+export const pick = (text: Flaired, width: number): string => (typeof text === "string" ? text : visibleWidth(text.rich) <= width ? text.rich : text.plain);
+
 /** `on` text while emoji are on, else `off` (the plain text). */
 export const flair = (onText: string, offText = ""): string => (on ? onText : offText);
 /** `🐣 text` while on, `text` while off. */
 export const prefixed = (emoji: string, text: string): string => (on ? `${emoji} ${text}` : text);
 
-/** The joke lines, each used once (one joke per message at most). */
+/** The joke lines, each used once (one joke per message at most); each keeps the plain text's words around its pun. */
 export const QUIPS = {
-  quietPond: `${QUACK.quiet} the pond is quiet`,
+  quietPond: `${QUACK.quiet} no children, the pond is quiet`,
   touchGrass: `Nothing needs you. Go touch grass ${QUACK.grass}`,
-  noCrumbs: `${QUACK.feed} no crumbs yet`,
+  noCrumbs: `${QUACK.feed} No events yet: no crumbs`,
   inboxZero: `${QUACK.inboxZero} inbox zero. Achievement unlocked.`,
   flySouth: `ready to fly south ${QUACK.south}`,
   napping: `${QUACK.nap} napping by the pond`,

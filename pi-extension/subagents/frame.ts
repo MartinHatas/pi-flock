@@ -67,6 +67,9 @@ function bitsBeside(bits: string[], leftWidth: number, avail: number): string {
   return fitBits(bits, Math.max(avail - leftWidth - 1, Math.min(last, avail - MIN_LEFT - 1)));
 }
 
+/** QO-1: `left` and every bit fit in `room` columns, a column apart: nothing would be cut or dropped. */
+export const fitsWithBits = (left: string, bits: string[], room: number) => visibleWidth(left) + (bits.length ? visibleWidth(fitBits(bits, Infinity)) + 1 : 0) <= room;
+
 /** The right side of an edge `width` wide: the bits that fit beside `left`. */
 export function edgeBits(left: string, bits: string[], width: number): string {
   return bitsBeside(bits, left ? visibleWidth(left) + 2 : 0, width - 4);

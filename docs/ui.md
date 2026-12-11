@@ -423,7 +423,8 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 
 - It is display only. What the lead's model reads (message content and details, prompts, guidelines) and the stored flock events don't change; the Feed's filters match the event's own text.
 - The state glyphs (`◉ ? ◆ ● ✓ Ⅱ ✗ ○`, `◇ ◈ ◌`, the review chips) and their columns don't change. The `🦆` in the panel and dashboard title stays too.
-- One joke per line at most, and never in place of an error: an error still says what failed and what to do, with an emoji before it at most. A chip's quip comes last, so a narrow line cuts it first.
+- One joke per line at most, and never in place of an error: an error still says what failed and what to do, with an emoji before it at most. Each pun keeps the plain words around it.
+- Flair is the first thing to drop: a line whose flair doesn't fit is drawn plain before anything else is cut (a key, an error, a stat), and a joke-only line (the help's, the Legend's Quack Ops lines) is left out. Lines already on screen, tool rows included, follow `/fl emoji` at once.
 - Every emoji is one code point with `Emoji_Presentation=Yes`, no VS16 or ZWJ sequence, no skin tone or flag; 2 columns in pi-tui and tmux 3.8. Pane borders stay as they were (no new emoji).
 - A child's card follows the lead's switch (`@pi-lead-emoji` on the lead's pane) at its next refresh; a child without a lead pane takes `flock.defaults.emoji`.
 
@@ -444,16 +445,16 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 | Chip / Feed, auto-exit child done | `worker ✓ finished: …` | `… · exit 0 🫡` |
 | Chip / Feed, closed | `api ○ closed by you` | `… · 🪶 left the flock` |
 | Feed, the session's 42nd report | `api ✓ reported done on order 9` | `… · 🐟 so long, and thanks for all the reports` |
-| Panel and dashboard, no children | `no children` | `💤 the pond is quiet` |
+| Panel and dashboard, no children | `no children` | `💤 no children, the pond is quiet` |
 | Panel bottom line, ready to close | `✓ db is ready to close · /flock then c` | `✓ db is ready to fly south 🏁 · /flock then c to close` |
 | Panel row, parked | `↳ parked by lead: "…"` | `↳ 🛌 parked by lead: "…"` |
 | Panel header, dashboard Home | `• 6 unread` | `📬 6 unread` (narrow: `•6` either way) |
 | Dashboard `M` | `marked 2 children seen` | `📭 inbox zero. Achievement unlocked. marked 2 children seen` |
-| Dashboard tabs | `Children Feed Worktrees Goal Settings Legend` | `🐥 Children 🍞 Feed 🪺 Worktrees 🥅 Goal 🔧 Settings 📜 Legend`; narrower, the plain tabs, then the current one alone (`[🍞 Feed]`) |
+| Dashboard tabs | `Children Feed Worktrees Goal Settings Legend` | `🐥 Children 🍞 Feed 🪺 Worktrees 🥅 Goal 🔧 Settings 📜 Legend`; narrower, the whole title plain: the tabs, then the current one alone |
 | Tab headings | `Feed · …`, `Worktrees · …`, `Goal · …`, `⚙ Settings`, `Legend · …` | `🍞 Feed · …`, `🪺 Worktrees · …`, `🥅 Goal · …`, `🔧 Settings`, `📜 Legend · …` |
 | Home heading | `⌂ Home` | `🏡 Home` (the list's `⌂ Home` row keeps its column) |
 | Home, nothing needs you | `Nothing needs you` | `Nothing needs you. Go touch grass 🌱` |
-| Home and Feed, no events | `No events yet.` | `🍞 no crumbs yet` |
+| Home and Feed, no events | `No events yet.` | `🍞 No events yet: no crumbs` |
 | Worktrees, none | `No flock worktrees in the repos …` | `🪺 No nests: no flock worktrees in the repos …` |
 | Worktrees `p`, nothing | `No flock worktrees to prune.` | `🧹 No flock worktrees to prune.` |
 | Prune notice | `Pruned 3 worktrees and their branches.` | `🧹 Swept 3 empty nests: pruned 3 worktrees and their branches.` |
@@ -461,7 +462,7 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 | Settings row | `emoji ○ off` | `emoji ● on 🦆 quack ops` |
 | Legend | | a Quack Ops block: what each emoji stands for |
 | `?` help | | `🦆 Quack Ops: , → emoji or /fl emoji off for plain text. git blame says it was the duck.` |
-| Child card, ready to close | `Ready to close · /quit closes this pane, …` | `🏁 Ready to fly south · /quit closes this pane, …` |
+| Child card, ready to close | `Ready to close · /quit closes this pane, …` | `🏁 Ready to close and fly south · /quit closes this pane, …` |
 | Child card, parked | `Parked by the lead · <info>` | `Parked by the lead, 🛌 napping by the pond · <info>` |
 | Child card, failed | `Failed · <error> · retry here, …` | `🍳 Failed · <error> · retry here, …` |
 | Child card, under review, BLOCK, fixing | `Under review rv-2 · …`, `BLOCK — fix order expected (…)`, `Fixing rv-2 · …` | `🦉 Under review …`, `🦆 BLOCK — …`, `🩹 Fixing …` |

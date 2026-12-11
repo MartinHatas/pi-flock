@@ -2,7 +2,7 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, paintReviewMode, RESET } from "./palette.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
-import { flair, QUACK } from "./flair.ts";
+import { fit, flair, QUACK } from "./flair.ts";
 
 /**
  * FS-1: the flock settings rows (DX-7: the dashboard's Settings tab, `/flock settings`, `,`). ↑↓ pick a row, Space / ←→
@@ -102,14 +102,14 @@ export class FlockSettings {
     this.tui.requestRender();
   }
 
-  /** One line per setting: ` › delegate     ● on`. */
-  lines(): string[] {
+  /** One line per setting: ` › delegate     ● on`; QO-1: a row whose flair doesn't fit `width` is drawn plain. */
+  lines(width = Infinity): string[] {
     const view = this.view();
     return SETTINGS_ROWS.map((row, i) => {
       const mark = i === this.index ? `${ACCENT}${BOLD}›${RESET}` : " ";
       // Autospawn and the review gate need delegate on; their setters say so.
       const name = !view.flockOn && (row === "autospawn" || row === "review" || row === "rounds") ? dim(row.padEnd(12)) : row.padEnd(12);
-      return ` ${mark} ${name} ${settingValue(row, view)}`;
+      return fit(width, () => ` ${mark} ${name} ${settingValue(row, view)}`);
     });
   }
 }

@@ -183,7 +183,7 @@ const PHASES = new Map([["%91", "working"], ["%92", "question"], ["%93", "done"]
 describe("QO-1: the panel with emoji on", () => {
   it("no children: the pond is quiet; off: as before", () => {
     const one = strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]);
-    assert.match(one, /^🦆 ● flock · 💤 the pond is quiet · ○ autospawn/);
+    assert.match(one, /^🦆 ● flock · 💤 no children, the pond is quiet · ○ autospawn/);
     setEmoji(false);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]), /^🦆 ● flock · no children · ○ autospawn/);
   });
@@ -274,16 +274,17 @@ describe("QO-1: the dashboard with emoji on", () => {
     assert.match(home, /OK · by gpt-6\.2-sol · LGTM: looks good to mallard 🦆/);
     assert.match(home, /db ○ closed by you · 🪶 left the flock/);
     assert.match(home, /ENOTFOUND x · 📡 DNS said no/);
-    assert.match(screen("children", dashboardData({ children: [], counts: QUIPS.quietPond })), /💤 the pond is quiet/);
+    assert.match(screen("children", dashboardData({ children: [], counts: QUIPS.quietPond })), /💤 no children, the pond is quiet/);
     assert.match(screen("children", dashboardData({ children: [kid("api")] })), /Nothing needs you\. Go touch grass 🌱/);
     assert.match(screen("feed"), /├─ 🍞 Feed · all children · all kinds/);
-    assert.match(screen("feed", dashboardData({ events: () => [] })), /🍞 no crumbs yet/);
+    assert.match(screen("feed", dashboardData({ events: () => [] })), /🍞 No events yet: no crumbs/);
     assert.match(screen("worktrees"), /├─ 🪺 Worktrees · 1 · 1 to prune/);
     assert.match(strip(dashboard(dashboardData(), "worktrees", { worktrees: () => [] }).render(200).join("\n")), /🪺 No nests: no flock worktrees/);
     assert.match(screen("goal"), /├─ 🥅 Goal · 2\/2 checks · 🏆 all checks green, ship it \(responsibly\)/);
     assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +● on 🦆 quack ops/);
     assert.match(screen("legend"), /├─ 📜 Legend · what the colours mean/);
     assert.ok(legendLines().some((line) => strip(line).startsWith("Quack Ops  decoration only")));
+    assert.ok(!legendLines(30).some((line) => strip(line).startsWith("🦆 waddles")), "a Quack Ops line too wide for the tab is left out");
     const help = dashboard(dashboardData(), "feed", {}, 150);
     help.handleInput("?");
     assert.match(strip(help.render(200).join("\n")), /🦆 Quack Ops: , → emoji or \/fl emoji off for plain text\. git blame says it was the duck\./);
@@ -334,7 +335,7 @@ describe("QO-1: settings row and child card", () => {
   });
 
   it("the card's next steps: fly south, napping, patching, the owl; a failure keeps its error whole", () => {
-    assert.equal(nextStep("done")!.full, "🏁 Ready to fly south · /quit closes this pane, or /flock → Back to lead");
+    assert.equal(nextStep("done")!.full, "🏁 Ready to close and fly south · /quit closes this pane, or /flock → Back to lead");
     assert.equal(nextStep("reported", false, "parked", "hold on")!.full, "Parked by the lead, 🛌 napping by the pond · hold on");
     assert.equal(nextStep("failed", false, undefined, "model error: Request timed out.")!.full, "🍳 Failed · model error: Request timed out. · retry here, or /flock → Back to lead");
     assert.equal(reviewCard({ phase: "fixing", text: "fixing rv-2 · 1 P0" })!.next.full, "🩹 Fixing rv-2 · its findings (1 P0) were sent back; the next report decides");
