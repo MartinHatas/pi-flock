@@ -2,7 +2,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { fitsWithBits, frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
-import { emojiOn, fitted, flair, plainly, prefixed, QUACK, QUIPS, slot } from "./flair.ts";
+import { emojiOn, fitted, flair, glyphsOn, plainGlyphs, plainly, prefixed, QUACK, QUIPS, sameLayout, slot } from "./flair.ts";
 import { glyphOf, LEGEND_EMOJI_WIDTH, paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
@@ -70,7 +70,8 @@ export const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
 const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
 const MAX_DETAILED_WIDGET_ROWS = 6;
-const DUCK_FRAMES = ["🦆  ", "🦆· ", "🦆··"];
+/** The waddle: the duck and its steps; the name after it takes the padding, so the dot stays one space from the duck (rv-24). */
+const DUCK_FRAMES = ["🦆", "🦆·", "🦆··"];
 const DUCK_FRAME_MS = 400;
 /** The panel's height, frame included: at most this many lines, and at most a third of the terminal. */
 const MAX_PANEL_LINES = 10;
@@ -119,7 +120,7 @@ export function formatStateCounts(states: WidgetState[], short?: { now: number }
     .filter(([, n]) => n > 0)
     .map(([state, n]) => {
       // QO-2: a working count reads `1🦆`: the duck waddles while a child works.
-      const text = short ? `${n}${emojiOn() && WIDGET_PHASE[state] === "working" ? QUACK.duck : widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
+      const text = short ? `${n}${glyphsOn() && WIDGET_PHASE[state] === "working" ? QUACK.duck : widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
       return paintAfter === undefined ? text : `${stateSwatch(state).ansi}${text}${paintAfter}`;
     })
     .join(short ? " " : " · ");
@@ -157,7 +158,7 @@ export function widgetGlyph(state: WidgetState, now: number, still = reducedMoti
  * key has them at any width its key column fits (a scrolled body: a reflow costs nothing), else the whole key is plain.
  */
 export function legendLines(width = Infinity): string[] {
-  const key = emojiOn() && width < LEGEND_EMOJI_WIDTH ? plainly(legendKey) : legendKey();
+  const key = width < LEGEND_EMOJI_WIDTH ? plainGlyphs(legendKey) : legendKey();
   // QO-1: what the other emoji mean. A line too wide for the tab is left out.
   return [...key, ...(emojiOn() ? ["", ...[
     `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
@@ -172,7 +173,7 @@ export function legendLines(width = Infinity): string[] {
 
 /** The legend's key: a glyph, a word and a meaning per line. QO-2: with emoji on every key is a column wider, glyph-less ones too. */
 function legendKey(): string[] {
-  const pad = flair(" ");
+  const pad = glyphsOn() ? " " : "";
   return [
     ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => `${paint(phase, `${glyphOf(PALETTE[phase])} ${PALETTE[phase].word.padEnd(15)}`)} ${PALETTE[phase].meaning}`),
     "",
@@ -220,8 +221,8 @@ let widgetInterval: ReturnType<typeof setTimeout> | null = null;
 let widgetTui: { requestRender(): void } | null = null;
 let lastWidgetUpdate = 0;
 
-function formatElapsedMMSS(startTime: number): string {
-  const seconds = Math.floor((Date.now() - startTime) / 1000);
+function formatElapsedMMSS(startTime: number, now = Date.now()): string {
+  const seconds = Math.floor((now - startTime) / 1000);
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
@@ -243,13 +244,17 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 /** `● autospawn | ○ autoclose | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
 const panelSwitches = (panel: PanelState) =>
   `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
-/** Bold `🦆 ● flock`: the duck, flock mode's dot, the name; QO-2: `🦆🟢 flock` with emoji on (as wide). */
-const flockName = (duck: string, on: boolean) => `${BOLD}${duck}${RST}${flair("", " ")}${switchDot(on)} ${BOLD}flock${RST}`;
+/**
+ * Bold `🦆 ● flock`: the duck, flock mode's dot, the name; QO-2: `🦆🟢 flock` with emoji on (as wide). `pad`: what the
+ * waddle's frame leaves over, after the name, so the title keeps its width between frames.
+ */
+const flockName = ([duck, pad]: readonly [string, string], on: boolean) => `${BOLD}${duck}${RST}${glyphsOn() ? "" : " "}${switchDot(on)} ${BOLD}flock${RST}${pad}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
-function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
+function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): readonly [string, string] {
   const working = !still && states.some((state) => WIDGET_PHASE[state] === "working");
-  return working ? DUCK_FRAMES[Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length] : "🦆";
+  const frame = Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length;
+  return working ? [DUCK_FRAMES[frame], " ".repeat(DUCK_FRAMES.length - 1 - frame)] : ["🦆", ""];
 }
 
 /** Header title: duck, flock mode's dot and name, the goal badge (HL-2: its status, never the objective), the state counts (glyph counts when `short`) and DX-3's `• N unread` (`•N` when `short`). */
@@ -391,7 +396,8 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
     done: `${name} is ${flair(QUIPS.flySouth, PALETTE.done.word)} · /flock then c${flair(" to close")}`,
   }[urgent.attention];
   const swatch = attentionSwatch(urgent.attention);
-  return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : glyphOf(swatch)} ${text}${RST}`;
+  const glyph = urgent.attention === "reported" ? "✋" : urgent.attention === "failed" && urgent.state === "stalled" ? widgetGlyph("stalled", 0, true) : glyphOf(swatch);
+  return `${BOLD}${swatch.ansi}${glyph} ${text}${RST}`;
 }
 
 /** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
@@ -458,7 +464,9 @@ function reviewerText({ agent, state, reviewing }: PanelRow, now: number, top = 
   const trouble = WIDGET_PHASE[state] === "working" ? "" : ` · ${WIDGET_STATE_NAMES[state]}`;
   const record = reviewRecord(agent.registryDir, reviewing!.id);
   const model = modelText(record && reviewModel(agent.registryDir, record), true);
-  const head = top ? ` ${glyph} ${reviewing!.id} of ${reviewing!.child}` : `   ↳ ${glyph} ${reviewing!.id}`;
+  // rv-24: with emoji glyphs a reviewer's glyph takes the child rows' glyph column (after `1› `), nested or not.
+  const gutter = glyphsOn() ? focusKeyTag(undefined) : "";
+  const head = top ? ` ${gutter}${glyph} ${reviewing!.id} of ${reviewing!.child}` : `${gutter ? "  " : "   "}↳ ${glyph} ${reviewing!.id}`;
   return paintReview("reviewing", `${head} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))} · ${model}${trouble} `);
 }
 
@@ -484,7 +492,7 @@ function panelRowLines(row: PanelRow, width: number, now: number, mode: "detaile
 
 /** A child row's one line: its glyph, time, identity and orders on the left, its state and review on the right. */
 function rowParts({ agent, state, label, review, key }: PanelRow, now: number): { left: string; right: string } {
-  const elapsed = formatElapsedMMSS(agent.startTime);
+  const elapsed = formatElapsedMMSS(agent.startTime, now);
   // The checkout lives on the child's own card; the row stays one line.
   // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
   const tag = agent.intent || (agent.agent !== "repo" ? agent.agent : undefined);
@@ -495,15 +503,6 @@ function rowParts({ agent, state, label, review, key }: PanelRow, now: number): 
   const stateText = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
   const right = review ? `${stateText.replace(/ (\x1b\[0m)$/, "$1")} ${reviewChip(review)} ` : stateText;
   return { left, right };
-}
-
-/** QO-2: every row and nested reviewer line fits `width` whole: else the panel is drawn plain, so glyph columns never mix. */
-function rowsFit(rows: PanelRow[], nested: Map<string, PanelRow[]>, width: number, now: number): boolean {
-  return rows.every((row) => {
-    if (row.reviewing) return visibleWidth(reviewerText(row, now, true)) <= width - 2;
-    const { left, right } = rowParts(row, now);
-    return visibleWidth(left) + visibleWidth(right) <= width - 2 && (nested.get(row.agent.name) ?? []).every((reviewer) => visibleWidth(reviewerText(reviewer, now)) <= width - 2);
-  });
 }
 
 function rowLines(row: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
@@ -535,19 +534,23 @@ function rowLines(row: PanelRow, width: number, now: number, mode: "detailed" | 
  */
 export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
   if (width <= 0) return [];
-  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆${flair("⚫", " ○")} flock · /fl${RST}`, stats, width)];
+  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆${glyphsOn() ? "⚫" : " ○"} flock · /fl${RST}`, stats, width)];
   const now = Date.now();
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    const text = fitted(() => `${flockName("🦆", true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, (rich) => fitsWithBits(rich, stats, width - 1));
+    const text = fitted(() => `${flockName(["🦆", ""], true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, (rich) => fitsWithBits(rich, stats, width - 1));
     const line = lineWithBits(text, stats, width);
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
+  // QO-2 (rv-24): the emoji glyphs only while the panel's layout is plain's (same lines, rows, order, snippets), on every render.
+  return sameLayout(() => framedPanel(agents, width, phases, panel, now, recap, termRows, stats));
+}
+
+/** The framed panel: header, goal, rows within the line budget, hint. */
+function framedPanel(agents: RunningSubagent[], width: number, phases: Map<string, string>, panel: PanelState, now: number, recap: string | undefined, termRows: number | undefined, stats: string[]): string[] {
   const { rows: ordered, nested } = orderedChildRows(agents, phases, now);
-  // QO-2: the emoji layout only when every row fits with it; else the whole panel plain, decided on every render.
-  if (emojiOn() && !rowsFit(ordered, nested, width, now)) return plainly(() => renderFlockPanelLines(agents, width, phases, panel, termRows, stats));
   const lines: string[] = [panelHeader(ordered.map((row) => row.state), width, now, panel)];
   if (panel.goal) {
     const checks = `${ICON_DIM} · ${goalChecks(panel.goal)}${RST} `;

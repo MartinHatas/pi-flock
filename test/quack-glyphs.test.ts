@@ -2,17 +2,19 @@
 // badge, the narrow header counts and the legend, every glyph slot 2 columns. A layout whose emoji don't fit is drawn
 // plain, all of it at once. The rest of the suite runs with emoji off (helpers.ts): those are the off snapshots.
 import { child, fixture, lead, registryDir, report, repo, strip } from "./review-fixtures.ts";
+import { at, busy, flock, GOAL, NOW, PHASES, skeleton, STRUCTURE, WIDTHS } from "./quack-fixtures.ts";
 import { until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { setEmoji } from "../pi-extension/subagents/flair.ts";
+import { plainGlyphs, setEmoji } from "../pi-extension/subagents/flair.ts";
 import { glyphOf, PALETTE, REPORTED_PALETTE, REVIEW_CAP_TEXT, REVIEW_PALETTE, reviewGlyph, switchDot } from "../pi-extension/subagents/palette.ts";
 import { goalBadgeLabel } from "../pi-extension/subagents/goal.ts";
-import { dashboardView, legendLines, panelHeader, renderFlockPanelLines, widgetGlyph, WIDGET_PHASE } from "../pi-extension/subagents/panel.ts";
+import { dashboardView, legendLines, panelHeader, panelLineBudget, renderFlockPanelLines, widgetGlyph, WIDGET_PHASE } from "../pi-extension/subagents/panel.ts";
 import { dashboardPlace, FlockDashboard, HOME, TABS } from "../pi-extension/subagents/flock-dashboard.ts";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
+import { FlockSettings } from "../pi-extension/subagents/flock-settings.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { deliverPendingReport } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
@@ -25,38 +27,16 @@ afterEach(() => {
   runningSubagents.clear();
 });
 
-const NOW = 1_200_000;
-function at<T>(run: () => T): T {
-  const real = Date.now;
-  Date.now = () => NOW;
-  try {
-    return run();
-  } finally {
-    Date.now = real;
-  }
-}
-const WIDTHS = Array.from({ length: 171 }, (_, i) => 30 + i);
 
-/** Eight children, one per state: working, asking you, ready to close, needs approval, interrupted, failed, idle, waiting. */
-function flock(): any[] {
-  const agent = (i: number, name: string, extra: object = {}) => ({
-    id: `c${i}`, name, task: "", agent: "worker", surface: `%9${i}`, startTime: NOW - 61_000, sessionFile: join(fixture.root, `qo2-${i}.jsonl`), interactive: true,
-    statusState: createStatusState({ startTimeMs: NOW - 61_000 }), ...extra,
+
+/** rv-24: the visible column of every glyph in the panel's glyph gutter: child rows (`│ 1› `) and reviewer lines (`↳ `, or on their own row). */
+function glyphGutter(lines: string[]): number[] {
+  return lines.map(strip).flatMap((line) => {
+    const reviewer = /rv-\d+ (of \S+ )?reviewing/.test(line);
+    const at = /^│ \d› /.exec(line) ?? (reviewer ? /^│ +↳ /.exec(line) ?? /^│ +/.exec(line) : null);
+    return at ? [visibleWidth(at[0])] : [];
   });
-  return [
-    agent(1, "api", { activity: { lastText: "running the suite" } }),
-    agent(2, "web", { questions: new Map([["q-2", { audience: "user", question: "Ship v1 or v2?" }]]) }),
-    agent(3, "db", { persistent: true, lastReport: { re: "wo-1", status: "done", chip: "done", text: "Status: done" } }),
-    agent(4, "ops"),
-    agent(5, "docs"),
-    agent(6, "cli"),
-    agent(7, "ui"),
-    agent(8, "sdk", { persistent: true, lastReport: { re: "wo-2", status: "partial", chip: "partial", text: "Status: partial" } }),
-  ];
 }
-const PHASES = new Map([["%91", "working"], ["%92", "question"], ["%93", "done"], ["%94", "approval"], ["%95", "interrupted"], ["%96", "failed"], ["%97", "ready"], ["%98", "reported"]]);
-const GOAL = { objective: "Ship odds v2", criteria: ["tests"], accepted: [true], status: "active", ticket: "ABC-1" } as any;
-
 /** A child row of the panel: `│ 1› <glyph> 01:01  …`; the visible columns where its glyph and its time start. */
 function rowColumns(line: string): { glyph: number; time: number } | undefined {
   const text = strip(line);
@@ -119,7 +99,7 @@ describe("QO-2: the panel", () => {
   it("header counts: words when wide, `1🦆 1❓ …` when narrow, then plain glyph counts", () => {
     const header = (width: number) => strip(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL })));
     // A child works: the duck waddles before the dot.
-    assert.match(header(200), /^╭ 🦆[ ·]*🟢 flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
+    assert.match(header(200), /^╭ 🦆·{0,2}🟢 flock {0,2} · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
     const shorts = WIDTHS.map(header).filter((line) => /\d🦆/.test(line));
     assert.ok(shorts.length, "some width shows the emoji counts");
     for (const line of shorts) assert.match(line, /1🦆 1❓ 1💤 1🏁/, line);
@@ -138,6 +118,7 @@ describe("QO-2: the panel", () => {
       ["no children", () => WIDTHS.map((width) => renderFlockPanelLines([], width, new Map(), { flockOn: true, autoSpawn: false }, 40, ["main"]))],
       ["goal only", () => WIDTHS.map((width) => renderFlockPanelLines([], width, new Map(), { flockOn: true, autoSpawn: false, goal: GOAL }))],
       ["nested reviewer", () => WIDTHS.map((width) => renderFlockPanelLines([t.api, t.rv], width, t.phases, { flockOn: true, autoSpawn: false, reviewMode: "always" } as any))],
+      ["top-level reviewer", () => WIDTHS.map((width) => at(() => renderFlockPanelLines([t.rv as any, ...flock().slice(1, 2)], width, new Map([...t.phases, ...PHASES]), { flockOn: true, autoSpawn: false } as any)))],
     ];
     for (const [kind, renders] of cases) {
       renders().forEach((lines, i) => {
@@ -146,25 +127,23 @@ describe("QO-2: the panel", () => {
         assert.ok(framed, `${kind} at ${width}:\n${lines.map(strip).join("\n")}`);
         const columns = new Set(lines.map(rowColumns).filter(Boolean).map((column) => JSON.stringify(column)));
         assert.ok(columns.size <= 1, `${kind} at ${width}: ${[...columns]}`);
+        // With emoji glyphs, reviewer lines share the child rows' glyph column.
+        if (STRUCTURE.test(lines.map(strip).join("\n"))) assert.ok(new Set(glyphGutter(lines)).size <= 1, `${kind} at ${width}:\n${lines.map(strip).join("\n")}`);
       });
     }
     // The reviewer's line under its subject, with the owl or the spinner as its glyph.
     const nested = renderFlockPanelLines([t.api, t.rv], 120, t.phases, { flockOn: true, autoSpawn: false, reviewMode: "always" } as any).map(strip);
-    assert.match(nested.find((line) => line.includes("↳"))!, /^│   ↳ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]  rv-1 reviewing \d+s · gpt-6\.2-sol/);
+    assert.match(nested.find((line) => line.includes("↳"))!, /^│  ↳ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]  rv-1 reviewing \d+s · gpt-6\.2-sol/);
   });
 
-  it("too narrow for the emoji: the whole panel is drawn plain, as with emoji off", () => {
+  it("too narrow for the emoji: the whole panel is drawn with the plain glyphs (rv-24: its flair as the switch says)", () => {
     let plain = 0;
     for (const width of WIDTHS) {
-      const on = at(() => renderFlockPanelLines(flock(), width, PHASES, { flockOn: true, autoSpawn: false, goal: GOAL }, 60));
-      setEmoji(false);
-      const off = at(() => renderFlockPanelLines(flock(), width, PHASES, { flockOn: true, autoSpawn: false, goal: GOAL }, 60));
-      setEmoji(true);
-      const emoji = on.some((line) => /[❓🛂⏳🛑🍳💤🏁🧊]/u.test(strip(line).slice(0, 8)));
-      if (!emoji) {
-        plain++;
-        assert.deepEqual(on, off, `${width}`);
-      }
+      const render = () => at(() => renderFlockPanelLines(flock(), width, PHASES, { flockOn: true, autoSpawn: false, goal: GOAL }, 60));
+      const on = render();
+      const glyphs = plainGlyphs(render);
+      if (JSON.stringify(on) === JSON.stringify(glyphs)) plain++;
+      else assert.equal(skeleton(on).join("\n"), skeleton(glyphs).join("\n"), `${width}`);
     }
     assert.ok(plain > 0 && plain < WIDTHS.length, `${plain} plain widths`);
   });
@@ -224,17 +203,13 @@ describe("QO-2: the dashboard", () => {
     }
   });
 
-  it("a list row too wide for its emoji: the whole dashboard is drawn plain", () => {
+  it("a list row too wide for its emoji: the whole dashboard is drawn with the plain glyphs; else its layout is theirs", () => {
     let plain = 0;
     for (const width of WIDTHS) {
       const on = dashboard("children").render(width);
-      setEmoji(false);
-      const off = dashboard("children").render(width);
-      setEmoji(true);
-      if (!on.some((line) => /[❓🛂⏳🛑🍳💤🏁🧊]/u.test(strip(line)))) {
-        plain++;
-        assert.deepEqual(on, off, `${width}`);
-      }
+      const glyphs = plainGlyphs(() => dashboard("children").render(width));
+      if (JSON.stringify(on) === JSON.stringify(glyphs)) plain++;
+      else assert.equal(skeleton(on).join("\n"), skeleton(glyphs).join("\n"), `${width}`);
     }
     assert.ok(plain > 0 && plain < WIDTHS.length, `${plain} plain widths`);
   });
@@ -268,3 +243,45 @@ describe("QO-2: the legend", () => {
     }
   });
 });
+
+// rv-24: emoji may never change a layout compared with plain glyphs: same lines, rows, order and snippets.
+
+
+describe("rv-24: emoji never change the layout", () => {
+  it("P1-1: six children at 62×27: the emoji panel keeps plain's rows, order and inline snippets, or is drawn plain", () => {
+    // Five interrupted children with a snippet each and one asking (the review's case: on 841df48 the emoji pushed
+    // the first snippet onto a line of its own, overflowing the panel's nine lines).
+    const panel = { flockOn: true, autoSpawn: false };
+    const six = () => busy(6);
+    const phases = new Map([...PHASES.keys()].slice(0, 6).map((surface, i) => [surface, i === 1 ? "question" : "interrupted"]));
+    const on = at(() => renderFlockPanelLines(six(), 62, phases, panel, 27));
+    setEmoji(false);
+    const off = at(() => renderFlockPanelLines(six(), 62, phases, panel, 27));
+    setEmoji(true);
+    const body = (lines: string[]) => skeleton(lines.slice(1, -1));
+    assert.ok(!STRUCTURE.test(on.slice(1, -1).map(strip).join("\n")) || JSON.stringify(body(on)) === JSON.stringify(body(off)), `on:\n${on.map(strip).join("\n")}\noff:\n${off.map(strip).join("\n")}`);
+    assert.equal(on.length, off.length);
+  });
+
+  it("P1-2: a nested reviewer's glyph sits in its subject's glyph column", async () => {
+    const t = await reviewing();
+    setEmoji(true);
+    const lines = renderFlockPanelLines([t.api, t.rv], 120, t.phases, { flockOn: true, autoSpawn: false, reviewMode: "always" } as any).map(strip);
+    const subject = lines.find((line) => /^│ \d› /.test(line))!;
+    const reviewer = lines.find((line) => line.includes("↳") && line.includes("rv-1 reviewing"))!;
+    const glyphAt = (line: string, after: RegExp) => visibleWidth(line.slice(0, line.search(after)));
+    assert.equal(glyphAt(reviewer, /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏🦉]/u), glyphAt(subject, /🏁/u), `${subject}\n${reviewer}`);
+  });
+
+  it("P1-3: Settings at every width: one glyph mode for the whole switch column", () => {
+    const view = () => ({ flockOn: true, autoSpawn: false, autoClose: true, emoji: true, recap: { on: true, delaySeconds: 60 } });
+    for (let width = 20; width <= 60; width++) {
+      const rows = new FlockSettings({ requestRender() {} }, view, () => true, () => {}).lines(width).map(strip);
+      const dots = rows.flatMap((row) => [...row.matchAll(/[●○🟢⚫]/gu)].map((match) => match[0]));
+      const emoji = dots.filter((dot) => dot === "🟢" || dot === "⚫").length;
+      assert.ok(emoji === 0 || emoji === dots.length, `${width}:\n${rows.join("\n")}`);
+    }
+  });
+});
+
+

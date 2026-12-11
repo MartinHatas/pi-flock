@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { FlockEvent } from "./events.ts";
 
@@ -17,6 +18,9 @@ export type EmojiMode = (typeof EMOJI_MODES)[number];
 let on = true;
 export const emojiOn = (): boolean => on;
 export const setEmoji = (next: boolean) => { on = next; };
+/** QO-2: the structure's emoji (state glyphs, switches, goal badge) apart from the flair: off inside plainGlyphs. */
+let glyphs = true;
+export const glyphsOn = (): boolean => on && glyphs;
 
 /** The catalog: every emoji the UI adds. */
 export const QUACK = {
@@ -60,8 +64,36 @@ export function both(render: () => string): Flaired {
 /** The form of `text` to draw in `width` columns: the rich one when it fits. */
 export const pick = (text: Flaired, width: number): string => (typeof text === "string" ? text : visibleWidth(text.rich) <= width ? text.rich : text.plain);
 
+/** QO-2: `render()` with the plain glyphs, its flair as the switch says. */
+export function plainGlyphs<T>(render: () => T): T {
+  if (!glyphsOn()) return render();
+  glyphs = false;
+  try {
+    return render();
+  } finally {
+    glyphs = true;
+  }
+}
+
 /** QO-2: a glyph slot, 2 columns while on (a 1-column glyph gets a space after it), the glyph as it is while off. */
-export const slot = (glyph: string): string => (on && visibleWidth(glyph) < 2 ? `${glyph} ` : glyph);
+export const slot = (glyph: string): string => (glyphsOn() && visibleWidth(glyph) < 2 ? `${glyph} ` : glyph);
+
+/** Every glyph, emoji or plain, the spinner, and the flair's stand-ins (`⌂`, `•`): what may differ between the two layouts. */
+const GLYPH_CHARS = /[\p{Extended_Pictographic}\u2800-\u28FF?◆●✓Ⅱ✗○◇◈◌◉↻!–⌂•◎]/gu;
+/** A layout read without its glyphs, spacing and box fill. */
+const skeleton = (lines: string[]) => lines.map((line) => stripVTControlCharacters(line).replace(GLYPH_CHARS, "").replace(/[\s─]+/g, " ").trim()).join("\n");
+
+/**
+ * QO-2 (rv-24): emoji never change a layout. `render()` with the emoji glyphs and with the plain ones; the emoji lines only
+ * when they read the same as the plain ones but for the glyphs (the same lines, rows, order, snippets and cuts), else the
+ * plain ones. One comparison for a whole surface, on every render.
+ */
+export function sameLayout(render: () => string[]): string[] {
+  if (!glyphsOn()) return render();
+  const rich = render();
+  const plain = plainGlyphs(render);
+  return skeleton(rich) === skeleton(plain) ? rich : plain;
+}
 
 /** `on` text while emoji are on, else `off` (the plain text). */
 export const flair = (onText: string, offText = ""): string => (on ? onText : offText);

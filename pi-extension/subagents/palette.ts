@@ -4,7 +4,7 @@
  * child) stays the pane badge colour in tmux.ts; this palette only says what state a child is in.
  * The keys are the `@pi-child-phase` values; only `word` is shown to the user.
  */
-import { emojiOn, slot } from "./flair.ts";
+import { glyphsOn, slot } from "./flair.ts";
 
 export type StatePhase = "working" | "question" | "approval" | "reported" | "done" | "interrupted" | "failed" | "ready";
 
@@ -81,7 +81,7 @@ const REVIEW_CAP: Swatch = { ...REVIEW_PALETTE.skipped, emoji: "🧢" };
  * QO-2: a swatch's glyph as the emoji switch says: its emoji, or its glyph padded to 2 columns (every glyph slot is 2
  * columns while on); its plain glyph while off. Emoji ignore the foreground colour: the state word beside it keeps it.
  */
-export const glyphOf = (swatch: Pick<Swatch, "glyph" | "emoji">): string => (emojiOn() ? swatch.emoji ?? slot(swatch.glyph) : swatch.glyph);
+export const glyphOf = (swatch: Pick<Swatch, "glyph" | "emoji">): string => (glyphsOn() ? swatch.emoji ?? slot(swatch.glyph) : swatch.glyph);
 /** A review state's glyph: the cap's for a skip by the review cap. */
 export const reviewGlyph = (state: { phase: ReviewPhase; text: string }): string =>
   glyphOf(state.phase === "skipped" && state.text === REVIEW_CAP_TEXT ? REVIEW_CAP : REVIEW_PALETTE[state.phase] ?? REVIEW_PALETTE.failed);

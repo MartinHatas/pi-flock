@@ -1,8 +1,8 @@
-import { matchesKey } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, paintReviewMode, RESET, switchDot } from "./palette.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
-import { fit, flair, QUACK } from "./flair.ts";
+import { flair, QUACK, sameLayout } from "./flair.ts";
 
 /**
  * FS-1: the flock settings rows (DX-7: the dashboard's Settings tab, `/flock settings`, `,`). ↑↓ pick a row, Space / ←→
@@ -58,7 +58,7 @@ export function settingValue(row: SettingsRow, view: SettingsView): string {
     case "rounds": return `‹ ${(view.reviewRounds ?? 1) === Infinity ? "unlimited" : view.reviewRounds ?? 1} ›`;
     case "recap": return view.recap ? `${dot(view.recap.on)} · ${view.recap.delaySeconds} s` : dim("unavailable");
     case "transcript": return TRANSCRIPT_MODES.map((mode) => (mode === (view.transcript ?? "compact") ? `[${mode}]` : dim(mode))).join("  ");
-    case "emoji": return `${dot(view.emoji ?? true)}${flair(` ${QUACK.duck} quack ops`)}`;
+    case "emoji": return dot(view.emoji ?? true);
   }
 }
 
@@ -102,14 +102,20 @@ export class FlockSettings {
     this.tui.requestRender();
   }
 
-  /** One line per setting: ` › delegate     ● on`; QO-1: a row whose flair doesn't fit `width` is drawn plain. */
+  /**
+   * One line per setting, cut to `width`: ` › delegate     ● on`. QO-1: the emoji row's quip only while it fits beside
+   * it; rv-24: then one glyph mode for the whole switch column (sameLayout).
+   */
   lines(width = Infinity): string[] {
     const view = this.view();
-    return SETTINGS_ROWS.map((row, i) => {
+    const cut = (line: string) => (width === Infinity ? line : truncateToWidth(line, width, "…"));
+    return sameLayout(() => SETTINGS_ROWS.map((row, i) => {
       const mark = i === this.index ? `${ACCENT}${BOLD}›${RESET}` : " ";
       // Autospawn and the review gate need delegate on; their setters say so.
       const name = !view.flockOn && (row === "autospawn" || row === "review" || row === "rounds") ? dim(row.padEnd(12)) : row.padEnd(12);
-      return fit(width, () => ` ${mark} ${name} ${settingValue(row, view)}`);
-    });
+      const line = ` ${mark} ${name} ${settingValue(row, view)}`;
+      const quip = row === "emoji" && (view.emoji ?? true) ? flair(` ${QUACK.duck} quack ops`) : "";
+      return cut(quip && visibleWidth(line + quip) <= width ? line + quip : line);
+    }));
   }
 }

@@ -11,7 +11,7 @@ import { TOGGLE_SHORTCUTS, worktreeLine } from "./flock-command.ts";
 import { headerFields, timelineGit, timelineLines, type Timeline, type TimelineEntry } from "./timeline.ts";
 import type { FlockEvent } from "./events.ts";
 import { eventLine, FlockFeed, type FeedJump, type FeedSource } from "./feed.ts";
-import { both, emojiOn, fit, flair, pick, plainly, prefixed, QUACK, QUIPS, slot, TAB_EMOJI, type Flaired } from "./flair.ts";
+import { both, emojiOn, fit, flair, pick, plainGlyphs, plainly, prefixed, QUACK, QUIPS, sameLayout, slot, TAB_EMOJI, type Flaired } from "./flair.ts";
 import { FlockSettings, SETTINGS_HINT, SETTINGS_ROWS, SETTINGS_SHORTCUTS, type SettingsChange, type SettingsRow, type SettingsView } from "./flock-settings.ts";
 import { canPrune, keepReason, type FlockWorktree } from "./worktree.ts";
 
@@ -964,31 +964,23 @@ export class FlockDashboard {
     if (width < 4) return [];
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
-    const view = this.view();
-    // QO-2: emoji glyphs only while every line with a glyph column fits with them; else the whole dashboard plain, decided on every render.
-    if (emojiOn() && !this.glyphsFit(view, width)) return plainly(() => this.draw(this.view(), width));
-    return this.draw(view, width);
+    // QO-2 (rv-24): the Children tab's emoji glyphs only while its layout is plain's (sameLayout), on every render; the
+    // view is built again for the plain glyphs, and the draw starts from the same jump and scroll both times.
+    if (this.place.tab !== "children") return this.draw(this.view(), width);
+    const jump = this.jump;
+    const offsets = new Map(this.place.offsets);
+    return sameLayout(() => {
+      this.jump = jump;
+      this.place.offsets.clear();
+      for (const [key, offset] of offsets) this.place.offsets.set(key, offset);
+      return this.draw(this.view(), width);
+    });
   }
 
   /** The list's width in a dashboard `width` wide: 12–32 columns, always leaving the details at least 2; none when narrow. */
   private listWidth(width: number): number {
     const inner = width - 2;
     return this.narrow ? 0 : Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
-  }
-
-  /**
-   * The Children tab's lines led by a glyph fit on one line each, uncut and unwrapped: the list's child rows, and in the
-   * details Home's Needs you rows or the child's head line (the help decides for itself, helpLines).
-   */
-  private glyphsFit(view: DashboardView, width: number): boolean {
-    if (this.place.tab !== "children") return true;
-    const child = this.current(view);
-    const review = this.currentReview(child);
-    const list = this.listWidth(width);
-    const detail = Math.max(1, (this.narrow ? width - 2 : width - 3 - list) - 1);
-    const rows = this.narrow ? [] : this.items(view, child).filter((item) => item.child && !item.review).map((item) => this.listLabel(view, item, child, review));
-    const details = this.place.help ? [] : child ? [child.closed ? closedHead(child) : childHead(child)] : view.children.filter(needsYou).map(needsLine);
-    return rows.every((line) => visibleWidth(line) <= list) && details.every((line) => visibleWidth(line) <= detail);
   }
 
   private draw(view: DashboardView, width: number): string[] {
@@ -1524,7 +1516,7 @@ function childrenHelp(width: number): string[] {
     dim("REVIEW? dialog: Enter review · e note · d diff · l lead decides · s skip · a always · Esc skip"),
     "",
   ];
-  return emojiOn() && width < LEGEND_EMOJI_WIDTH ? plainly(lines) : lines();
+  return width < LEGEND_EMOJI_WIDTH ? plainGlyphs(lines) : lines();
 }
 
 /** Open the dashboard overlay at `place` (DX-9); resolves with the picked action, or undefined on Esc. */
