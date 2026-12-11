@@ -192,7 +192,7 @@ const PHASES = new Map([["%91", "working"], ["%92", "question"], ["%93", "done"]
 describe("QO-1: the panel with emoji on", () => {
   it("no children: the pond is quiet; off: as before", () => {
     const one = strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]);
-    assert.match(one, /^🦆🟢 flock · 💤 no children, the pond is quiet · ⚫ autospawn/);
+    assert.match(one, /^🦆 ● flock · 💤 no children, the pond is quiet · ○ autospawn/);
     setEmoji(false);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]), /^🦆 ● flock · no children · ○ autospawn/);
   });
@@ -293,7 +293,7 @@ describe("QO-1: the dashboard with emoji on", () => {
     assert.match(screen("worktrees"), /├─ 🪺 Worktrees · 1 · 1 to prune/);
     assert.match(strip(dashboard(dashboardData(), "worktrees", { worktrees: () => [] }).render(200).join("\n")), /🪺 No nests: no flock worktrees/);
     assert.match(screen("goal"), /├─ 🥅 Goal · 2\/2 checks · 🏆 all checks green, ship it \(responsibly\)/);
-    assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +🟢 on 🦆 quack ops/);
+    assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +● on 🦆 quack ops/);
     assert.match(screen("legend"), /├─ 📜 Legend · what the colours mean/);
     assert.ok(legendLines().some((line) => strip(line).startsWith("Quack Ops  decoration only")));
     assert.ok(!legendLines(30).some((line) => strip(line).startsWith("🦆 waddles")), "a Quack Ops line too wide for the tab is left out");
@@ -341,7 +341,7 @@ describe("QO-1: the dashboard with emoji on", () => {
 describe("QO-1: settings row and child card", () => {
   it("the Settings tab's emoji row", () => {
     const rows = new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, emoji: true }), () => true, () => {}, "emoji").lines().map(strip);
-    assert.equal(rows.at(-1), " › emoji        🟢 on 🦆 quack ops");
+    assert.equal(rows.at(-1), " › emoji        ● on 🦆 quack ops");
     setEmoji(false);
     assert.equal(new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, emoji: false }), () => true, () => {}).lines().map(strip).at(-1), "   emoji        ○ off");
   });

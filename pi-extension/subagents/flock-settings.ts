@@ -104,7 +104,7 @@ export class FlockSettings {
 
   /**
    * One line per setting, cut to `width`: ` › delegate     ● on`. QO-1: the emoji row's quip only while it fits beside
-   * it; rv-24: then one glyph mode for the whole switch column (sameLayout).
+   * it; rv-24: sameLayout (QO-3: the switch dots are plain in both modes).
    */
   lines(width = Infinity): string[] {
     const view = this.view();
