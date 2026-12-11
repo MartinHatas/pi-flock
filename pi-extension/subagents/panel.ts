@@ -546,10 +546,11 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
   const closedNames = new Set(closed.map((child) => child.name));
   const known = new Set([...liveNames, ...closedNames]);
   // RN-1: a closed gate reviewer is no row, its review is under its subject; one whose subject is unknown is labelled.
+  // The name rule only for loadouts from before the gate stamped its reviewers (`review` missing, not null).
   const closedRows = closed.flatMap((child) => {
-    const ref = reviewerOf(child);
+    const ref = reviewerOf(child, false);
     if (ref) return known.has(ref.child) ? [] : [{ child, ref }];
-    return child.agent === "reviewer" && legacySubject(child.name, known) ? [] : [{ child, ref }];
+    return child.review === undefined && child.agent === "reviewer" && legacySubject(child.name, known) ? [] : [{ child, ref }];
   });
   return {
     // DX-7: the tabs go between the name and the rest of the title.
@@ -637,9 +638,11 @@ export function dashboardReviews(agent: Pick<RunningSubagent, "name" | "registry
     const chip = paintReview(state.phase, `${REVIEW_PALETTE[state.phase].glyph} ${active ? REVIEW_PALETTE.reviewing.word : state.text}`);
     const since = active ? record.at : record.doneAt ?? record.at;
     const age = since ? ` ${ICON_DIM}· ${formatElapsedDuration(Math.max(0, now - since))}${RST}` : "";
+    const model = reviewModel(agent.registryDir, record);
     return {
       id: record.id,
-      line: `${record.id} r${record.round} @${record.sha.slice(0, 7)} ${chip} ${ICON_DIM}· ${modelText(reviewModel(agent.registryDir, record), true)}${RST}${age}`,
+      line: `${record.id} r${record.round} @${record.sha.slice(0, 7)} ${chip} ${ICON_DIM}· ${modelText(model, true)}${RST}${age}`,
+      ...(model ? { model } : {}),
       ...(active && record.reviewer && live.has(record.reviewer) ? { running: record.reviewer } : {}),
       findings: record.findings ?? [],
     };

@@ -4,7 +4,7 @@ import { fakeTmux, until } from "./helpers.ts";
 import { child, fixture, lead, registryDir, report, repo, strip } from "./review-fixtures.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deliverPendingReport } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
@@ -13,7 +13,7 @@ import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { dashboardView, orderedChildRows, renderFlockPanelLines } from "../pi-extension/subagents/panel.ts";
 import { completionMessage } from "../pi-extension/subagents/watch.ts";
 import { childReviews, reviewGate, reviewModel } from "../pi-extension/subagents/review.ts";
-import { registerName, type ClosedChild } from "../pi-extension/subagents/session.ts";
+import { registerName, SESSION_MODEL_HEAD, SESSION_MODEL_TAIL, sessionModel, type ClosedChild } from "../pi-extension/subagents/session.ts";
 import { launchModelName, resolveLaunchModel } from "../pi-extension/subagents/launch.ts";
 import { messageEvent } from "../pi-extension/subagents/events.ts";
 import { timelineLines } from "../pi-extension/subagents/timeline.ts";
@@ -26,6 +26,7 @@ const running = (name: string, agent: string, review?: any, startTime = Date.now
   id: name, name, agent, task: "", surface: `%${name}`, startTime, interactive: false, persistent: agent !== "reviewer",
   sessionFile: join(fixture.root, `${name}.jsonl`), registryDir: registryDir(), cwd: fixture.root, ...(review ? { review } : {}), statusState: createStatusState({ startTimeMs: startTime }),
 });
+/** A closed child as closedChildren builds it; without `review` its loadout predates RN-1. */
 const closed = (name: string, agent = "repo"): ClosedChild => ({ name, sessionFile: join(fixture.root, `${name}.jsonl`), registryDir: registryDir(), agent, autoExit: agent === "reviewer" });
 /** A reviewer session file that ran `model` (provider/id) at `thinking`. */
 const session = (file: string, provider: string, id: string, thinking?: string) => writeFileSync(file, [
@@ -49,6 +50,8 @@ async function reviewing() {
 }
 
 const names = (view: ReturnType<typeof dashboardView>) => view.children.map((item) => item.name);
+/** The background reads (setImmediate) are done. */
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("RN-1 nesting", () => {
   it("a live reviewer of a live subject: nested in the panel, listed under the subject in the dashboard, no number", async () => {
@@ -106,6 +109,33 @@ describe("RN-1 nesting", () => {
     assert.deepEqual(names(dashboardView([api], panel, new Map(), [closed("review-api", "reviewer")])), ["api"]);
     // A repo child that happens to be named review-api is not a reviewer.
     assert.deepEqual(names(dashboardView([api], panel, new Map(), [closed("review-api", "repo")])), ["api", "review-api"]);
+  });
+
+  it("rv-22 #1: a raw reviewer launched since RN-1 (loadout `review: null`) stays a row after it exits, whatever its name", () => {
+    lead();
+    const raw = { ...closed("review-api", "reviewer"), review: null };
+    assert.deepEqual(names(dashboardView([running("api", "repo")], panel, new Map(), [raw])), ["api", "review-api"]);
+    assert.deepEqual(names(dashboardView([], panel, new Map(), [closed("api"), { ...raw, name: "review-api-2" }])), ["api", "review-api-2"]);
+    // The gate's own, stamped with its review, is no row even without a record.
+    const gate = { ...closed("review-api", "reviewer"), review: { id: "rv-7", child: "api" } };
+    assert.deepEqual(names(dashboardView([], panel, new Map(), [closed("api"), gate])), ["api"]);
+  });
+
+  it("rv-22 #2: a finished gate reviewer reopened with subagent_message is a child of its own: numbered, focusable, not nested", async () => {
+    const t = await reviewing();
+    completionMessage(t.rv, { name: t.rv.name, task: "", summary: "Merge verdict: OK", exitCode: 0, elapsed: 1 });
+    // The reopened pane: same name, no review ref (resume doesn't carry it), its record done.
+    const reopened = running("review-api", "reviewer");
+    const phases = new Map([[t.api.surface, "working"], [reopened.surface, "working"]]);
+    const { rows, nested } = orderedChildRows([t.api, reopened], phases, Date.now());
+    assert.deepEqual(rows.map((row) => [row.agent.name, row.key]), [["api", 1], ["review-api", 2]]);
+    assert.equal(nested.size, 0);
+    const view = dashboardView([t.api, reopened], panel, phases);
+    assert.deepEqual(names(view), ["api", "review-api"]);
+    assert.equal(strip(view.children[1].identity).includes("rv-1"), false, "not labelled as a review");
+    // While a review it runs is still active, the same record does nest it.
+    childReviews(registryDir(), "api")[0].state = "running";
+    assert.deepEqual(orderedChildRows([t.api, reopened], phases, Date.now()).rows.map((row) => row.agent.name), ["api"]);
   });
 
   it("a raw reviewer the lead spawned (no ref, no record, no name match) is a normal numbered child", () => {
@@ -185,6 +215,35 @@ describe("RN-1 model", () => {
     assert.equal((swapped.message.details as any).review.model, "anthropic/claude-5:medium");
   });
 
+  it("rv-22 #3: sessionModel reads only the session's start and end: a long session's middle is never read", () => {
+    const file = join(fixture.root, "long.jsonl");
+    const filler = (n: number) => Array.from({ length: n }, (_, i) => JSON.stringify({ type: "custom", id: `f${i}`, data: "x".repeat(10_000) }));
+    const line = (entry: object) => JSON.stringify(entry);
+    writeFileSync(file, [
+      line({ type: "session", id: "s" }),
+      line({ type: "model_change", id: "a", provider: "openai", modelId: "o5" }),
+      line({ type: "thinking_level_change", id: "b", thinkingLevel: "high" }),
+      ...filler(100),
+      line({ type: "model_change", id: "m", provider: "middle", modelId: "only-in-the-middle" }),
+      ...filler(100),
+    ].join("\n") + "\n");
+    assert.ok(statSync(file).size > SESSION_MODEL_HEAD + SESSION_MODEL_TAIL + 500_000);
+    assert.deepEqual(sessionModel(file), { model: "openai/o5", thinking: "high" }, "the start's model: the middle is past the read");
+    // The end wins over the start.
+    appendFileSync(file, line({ type: "message", id: "z", message: { role: "assistant", provider: "anthropic", model: "claude-5", content: [] } }) + "\n");
+    assert.deepEqual(sessionModel(file), { model: "anthropic/claude-5", thinking: "high" });
+  });
+
+  it("rv-22 #4: a session that ran with thinking off clears the launch's suffix at finish", async () => {
+    const t = await reviewing();
+    childReviews(registryDir(), "api")[0].model = `${MODEL}:high`;
+    session(t.rv.sessionFile, "github-copilot", "gpt-6.2-sol", "off");
+    assert.deepEqual(sessionModel(t.rv.sessionFile), { model: MODEL, thinking: "off" }, "off is a level, not a missing one");
+    const final = completionMessage(t.rv, { name: t.rv.name, task: "", summary: "Merge verdict: OK", exitCode: 0, elapsed: 1 });
+    assert.equal(childReviews(registryDir(), "api")[0].model, MODEL);
+    assert.match((final.message.content as string).split("\n")[0], / · by github-copilot\/gpt-6\.2-sol$/);
+  });
+
   it("legacy records: the model from the reviewer's session file via the registry, else `model not recorded`", async () => {
     const t = await reviewing();
     const record = childReviews(registryDir(), "api")[0];
@@ -192,12 +251,21 @@ describe("RN-1 model", () => {
     const file = join(fixture.root, "legacy-review.jsonl");
     registerName(registryDir(), "review-api", { sessionFile: file, sessionId: null });
     session(file, "openai", "o5", "high");
+    // rv-22 #3: never read on the render path: the first frame says `model not recorded`, the read follows in the background.
+    assert.match(strip(dashboardView([t.api], panel, t.phases).children[0].reviews![0].line), / · model not recorded · /);
+    await tick();
     assert.equal(reviewModel(registryDir(), record), "openai/o5:high");
-    assert.match(strip(dashboardView([t.api], panel, t.phases).children[0].reviews![0].line), / · o5:high · /);
+    const view = dashboardView([t.api], panel, t.phases);
+    assert.match(strip(view.children[0].reviews![0].line), / · o5:high · /);
+    assert.equal(view.children[0].reviews![0].model, "openai/o5:high", "the timeline's cache key changes with it");
     const other = { ...record, id: "rv-9", reviewer: "review-gone" };
+    reviewModel(registryDir(), other);
+    await tick();
     assert.equal(reviewModel(registryDir(), other), undefined);
     record.reviewer = "review-gone";
     record.id = "rv-8";
+    dashboardView([t.api], panel, t.phases);
+    await tick();
     assert.match(strip(dashboardView([t.api], panel, t.phases).children[0].reviews![0].line), / · model not recorded · /);
   });
 

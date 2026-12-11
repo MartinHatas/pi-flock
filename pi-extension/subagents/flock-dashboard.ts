@@ -78,10 +78,10 @@ export type DashboardChild = {
   unread?: boolean;
 };
 /**
- * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · 3m`); `running`: its reviewer's
- * name while its pane is live; `findings`: its P0/P1 headlines.
+ * One review of a child: `line` is painted (`rv-2 r2 @abc1234 ✗ BLOCK 1·P0 2·P1 · gpt-5 · 3m`); `running`: its reviewer's
+ * name while its pane is live; `findings`: its P0/P1 headlines; `model`: the one it ran, when known.
  */
-export type DashboardReview = { id: string; line: string; running?: string; findings: string[] };
+export type DashboardReview = { id: string; line: string; running?: string; findings: string[]; model?: string };
 export type DashboardView = {
   /** Painted `🦆 ● flock`: the title's start, before the tabs. */
   name?: string;
@@ -1170,7 +1170,8 @@ export class FlockDashboard {
   /** The selected child's details: its header and live state, then its timeline (cached; anchors shifted under the header). */
   private details(view: DashboardView, child: DashboardChild, width: number): { lines: string[]; anchors: Map<string, number>; entries?: TimelineEntry[] } {
     const key = [child.name, child.closed ? "closed" : "", view.stamp ?? "", openOrderIds(child).join(","), child.report?.chip ?? "",
-      (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}`).join(",")].join("|");
+      // A legacy review's model is read in the background (RN-1): the timeline is rebuilt once it is in.
+      (child.reviews ?? []).map((review) => `${review.id}:${review.running ?? ""}:${review.model ?? ""}`).join(",")].join("|");
     if (this.built?.key !== key) this.built = { key, timeline: view.timeline?.(child.name) };
     const timeline = this.built.timeline;
     const head = wrapAll(child.closed ? closedLines(child, timeline) : detailLines(child, width - 1, timeline), width);

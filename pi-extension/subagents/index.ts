@@ -1267,6 +1267,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const running = await launchSubagent({ agent: "reviewer", name, task, cwd }, ctx, {
         model,
         signal,
+        review,
         register: (sessionFile) => registerNameOrThrow(registryDir, name, { sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: tmuxSocket() }),
       }).catch((error) => {
         unregisterName(registryDir, name);

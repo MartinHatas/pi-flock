@@ -820,12 +820,12 @@ function verdictLine(record: Pick<ReviewRecord, "verdict" | "rawVerdict" | "p0" 
 
 /**
  * RN-1: the model the reviewer's session actually ran, when it differs from `recorded`: another `provider/model`, or the
- * same one with another thinking level. A session without a thinking level keeps the recorded one.
+ * same one with another thinking level (`off`: no suffix). A session with no thinking level recorded keeps the recorded one.
  */
 function actualModel(sessionFile: string | undefined, recorded: string | undefined): string | undefined {
   const actual = sessionFile ? sessionModel(sessionFile) : undefined;
   if (!actual) return;
-  const full = actual.thinking ? `${actual.model}:${actual.thinking}` : actual.model;
+  const full = actual.thinking && actual.thinking !== "off" ? `${actual.model}:${actual.thinking}` : actual.model;
   if (recorded === full || (!actual.thinking && recorded?.startsWith(`${actual.model}:`))) return;
   return full;
 }
@@ -834,28 +834,32 @@ function actualModel(sessionFile: string | undefined, recorded: string | undefin
 const derivedModels = new Map<string, string | undefined>();
 
 /**
- * RN-1: the model a review ran on: recorded, else (a record from before RN-1) read once from its reviewer's session file
- * via the registry, while that file exists. Undefined: `model not recorded`.
+ * RN-1: the model a review ran on: recorded, else (a record from before RN-1) read from its reviewer's session file via
+ * the registry, while that file exists. The read is bounded (session.ts sessionModel) and never on the render path: the
+ * first call schedules it and returns undefined (`model not recorded`), and the panel and dashboard repaint once it is in.
  */
 export function reviewModel(registryDir: string | undefined, record: ReviewRecord): string | undefined {
   if (record.model || !record.reviewer || !registryDir) return record.model;
   const key = `${registryDir}\0${record.id}`;
-  if (!derivedModels.has(key)) {
-    const actual = actualModel(readNameRegistry(registryDir)[record.reviewer]?.sessionFile, undefined);
-    // A reviewer still launching has no session yet: ask again later.
-    if (!actual && record.state === "starting") return;
-    derivedModels.set(key, actual);
-  }
-  return derivedModels.get(key);
+  // A reviewer still launching has no session yet: ask again later.
+  if (derivedModels.has(key) || record.state === "starting") return derivedModels.get(key);
+  derivedModels.set(key, undefined);
+  const reviewer = record.reviewer;
+  setImmediate(() => {
+    derivedModels.set(key, actualModel(readNameRegistry(registryDir)[reviewer]?.sessionFile, undefined));
+    if (derivedModels.get(key)) updateWidget();
+  });
 }
 
 /**
  * RN-1: what a child reviews, when it is a gate reviewer: its live review ref, else the review record naming it as the
- * reviewer (a reviewer from before its ref was kept). Undefined for any other child.
+ * reviewer. For a live child (`live`) only a starting or running review counts: a finished reviewer reopened with
+ * subagent_message is a child of its own. Undefined for any other child.
  */
-export function reviewerOf(child: Pick<RunningSubagent, "name" | "registryDir"> & { review?: ReviewRef }): { id: string; child: string } | undefined {
+export function reviewerOf(child: Pick<RunningSubagent, "name" | "registryDir"> & { review?: ReviewRef | null }, live = true): { id: string; child: string } | undefined {
   if (child.review) return child.review;
-  return Object.values(store(child.registryDir).reviews).find((record) => record.reviewer === child.name);
+  return Object.values(store(child.registryDir).reviews)
+    .find((record) => record.reviewer === child.name && (!live || record.state === "starting" || record.state === "running"));
 }
 
 /** A review by its id. */

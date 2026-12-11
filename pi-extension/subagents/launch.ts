@@ -318,7 +318,8 @@ type LaunchContext = { sessionManager: { getSessionFile(): string | null | undef
  * `register`: called with the child's session file before its pane opens; a throw fails the launch. `model`: from resolveLaunchModel.
  * `signal`: aborted before the command is sent (e.g. a lead reload during the shell-ready delay), the launch fails and its pane is closed.
  */
-type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal };
+/** `review`: the gate's reviewer launch, stamped on its loadout (RN-1). */
+type LaunchOptions = { surface?: string; sourceCwd?: string; register?: (sessionFile: string) => void; model?: LaunchModel; signal?: AbortSignal; review?: { id: string; child: string } };
 
 /**
  * The pane command, launch script and running record of a child, shared by
@@ -523,6 +524,7 @@ async function launchInPane(
     intent: params.intent,
     ...(params.context_files?.length ? { contextFiles: params.context_files } : {}),
     agentDir: resolvedAgentDir,
+    review: options?.review ? { id: options.review.id, child: options.review.child } : null,
   };
   writeSubagentLoadout(subagentSessionFile, loadout);
 
