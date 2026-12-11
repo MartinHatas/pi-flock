@@ -300,7 +300,7 @@ Each runs the same `/fl goal` command. `lead-may` and `notes` are set with `/fl 
 
 ### Unread
 
-A child has unread events when something happened with it after you last looked at it: you look at it when its details have the focus for a second, or when `Enter` in the feed opens it. Your own sends from the dashboard count as seen.
+A child has unread events when something happened with it after you last looked at it: you look at it when its details have the focus for a second, or when `Enter` in the feed opens it. Your own sends from the dashboard count as seen. A child that closes, whatever closed it (you, autoclose, its own exit or crash, an auto-exit child finishing, a reviewer's verdict, a close found at lead start), is seen up to its close: the lead has handled what it sent. Anything after the close (a late report, a reopen and what follows) is unread again.
 
 - The list puts `•` before its name: `● • ◆3 api`.
 - Its timeline has an amber `── new ──` rule before the first entry you haven't seen, kept where it was until you close the dashboard with `Esc`. There is none when you have never looked at the child or nothing is new.
