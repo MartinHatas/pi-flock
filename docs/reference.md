@@ -51,6 +51,7 @@ The spawning tools are active only while flock mode is on.
 | `/fl review rounds <n\|unlimited>` | Reviews per fix loop. Short: `/fl rr <n\|unlimited>`. |
 | `/fl review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
 | `/fl transcript [compact\|full]` | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each, the whole in `/fl` or the expand key (`compact`), or boxes (`full`); no argument toggles. Display only. |
+| `/fl emoji [on\|off]` | [Quack Ops](ui.md#quack-ops): emoji and duck puns in the panel, dashboard, chips, cards and notices, or plain text; no argument toggles. Display only. |
 
 In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so Enter takes it; also `/flock lead`), **Progress** (persistent children) and **Tools list** (`Ctrl+Alt+O`). `/flock recap` works there too.
 
@@ -157,6 +158,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `flock.defaults.review` | `"ask"` | Review gate mode in a new session: `off`, `ask`, `auto` or `always`. |
 | `flock.defaults.rounds` | `1` | Round cap in a new session: an integer ≥ 1 or `"unlimited"`. |
 | `flock.defaults.transcript` | `"compact"` | Transcript in a new session: `compact` (one line per flock message and flock tool row in the lead's pane) or `full` (boxes). |
+| `flock.defaults.emoji` | `"on"` | [Quack Ops](ui.md#quack-ops) emoji in a new session: `on` or `off`. |
 | `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 

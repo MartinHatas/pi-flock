@@ -2,6 +2,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
+import { emojiOn, flair, prefixed, QUACK, QUIPS } from "./flair.ts";
 import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
@@ -171,6 +172,14 @@ export function legendLines(): string[] {
     ...(Object.keys(REVIEW_PALETTE) as ReviewPhase[]).map((phase) => `${paintReview(phase, `${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.padEnd(15)}`)} ${REVIEW_PALETTE[phase].meaning}`),
     `${paintReview("reviewing", "   ↳ rv-2")}          the running reviewer, nested under the child it reviews`,
     `review ${paintReviewMode("off")}|${paintReviewMode("ask")}|${paintReviewMode("auto")}|${paintReviewMode("always")}  the gate: nobody, you, the lead, or always (v, Ctrl+Alt+R)`,
+    // QO-1: what the emoji mean; the glyphs above carry the state either way.
+    ...(emojiOn() ? [
+      "",
+      `${BOLD}Quack Ops${RST}  decoration only; the glyphs above carry the state (, → emoji or /fl emoji off: plain text)`,
+      `${QUACK.duck} waddles while a child works   ${QUACK.hatched} launched  ${QUACK.incubating} launching  ${QUACK.nest} worktree  ${QUACK.feather} closed`,
+      `${QUACK.owl} reviewer reading  ${QUACK.duck} OK or BLOCK  ${QUACK.patching} fixing  ${QUACK.cap} review cap  ${QUACK.south} ready to close  ${QUACK.nap} parked`,
+      `${QUACK.unread} unread  ${QUACK.inboxZero} all seen  ${QUACK.scrambled} failed  ${QUACK.dns} DNS error  ${QUACK.coffee} timeout  ${QUACK.trophy} all checks accepted`,
+    ] : []),
   ];
 }
 
@@ -236,10 +245,10 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
 
 /** Header title: duck, flock mode's dot and name, the goal badge (HL-2: its status, never the objective), the state counts (glyph counts when `short`) and DX-3's `• N unread` (`•N` when `short`). */
 function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean; unread?: boolean } = {}): string {
-  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
+  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : flair(QUIPS.quietPond, "no children");
   const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
   const unread = opts.unread !== false ? unreadChildren().length : 0;
-  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `• ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
+  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `${flair(QUACK.unread, "•")} ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
 }
 
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts and unread to glyphs, then drop the goal badge, then `•N`, then truncate; the switches stay. */
@@ -311,7 +320,7 @@ function reportHead(report: RunningSubagent["lastReport"]): string {
 /** RX-1: WAITING_ACTIONS, short for the panel. */
 const WAITING_KEYS = "m order · c close · f pane · n ask lead";
 /** RX-1: `↳ parked by lead: "<first line of the info>"`, the info cut to `room`. */
-const parkedLine = (info: string | undefined, room: number) => `↳ parked by lead${info ? `: "${truncateToWidth(info, Math.max(8, room), "…")}"` : ""}`;
+const parkedLine = (info: string | undefined, room: number) => `↳ ${prefixed(QUACK.nap, "parked by lead")}${info ? `: "${truncateToWidth(info, Math.max(8, room - (emojiOn() ? 3 : 0)), "…")}"` : ""}`;
 const PARKED_KEYS = "m order · c close";
 
 /** Second row line: what the child wants and where the user acts on it. */
@@ -365,7 +374,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
     approval: `${name} waits for your approval · /fl then f`,
     reported: `${name} ${reportHead(lastReport)} — the lead didn't reply · /fl: ${WAITING_KEYS}`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
-    done: `${name} is ${PALETTE.done.word} · /flock then c`,
+    done: `${name} is ${flair(QUIPS.flySouth, PALETTE.done.word)} · /flock then c${flair(" to close")}`,
   }[urgent.attention];
   const swatch = attentionSwatch(urgent.attention);
   return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : swatch.glyph} ${text}${RST}`;
@@ -498,7 +507,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    const line = lineWithBits(`${flockName("🦆", true)} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, stats, width);
+    const line = lineWithBits(`${flockName("🦆", true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, stats, width);
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
@@ -556,7 +565,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     // DX-7: the tabs go between the name and the rest of the title.
     name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
     title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
-    counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : "no children",
+    counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : flair(QUIPS.quietPond, "no children"),
     legend: legendLines,
     goal: panel.goal,
     recap: panel.recap && `${recapAt ? `${recapAt} · ` : ""}${panel.recap.text}`,

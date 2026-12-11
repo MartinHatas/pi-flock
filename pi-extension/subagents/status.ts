@@ -36,9 +36,11 @@ export interface StatusConfig {
 const REVIEW_MODE_NAMES = ["off", "ask", "auto", "always"] as const;
 /** Transcript modes, as transcript.ts TRANSCRIPT_MODES. */
 const TRANSCRIPT_MODE_NAMES = ["compact", "full"] as const;
-export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number]; transcript: (typeof TRANSCRIPT_MODE_NAMES)[number] };
-/** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on), compact transcript. */
-export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact" };
+/** QO-1: the UI's emoji and jokes, as flair.ts EMOJI_MODES. */
+const EMOJI_MODE_NAMES = ["on", "off"] as const;
+export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number]; transcript: (typeof TRANSCRIPT_MODE_NAMES)[number]; emoji: (typeof EMOJI_MODE_NAMES)[number] };
+/** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on), compact transcript, emoji on. */
+export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact", emoji: "on" };
 
 export type StatusObservation =
   | {
@@ -175,7 +177,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults"], source, "flock");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
-    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript"], source, "flock.defaults");
+    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
       if (defaults[key] !== undefined) flockDefaults[key] = requireBoolean(defaults[key], source, `flock.defaults.${key}`);
     }
@@ -186,6 +188,10 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     if (defaults.transcript !== undefined) {
       if (!(TRANSCRIPT_MODE_NAMES as readonly unknown[]).includes(defaults.transcript)) invalidStatusConfig(source, `flock.defaults.transcript must be one of ${TRANSCRIPT_MODE_NAMES.join(", ")}`);
       flockDefaults.transcript = defaults.transcript as FlockDefaults["transcript"];
+    }
+    if (defaults.emoji !== undefined) {
+      if (!(EMOJI_MODE_NAMES as readonly unknown[]).includes(defaults.emoji)) invalidStatusConfig(source, `flock.defaults.emoji must be one of ${EMOJI_MODE_NAMES.join(", ")}`);
+      flockDefaults.emoji = defaults.emoji as FlockDefaults["emoji"];
     }
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
   }

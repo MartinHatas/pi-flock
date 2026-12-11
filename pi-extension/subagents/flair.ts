@@ -1,0 +1,114 @@
+import type { FlockEvent } from "./events.ts";
+
+/**
+ * QO-1 "Quack Ops": the UI's emoji and jokes, in one place. Display only: what the lead's model reads (message content,
+ * details, prompts, guidelines) and the stored flock events never change; the panel, dashboard, feed, chips, cards and
+ * notices add the flair when they draw. Off (`/fl emoji off`, Settings, the `flock-settings` entry, config
+ * `flock.defaults.emoji`) draws the plain text as before QO-1. The 🦆 in the panel and dashboard title predates QO-1, so
+ * it stays either way.
+ *
+ * Every emoji is one code point with Emoji_Presentation=Yes: no VS16, no ZWJ, no skin tone, no flag (test/flair.test.ts
+ * checks this and every UI source file). pi-tui's visibleWidth counts each as 2 columns, and tmux 3.8 draws them 2 wide.
+ */
+export const EMOJI_MODES = ["on", "off"] as const;
+export type EmojiMode = (typeof EMOJI_MODES)[number];
+
+let on = true;
+export const emojiOn = (): boolean => on;
+export const setEmoji = (next: boolean) => { on = next; };
+
+/** The catalog: every emoji the UI adds. */
+export const QUACK = {
+  hatched: "🐣", incubating: "🥚", nest: "🪺", swept: "🧹", owl: "🦉", duck: "🦆", patching: "🩹", cap: "🧢",
+  scrambled: "🍳", dns: "📡", coffee: "⌛", nap: "🛌", south: "🏁", feed: "🍞", home: "🏡", legend: "📜", goal: "🥅",
+  settings: "🔧", children: "🐥", unread: "📬", inboxZero: "📭", quiet: "💤", grass: "🌱", trophy: "🏆", salute: "🫡",
+  fish: "🐟", ghost: "👻", search: "🔍", feather: "🪶",
+} as const;
+
+/** `on` text while emoji are on, else `off` (the plain text). */
+export const flair = (onText: string, offText = ""): string => (on ? onText : offText);
+/** `🐣 text` while on, `text` while off. */
+export const prefixed = (emoji: string, text: string): string => (on ? `${emoji} ${text}` : text);
+
+/** The joke lines, each used once (one joke per message at most). */
+export const QUIPS = {
+  quietPond: `${QUACK.quiet} the pond is quiet`,
+  touchGrass: `Nothing needs you. Go touch grass ${QUACK.grass}`,
+  noCrumbs: `${QUACK.feed} no crumbs yet`,
+  inboxZero: `${QUACK.inboxZero} inbox zero. Achievement unlocked.`,
+  flySouth: `ready to fly south ${QUACK.south}`,
+  napping: `${QUACK.nap} napping by the pond`,
+  allGreen: `${QUACK.trophy} all checks green, ship it (responsibly)`,
+  reading: `${QUACK.owl} reading your diff…`,
+  lgtm: `LGTM: looks good to mallard ${QUACK.duck}`,
+  sayNo: `${QUACK.duck} rubber duck says no`,
+  patching: `${QUACK.patching} patching`,
+  cap: `${QUACK.cap} cap reached: no more ducks were harmed`,
+  scrambled: `${QUACK.scrambled} scrambled`,
+  dns: `${QUACK.dns} DNS said no`,
+  coffee: `${QUACK.coffee} the model went for coffee`,
+  exit0: `exit 0 ${QUACK.salute}`,
+  so42: `${QUACK.fish} so long, and thanks for all the reports`,
+  leftFlock: `${QUACK.feather} left the flock`,
+  /** Refusals: the reason text follows intact. */
+  teapot: "418 I'm a duck:",
+} as const;
+
+/** The dashboard tabs' emoji, in TABS order (flock-dashboard.ts). */
+export const TAB_EMOJI = { children: QUACK.children, feed: QUACK.feed, worktrees: QUACK.nest, goal: QUACK.goal, settings: QUACK.settings, legend: QUACK.legend } as const;
+
+/** A failure's quip: DNS, a timeout, else scrambled. */
+function failureQuip(text: string): string {
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(text)) return QUIPS.dns;
+  if (/timed? ?out|ETIMEDOUT/i.test(text)) return QUIPS.coffee;
+  return QUIPS.scrambled;
+}
+
+/** Memo of the 42nd report of `events` (the session's log): one scan per log change, not per line. */
+let fortySecond: { events: readonly FlockEvent[]; length: number; event?: FlockEvent } | undefined;
+function the42ndReport(events: readonly FlockEvent[]): FlockEvent | undefined {
+  if (fortySecond?.events !== events || fortySecond.length !== events.length) {
+    fortySecond = { events, length: events.length, event: events.filter((event) => event.kind === "report").at(41) };
+  }
+  return fortySecond.event;
+}
+
+/** An order sent to a child whose latest report or review before it is a blocking review: the fix. */
+function isFixOrder(event: FlockEvent, events: readonly FlockEvent[]): boolean {
+  // shortcut: scans back from the order (lastIndexOf, then to the child's previous report or review); index orders per child if a feed of thousands shows it.
+  const at = events.lastIndexOf(event);
+  for (let i = at - 1; i >= 0; i--) {
+    const before = events[i];
+    if (before.child !== event.child || (before.kind !== "report" && before.kind !== "review")) continue;
+    return before.kind === "review" && before.level === "warn";
+  }
+  return false;
+}
+
+/**
+ * The quip a flock event's line ends in, ` · 🦉 reading your diff…`, or "" (off, or nothing to say). `events`: the
+ * session's log the event is in, for the 42nd report and a fix order; without it those two are skipped.
+ */
+export function eventQuip(event: Pick<FlockEvent, "kind" | "level" | "text" | "detail" | "child">, events?: readonly FlockEvent[]): string {
+  if (!on) return "";
+  const quip = ((): string => {
+    switch (event.kind) {
+      case "report":
+        if (events && the42ndReport(events) === event) return QUIPS.so42;
+        if (event.level === "error") return failureQuip(`${event.text}\n${event.detail ?? ""}`);
+        return event.detail?.includes("Review cap reached") ? QUIPS.cap : "";
+      case "result": return QUIPS.exit0;
+      case "error": return failureQuip(`${event.text}\n${event.detail ?? ""}`);
+      case "review":
+        if (/ started review /.test(event.text)) return QUIPS.reading;
+        if (event.level === "error") return QUIPS.scrambled;
+        if (event.level === "warn") return QUIPS.sayNo;
+        return /\bOK\b/.test(event.text) ? QUIPS.lgtm : "";
+      case "gate": return / started review /.test(event.text) ? QUIPS.reading : "";
+      case "order": return events && isFixOrder(event as FlockEvent, events) ? QUIPS.patching : "";
+      case "close": return QUIPS.leftFlock;
+      default: return "";
+    }
+  })();
+  return quip ? ` · ${quip}` : "";
+}

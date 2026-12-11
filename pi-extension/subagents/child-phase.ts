@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
+import { emojiOn, prefixed, QUACK, QUIPS } from "./flair.ts";
 
 /** Lifecycle phase a child publishes on its tmux pane as `@pi-child-phase`. */
 /** `approval`: a launch approval dialog of its own waits in the pane (P1-7). */
@@ -104,8 +105,10 @@ export const REPORTED_STEP_CARDS: Partial<Record<ReportedStep, { full: string; s
  */
 export function nextStep(phase: ChildPhase, dialogOpen = false, step?: ReportedStep, text = ""): { full: string; short: string; calm?: boolean } | undefined {
   if (phase === "question") return dialogOpen ? DIALOG_NEXT_STEP : QUESTION_NEXT_STEP;
-  if (phase === "failed" && text) return { full: `Failed · ${text} · retry here, or /flock → Back to lead`, short: PHASE_NEXT_STEPS.failed!.short };
-  if (phase === "reported" && step === "parked") return { full: `Parked by the lead${text ? ` · ${text}` : ""}`, short: "parked by the lead", calm: true };
+  // QO-1: the error stays whole; an emoji only leads it.
+  if (phase === "failed" && text) return { full: prefixed(QUACK.scrambled, `Failed · ${text} · retry here, or /flock → Back to lead`), short: PHASE_NEXT_STEPS.failed!.short };
+  if (phase === "reported" && step === "parked") return { full: `${emojiOn() ? `Parked by the lead, ${QUIPS.napping}` : "Parked by the lead"}${text ? ` · ${text}` : ""}`, short: "parked by the lead", calm: true };
+  if (phase === "done" && emojiOn()) return { ...PHASE_NEXT_STEPS.done!, full: `${QUACK.south} Ready to fly south · /quit closes this pane, or /flock → Back to lead` };
   return (phase === "reported" && step && REPORTED_STEP_CARDS[step]) || PHASE_NEXT_STEPS[phase];
 }
 /**
@@ -120,9 +123,9 @@ export function reviewCard(mark: { phase: ReviewPhase; text: string } | undefine
   const cards: Partial<Record<ReviewPhase, { title: string; next: { full: string; short: string } }>> = {
     decision: { title: "REVIEW?", next: { full: "Review? · the user decides in the lead whether a reviewer checks this work", short: "review? · decided in the lead" } },
     lead: { title: "LEAD DECIDING", next: { full: "Lead deciding · the lead decides whether a reviewer checks this work", short: "the lead decides on a review" } },
-    reviewing: { title: `UNDER REVIEW ${id}`, next: { full: `Under review ${id} · a reviewer checks this work; wait for its verdict`, short: `under review ${id}` } },
-    block: { title: "BLOCK", next: { full: `BLOCK — fix order expected (${mark.text})`, short: "BLOCK — fix order expected" } },
-    fixing: { title: `FIXING ${id}`, next: { full: `Fixing ${id} · its findings${counts ? ` (${counts})` : ""} were sent back; the next report decides`, short: `fixing ${id} · findings sent back` } },
+    reviewing: { title: `UNDER REVIEW ${id}`, next: { full: prefixed(QUACK.owl, `Under review ${id} · a reviewer checks this work; wait for its verdict`), short: `under review ${id}` } },
+    block: { title: "BLOCK", next: { full: prefixed(QUACK.duck, `BLOCK — fix order expected (${mark.text})`), short: "BLOCK — fix order expected" } },
+    fixing: { title: `FIXING ${id}`, next: { full: `${prefixed(QUACK.patching, `Fixing ${id}`)} · its findings${counts ? ` (${counts})` : ""} were sent back; the next report decides`, short: `fixing ${id} · findings sent back` } },
     failed: { title: "REVIEW FAILED", next: { full: "Review failed · the lead can start another with /flock review", short: "review failed" } },
   };
   const card = cards[mark.phase];

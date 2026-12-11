@@ -8,6 +8,7 @@ import { parseReportFields } from "./child-report.ts";
 import { contractConsumers, isInternalContract } from "./reports.ts";
 import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
+import { flair, QUACK } from "./flair.ts";
 import { stepReviewMode, stepRounds, type SettingsChange } from "./flock-settings.ts";
 
 /** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
@@ -42,6 +43,8 @@ export type FlockState = {
   recap?: { on: boolean; delaySeconds: number };
   /** DX-4: flock messages in the lead's transcript as one line (compact) or as boxes (full). */
   transcript?: TranscriptMode;
+  /** QO-1: emoji and jokes in the UI. */
+  emoji?: boolean;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -88,6 +91,8 @@ export type FlockHost = {
   reviewChild(ctx: ExtensionContext, name: string): Promise<void>;
   /** DX-4: `/flock transcript [compact|full]`: flock messages and tool rows in the lead's transcript as one line or as boxes. */
   setTranscript(ctx: ExtensionContext, mode: TranscriptMode): void;
+  /** QO-1: `/flock emoji [on|off]`: emoji and jokes in the panel, dashboard, chips, cards and notices, or plain text. */
+  setEmoji(ctx: ExtensionContext, on: boolean): void;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -129,7 +134,8 @@ function settingActions(state: FlockState): typeof ACTIONS {
     { name: "autoclose", description: `currently ${onOff(state.autoClose)} · toggle, or on|off: close finished children · ${shortcut("autoclose")}`, args: true },
     { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
     { name: "transcript", description: `currently ${state.transcript ?? "compact"} · toggle, or compact|full: flock messages in this pane as one line (the rest in /fl) or as boxes`, args: true },
-    { name: "settings", description: `Dashboard Settings tab: delegate, autospawn, autoclose, review, rounds, recap, transcript · ${SETTING_SHORTCUTS} toggle without it` },
+    { name: "emoji", description: `currently ${onOff(state.emoji ?? true)} · toggle, or on|off: emoji and duck puns in the panel, dashboard, chips and cards, or plain text`, args: true },
+    { name: "settings", description: `Dashboard Settings tab: delegate, autospawn, autoclose, review, rounds, recap, transcript, emoji · ${SETTING_SHORTCUTS} toggle without it` },
     { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
     { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },
     { name: "rv", description: `review — ${review} · cycle, or off|ask|auto|always · ${shortcut("review")}`, args: true },
@@ -195,6 +201,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
   if (kind === "autospawn") return sub([{ name: "on", description: "Launch without asking" }, { name: "off", description: "Ask before each launch" }]);
   if (kind === "autoclose") return sub([{ name: "on", description: "Close a child once it reports done" }, { name: "off", description: "Finished children stay open" }]);
+  if (kind === "emoji") return sub([{ name: "on", description: "Emoji and duck puns (Quack Ops)" }, { name: "off", description: "Plain text" }]);
   if (kind === "transcript") {
     const current = state.transcript ?? "compact";
     return sub(TRANSCRIPT_MODES.map((name) => ({ name, description: `${TRANSCRIPT_MODE_TEXT[name]}${name === current ? " · current" : ""}` })));
@@ -276,6 +283,10 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "transcript":
       if (!arg) return host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
       if ((TRANSCRIPT_MODES as readonly string[]).includes(arg)) return host.setTranscript(ctx, arg as TranscriptMode);
+      break;
+    case "emoji":
+      if (!arg) return host.setEmoji(ctx, !(state.emoji ?? true));
+      if (arg === "on" || arg === "off") return host.setEmoji(ctx, arg === "on");
       break;
     case "review":
       if (!arg) return host.setReview(ctx, nextReviewMode(state.reviewMode ?? "off"));
@@ -434,6 +445,7 @@ function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: Se
   if (row === "review") host.setReview(ctx, stepReviewMode(state.reviewMode ?? "off", step));
   else if (row === "rounds") host.setReviewRounds(ctx, stepRounds(state.reviewRounds ?? 1, step));
   else if (row === "transcript") host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
+  else if (row === "emoji") host.setEmoji(ctx, !(state.emoji ?? true));
   else void host.recap(ctx, state.recap?.on ? "off" : "on");
   return true;
 }
@@ -538,6 +550,12 @@ async function spawnFlow(ctx: ExtensionContext, host: FlockHost, preset?: string
   }
 }
 
+/** `Pruned 3 worktrees and their branches.`; QO-1: `🧹 Swept 3 empty nests: pruned 3 worktrees and their branches.` */
+const sweptNote = (pruned: number) => {
+  const text = pruned === 1 ? "pruned 1 worktree and its branch." : `pruned ${pruned} worktrees and their branches.`;
+  return flair(`${QUACK.swept} Swept ${pruned} empty nest${pruned === 1 ? "" : "s"}: ${text}`, `P${text.slice(1)}`);
+};
+
 /** One worktree line: what a prune does with it, then path, branch and state. */
 export function worktreeLine(worktree: FlockWorktree): string {
   return `${canPrune(worktree) ? "✓ prune" : "• keep "}  ${displayPath(worktree.path)} · ${worktree.branch} · ${worktreeState(worktree)} · ${worktree.live ? "child running" : "no child running"}`;
@@ -558,5 +576,5 @@ async function pruneWorktrees(ctx: ExtensionContext, host: FlockHost, worktrees:
     return reason ? [`${worktree.branch}: ${reason}`] : [];
   });
   const pruned = prunable.length - kept.length;
-  ctx.ui.notify(kept.length ? [`Pruned ${pruned} of ${prunable.length} worktrees. Kept:`, ...kept].join("\n") : pruned === 1 ? "Pruned 1 worktree and its branch." : `Pruned ${pruned} worktrees and their branches.`, kept.length ? "warning" : "info");
+  ctx.ui.notify(kept.length ? [`Pruned ${pruned} of ${prunable.length} worktrees. Kept:`, ...kept].join("\n") : sweptNote(pruned), kept.length ? "warning" : "info");
 }

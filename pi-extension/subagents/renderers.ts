@@ -8,7 +8,8 @@ import { formatReportChip, isInternalContract, type ReportStatus } from "./repor
 import type { SessionStats } from "./session.ts";
 import { live, PANE_CLOSED } from "./state.ts";
 import { compactLine, compactRow, FL_TAIL, flatRow } from "./transcript.ts";
-import { messageEvent } from "./events.ts";
+import { chipText, flockEvents, messageEvent, type FlockEvent, type FlockEventInput } from "./events.ts";
+import { emojiOn, eventQuip } from "./flair.ts";
 
 export function formatElapsed(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -516,6 +517,17 @@ function compactable(customType: string, d: any, content: unknown): boolean {
   return false;
 }
 
+/** A message's event as the log recorded it, once found (it never changes after). */
+const recordedEvents = new WeakMap<object, FlockEvent>();
+function recordedEvent(message: object, event: FlockEventInput): FlockEvent | undefined {
+  const known = recordedEvents.get(message);
+  if (known) return known;
+  const text = chipText(event.text);
+  const found = flockEvents().findLast((item) => item.kind === event.kind && item.child === event.child && item.text === text);
+  if (found) recordedEvents.set(message, found);
+  return found;
+}
+
 /**
  * The compact line of a lead-side flock message: the same words as its feed event (events.ts `messageEvent`), cut to
  * `width` with the `· /fl` tail kept. A question that waits for an answer keeps its key hint (`/fl → a`; `/fl → f` for
@@ -534,7 +546,10 @@ export function compactMessageLine(customType: string, message: { content: unkno
     details.reviewChip && typeof details.review === "string" ? reviewChipText(details.reviewChip) : "",
     typeof details.fields?.contractChanges === "string" && !isInternalContract(details.fields.contractChanges) ? stateFg("question", "⇄ contract changes") : "",
   ].filter(Boolean) : [];
-  return compactLine([paintLevel(event.level, oneLine(event.text)), ...extra].join(theme.fg("dim", " · ")), width, tail);
+  // QO-1: the quip comes last, so a narrow line cuts it first; its recorded event gives it the log (42nd report, fix order).
+  const recorded = emojiOn() && (event.kind === "report" || event.kind === "order") ? recordedEvent(message, event) : undefined;
+  const quip = eventQuip(recorded ?? event, recorded && flockEvents());
+  return compactLine(`${[paintLevel(event.level, oneLine(event.text)), ...extra].join(theme.fg("dim", " · "))}${quip && theme.fg("dim", quip)}`, width, tail);
 }
 
 // ── DX-6: one-line tool rows for subagent, subagent_message and subagent_review in the compact transcript ──

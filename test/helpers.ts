@@ -9,6 +9,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { queuedFiles } from "../pi-extension/subagents/reports.ts";
+import { setEmoji } from "../pi-extension/subagents/flair.ts";
+import { statusConfig } from "../pi-extension/subagents/state.ts";
+
+// QO-1: every test written before Quack Ops pins today's plain text, so the suite runs with emoji off (the default for
+// users stays on): each of those tests is an off snapshot. test/flair.test.ts turns them on and checks the flair.
+setEmoji(false);
+statusConfig.flockDefaults.emoji = "off";
 
 /** The lead extension's internals (index.ts `__test__`). */
 export const testApi = (subagentsModule as any).__test__;

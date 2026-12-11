@@ -14,6 +14,7 @@ import { runningSubagents } from "../pi-extension/subagents/state.ts";
 import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
 import { flockEvents } from "../pi-extension/subagents/events.ts";
 import { settleHandoffs } from "../pi-extension/subagents/orders.ts";
+import { setEmoji } from "../pi-extension/subagents/flair.ts";
 
 const GOLDEN = join(import.meta.dirname, "fixtures", "transcript-golden.json");
 const MIN = 60_000;
@@ -100,6 +101,16 @@ describe("DX-4 golden: the LLM payload of every flock message", () => {
       const now = await payloads(mode);
       if (process.env.WRITE_GOLDEN) writeFileSync(GOLDEN, `${JSON.stringify(now, null, 2)}\n`);
       assert.deepEqual(now, JSON.parse(readFileSync(GOLDEN, "utf8")));
+    });
+  }
+  for (const mode of ["full", "compact"] as const) {
+    it(`QO-1: emoji on, transcript ${mode}: the same bytes (the flair is display only)`, async () => {
+      setEmoji(true);
+      try {
+        assert.deepEqual(await payloads(mode), JSON.parse(readFileSync(GOLDEN, "utf8")));
+      } finally {
+        setEmoji(false);
+      }
     });
   }
 });

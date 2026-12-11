@@ -2,13 +2,14 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import { ACCENT, PALETTE, paintReviewMode, RESET } from "./palette.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
+import { flair, QUACK } from "./flair.ts";
 
 /**
  * FS-1: the flock settings rows (DX-7: the dashboard's Settings tab, `/flock settings`, `,`). ↑↓ pick a row, Space / ←→
  * change it; each change runs at once through flock-command.ts, which owns the host setters. It only draws and routes keys.
  */
 
-export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "review", "rounds", "recap", "transcript"] as const;
+export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "review", "rounds", "recap", "transcript", "emoji"] as const;
 export type SettingsRow = (typeof SETTINGS_ROWS)[number];
 export type SettingsView = {
   flockOn: boolean;
@@ -19,6 +20,8 @@ export type SettingsView = {
   recap?: { on: boolean; delaySeconds: number };
   /** DX-4: flock messages in the lead's transcript as one line (compact) or as boxes (full). */
   transcript?: TranscriptMode;
+  /** QO-1: emoji and jokes in the UI (on by default). */
+  emoji?: boolean;
 };
 /** `step`: +1 for Space and →, -1 for ←; a toggle flips either way. */
 export type SettingsChange = { row: SettingsRow; step: 1 | -1 };
@@ -55,6 +58,7 @@ export function settingValue(row: SettingsRow, view: SettingsView): string {
     case "rounds": return `‹ ${(view.reviewRounds ?? 1) === Infinity ? "unlimited" : view.reviewRounds ?? 1} ›`;
     case "recap": return view.recap ? `${dot(view.recap.on)} · ${view.recap.delaySeconds} s` : dim("unavailable");
     case "transcript": return TRANSCRIPT_MODES.map((mode) => (mode === (view.transcript ?? "compact") ? `[${mode}]` : dim(mode))).join("  ");
+    case "emoji": return `${dot(view.emoji ?? true)}${flair(` ${QUACK.duck} quack ops`)}`;
   }
 }
 

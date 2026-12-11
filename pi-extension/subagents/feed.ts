@@ -4,6 +4,7 @@ import type { FlockEvent } from "./events.ts";
 import { ACCENT, PALETTE, RESET } from "./palette.ts";
 import { clock } from "./timeline.ts";
 import { textMatch } from "./display.ts";
+import { eventQuip, flair, prefixed, QUACK, QUIPS } from "./flair.ts";
 
 /**
  * DX-2: the dashboard's Feed, every flock event of every child, oldest first and newest at the bottom, selected on
@@ -49,10 +50,13 @@ const dateTime = (at: number) => {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 };
 
-/** `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error. */
-export function eventLine(source: Pick<FeedSource, "seen" | "now">, event: FlockEvent): string {
+/**
+ * `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error.
+ * QO-1: its quip (` · 🦉 reading your diff…`) is added here, never stored: the filters match the event's own text.
+ */
+export function eventLine(source: Pick<FeedSource, "seen" | "now"> & Partial<Pick<FeedSource, "events">>, event: FlockEvent): string {
   const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
-  return `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${RESET}`;
+  return `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${eventQuip(event, source.events?.())}${RESET}`;
 }
 
 export class FlockFeed {
@@ -94,7 +98,7 @@ export class FlockFeed {
 
   /** `Feed · api · reports`. */
   title(): string {
-    return `Feed · ${this.child ?? "all children"} · ${this.kind === "all" ? "all kinds" : this.kind}`;
+    return `${prefixed(QUACK.feed, "Feed")} · ${this.child ?? "all children"} · ${this.kind === "all" ? "all kinds" : this.kind}`;
   }
 
   hint(): string {
@@ -194,7 +198,7 @@ export class FlockFeed {
     let selectedEnd = 0;
     if (first > 0) lines.push(dim(`↑ ${first} older event${first === 1 ? "" : "s"}: move up to load`));
     else if (source.since !== undefined) lines.push(dim(`(events before ${dateTime(source.since)} are in each child's timeline)`));
-    if (!list.length) lines.push(dim(source.events().length ? "No events match the filters." : "No events yet."));
+    if (!list.length) lines.push(dim(source.events().length ? "No events match the filters." : flair(QUIPS.noCrumbs, "No events yet.")));
     for (let i = first; i < list.length; i++) {
       const event = list[i];
       const chosen = i === at;
