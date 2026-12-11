@@ -3,7 +3,7 @@
 pi-flock turns one [Pi](https://pi.dev/) session into a lead that runs a flock of agents, each in its own tmux pane. You give the lead a goal. It sends work orders to per-repo agents, they report back, a reviewer checks their commits, and you watch it all from one panel. I built it for my own cross-repo work in tmux and share it as it is: no headless mode, no CI fan-out, no plugin API beyond agent profiles.
 
 ```
-╭ 🦆 ● flock · ◎ goal · 1⠸ 1? 1✓ · •2 ────────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
+╭ 🦆 ● flock · ◎ goal active · 1⠸ 1? 1✓ · •2 ─────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
 │ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
 │ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
 │ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
