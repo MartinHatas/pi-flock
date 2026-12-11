@@ -100,7 +100,7 @@ describe("the rounds setting", () => {
     assert.equal(reviewGate.maxRounds, 1, "default 1");
     await lead.flock("review rounds 2");
     assert.equal(reviewGate.maxRounds, 2);
-    assert.deepEqual(lead.entries.at(-1), { customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: false, autoclose: false, review: "ask", rounds: 2, recap: true, transcript: "compact" } });
+    assert.deepEqual(lead.entries.at(-1), { customType: "flock-settings", data: { v: 1, session: "s-1", delegate: true, autospawn: false, autoclose: false, review: "ask", rounds: 2, recap: true, transcript: "compact", emoji: "off" } });
     await lead.flock("review rounds unlimited");
     assert.equal(reviewGate.maxRounds, Infinity);
     assert.deepEqual([lead.entries.at(-1).data.review, lead.entries.at(-1).data.rounds], ["ask", "unlimited"]);

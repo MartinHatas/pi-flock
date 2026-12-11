@@ -27,7 +27,7 @@ export type ProgressState = {
   /** Checkout shown on the card header's right side. */
   location?: string;
   /** What the human should do now, in the state colour: `full` on the card, `short` on the compact card and the footer; `calm`: not the human's turn, no pulse (RX-1). */
-  next?: { full: string; short: string; calm?: boolean };
+  next?: { full: string; short: string; calm?: boolean; plainFull?: string };
 };
 
 export type ProgressOptions = {
@@ -165,7 +165,8 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
         const body = [
           ...(state.objective ? [` ◎ ${clean(state.objective)}`] : []),
           ` ↳ ${recap ? `${recap.age ? `${recap.age} · ` : ""}${recap.text}` : theme.fg("dim", "No recap yet · /flock recap")}`,
-          ...(state.next ? [fg(` ↪ ${state.next.full}`)] : []),
+          // QO-1: flair drops before the next step is cut.
+          ...(state.next ? [fg(` ↪ ${state.next.plainFull !== undefined && visibleWidth(` ↪ ${state.next.full}`) > width - 2 ? state.next.plainFull : state.next.full}`)] : []),
         ];
         // No next step: the options hint (itself a /flock command) takes the left, so /flock shows once.
         const optionsHint = options.hint ? theme.fg("dim", options.hint) : "";

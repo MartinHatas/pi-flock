@@ -600,6 +600,25 @@ export function setLeadAutoSpawn(on: boolean): void {
   } catch {} // The pane may be gone: children then ask, as with autospawn off.
 }
 
+/**
+ * QO-1: the lead publishes its emoji switch as `@pi-lead-emoji` (`on`/`off`) on its pane, so its children's cards follow
+ * it (readLeadEmoji). Best effort, like autospawn.
+ */
+export function setLeadEmoji(on: boolean): void {
+  const pane = process.env.TMUX_PANE;
+  if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
+  execFile("tmux", ["set-option", "-p", "-t", pane, "@pi-lead-emoji", on ? "on" : "off"], { timeout: 2000 }, () => {});
+}
+
+/** The lead pane's emoji switch, async; undefined when it has none (an older lead) or on any error. */
+export function readLeadEmoji(pane: string | undefined, done: (on: boolean | undefined) => void): void {
+  if (!pane || !/^%\d+$/.test(pane)) return done(undefined);
+  execFile("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-emoji"], { timeout: 2000 }, (error, stdout) => {
+    const value = String(stdout ?? "").trim();
+    done(!error && (value === "on" || value === "off") ? value === "on" : undefined);
+  });
+}
+
 /** True when the lead pane this child descends from has autospawn on right now. False on any doubt. */
 export function leadAutoSpawn(pane = process.env.PI_SUBAGENT_LEAD_PANE): boolean {
   if (!pane || !/^%\d+$/.test(pane) || !isTmuxAvailable()) return false;

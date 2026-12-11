@@ -328,10 +328,10 @@ Where the full content is (`Ctrl+Alt+F` opens the dashboard):
 
 ## Settings tab
 
-`/fl settings` (or `,` in the dashboard) shows the lead's seven settings in the dashboard's Settings tab:
+`/fl settings` (or `,` in the dashboard) shows the lead's eight settings in the dashboard's Settings tab:
 
 ```
-├─ ⚙ Settings ───────────────────────────────────────────────────┤
+├─ 🔧 Settings ──────────────────────────────────────────────────┤
 │  › delegate     ● on                                           │
 │    autospawn    ○ off                                          │
 │    autoclose    ● on                                           │
@@ -339,15 +339,16 @@ Where the full content is (`Ctrl+Alt+F` opens the dashboard):
 │    rounds       ‹ 1 ›                                          │
 │    recap        ● on · 120 s                                   │
 │    transcript   [compact]  full                                │
+│    emoji        ● on 🦆 quack ops                              │
 ├────────────────────────────────────────────────────────────────┤
 │ ↑↓ choose  Space/←→ change  Tab next tab  ? keys  Esc back     │
 ╰ ↑↓ choose · Space/←→ change · Esc back ────── Ctrl+Alt+D/S/C/R ╯
 ```
 
-- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose, recap and transcript. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
+- ↑/↓ (`k`/`j`) choose a row. Space, ← or → toggle delegate, autospawn, autoclose, recap, transcript and emoji. ←/→ move the review mode either way and the rounds through 1…9, then unlimited; Space steps forward.
 - Each change applies at once through the same path as its command. Turning delegate off asks first, like dashboard `o`; the dashboard then comes back on this tab and row. Autospawn, review and rounds are dim while delegate is off.
 - The recap delay is shown, not edited: use `/fl recap delay <seconds>`. `Esc` goes back to Children.
-- Pi saves all seven as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1, transcript `compact`; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
+- Pi saves all eight as one `flock-settings` entry on every change, so `/reload` and a resume restore them. A new session starts from `flock.defaults` in [config.json](reference.md#config-file): delegate on, autospawn off, autoclose off, review `ask`, rounds 1, transcript `compact`, emoji `on`; recap follows `PI_RECAP_AUTO` (on in the lead). Autospawn is restored only in the session that saved it, so a fork starts it from the default. Older `subagents-orchestrate` and `flock-review` entries still load. Children have none of these settings.
 
 ## Child card
 
@@ -414,7 +415,59 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 
 One colour per state: blue working, amber asking and needs approval, magenta reported and waiting, green ready to close, orange interrupted, red failed, grey idle and parked. Asking, needs approval and waiting for next step pulse to bold-inverse; lead reading, next order queued, parked and a reported child you typed in stay calm; failed stays steady red. The `◆` badge colour says which child, not its state. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall.
 
-`l` in the dashboard (or `/fl legend`) opens the Legend tab with the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck.
+`l` in the dashboard (or `/fl legend`) opens the Legend tab with the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck. Emoji and puns: [Quack Ops](#quack-ops).
+
+## Quack Ops
+
+The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defaults.emoji`) puts emoji and a light duck pun in the panel, the dashboard, the Feed, the transcript's chips and tool rows, the child card and some notices. Off draws the plain text. Either way:
+
+- It is display only. What the lead's model reads (message content and details, prompts, guidelines) and the stored flock events don't change; the Feed's filters match the event's own text.
+- The state glyphs (`◉ ? ◆ ● ✓ Ⅱ ✗ ○`, `◇ ◈ ◌`, the review chips) and their columns don't change. The `🦆` in the panel and dashboard title stays too.
+- One joke per line at most, and never in place of an error: an error still says what failed and what to do, with an emoji before it at most. Each pun keeps the plain words around it.
+- Flair is the first thing to drop: a line whose flair doesn't fit is drawn plain before anything else is cut (a key, an error, a stat), and a joke-only line (the help's, the Legend's Quack Ops lines) is left out. Lines already on screen, tool rows included, follow `/fl emoji` at once.
+- Every emoji is one code point with `Emoji_Presentation=Yes`, no VS16 or ZWJ sequence, no skin tone or flag; 2 columns in pi-tui and tmux 3.8. Pane borders stay as they were (no new emoji).
+- A child's card follows the lead's switch (`@pi-lead-emoji` on the lead's pane) at its next refresh; a child without a lead pane takes `flock.defaults.emoji`.
+
+| Where | Off (plain) | On |
+| --- | --- | --- |
+| Tool row, launching | `⊕ launching api` | `🥚 incubating api…` |
+| Tool row, launched | `⊕ launched api (repo) on feat/X-1 · worktree …/api-1a2b` | `🐣 api hatched (repo) on feat/X-1 · 🪺 nest …/api-1a2b` |
+| Tool row, reopened | `⊕ reopened api · order 2 queued` | `🐣 reopened api · order 2 queued` |
+| Tool row, review started | `◉ rv-3 started for api` | `◉ rv-3 started for api · 🦉 reading your diff…` |
+| Tool row, refusal or error | `<reason>` | `418 I'm a duck: <reason>` (the reason intact) |
+| Chip / Feed, review started | `api ◆ you started review rv-2 …` | `… · 🦉 reading your diff…` |
+| Chip / Feed, review OK | `api ◆ review rv-3 … OK · by gpt-6.2-sol` | `… · LGTM: looks good to mallard 🦆` |
+| Chip / Feed, review BLOCK or P0/P1 | `api ◆ review rv-2 … BLOCK · 1 P0 · by gpt-6.2-sol` | `… · 🦆 rubber duck says no` |
+| Chip / Feed, the fix order after it | `api ← lead: order 4 · Fix rv-2 findings` | `… · 🩹 patching` (also the `→ api order 4 queued` row) |
+| Chip / Feed, report past the review cap | `api ✓ reported done on order 5` | `… · 🧢 cap reached: no more ducks were harmed` |
+| Chip / Feed, failed report or error | `api ✗ reported failed on order 1` | `… · 🍳 scrambled`; DNS (`ENOTFOUND`): `· 📡 DNS said no`; a timeout: `· ⌛ the model went for coffee` |
+| Chip / Feed, review failed | `api ◆ review rv-2 failed` | `… · 🍳 scrambled` |
+| Chip / Feed, auto-exit child done | `worker ✓ finished: …` | `… · exit 0 🫡` |
+| Chip / Feed, closed | `api ○ closed by you` | `… · 🪶 left the flock` |
+| Feed, the session's 42nd report | `api ✓ reported done on order 9` | `… · 🐟 so long, and thanks for all the reports` |
+| Panel and dashboard, no children | `no children` | `💤 no children, the pond is quiet` |
+| Panel bottom line, ready to close | `✓ db is ready to close · /flock then c` | `✓ db is ready to fly south 🏁 · /flock then c to close` |
+| Panel row, parked | `↳ parked by lead: "…"` | `↳ 🛌 parked by lead: "…"` |
+| Panel header, dashboard Home | `• 6 unread` | `📬 6 unread` (narrow: `•6` either way) |
+| Dashboard `M` | `marked 2 children seen` | `📭 inbox zero. Achievement unlocked. marked 2 children seen` |
+| Dashboard tabs | `Children Feed Worktrees Goal Settings Legend` | `🐥 Children 🍞 Feed 🪺 Worktrees 🥅 Goal 🔧 Settings 📜 Legend`; narrower, the whole title plain: the tabs, then the current one alone |
+| Tab headings | `Feed · …`, `Worktrees · …`, `Goal · …`, `⚙ Settings`, `Legend · …` | `🍞 Feed · …`, `🪺 Worktrees · …`, `🥅 Goal · …`, `🔧 Settings`, `📜 Legend · …` |
+| Home heading | `⌂ Home` | `🏡 Home` (the list's `⌂ Home` row keeps its column) |
+| Home, nothing needs you | `Nothing needs you` | `Nothing needs you. Go touch grass 🌱` |
+| Home and Feed, no events | `No events yet.` | `🍞 No events yet: no crumbs` |
+| Worktrees, none | `No flock worktrees in the repos …` | `🪺 No nests: no flock worktrees in the repos …` |
+| Worktrees `p`, nothing | `No flock worktrees to prune.` | `🧹 No flock worktrees to prune.` |
+| Prune notice | `Pruned 3 worktrees and their branches.` | `🧹 Swept 3 empty nests: pruned 3 worktrees and their branches.` |
+| Goal tab, every check accepted | `Goal · 3/3 checks` | `🥅 Goal · 3/3 checks · 🏆 all checks green, ship it (responsibly)`; Home's goal line ends in `🏆` |
+| Settings row | `emoji ○ off` | `emoji ● on 🦆 quack ops` |
+| Legend | | a Quack Ops block: what each emoji stands for |
+| `?` help | | `🦆 Quack Ops: , → emoji or /fl emoji off for plain text. git blame says it was the duck.` |
+| Child card, ready to close | `Ready to close · /quit closes this pane, …` | `🏁 Ready to close and fly south · /quit closes this pane, …` |
+| Child card, parked | `Parked by the lead · <info>` | `Parked by the lead, 🛌 napping by the pond · <info>` |
+| Child card, failed | `Failed · <error> · retry here, …` | `🍳 Failed · <error> · retry here, …` |
+| Child card, under review, BLOCK, fixing | `Under review rv-2 · …`, `BLOCK — fix order expected (…)`, `Fixing rv-2 · …` | `🦉 Under review …`, `🦆 BLOCK — …`, `🩹 Fixing …` |
+| Notices | `Flock mode on`/`off`, `Pane %5 is no longer available`, `No open child named x`, a refused dashboard send | `🦆 Flock mode on`, `💤 Flock mode off`, `👻 Pane %5 is no longer available`, `🔍 No open child named x`, `418 I'm a duck: <reason>` |
+| `/fl emoji` notice | | on: `🦆 Quack Ops on: …`; off: `Emoji off: plain text … The duck in the title stays; it has tenure.` |
 
 ## Layout, peek and focus
 

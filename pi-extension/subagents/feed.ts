@@ -1,9 +1,10 @@
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import type { FlockEvent } from "./events.ts";
 import { ACCENT, PALETTE, RESET } from "./palette.ts";
 import { clock } from "./timeline.ts";
 import { textMatch } from "./display.ts";
+import { eventQuip, fit, flair, prefixed, QUACK, QUIPS } from "./flair.ts";
 
 /**
  * DX-2: the dashboard's Feed, every flock event of every child, oldest first and newest at the bottom, selected on
@@ -49,10 +50,16 @@ const dateTime = (at: number) => {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 };
 
-/** `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error. */
-export function eventLine(source: Pick<FeedSource, "seen" | "now">, event: FlockEvent): string {
+/**
+ * `08:12 api reported done on order 3`: bold while its child has it unseen, amber or red for a warning or an error.
+ * QO-1: its quip (` · 🦉 reading your diff…`) is added here, never stored: the filters match the event's own text.
+ */
+export function eventLine(source: Pick<FeedSource, "seen" | "now"> & Partial<Pick<FeedSource, "events">>, event: FlockEvent, width = Infinity): string {
   const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
-  return `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}${RESET}`;
+  const line = `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}`;
+  // Flair drops first: the quip only while the whole line fits `width` with it.
+  const quip = eventQuip(event, source.events?.());
+  return `${line}${quip && visibleWidth(line) + visibleWidth(quip) <= width ? quip : ""}${RESET}`;
 }
 
 export class FlockFeed {
@@ -94,7 +101,7 @@ export class FlockFeed {
 
   /** `Feed · api · reports`. */
   title(): string {
-    return `Feed · ${this.child ?? "all children"} · ${this.kind === "all" ? "all kinds" : this.kind}`;
+    return `${prefixed(QUACK.feed, "Feed")} · ${this.child ?? "all children"} · ${this.kind === "all" ? "all kinds" : this.kind}`;
   }
 
   hint(): string {
@@ -194,12 +201,12 @@ export class FlockFeed {
     let selectedEnd = 0;
     if (first > 0) lines.push(dim(`↑ ${first} older event${first === 1 ? "" : "s"}: move up to load`));
     else if (source.since !== undefined) lines.push(dim(`(events before ${dateTime(source.since)} are in each child's timeline)`));
-    if (!list.length) lines.push(dim(source.events().length ? "No events match the filters." : "No events yet."));
+    if (!list.length) lines.push(dim(source.events().length ? "No events match the filters." : fit(width, () => flair(QUIPS.noCrumbs, "No events yet."))));
     for (let i = first; i < list.length; i++) {
       const event = list[i];
       const chosen = i === at;
       if (chosen) selectedLine = lines.length;
-      lines.push(truncateToWidth(`${chosen ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(source, event)}`, width, "…"));
+      lines.push(truncateToWidth(`${chosen ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(source, event, width - 2)}`, width, "…"));
       if (this.expanded.has(event) && event.detail) {
         for (const row of event.detail.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(stripVTControlCharacters(line).replace(/\t/g, "  "), Math.max(4, width - 8)))) lines.push(`        ${dim(row)}`);
       }

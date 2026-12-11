@@ -702,7 +702,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "feed", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "settings", "as", "ac", "rv ", "rr "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "feed", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "emoji ", "settings", "as", "ac", "rv ", "rr "]);
     assert.deepEqual(complete("p"), ["progress|Dashboard Home: goal, what needs you, counts and the latest events", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
@@ -712,6 +712,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("spawn s"), ["spawn scout|Read-only recon"]);
     assert.deepEqual(complete("autospawn "), ["autospawn on|Launch without asking", "autospawn off|Ask before each launch"]);
     assert.deepEqual(complete("autoclose o")!.map((item) => item.split("|")[0]), ["autoclose on", "autoclose off"]);
+    assert.deepEqual(complete("emoji ")!.map((item) => item.split("|")[0]), ["emoji on", "emoji off"], "QO-1");
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
     assert.equal(complete("on "), null);

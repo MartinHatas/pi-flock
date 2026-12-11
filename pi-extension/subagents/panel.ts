@@ -1,7 +1,8 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
-import { frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
+import { fitsWithBits, frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
+import { emojiOn, fitted, flair, plainly, prefixed, QUACK, QUIPS } from "./flair.ts";
 import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
@@ -149,7 +150,7 @@ export function widgetGlyph(state: WidgetState, now: number, still = reducedMoti
 }
 
 /** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
-export function legendLines(): string[] {
+export function legendLines(width = Infinity): string[] {
   return [
     ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
       const glyph = PALETTE[phase].glyph;
@@ -171,6 +172,16 @@ export function legendLines(): string[] {
     ...(Object.keys(REVIEW_PALETTE) as ReviewPhase[]).map((phase) => `${paintReview(phase, `${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.padEnd(15)}`)} ${REVIEW_PALETTE[phase].meaning}`),
     `${paintReview("reviewing", "   ↳ rv-2")}          the running reviewer, nested under the child it reviews`,
     `review ${paintReviewMode("off")}|${paintReviewMode("ask")}|${paintReviewMode("auto")}|${paintReviewMode("always")}  the gate: nobody, you, the lead, or always (v, Ctrl+Alt+R)`,
+    // QO-1: what the emoji mean; the glyphs above carry the state either way. A line too wide for the tab is left out.
+    ...(emojiOn() ? ["", ...[
+      `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
+      `${QUACK.duck} waddles: a child works   ${QUACK.hatched} launched`,
+      `${QUACK.incubating} launching   ${QUACK.nest} worktree   ${QUACK.feather} closed`,
+      `${QUACK.owl} reviewing   ${QUACK.patching} fixing   ${QUACK.cap} review cap`,
+      `${QUACK.south} ready to close   ${QUACK.nap} parked`,
+      `${QUACK.unread} unread   ${QUACK.inboxZero} all seen   ${QUACK.trophy} all checks`,
+      `${QUACK.scrambled} failed   ${QUACK.dns} DNS error   ${QUACK.coffee} timeout`,
+    ].filter((line) => visibleWidth(line) <= width)] : []),
   ];
 }
 
@@ -236,18 +247,20 @@ function panelDuck(states: WidgetState[], now: number, still = reducedMotion()):
 
 /** Header title: duck, flock mode's dot and name, the goal badge (HL-2: its status, never the objective), the state counts (glyph counts when `short`) and DX-3's `• N unread` (`•N` when `short`). */
 function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts: { short?: boolean; badge?: boolean; name?: boolean; unread?: boolean } = {}): string {
-  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : "no children";
+  const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : flair(QUIPS.quietPond, "no children");
   const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
   const unread = opts.unread !== false ? unreadChildren().length : 0;
-  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `• ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
+  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `${flair(QUACK.unread, "•")} ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
 }
 
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts and unread to glyphs, then drop the goal badge, then `•N`, then truncate; the switches stay. */
 export function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
   const right = panelSwitches(panel);
   const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
-  const titles = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
+  const all = () => [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
     .map((opts) => panelTitle(states, now, panel, opts));
+  // QO-1: flair is the first thing to go: the whole title with it, then every step plain.
+  const titles = emojiOn() ? [all()[0], ...plainly(all)] : all();
   return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
 }
 
@@ -311,7 +324,11 @@ function reportHead(report: RunningSubagent["lastReport"]): string {
 /** RX-1: WAITING_ACTIONS, short for the panel. */
 const WAITING_KEYS = "m order · c close · f pane · n ask lead";
 /** RX-1: `↳ parked by lead: "<first line of the info>"`, the info cut to `room`. */
-const parkedLine = (info: string | undefined, room: number) => `↳ parked by lead${info ? `: "${truncateToWidth(info, Math.max(8, room), "…")}"` : ""}`;
+const parkedLine = (info: string | undefined, room: number) => {
+  // QO-1: the nap only while the info still fits beside it.
+  const nap = emojiOn() && (!info || visibleWidth(info) <= room - 3);
+  return `↳ ${nap ? prefixed(QUACK.nap, "parked by lead") : "parked by lead"}${info ? `: "${truncateToWidth(info, Math.max(8, room - (nap ? 3 : 0)), "…")}"` : ""}`;
+};
 const PARKED_KEYS = "m order · c close";
 
 /** Second row line: what the child wants and where the user acts on it. */
@@ -365,7 +382,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
     approval: `${name} waits for your approval · /fl then f`,
     reported: `${name} ${reportHead(lastReport)} — the lead didn't reply · /fl: ${WAITING_KEYS}`,
     failed: `${name} ${urgent.state === "stalled" ? "is stalled" : "failed"} · /flock then p`,
-    done: `${name} is ${PALETTE.done.word} · /flock then c`,
+    done: `${name} is ${flair(QUIPS.flySouth, PALETTE.done.word)} · /flock then c${flair(" to close")}`,
   }[urgent.attention];
   const swatch = attentionSwatch(urgent.attention);
   return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : swatch.glyph} ${text}${RST}`;
@@ -471,7 +488,7 @@ function rowLines({ agent, state, label, review, key }: PanelRow, width: number,
   if (mode === "line") return [frameRow(left, right, width)];
 
   // A question or approval always gets its guide line; a report's only while rows have room for two lines.
-  const guide = mode === "guide" || state === "asking" || state === "approval" || detailed ? rowGuide(agent, state, width) : undefined;
+  const guide = mode === "guide" || state === "asking" || state === "approval" || detailed ? fitted(() => rowGuide(agent, state, width), (line) => !line || visibleWidth(line) <= width - 2) : undefined;
   if (guide) return [frameRow(left, right, width), frameRow(guide, "", width)];
   if (mode === "guide") return [frameRow(left, right, width)];
 
@@ -498,7 +515,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    const line = lineWithBits(`${flockName("🦆", true)} · no children · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, stats, width);
+    const text = fitted(() => `${flockName("🦆", true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, (rich) => fitsWithBits(rich, stats, width - 1));
+    const line = lineWithBits(text, stats, width);
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
@@ -533,7 +551,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     if (hidden.length) lines.push(frameRow(` +${hidden.length} more · ${formatStateCounts(hidden.map((row) => row.state), undefined, RST)} · ${ICON_DIM}/flock${RST} `, "", width));
   }
 
-  lines.push(frameEdgeBits(panelHint(ordered), stats, width, "╰╯"));
+  lines.push(frameEdgeBits(fitted(() => panelHint(ordered), (hint) => fitsWithBits(hint, stats, width - 6)), stats, width, "╰╯"));
   return lines;
 }
 
@@ -555,8 +573,14 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
   return {
     // DX-7: the tabs go between the name and the rest of the title.
     name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
-    title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
-    counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : "no children",
+    ...(() => {
+      const heads = () => ({
+        title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
+        counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : flair(QUIPS.quietPond, "no children"),
+      });
+      // QO-1: the plain title and counts, for where the flair doesn't fit.
+      return { ...heads(), ...(emojiOn() ? { plain: plainly(heads) } : {}) };
+    })(),
     legend: legendLines,
     goal: panel.goal,
     recap: panel.recap && `${recapAt ? `${recapAt} · ` : ""}${panel.recap.text}`,

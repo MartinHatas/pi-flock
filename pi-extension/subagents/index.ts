@@ -21,6 +21,7 @@ import {
   unmarkLeadPane,
   setLeadAttention,
   setLeadAutoSpawn,
+  setLeadEmoji,
   leadAutoSpawn,
   paneBadge,
   readChildPanes,
@@ -65,6 +66,7 @@ import {
 
 import {
   firstLineQuoted,
+  liveText,
   modeRow,
   registerMessageRenderers,
   reviewChipText,
@@ -113,7 +115,8 @@ import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
-import { loadEvents, recordEvent, toolEvent } from "./events.ts";
+import { flockEvents, loadEvents, recordEvent, toolEvent } from "./events.ts";
+import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
   getArtifactDir,
@@ -144,8 +147,8 @@ const ORCHESTRATE_ENTRY = "subagents-orchestrate";
 const REVIEW_ENTRY = "flock-review";
 /**
  * FS-1: the lead's settings, written whole on every change:
- * `{ v: 1, session, delegate, autospawn, autoclose, review, rounds, recap, transcript }` (`rounds`: a number or "unlimited";
- * `transcript` (DX-4): "compact" or "full", absent in entries written before it, which still load;
+ * `{ v: 1, session, delegate, autospawn, autoclose, review, rounds, recap, transcript, emoji }` (`rounds`: a number or "unlimited";
+ * `transcript` (DX-4): "compact" or "full", `emoji` (QO-1): "on" or "off", each absent in entries written before it, which still load;
  * `session`: the id of the session that wrote it). The latest entry of the branch wins over older ones and the two above.
  */
 export const SETTINGS_ENTRY = "flock-settings";
@@ -177,6 +180,9 @@ function modelNoteLines(details: { modelNotes?: string[] } | undefined, theme: {
   return (details?.modelNotes ?? []).map((note) => "\n" + theme.fg("warning", note)).join("");
 }
 
+/** QO-1: a refused or failed tool row, `418 I'm a duck: <the reason, intact>`; display only, the model reads the reason alone. */
+const refusalText = (text: string, details: { error?: unknown } | undefined) => (details?.error ? flair(`${QUIPS.teapot} ${text}`, text) : text);
+
 function registryNames(ctx: ExtensionContext): string[] {
   const sessionDir = ctx.sessionManager.getSessionDir?.();
   const sessionId = ctx.sessionManager.getSessionId?.();
@@ -203,7 +209,7 @@ function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Prom
   }), { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%" } });
 }
 
-type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean; transcript?: TranscriptMode };
+type SavedSettings = { delegate?: boolean; autospawn?: boolean; autoclose?: boolean; review?: ReviewMode; rounds?: ReviewRounds; recap?: boolean; transcript?: TranscriptMode; emoji?: EmojiMode };
 /**
  * The settings saved in a session branch, oldest entry first so the latest wins; fields never saved stay undefined.
  * Autospawn skips the launch preview, so it comes back only from an entry `sessionId` wrote itself: a fork (`/fork`,
@@ -229,6 +235,8 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
       saved.recap = flag(data.recap) ?? saved.recap;
       // DX-4: entries written before it have no transcript; the config default applies.
       saved.transcript = (TRANSCRIPT_MODES as readonly unknown[]).includes(data.transcript) ? data.transcript : saved.transcript;
+      // QO-1: likewise emoji.
+      saved.emoji = (EMOJI_MODES as readonly unknown[]).includes(data.emoji) ? data.emoji : saved.emoji;
     }
   }
   return saved;
@@ -324,6 +332,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     reviewRounds = saved.rounds ?? statusConfig.reviewMaxRounds;
     if (saved.recap !== undefined) recap?.restore(saved.recap);
     setTranscriptMode(saved.transcript ?? defaults.transcript);
+    applyEmoji((saved.emoji ?? defaults.emoji) === "on");
     // Subagents (PI_SUBAGENT_SESSION) keep whatever their --tools allowlist grants and show no flock panel; autospawn and autoclose stay off.
     if (!process.env.PI_SUBAGENT_SESSION) {
       const delegate = saved.delegate ?? defaults.delegate;
@@ -734,7 +743,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           : "";
         // DX-6 compact: one line while it launches; the result row replaces it once launched.
         const preview = firstLineQuoted(task);
-        const compact = toolLine(`${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
+        const launching = () => (emojiOn() ? `${QUACK.incubating} incubating ${theme.fg("toolTitle", theme.bold(name))}…` : `${theme.fg("accent", "⊕")} launching ${theme.fg("toolTitle", theme.bold(name))}`);
+        const compact = toolLine(() => `${launching()}${agent}${cwdHint}${preview ? theme.fg("dim", ` · ${preview}`) : ""}`, () => !!context?.state?.launched);
         let text =
           "○ " +
           theme.fg("toolTitle", theme.bold(name)) +
@@ -770,11 +780,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           if (details?.status !== "started") return undefined;
           const args = (context?.args ?? {}) as Record<string, unknown>;
           const agent = details.agent && details.agent !== name ? theme.fg("dim", ` (${details.agent})`) : "";
-          const where = details.worktree
-            ? theme.fg("dim", ` on ${details.worktree.branch} · worktree …/${basename(details.worktree.path)}`)
+          const where = () => details.worktree
+            ? theme.fg("dim", ` on ${details.worktree.branch} · ${flair(`${QUACK.nest} nest`, "worktree")} …/${basename(details.worktree.path)}`)
             : typeof args.cwd === "string" && args.cwd ? theme.fg("dim", ` in ${displayPath(args.cwd)}`) : "";
-          const line = `${theme.fg("accent", "⊕")} launched ${theme.fg("toolTitle", theme.bold(name))}${agent}${where}`;
-          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
+          const title = theme.fg("toolTitle", theme.bold(name));
+          const line = () => (emojiOn() ? `${QUACK.hatched} ${title} hatched${agent}${where()}` : `${theme.fg("accent", "⊕")} launched ${title}${agent}${where()}`);
+          return details.modelNotes?.length ? liveText(() => line() + modelNoteLines(details, theme)) : toolLine(line);
         }
 
         function fullRow() {
@@ -791,9 +802,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             );
           }
 
-          // Fallback (shouldn't happen)
+          // Fallback: a refusal or an error, whole.
           const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-          return new Text(theme.fg("dim", text), 0, 0);
+          return liveText(() => theme.fg("dim", refusalText(text, details)));
         }
       },
     }));
@@ -960,10 +971,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           const tail = preview ? theme.fg("dim", ` · ${preview}`) : "";
           const re = typeof details.re === "string" ? humanIds(details.re) : "";
           const what = details.kind === "answer" ? `answer${re ? ` to ${re}` : ""}` : details.kind === "cancel" ? `cancel of ${re}` : details.kind === "info" ? "info" : humanIds(details.messageId ?? "order");
-          const line = details.status === "started"
-            ? `${theme.fg("accent", "⊕")} reopened ${name}${theme.fg("dim", ` · ${humanIds(details.messageId ?? "order")} queued`)}${tail}`
-            : `${theme.fg("accent", "→")} ${name} ${what} queued${tail}`;
-          return details.modelNotes?.length ? new Text(line + modelNoteLines(details, theme), 0, 0) : toolLine(line);
+          // QO-1: an order that sends a BLOCK's findings back reads `· 🩹 patching` (its recorded event says so).
+          // shortcut: looks the order's event up on every render of the row (one findLast); cache it once found if long logs show it.
+          const line = () => {
+            const event = details.messageId && emojiOn() ? flockEvents().findLast((item) => item.kind === "order" && item.child === (details.name ?? args.name) && item.re === details.messageId) : undefined;
+            const said = event ? eventQuip(event, flockEvents()) : "";
+            const quip = said && theme.fg("dim", said);
+            return details.status === "started"
+              ? `${emojiOn() ? QUACK.hatched : theme.fg("accent", "⊕")} reopened ${name}${theme.fg("dim", ` · ${humanIds(details.messageId ?? "order")} queued`)}${tail}`
+              : `${theme.fg("accent", "→")} ${name} ${what} queued${tail}${quip}`;
+          };
+          return details.modelNotes?.length ? liveText(() => line() + modelNoteLines(details, theme)) : toolLine(line);
         }
 
         function fullRow() {
@@ -992,7 +1010,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
           // Fallback / error
           const text = typeof result.content[0]?.text === "string" ? result.content[0].text : "";
-          return new Text(theme.fg("dim", text), 0, 0);
+          return liveText(() => theme.fg("dim", refusalText(text, details)));
         }
       },
 
@@ -1039,10 +1057,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
       const compact = decided ? toolLine(details.skipped
         ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
-        : `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}`) : undefined;
+        : () => `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}${emojiOn() ? theme.fg("dim", ` · ${QUIPS.reading}`) : ""}`) : undefined;
       const full = details.skipped ? new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0)
         : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0)
-        : new Text(theme.fg("dim", text), 0, 0);
+        : liveText(() => theme.fg("dim", refusalText(text, details)));
       return modeRow(opts.expanded, compact, full);
     },
     async execute(_toolCallId, params) {
@@ -1057,7 +1075,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // /flock — the single user command (menu, direct form, completions); children register their own.
   const findChild = (ctx: ExtensionContext, name: string) => {
     const child = [...runningSubagents.values()].find((item) => item.name === name);
-    if (!child) ctx.ui.notify(`No open child named ${name}`, "warning");
+    if (!child) ctx.ui.notify(prefixed(QUACK.search, `No open child named ${name}`), "warning");
     return child;
   };
   /** Directories this session's children used: running ones and every registered child's saved loadout. */
@@ -1088,6 +1106,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         reviewRounds: reviewGate.maxRounds,
         recap: recap?.settings(),
         transcript: transcriptMode(),
+        emoji: emojiOn(),
       };
     },
     profiles: () => discoverAgentDefinitions().map(({ name, description }) => ({ name, description })),
@@ -1098,14 +1117,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
-      try { focusSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+      try { focusSurface(child.surface); } catch { ctx.ui.notify(prefixed(QUACK.ghost, `Pane ${child.surface} is no longer available`), "warning"); }
     },
     peek: async (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
       try {
         if (!peekSurface(child.surface, `${paneBadge(child.surface)?.label ?? "◆"} ${child.name}`)) await peekOverlay(ctx, child.name, capturePane(child.surface));
-      } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+      } catch { ctx.ui.notify(prefixed(QUACK.ghost, `Pane ${child.surface} is no longer available`), "warning"); }
     },
     askLead: (ctx, name) => {
       const child = findChild(ctx, name);
@@ -1117,7 +1136,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     close: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
-      try { closeSurface(child.surface); } catch { ctx.ui.notify(`Pane ${child.surface} is no longer available`, "warning"); }
+      try { closeSurface(child.surface); } catch { ctx.ui.notify(prefixed(QUACK.ghost, `Pane ${child.surface} is no longer available`), "warning"); }
     },
     leftBehind: (name) => {
       const child = [...runningSubagents.values()].find((item) => item.name === name);
@@ -1146,13 +1165,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     message: (ctx, name, kind, text, re) => {
       const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re });
-      if ("error" in result.details) ctx.ui.notify(result.content[0].text, "warning");
+      if ("error" in result.details) ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
     },
     // The subagent_message path: same approval, ids and report tracking as the lead's own reopen.
     reopen: async (ctx, name, order) => {
       const result = await messageChild(ctx, { name, message: order }, undefined);
       const details = result.details as { error?: string; messageId?: string; status?: string };
-      if (details.error) return ctx.ui.notify(result.content[0].text, "warning");
+      if (details.error) return ctx.ui.notify(refusalText(result.content[0].text, details), "warning");
       // Reopened since the dashboard opened: the order was steered to the live child instead.
       noteUserMessage({ name, kind: "order", id: details.messageId!, text: order, reopened: details.status === "started" });
     },
@@ -1170,7 +1189,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     setFlock: (ctx, on) => {
       setOrchestrating(on, true);
       saveSettings();
-      ctx.ui.notify(`Flock mode ${on ? "on" : "off"}`, "info");
+      ctx.ui.notify(prefixed(on ? QUACK.duck : QUACK.quiet, `Flock mode ${on ? "on" : "off"}`), "info");
     },
     setAutoSpawn: (ctx, on) => {
       if (!ctx.hasUI || !isOrchestrating()) {
@@ -1195,6 +1214,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ctx.ui.notify(mode === "compact"
         ? "Transcript compact: flock messages and tool rows show as one line here; the whole of them in /fl (or the expand key)."
         : "Transcript full: flock messages and tool rows show as boxes.", "info");
+    },
+    setEmoji: (ctx, on) => {
+      applyEmoji(on);
+      saveSettings();
+      updateWidget();
+      ctx.ui.notify(on
+        ? `${QUACK.duck} Quack Ops on: emoji and the odd pun in the panel, dashboard, chips and cards.`
+        : "Emoji off: plain text in the panel, dashboard, chips and cards. The duck in the title stays; it has tenure.", "info");
     },
     setReviewRounds: (ctx, rounds) => {
       if (!isOrchestrating()) return ctx.ui.notify("The review gate requires flock mode in the parent pane.", "warning");
@@ -1230,12 +1257,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     updateWidget();
     ctx.ui.notify(REVIEW_NOTES[mode], "info");
   }
-  /** One SETTINGS_ENTRY with all seven settings; savedSettings reads it back. */
+  /** QO-1: the emoji switch, here and, through the lead's pane, on its children's cards. */
+  function applyEmoji(on: boolean) {
+    setEmoji(on);
+    setLeadEmoji(on);
+  }
+  /** One SETTINGS_ENTRY with all nine settings; savedSettings reads it back. */
   function saveSettings() {
     pi.appendEntry(SETTINGS_ENTRY, {
       v: 1, session: live.ctx?.sessionManager.getSessionId?.(), delegate: isOrchestrating(), autospawn: autoSpawn, autoclose: autoClose, review: reviewMode,
       rounds: reviewRounds === Infinity ? roundsText(reviewRounds) : reviewRounds, recap: recap?.settings().on ?? true,
       transcript: transcriptMode(),
+      emoji: emojiOn() ? "on" : "off",
     });
   }
   // The review dialog's `a` always.

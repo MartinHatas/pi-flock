@@ -174,6 +174,7 @@ Change them in `/fl settings`, the dashboard's Settings tab (↑↓ choose, Spac
 | rounds | Reviews per fix loop, 1…9 or unlimited. | `/fl rr <n\|unlimited>` | 1 |
 | recap | A one-sentence recap after 60 s idle. | `/fl recap on\|off` | on in the lead and `repo` children |
 | transcript | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each (`compact`; the whole of them in `/fl`, or the expand key), or boxes (`full`). The model reads the same either way. | `/fl transcript [compact\|full]` | compact |
+| emoji | "Quack Ops": emoji and duck puns in the panel, dashboard, chips, cards and notices (`🐣 api hatched`, `🦆 rubber duck says no`), or plain text. Display only. [Catalog](docs/ui.md#quack-ops). | `/fl emoji [on\|off]` | on |
 
 ## Profiles
 
