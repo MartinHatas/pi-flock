@@ -85,7 +85,7 @@ export type DashboardReview = { id: string; line: string; running?: string; find
 export type DashboardView = {
   /** Painted `🦆 ● flock`: the title's start, before the tabs. */
   name?: string;
-  /** Painted title after the tabs: goal badge, state counts, `• N new`. */
+  /** Painted title after the tabs: goal badge, state counts, `• N unread`. */
   title: string;
   /** DX-8: painted state counts for Home, `2 working · 1 asking`. */
   counts?: string;
@@ -115,6 +115,9 @@ export type DashboardView = {
   /** DX-3: when the user last looked at a child, and marking it seen now. */
   seen?: (child: string) => number | undefined;
   markSeen?: (child: string) => void;
+  /** HL-1: how many children have unread events (the title's `• N unread`), and `M`: mark them all seen, returning how many. */
+  unread?: number;
+  markAllSeen?: () => number;
   /** The clock the feed and timeline times are shown against (today's as `HH:MM`, older `MM-DD HH:MM`); Date.now by default. */
   now?: () => number;
 };
@@ -177,6 +180,7 @@ export const GLOBAL_KEYS: TabKey[] = [
   { key: "g", label: "g", text: "Goal: objective, status, ticket and checks; set, check, pause or complete it" },
   { key: ",", label: ",", text: "Settings: delegate, autospawn, autoclose, review, rounds, recap and transcript; ←→ change the review mode either way and the rounds" },
   { key: "l", label: "l", text: "Legend: what the colours mean" },
+  { key: "M", label: "M", text: "mark all seen: every child's events count as seen, so • N unread, the ── new ── rules and the Feed's bold go" },
   { key: "?", label: "?", text: "this key help" },
   { key: "escape", label: "Esc", text: "close the dashboard from Children's list; from the details back to the list; from any other tab back to Children; a kept / filter clears first" },
 ];
@@ -618,6 +622,13 @@ export class FlockDashboard {
     if (place.tab !== "children" && matchesKey(data, "escape")) return this.switchTab("children");
     const jump = TAB_JUMPS[data];
     if (jump) return this.switchTab(jump === place.tab ? "children" : jump);
+    if (data === "M") {
+      const marked = view.markAllSeen?.() ?? 0;
+      // The open timelines' `── new ──` rules read the seen marks again.
+      place.seenAt.clear();
+      this.notice = marked ? `marked ${marked} ${marked === 1 ? "child" : "children"} seen` : "nothing unread";
+      return this.tui.requestRender();
+    }
     if (data === "?") {
       place.help = !place.help;
       if (place.help) place.offsets.delete(this.helpKey());
@@ -1158,6 +1169,7 @@ export class FlockDashboard {
       }) : [dim(" Nothing needs you")]),
       "",
       field("children", `${view.counts ?? `${view.children.length - closed} open`}${closed ? dim(` · ${closed} closed`) : ""}`),
+      ...(view.unread ? [field("unread", `${BOLD}• ${view.unread} unread${RESET} ${dim("· M mark all seen")}`)] : []),
       "",
       `${BOLD}Latest events${RESET} ${dim("· e opens the Feed")}`,
       ...(events.length ? events.map((event, i) => `${pick && i === at ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(feedSource(view), event)}`) : [dim(" No events yet.")]),

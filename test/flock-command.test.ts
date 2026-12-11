@@ -628,7 +628,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.doesNotMatch(lines.join("\n"), /Esc +close the dashboard/);
     assert.match(lines.at(-1)!, /^╰ ↑↓ select · Enter details · f focus pane · PgUp\/Dn ⇧↑↓ Home\/End scroll 1–\d+ of \d+ · Tab tabs · Esc close ─+╯$/);
     let seen = lines.join("\n");
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 12; i++) {
       view.handleInput(PGDN);
       seen += text().join("\n");
     }

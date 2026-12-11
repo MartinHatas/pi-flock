@@ -1,12 +1,14 @@
 import { PROGRESS_CHANGED } from "./progress.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkContextFiles } from "./checkout.ts";
-import { hangingWrap } from "./display.ts";
+import { hangingWrap, oneLine } from "./display.ts";
+import { stripVTControlCharacters } from "node:util";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 
 export const goalBadges = {
-  active: { label: "◉ IN PROGRESS", color: "accent" },
-  paused: { label: "Ⅱ PAUSED", color: "warning" },
-  complete: { label: "✓ DONE", color: "success" },
+  active: { label: "◎ goal", color: "accent" },
+  paused: { label: "Ⅱ goal paused", color: "warning" },
+  complete: { label: "✓ goal done", color: "success" },
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
@@ -16,8 +18,19 @@ export type Goal = { objective: string; criteria: string[]; status: "active" | "
 /** A ticket key: `ABC-1234`. */
 export const TICKET_KEY = /^[A-Z][A-Z0-9]+-[0-9]+$/;
 
-/** The goal badge's label, with the ticket when set: `◉ IN PROGRESS · ABC-1234`. */
-export const goalBadgeLabel = (goal: Pick<Goal, "status" | "ticket">) => `${goalBadges[goal.status].label}${goal.ticket ? ` · ${goal.ticket}` : ""}`;
+/** Columns of the objective in the goal badge. */
+const BADGE_OBJECTIVE = 24;
+
+/**
+ * HL-1: the goal badge, scoped to the goal so it never reads as flock activity: `◎ goal: Ship odds v2 · ABC-1234`,
+ * `Ⅱ goal paused: …`, `✓ goal done`. `objective: false` (a narrow header) leaves `◎ goal` and the ticket.
+ */
+export const goalBadgeLabel = (goal: Pick<Goal, "status" | "ticket" | "objective">, opts: { objective?: boolean } = {}) => {
+  const text = goal.status !== "complete" && opts.objective !== false ? oneLine(goal.objective) : "";
+  // truncateToWidth ends a cut with resets, which would end the badge's colour before the ticket.
+  const objective = text ? `: ${stripVTControlCharacters(truncateToWidth(text, BADGE_OBJECTIVE, "…"))}` : "";
+  return `${goalBadges[goal.status].label}${objective}${goal.ticket ? ` · ${goal.ticket}` : ""}`;
+};
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);
