@@ -68,13 +68,13 @@ describe("QO-2: the glyph set", () => {
     assert.equal(widgetGlyph("stalled", 0, true), "✗");
   });
 
-  it("switches and the goal badge, in both modes", () => {
-    assert.deepEqual([strip(switchDot(true)), strip(switchDot(false))], ["🟢", "⚫"]);
+  it("switches and the goal badge, in both modes (QO-3: the switches are `●`/`○` in both)", () => {
+    assert.deepEqual([strip(switchDot(true)), strip(switchDot(false))], ["●", "○"]);
     assert.deepEqual((["active", "paused", "complete"] as const).map((status) => goalBadgeLabel({ status, ticket: status === "active" ? "ABC-1" : undefined })), ["🥅 goal active · ABC-1", "💤 goal paused", "🏆 goal done"]);
     const header = (panel: any) => strip(at(() => renderFlockPanelLines(flock().slice(0, 1), 200, PHASES, panel))[0]);
-    assert.match(header({ flockOn: true, autoSpawn: false, autoClose: true, goal: GOAL }), /^╭ 🦆🟢 flock · 🥅 goal active · ABC-1 · 1 stalled ─+ ⚫ autospawn \| 🟢 autoclose \| review off ╮$/);
-    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: true })[0]), /^🦆🟢 flock · .* · 🟢 autospawn \| ⚫ autoclose/);
-    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: false, autoSpawn: true })[0]), /^🦆⚫ flock · \/fl/);
+    assert.match(header({ flockOn: true, autoSpawn: false, autoClose: true, goal: GOAL }), /^╭ 🦆 ● flock · 🥅 goal active · ABC-1 · 1 stalled ─+ ○ autospawn \| ● autoclose \| review off ╮$/);
+    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: true })[0]), /^🦆 ● flock · .* · ● autospawn \| ○ autoclose/);
+    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: false, autoSpawn: true })[0]), /^🦆 ○ flock · \/fl/);
     setEmoji(false);
     assert.deepEqual([strip(switchDot(true)), strip(switchDot(false))], ["●", "○"]);
     assert.deepEqual((["active", "paused", "complete"] as const).map((status) => goalBadgeLabel({ status })), ["◎ goal active", "Ⅱ goal paused", "✓ goal done"]);
@@ -98,14 +98,18 @@ describe("QO-2: the panel", () => {
 
   it("header counts: words when wide, `1🦆 1❓ …` when narrow, then plain glyph counts", () => {
     const header = (width: number) => strip(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL })));
-    // A child works: the duck waddles before the dot.
-    assert.match(header(200), /^╭ 🦆·{0,2}🟢 flock {0,2} · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
+    // A child works: the duck waddles before the dot; one space before the dot, the frame's padding after the name.
+    assert.match(header(200), /^╭ 🦆·{0,2} ● flock {0,2} · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
+    // QO-3: every frame as off mode draws it, one space before the dot; the title keeps its width.
+    const frames = [1_000_000, 1_000_400, 1_000_800].map((now) => strip(at(() => panelHeader(["active"], 200, now, { flockOn: true, autoSpawn: false }))));
+    frames.forEach((line, i) => assert.match(line, [/^╭ 🦆 ● flock   · /, /^╭ 🦆· ● flock  · /, /^╭ 🦆·· ● flock · /][(Math.floor(1_000_000 / 400) + i) % 3], line));
+    assert.equal(new Set(frames.map((line) => visibleWidth(line))).size, 1);
     const shorts = WIDTHS.map(header).filter((line) => /\d🦆/.test(line));
     assert.ok(shorts.length, "some width shows the emoji counts");
     for (const line of shorts) assert.match(line, /1🦆 1❓ 1💤 1🏁/, line);
     const plain = WIDTHS.map(header).filter((line) => /\d[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◉]/.test(line));
     assert.ok(plain.length, "narrower: the plain counts");
-    for (const line of plain) assert.ok(!/[🟢⚫🥅❓💤🏁]/u.test(line) && !/\d🦆/u.test(line), line);
+    for (const line of plain) assert.ok(!/[🥅❓💤🏁]/u.test(line) && !/\d🦆/u.test(line), line);
     for (const width of WIDTHS) assert.equal(visibleWidth(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL }))), width);
   });
 
@@ -184,12 +188,12 @@ const listBadges = (lines: string[]) => lines.map(strip).flatMap((line) => {
 describe("QO-2: the dashboard", () => {
   it("the list, Home and the title wear the emoji glyphs, switches and goal badge", () => {
     const screen = dashboard("children").render(320).map(strip);
-    assert.match(screen[0], /^╭ 🦆🟢 flock · \[🐥 Children\] .* · 🥅 goal active · ABC-1 · .* ⚫ autospawn \| 🟢 autoclose \| review ask ×1 · , settings ╮$/);
+    assert.match(screen[0], /^╭ 🦆 ● flock · \[🐥 Children\] .* · 🥅 goal active · ABC-1 · .* ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
     const list = screen.map((line) => line.split("│")[1] ?? "").filter((cell) => /\d› /.test(cell));
     assert.deepEqual(list.map((cell) => [...cell.trim()][3]), ["🧊", "❓", "🛂", "🛑", "🍳", "💤", "⏳", "🏁"]);
     assert.match(screen.join("\n"), / ⌂  {1,3}Home/);
     assert.match(screen.join("\n"), /❓ ◆92 web  asking · question 2 → YOU/);
-    assert.match(screen.join("\n"), /switches 🟢|switches ⚫/);
+    assert.match(screen.join("\n"), /switches [●○] /);
   });
 
   it("width sweep 30–200 on every tab and a child's details: exact width; the list's names line up", () => {
@@ -273,14 +277,25 @@ describe("rv-24: emoji never change the layout", () => {
     assert.equal(glyphAt(reviewer, /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏🦉]/u), glyphAt(subject, /🏁/u), `${subject}\n${reviewer}`);
   });
 
-  it("P1-3: Settings at every width: one glyph mode for the whole switch column", () => {
-    const view = () => ({ flockOn: true, autoSpawn: false, autoClose: true, emoji: true, recap: { on: true, delaySeconds: 60 } });
-    for (let width = 20; width <= 60; width++) {
-      const rows = new FlockSettings({ requestRender() {} }, view, () => true, () => {}).lines(width).map(strip);
-      const dots = rows.flatMap((row) => [...row.matchAll(/[●○🟢⚫]/gu)].map((match) => match[0]));
-      const emoji = dots.filter((dot) => dot === "🟢" || dot === "⚫").length;
-      assert.ok(emoji === 0 || emoji === dots.length, `${width}:\n${rows.join("\n")}`);
-    }
+  it("QO-3: the switches read the same with emoji on and off: panel, one-line panel, dashboard, Settings", () => {
+    const SWITCHES = /\S+ autospawn \| \S+ autoclose \| review .*?(?= ╮|$| · , settings)/u;
+    const surfaces = () => {
+      const panel = { flockOn: true, autoSpawn: false, autoClose: true, reviewMode: "ask", reviewRounds: 1, goal: GOAL } as any;
+      const screen = dashboard("children").render(320);
+      const settings = new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, autoClose: true, emoji: true, recap: { on: true, delaySeconds: 60 } }), () => true, () => {}).lines();
+      return {
+        header: SWITCHES.exec(at(() => renderFlockPanelLines(flock().slice(0, 1), 200, PHASES, panel))[0])![0],
+        oneLine: SWITCHES.exec(renderFlockPanelLines([], 120, new Map(), panel)[0])![0],
+        off: renderFlockPanelLines([], 120, new Map(), { flockOn: false, autoSpawn: true })[0],
+        dashboard: [SWITCHES.exec(screen[0])![0], screen.map(strip).find((line) => line.includes("switches "))!.replace(/│/g, "").trim()],
+        // The emoji row's quip is flair, not a switch.
+        settings: settings.map((row) => row.replace(/ \S+ quack ops$/u, "")),
+      };
+    };
+    const on = surfaces();
+    assert.match(strip(on.header), /^○ autospawn \| ● autoclose \| review ask/);
+    setEmoji(false);
+    assert.deepEqual(on, surfaces());
   });
 });
 

@@ -43,7 +43,7 @@ export const GOAL = { objective: "Ship odds v2", criteria: ["tests"], accepted: 
 const GLYPH_CHARS = /[\p{Extended_Pictographic}\u2800-\u28FF?◆●✓Ⅱ✗○◇◈◌◉↻!–⌂•◎]/gu;
 export const skeleton = (lines: string[]) => lines.map((line) => strip(line).replace(GLYPH_CHARS, "").replace(/[\s─]+/g, " ").trim());
 /** A structure emoji anywhere in `lines`. */
-export const STRUCTURE = /[❓🛂📨📖📮🛌⏳🏁💤🛑🧊🍳🥚🙋👔🦉🆗🚫🩹🙈🦘🧢🟢⚫]/u;
+export const STRUCTURE = /[❓🛂📨📖📮🛌⏳🏁💤🛑🧊🍳🥚🙋👔🦉🆗🚫🩹🙈🦘🧢]/u;
 
 /** `n` working children, each with an inline activity snippet. */
 export function busy(n: number): any[] {

@@ -87,8 +87,8 @@ export const reviewGlyph = (state: { phase: ReviewPhase; text: string }): string
   glyphOf(state.phase === "skipped" && state.text === REVIEW_CAP_TEXT ? REVIEW_CAP : REVIEW_PALETTE[state.phase] ?? REVIEW_PALETTE.failed);
 /** QO-2: the narrowest Legend and `?` help that keep their emoji: the widest key (a glyph, a space, a 21-column word, a space) and a few columns of meaning. */
 export const LEGEND_EMOJI_WIDTH = 30;
-/** A switch's dot, green when on, dim when off: `●`/`○`, or `🟢`/`⚫` with emoji on. */
-export const switchDot = (on: boolean): string => (on ? paint("done", glyphOf({ glyph: "●", emoji: "🟢" })) : paint("ready", glyphOf({ glyph: "○", emoji: "⚫" })));
+/** A switch's dot, green when on, dim when off: `●`/`○` with emoji on or off (QO-3). */
+export const switchDot = (on: boolean): string => (on ? paint("done", "●") : paint("ready", "○"));
 
 export const RESET = "\x1b[0m";
 /** Frame colour of the lead's flock panel and dashboard. */

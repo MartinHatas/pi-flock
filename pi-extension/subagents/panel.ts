@@ -164,7 +164,7 @@ export function legendLines(width = Infinity): string[] {
     `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
     `${QUACK.duck} waddles: a child works   ${QUACK.hatched} launched`,
     `${widgetGlyph("stalled", 0, true)} stalled   ${widgetGlyph("starting", 0, true)} launching   ${reviewGlyph({ phase: "skipped", text: REVIEW_CAP_TEXT })} review cap`,
-    `${switchDot(true)} on   ${switchDot(false)} off   ${QUACK.nest} worktree   ${QUACK.feather} closed`,
+    `${QUACK.nest} worktree   ${QUACK.feather} closed`,
     `${QUACK.goal} goal active   ${QUACK.quiet} goal paused   ${QUACK.trophy} goal done, all checks`,
     `${QUACK.unread} unread   ${QUACK.inboxZero} all seen`,
     `${QUACK.dns} DNS error   ${QUACK.coffee} timeout`,
@@ -245,10 +245,10 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 const panelSwitches = (panel: PanelState) =>
   `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
 /**
- * Bold `🦆 ● flock`: the duck, flock mode's dot, the name; QO-2: `🦆🟢 flock` with emoji on (as wide). `pad`: what the
+ * Bold `🦆 ● flock`: the duck, flock mode's dot, the name; the same with emoji on (QO-3). `pad`: what the
  * waddle's frame leaves over, after the name, so the title keeps its width between frames.
  */
-const flockName = ([duck, pad]: readonly [string, string], on: boolean) => `${BOLD}${duck}${RST}${glyphsOn() ? "" : " "}${switchDot(on)} ${BOLD}flock${RST}${pad}`;
+const flockName = ([duck, pad]: readonly [string, string], on: boolean) => `${BOLD}${duck}${RST} ${switchDot(on)} ${BOLD}flock${RST}${pad}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): readonly [string, string] {
@@ -534,7 +534,7 @@ function rowLines(row: PanelRow, width: number, now: number, mode: "detailed" | 
  */
 export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
   if (width <= 0) return [];
-  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆${glyphsOn() ? "⚫" : " ○"} flock · /fl${RST}`, stats, width)];
+  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 ○ flock · /fl${RST}`, stats, width)];
   const now = Date.now();
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;

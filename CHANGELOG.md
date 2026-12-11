@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Changed: with `emoji` on the switch dots are back to `●`/`○` (green/grey), as with emoji off: panel header, one-line panel and flock dot (`🦆 ● flock`, waddling `🦆· ● flock `), dashboard and Settings; `🟢`/`⚫` are gone from the glyph table and the Legend.
+
 ## [0.7.1] - 2026-12-11
 
 - Changed: while a child works, the waddling duck in the panel header and the dashboard title keeps one space before flock mode's dot (`🦆· ● flock `); the frame's padding goes after the name, so the title keeps its width between frames.

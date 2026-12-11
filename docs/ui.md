@@ -459,7 +459,7 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 | Worktrees `p`, nothing | `No flock worktrees to prune.` | `🧹 No flock worktrees to prune.` |
 | Prune notice | `Pruned 3 worktrees and their branches.` | `🧹 Swept 3 empty nests: pruned 3 worktrees and their branches.` |
 | Goal tab, every check accepted | `Goal · 3/3 checks` | `🥅 Goal · 3/3 checks · 🏆 all checks green, ship it (responsibly)`; Home's goal line ends in `🏆` |
-| Settings row | `emoji ○ off` | `emoji 🟢 on 🦆 quack ops` |
+| Settings row | `emoji ○ off` | `emoji ● on 🦆 quack ops` |
 | Legend | | a Quack Ops block: what each emoji stands for |
 | `?` help | | `🦆 Quack Ops: , → emoji or /fl emoji off for plain text. git blame says it was the duck.` |
 | Child card, ready to close | `Ready to close · /quit closes this pane, …` | `🏁 Ready to close and fly south · /quit closes this pane, …` |
@@ -498,14 +498,13 @@ With emoji on, the state glyphs are emoji too. Every glyph slot is then 2 column
 | review failed | `!` | `🙈` |
 | review skipped | `–` | `🦘` |
 | review cap | `–` | `🧢` |
-| switch on / off | `●` / `○` | `🟢` / `⚫` |
 | goal badge | `◎ goal active`, `Ⅱ goal paused`, `✓ goal done` | `🥅 goal active`, `💤 goal paused`, `🏆 goal done` |
 
-- Where: panel rows and nested reviewer lines, the dashboard list, Home's Needs you, a child's details head, review chips (panel, list, reviews), the bottom line's attention glyph, the Legend, the `?` help's table, the switches (panel header, one-line panel `🦆🟢 flock`, dashboard, Settings) and the goal badge. Narrow header counts read `1🦆 1❓ 1⏳ 1🏁` (a working child counts as the duck). The timeline, the transcript's chips and boxes, the child card and report badges (`✓ ◐ ! ✗ ⊘ ◆`) keep the plain glyphs.
+- Where: panel rows and nested reviewer lines, the dashboard list, Home's Needs you, a child's details head, review chips (panel, list, reviews), the bottom line's attention glyph, the Legend, the `?` help's table and the goal badge. The switches keep `●`/`○` in both modes (panel header, one-line panel `🦆 ● flock`, dashboard, Settings). Narrow header counts read `1🦆 1❓ 1⏳ 1🏁` (a working child counts as the duck). The timeline, the transcript's chips and boxes, the child card and report badges (`✓ ◐ ! ✗ ⊘ ◆`) keep the plain glyphs.
 - Emoji ignore the foreground colour: the state colour stays on the state word, the label and the border text, so nothing depends on the glyph's colour.
 - Emoji never change a layout. The panel, the dashboard's Children tab and the Settings rows are drawn twice on every render, with the emoji glyphs and with the plain ones; the emoji version is shown only when it reads the same as the plain one but for the glyphs: the same lines, rows, order, inline snippets and cuts. Otherwise the plain glyphs are shown for the whole surface, never mixed in a column; the flair (QO-1) still follows its own rules. Within a line, the header tries each of its steps with the emoji, then the same step plain, before dropping anything; the bottom line and the dashboard title are plain when they don't fit whole. The Legend and the `?` help are scrolled bodies: they keep the emoji at any width of 30 columns or more (a line may wrap differently; nothing is cut) and are plain below that.
 - A reviewer line's glyph sits in the child rows' glyph column (`│ 1› 🏁` / `│  ↳ ⠸  rv-1`).
-- Legend: every key is a column wider, glyph-less ones too, so the meanings stay aligned; Quack Ops adds `🧊 stalled  🥚 launching  🧢 review cap`, the switch dots and the goal badges.
+- Legend: every key is a column wider, glyph-less ones too, so the meanings stay aligned; Quack Ops adds `🧊 stalled  🥚 launching  🧢 review cap` and the goal badges.
 - Pane borders lead the phase with its emoji: `🏁 READY TO CLOSE`, `🏁 DONE · NOT MERGED`, `🙋 REVIEW?`, `👔 LEAD DECIDING`, `🦉 REVIEWING`, `🚫 BLOCK`, `🩹 FIXING`, `🙈 REVIEW FAILED`, `❓ asking`, `🛂 needs approval`, `📨 reported`, `🛑 interrupted`, `🍳 failed`, `💤 idle`; working keeps its spinner. A child follows the lead's `@pi-lead-emoji` and marks its own pane `@pi-child-emoji`, which the border format reads. Borders written by earlier versions are still recognised and upgraded.
 
 A 104-column panel with six children (its header steps down plain: the emoji counts don't fit beside the goal badge):
@@ -523,7 +522,7 @@ A 104-column panel with six children (its header steps down plain: the emoji cou
 ╰ ❓ web needs your answer · /fl then a ───────────────────────────────────────────────── main · $0.12 ╯
 ```
 
-Headers at 200 and 80 columns: `╭ 🦆🟢 flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 waiting for next step · 1 idle · 1 ready to close ─…`, `╭ 🦆🟢 flock · 1🦆 1❓ 1⏳ 1💤 1🏁  ⚫ autospawn | ⚫ autoclose | review off ╮` (while a child works the duck waddles, `🦆·🟢 flock `: one step more, one space less after the name, so the title keeps its width).
+Headers at 200 and 80 columns: `╭ 🦆 ● flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 waiting for next step · 1 idle · 1 ready to close ─…`, `╭ 🦆 ● flock · 1🦆 1❓ 1⏳ 1💤 1🏁  ○ autospawn | ○ autoclose | review off ╮` (while a child works the duck waddles, `🦆· ● flock `: one step more, one space less after the name, so the title keeps its width).
 
 ## Layout, peek and focus
 
