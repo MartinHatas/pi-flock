@@ -2,8 +2,8 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "./progress.ts";
 import { fitsWithBits, frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
-import { emojiOn, fitted, flair, plainly, prefixed, QUACK, QUIPS } from "./flair.ts";
-import { paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { emojiOn, fitted, flair, plainly, prefixed, QUACK, QUIPS, slot } from "./flair.ts";
+import { glyphOf, LEGEND_EMOJI_WIDTH, paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
@@ -50,7 +50,7 @@ export const WIDGET_PHASE: Record<WidgetState, StatePhase> = {
   waiting: "ready", idle: "ready", starting: "ready", interrupted: "interrupted", stalled: "failed", failed: "failed", ready: "done", unmerged: "done",
 };
 /** The reported steps with a swatch of their own (glyph, colour, word); `reportedLocal` keeps the reported one. */
-const STEP_SWATCHES: Partial<Record<WidgetState, { glyph: string; ansi: string; word: string }>> = { reported: REPORTED_PALETTE.waiting, leadReading: REPORTED_PALETTE.reading, nextQueued: REPORTED_PALETTE.queued, parked: REPORTED_PALETTE.parked };
+const STEP_SWATCHES: Partial<Record<WidgetState, { glyph: string; emoji?: string; ansi: string; word: string }>> = { reported: REPORTED_PALETTE.waiting, leadReading: REPORTED_PALETTE.reading, nextQueued: REPORTED_PALETTE.queued, parked: REPORTED_PALETTE.parked };
 /** Glyph and colour of a widget state: its reported step's, else its phase's. */
 const stateSwatch = (state: WidgetState) => STEP_SWATCHES[state] ?? PALETTE[WIDGET_PHASE[state]];
 const REPORTED_STATES = new Set<WidgetState>(["reported", "leadReading", "nextQueued", "parked", "reportedLocal"]);
@@ -118,7 +118,8 @@ export function formatStateCounts(states: WidgetState[], short?: { now: number }
     .map((word) => [WIDGET_STATE_ORDER.find((state) => WIDGET_STATE_NAMES[state] === word)!, states.filter((s) => WIDGET_STATE_NAMES[s] === word).length] as const)
     .filter(([, n]) => n > 0)
     .map(([state, n]) => {
-      const text = short ? `${n}${widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
+      // QO-2: a working count reads `1🦆`: the duck waddles while a child works.
+      const text = short ? `${n}${emojiOn() && WIDGET_PHASE[state] === "working" ? QUACK.duck : widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
       return paintAfter === undefined ? text : `${stateSwatch(state).ansi}${text}${paintAfter}`;
     })
     .join(short ? " " : " · ");
@@ -141,47 +142,55 @@ export function widgetIcon(state: WidgetState, now = Date.now(), still = reduced
   return paintState(state, widgetGlyph(state, now, still), now, still);
 }
 
-/** Plain row glyph; also used for the abbreviated header counts and the legend. */
+/** Launching (grey like idle, but visibly not settled yet) and, with emoji on, stalled have a glyph of their own. */
+const OWN_GLYPHS: Partial<Record<WidgetState, { glyph: string; emoji: string }>> = { starting: { glyph: "◌", emoji: "🥚" }, stalled: { glyph: PALETTE.failed.glyph, emoji: "🧊" } };
+
+/** Plain row glyph (QO-2: 2 columns with emoji on); also used for the abbreviated header counts and the legend. */
 export function widgetGlyph(state: WidgetState, now: number, still = reducedMotion()): string {
   const phase = WIDGET_PHASE[state];
-  if (phase === "working" && !still) return spinnerFrame(now);
-  // Launching is the one non-phase glyph: grey like idle, but visibly not settled yet.
-  return state === "starting" ? "◌" : stateSwatch(state).glyph;
+  if (phase === "working" && !still) return slot(spinnerFrame(now));
+  return glyphOf(OWN_GLYPHS[state] ?? stateSwatch(state));
 }
 
-/** `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. */
+/**
+ * `/flock` → Legend: every state's glyph, colour and meaning, plus identity and reminder marks. QO-2: with emoji on the
+ * key has them at any width its key column fits (a scrolled body: a reflow costs nothing), else the whole key is plain.
+ */
 export function legendLines(width = Infinity): string[] {
+  const key = emojiOn() && width < LEGEND_EMOJI_WIDTH ? plainly(legendKey) : legendKey();
+  // QO-1: what the other emoji mean. A line too wide for the tab is left out.
+  return [...key, ...(emojiOn() ? ["", ...[
+    `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
+    `${QUACK.duck} waddles: a child works   ${QUACK.hatched} launched`,
+    `${widgetGlyph("stalled", 0, true)} stalled   ${widgetGlyph("starting", 0, true)} launching   ${reviewGlyph({ phase: "skipped", text: REVIEW_CAP_TEXT })} review cap`,
+    `${switchDot(true)} on   ${switchDot(false)} off   ${QUACK.nest} worktree   ${QUACK.feather} closed`,
+    `${QUACK.goal} goal active   ${QUACK.quiet} goal paused   ${QUACK.trophy} goal done, all checks`,
+    `${QUACK.unread} unread   ${QUACK.inboxZero} all seen`,
+    `${QUACK.dns} DNS error   ${QUACK.coffee} timeout`,
+  ].filter((line) => visibleWidth(line) <= width)] : [])];
+}
+
+/** The legend's key: a glyph, a word and a meaning per line. QO-2: with emoji on every key is a column wider, glyph-less ones too. */
+function legendKey(): string[] {
+  const pad = flair(" ");
   return [
-    ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => {
-      const glyph = PALETTE[phase].glyph;
-      return `${paint(phase, `${glyph} ${PALETTE[phase].word.padEnd(15)}`)} ${PALETTE[phase].meaning}`;
-    }),
+    ...(Object.keys(PALETTE) as StatePhase[]).map((phase) => `${paint(phase, `${glyphOf(PALETTE[phase])} ${PALETTE[phase].word.padEnd(15)}`)} ${PALETTE[phase].meaning}`),
     "",
     `${BOLD}Reported${RST}  who acts next once a child reported`,
-    ...(["waiting", "reading", "queued", "parked"] as const).map((step) => `${REPORTED_PALETTE[step].ansi}${REPORTED_PALETTE[step].glyph} ${REPORTED_PALETTE[step].word.padEnd(21)}${RST} ${REPORTED_PALETTE[step].meaning}`),
-    `${paint("reported", `${PALETTE.reported.glyph} ${PALETTE.reported.word.padEnd(21)}`)} you typed a turn in its pane since; it is yours`,
-    `${paint("reported", "  · no status line")}     its report has no readable Status: line`,
+    ...(["waiting", "reading", "queued", "parked"] as const).map((step) => `${REPORTED_PALETTE[step].ansi}${glyphOf(REPORTED_PALETTE[step])} ${REPORTED_PALETTE[step].word.padEnd(21)}${RST} ${REPORTED_PALETTE[step].meaning}`),
+    `${paint("reported", `${glyphOf(PALETTE.reported)} ${PALETTE.reported.word.padEnd(21)}`)} you typed a turn in its pane since; it is yours`,
+    `${paint("reported", "  · no status line")}${pad}     its report has no readable Status: line`,
     "",
     `${paneBadge("%1")?.ansi ?? ""}${BOLD}◆1 name${RST}  badge colour = which child (identity), not its state`,
-    `${ICON_DIM}1›${RST}               Alt+1…9 in the lead focuses that child's pane`,
-    "⏰                a reminder went out: unanswered question or idle order",
-    `${paint("working", "order 7")}           the open order, in the row's state colour`,
-    `${paint("done", `${PALETTE.done.glyph} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
+    `${ICON_DIM}1›${RST}${pad}               Alt+1…9 in the lead focuses that child's pane`,
+    `⏰${pad}                a reminder went out: unanswered question or idle order`,
+    `${paint("working", "order 7")}${pad}           the open order, in the row's state colour`,
+    `${paint("done", `${glyphOf(PALETTE.done)} ${WIDGET_STATE_NAMES.unmerged} · not merged`)}  a worktree child finished its order; merge its branch before you close it`,
     "",
     `${BOLD}Reviews${RST}  a reviewer agent checking a child's work; the chip follows the child's state`,
-    ...(Object.keys(REVIEW_PALETTE) as ReviewPhase[]).map((phase) => `${paintReview(phase, `${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.padEnd(15)}`)} ${REVIEW_PALETTE[phase].meaning}`),
-    `${paintReview("reviewing", "   ↳ rv-2")}          the running reviewer, nested under the child it reviews`,
+    ...(Object.keys(REVIEW_PALETTE) as ReviewPhase[]).map((phase) => `${paintReview(phase, `${glyphOf(REVIEW_PALETTE[phase])} ${REVIEW_PALETTE[phase].word.padEnd(15)}`)} ${REVIEW_PALETTE[phase].meaning}`),
+    `${paintReview("reviewing", "   ↳ rv-2")}${pad}          the running reviewer, nested under the child it reviews`,
     `review ${paintReviewMode("off")}|${paintReviewMode("ask")}|${paintReviewMode("auto")}|${paintReviewMode("always")}  the gate: nobody, you, the lead, or always (v, Ctrl+Alt+R)`,
-    // QO-1: what the emoji mean; the glyphs above carry the state either way. A line too wide for the tab is left out.
-    ...(emojiOn() ? ["", ...[
-      `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
-      `${QUACK.duck} waddles: a child works   ${QUACK.hatched} launched`,
-      `${QUACK.incubating} launching   ${QUACK.nest} worktree   ${QUACK.feather} closed`,
-      `${QUACK.owl} reviewing   ${QUACK.patching} fixing   ${QUACK.cap} review cap`,
-      `${QUACK.south} ready to close   ${QUACK.nap} parked`,
-      `${QUACK.unread} unread   ${QUACK.inboxZero} all seen   ${QUACK.trophy} all checks`,
-      `${QUACK.scrambled} failed   ${QUACK.dns} DNS error   ${QUACK.coffee} timeout`,
-    ].filter((line) => visibleWidth(line) <= width)] : []),
   ];
 }
 
@@ -231,13 +240,11 @@ const MIN_INLINE_SNIPPET = 16;
 type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; reviewRounds?: number; leadEdits?: string };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
-/** `●` green when on, `○` dim when off. */
-const switchDot = (on: boolean) => (on ? paint("done", "●") : paint("ready", "○"));
 /** `● autospawn | ○ autoclose | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
 const panelSwitches = (panel: PanelState) =>
   `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
-/** Bold `🦆 ● flock`: the duck, flock mode's dot, the name. */
-const flockName = (duck: string, on: boolean) => `${BOLD}${duck}${RST} ${switchDot(on)} ${BOLD}flock${RST}`;
+/** Bold `🦆 ● flock`: the duck, flock mode's dot, the name; QO-2: `🦆🟢 flock` with emoji on (as wide). */
+const flockName = (duck: string, on: boolean) => `${BOLD}${duck}${RST}${flair("", " ")}${switchDot(on)} ${BOLD}flock${RST}`;
 
 /** The duck waddles while a child works; still otherwise and under reduced motion. */
 function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): string {
@@ -255,13 +262,12 @@ function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts:
 
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts and unread to glyphs, then drop the goal badge, then `•N`, then truncate; the switches stay. */
 export function panelHeader(states: WidgetState[], width: number, now: number, panel: PanelState): string {
-  const right = panelSwitches(panel);
-  const fits = (left: string) => visibleWidth(left) + visibleWidth(right) + 4 <= width - 2;
-  const all = () => [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }]
-    .map((opts) => panelTitle(states, now, panel, opts));
-  // QO-1: flair is the first thing to go: the whole title with it, then every step plain.
-  const titles = emojiOn() ? [all()[0], ...plainly(all)] : all();
-  return frameEdge(titles.find(fits) ?? titles.at(-1)!, right, width, "╭╮");
+  const steps = [{}, { name: false }, { short: true }, { short: true, badge: false }, { short: true, badge: false, name: false }, { short: true, badge: false, name: false, unread: false }];
+  const edge = (opts: (typeof steps)[number]) => ({ left: panelTitle(states, now, panel, opts), right: panelSwitches(panel) });
+  // QO-1/QO-2: emoji go before anything else does: each step with them, then the same step plain; the line is all one or the other.
+  const edges = steps.flatMap((opts) => (emojiOn() ? [edge(opts), plainly(() => edge(opts))] : [edge(opts)]));
+  const { left, right } = edges.find((e) => visibleWidth(e.left) + visibleWidth(e.right) + 4 <= width - 2) ?? edges.at(-1)!;
+  return frameEdge(left, right, width, "╭╮");
 }
 
 /** Bold badge-coloured `◆5 api`; the same identity in every surface. */
@@ -293,7 +299,7 @@ function childStatusLabel(agent: RunningSubagent, state: WidgetState, snapshot: 
 }
 
 /** `◆ review?`, `✗ BLOCK 1·P0` in its review swatch: what a subject row carries after its state. */
-export const reviewChip = (review: ReviewState) => paintReview(review.phase, `${REVIEW_PALETTE[review.phase].glyph} ${review.text}`);
+export const reviewChip = (review: ReviewState) => paintReview(review.phase, `${reviewGlyph(review)} ${review.text}`);
 
 /** A held decision always needs the user; a BLOCK needs a fix order until one was sent. */
 function reviewAttention(agent: RunningSubagent, review: ReviewState | undefined): Attention | undefined {
@@ -385,7 +391,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
     done: `${name} is ${flair(QUIPS.flySouth, PALETTE.done.word)} · /flock then c${flair(" to close")}`,
   }[urgent.attention];
   const swatch = attentionSwatch(urgent.attention);
-  return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : swatch.glyph} ${text}${RST}`;
+  return `${BOLD}${swatch.ansi}${urgent.attention === "reported" ? "✋" : glyphOf(swatch)} ${text}${RST}`;
 }
 
 /** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
@@ -444,13 +450,16 @@ export function nestReviewers<T extends { agent: RunningSubagent; reviewing?: { 
  * `   ↳ rv-2 reviewing 41s · gpt-5` under its subject's row, in the reviewing colour; a stalled or failed reviewer says so.
  * RN-1 `top`: a reviewer whose subject has no row here: ` ⠋ rv-2 of api reviewing 41s · gpt-5` on its own row.
  */
-function reviewerLine({ agent, state, reviewing }: PanelRow, width: number, now: number, top = false): string {
-  const glyph = WIDGET_PHASE[state] === "working" ? widgetGlyph(state, now) : REVIEW_PALETTE.reviewing.glyph;
+function reviewerLine(row: PanelRow, width: number, now: number, top = false): string {
+  return frameRow(reviewerText(row, now, top), "", width);
+}
+function reviewerText({ agent, state, reviewing }: PanelRow, now: number, top = false): string {
+  const glyph = WIDGET_PHASE[state] === "working" ? widgetGlyph(state, now) : glyphOf(REVIEW_PALETTE.reviewing);
   const trouble = WIDGET_PHASE[state] === "working" ? "" : ` · ${WIDGET_STATE_NAMES[state]}`;
   const record = reviewRecord(agent.registryDir, reviewing!.id);
   const model = modelText(record && reviewModel(agent.registryDir, record), true);
   const head = top ? ` ${glyph} ${reviewing!.id} of ${reviewing!.child}` : `   ↳ ${glyph} ${reviewing!.id}`;
-  return frameRow(paintReview("reviewing", `${head} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))} · ${model}${trouble} `), "", width);
+  return paintReview("reviewing", `${head} reviewing ${formatElapsedDuration(Math.max(0, now - agent.startTime))} · ${model}${trouble} `);
 }
 
 /** Panel line budget for a terminal `rows` tall (10 when unknown); never under 4: header, goal, one line, bottom. */
@@ -473,8 +482,8 @@ function panelRowLines(row: PanelRow, width: number, now: number, mode: "detaile
   return mode === "line" || mode === "guide" ? lines : [...lines, ...reviewers.map((reviewer) => reviewerLine(reviewer, width, now))];
 }
 
-function rowLines({ agent, state, label, review, key }: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
-  const detailed = mode === "detailed";
+/** A child row's one line: its glyph, time, identity and orders on the left, its state and review on the right. */
+function rowParts({ agent, state, label, review, key }: PanelRow, now: number): { left: string; right: string } {
   const elapsed = formatElapsedMMSS(agent.startTime);
   // The checkout lives on the child's own card; the row stays one line.
   // The intent (only persistent children have one), else the profile name unless it's the default `repo`.
@@ -485,6 +494,22 @@ function rowLines({ agent, state, label, review, key }: PanelRow, width: number,
   const left = ` ${focusKeyTag(key)}${widgetIcon(state, now)} ${elapsed}  ${childIdentity(agent)}${reminded}${orders ? ` ${stateSwatch(state).ansi}${orders}${RST}` : ""}${agentTag} `;
   const stateText = paintState(state, state === "ready" ? `${label.trimEnd()} · /flock → c to close ` : label, now);
   const right = review ? `${stateText.replace(/ (\x1b\[0m)$/, "$1")} ${reviewChip(review)} ` : stateText;
+  return { left, right };
+}
+
+/** QO-2: every row and nested reviewer line fits `width` whole: else the panel is drawn plain, so glyph columns never mix. */
+function rowsFit(rows: PanelRow[], nested: Map<string, PanelRow[]>, width: number, now: number): boolean {
+  return rows.every((row) => {
+    if (row.reviewing) return visibleWidth(reviewerText(row, now, true)) <= width - 2;
+    const { left, right } = rowParts(row, now);
+    return visibleWidth(left) + visibleWidth(right) <= width - 2 && (nested.get(row.agent.name) ?? []).every((reviewer) => visibleWidth(reviewerText(reviewer, now)) <= width - 2);
+  });
+}
+
+function rowLines(row: PanelRow, width: number, now: number, mode: "detailed" | "full" | "guide" | "line"): string[] {
+  const { agent, state } = row;
+  const detailed = mode === "detailed";
+  const { left, right } = rowParts(row, now);
   if (mode === "line") return [frameRow(left, right, width)];
 
   // A question or approval always gets its guide line; a report's only while rows have room for two lines.
@@ -510,7 +535,7 @@ function rowLines({ agent, state, label, review, key }: PanelRow, width: number,
  */
 export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
   if (width <= 0) return [];
-  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 ○ flock · /fl${RST}`, stats, width)];
+  if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆${flair("⚫", " ○")} flock · /fl${RST}`, stats, width)];
   const now = Date.now();
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
@@ -521,6 +546,8 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
   }
   const { rows: ordered, nested } = orderedChildRows(agents, phases, now);
+  // QO-2: the emoji layout only when every row fits with it; else the whole panel plain, decided on every render.
+  if (emojiOn() && !rowsFit(ordered, nested, width, now)) return plainly(() => renderFlockPanelLines(agents, width, phases, panel, termRows, stats));
   const lines: string[] = [panelHeader(ordered.map((row) => row.state), width, now, panel)];
   if (panel.goal) {
     const checks = `${ICON_DIM} · ${goalChecks(panel.goal)}${RST} `;
@@ -571,14 +598,14 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     return child.review === undefined && child.agent === "reviewer" && legacySubject(child.name, known) ? [] : [{ child, ref }];
   });
   return {
-    // DX-7: the tabs go between the name and the rest of the title.
-    name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
     ...(() => {
       const heads = () => ({
+        // DX-7: the tabs go between the name and the rest of the title.
+        name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
         title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
         counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : flair(QUIPS.quietPond, "no children"),
       });
-      // QO-1: the plain title and counts, for where the flair doesn't fit.
+      // QO-1/QO-2: the plain name, title and counts, for where the emoji don't fit.
       return { ...heads(), ...(emojiOn() ? { plain: plainly(heads) } : {}) };
     })(),
     legend: legendLines,
@@ -639,7 +666,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
       const badge = lastReport && (REPORT_BADGES[lastReport.status] ?? REPORT_BADGES.unknown);
       const running = childReviews(child.registryDir, name).filter((record) => record.state === "starting" || record.state === "running").at(-1);
       return {
-        name, closed: true, checkoutRemoved, glyph: "○", identity: ref ? `${ref.id} of ${ref.child}` : name, status: "closed",
+        name, closed: true, checkoutRemoved, glyph: slot("○"), identity: ref ? `${ref.id} of ${ref.child}` : name, status: "closed",
         ...(running ? { reviewChip: reviewChip(recordState(running)) } : {}),
         cwd, intent, agent, queued: [], questions: [], reminded: false, ...(hasUnread(name) ? { unread: true } : {}),
         report: lastReport && badge ? { re: lastReport.re, chip: paint(badge.phase, `${badge.glyph} ${lastReport.chip}`), text: "" } : undefined,
@@ -661,7 +688,7 @@ export function dashboardReviews(agent: Pick<RunningSubagent, "name" | "registry
   return childReviews(agent.registryDir, agent.name).map((record) => {
     const state = recordState(record);
     const active = state.phase === "reviewing";
-    const chip = paintReview(state.phase, `${REVIEW_PALETTE[state.phase].glyph} ${active ? REVIEW_PALETTE.reviewing.word : state.text}`);
+    const chip = paintReview(state.phase, `${reviewGlyph(state)} ${active ? REVIEW_PALETTE.reviewing.word : state.text}`);
     const since = active ? record.at : record.doneAt ?? record.at;
     const age = since ? ` ${ICON_DIM}· ${formatElapsedDuration(Math.max(0, now - since))}${RST}` : "";
     const model = reviewModel(agent.registryDir, record);

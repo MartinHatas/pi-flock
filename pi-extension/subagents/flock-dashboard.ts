@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId, type OverlayHandle } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
-import { ACCENT, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, type StatePhase } from "./palette.ts";
+import { ACCENT, glyphOf, LEGEND_EMOJI_WIDTH, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, switchDot, type StatePhase } from "./palette.ts";
 import { displayPath, hangingWrap, humanIds, oneLine, textMatch } from "./display.ts";
 import { copyText } from "./clipboard.ts";
 import { frameEdge } from "./frame.ts";
@@ -11,7 +11,7 @@ import { TOGGLE_SHORTCUTS, worktreeLine } from "./flock-command.ts";
 import { headerFields, timelineGit, timelineLines, type Timeline, type TimelineEntry } from "./timeline.ts";
 import type { FlockEvent } from "./events.ts";
 import { eventLine, FlockFeed, type FeedJump, type FeedSource } from "./feed.ts";
-import { both, emojiOn, fit, flair, pick, prefixed, QUACK, QUIPS, TAB_EMOJI, type Flaired } from "./flair.ts";
+import { both, emojiOn, fit, flair, pick, plainly, prefixed, QUACK, QUIPS, slot, TAB_EMOJI, type Flaired } from "./flair.ts";
 import { FlockSettings, SETTINGS_HINT, SETTINGS_ROWS, SETTINGS_SHORTCUTS, type SettingsChange, type SettingsRow, type SettingsView } from "./flock-settings.ts";
 import { canPrune, keepReason, type FlockWorktree } from "./worktree.ts";
 
@@ -92,8 +92,8 @@ export type DashboardView = {
   counts?: string;
   /** DX-7: the Legend tab's lines. */
   legend?: (width?: number) => string[];
-  /** QO-1: `title` and `counts` without emoji, for where the flair doesn't fit. */
-  plain?: { title: string; counts?: string };
+  /** QO-1/QO-2: `name`, `title` and `counts` without emoji, for where the emoji don't fit. */
+  plain?: { name?: string; title: string; counts?: string };
   goal?: Pick<Goal, "objective" | "criteria" | "leadMay" | "accepted" | "ticket"> & { status: string };
   recap?: string;
   /** `lead edits: api 3`: the lead's own counted repo changes (LD-3). */
@@ -264,7 +264,7 @@ export function urgency(child: { attention?: Attention; questions: DashboardQues
 }
 
 /** Glyph and colour of an attention: the review ones from the review palette. */
-export function attentionSwatch(attention: Attention): { glyph: string; ansi: string } {
+export function attentionSwatch(attention: Attention): { glyph: string; emoji?: string; ansi: string } {
   return attention === "decision" || attention === "block" ? REVIEW_PALETTE[attention] : PALETTE[attention];
 }
 
@@ -300,17 +300,17 @@ export function recommendedKey(child: DashboardChild | undefined): { action: Das
 }
 
 /** What to do for each state; the dashboard's `?` help and the README table say the same. */
-export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; glyph?: string }> = [
+export const NEXT_STEPS: Array<{ phase: StatePhase; when: string; todo: string; swatch?: { glyph: string; emoji?: string } }> = [
   { phase: "question", when: `${PALETTE.question.word} you`, todo: "f → answer the dialog in its pane" },
   { phase: "question", when: `${PALETTE.question.word} the lead`, todo: "nothing: the lead answers; a answers it yourself" },
   { phase: "approval", when: PALETTE.approval.word, todo: "f → approve or cancel its launch in its pane" },
-  { phase: "question", glyph: REVIEW_PALETTE.decision.glyph, when: REVIEW_PALETTE.decision.word, todo: "f → decide whether a reviewer checks it" },
-  { phase: "failed", glyph: REVIEW_PALETTE.block.glyph, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
-  { phase: "working", glyph: REVIEW_PALETTE.fixing.glyph, when: REVIEW_PALETTE.fixing.word, todo: "nothing: its findings went back; its next report decides" },
-  { phase: "reported", glyph: REPORTED_PALETTE.waiting.glyph, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, f reads its pane, n asks the lead" },
-  { phase: "working", glyph: REPORTED_PALETTE.reading.glyph, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
-  { phase: "working", glyph: REPORTED_PALETTE.queued.glyph, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },
-  { phase: "ready", glyph: REPORTED_PALETTE.parked.glyph, when: REPORTED_PALETTE.parked.word, todo: "nothing: the lead answered with an info and waits on purpose; m sends an order, c closes it" },
+  { phase: "question", swatch: REVIEW_PALETTE.decision, when: REVIEW_PALETTE.decision.word, todo: "f → decide whether a reviewer checks it" },
+  { phase: "failed", swatch: REVIEW_PALETTE.block, when: REVIEW_PALETTE.block.word, todo: "m → send the findings back (the lead usually does)" },
+  { phase: "working", swatch: REVIEW_PALETTE.fixing, when: REVIEW_PALETTE.fixing.word, todo: "nothing: its findings went back; its next report decides" },
+  { phase: "reported", swatch: REPORTED_PALETTE.waiting, when: "waiting for next step", todo: "the lead didn't reply: m sends an order, c closes it, f reads its pane, n asks the lead" },
+  { phase: "working", swatch: REPORTED_PALETTE.reading, when: REPORTED_PALETTE.reading.word, todo: "nothing: the lead's run has its report" },
+  { phase: "working", swatch: REPORTED_PALETTE.queued, when: REPORTED_PALETTE.queued.word, todo: "nothing: the lead's next message is on its way" },
+  { phase: "ready", swatch: REPORTED_PALETTE.parked, when: REPORTED_PALETTE.parked.word, todo: "nothing: the lead answered with an info and waits on purpose; m sends an order, c closes it" },
   { phase: "done", when: PALETTE.done.word, todo: "c → close it" },
   { phase: "done", when: "done · not merged", todo: "merge its worktree branch, then c → close it" },
   { phase: "failed", when: `${PALETTE.failed.word}/stalled`, todo: "p → peek at what broke; f focuses its pane" },
@@ -944,18 +944,18 @@ export class FlockDashboard {
    */
   private top(view: DashboardView, width: number): string {
     const inner = width - 2;
-    const name = view.name ? [view.name] : [];
-    const fits = (left: string, right: string) => visibleWidth([...name, left].join(" · ")) + 2 <= inner - (right ? visibleWidth(right) + 2 : 0);
     const tabs = tabBar(this.place);
-    const plain = emojiOn() ? tabBar(this.place, false, true) : tabs;
-    const short = tabBar(this.place, true);
     const switches = switchesLine(view);
-    const title = (bar: string, text: string) => [...name, bar, text].filter(Boolean).join(" · ");
-    // QO-1: flair first to go: every tab and the title with it while the whole of it fits, else all of it plain.
+    const title = (bar: string, text: string, name = view.name) => [name, bar, text].filter(Boolean).join(" · ");
+    // QO-1/QO-2: emoji first to go: the name, every tab, the title and the switches with them while the whole of it fits, else all of it plain.
     if (emojiOn() && visibleWidth(title(tabs, view.title)) + 2 <= inner - visibleWidth(switches) - 2) return frameEdge(title(tabs, view.title), switches, width, "╭╮");
-    const shortPlain = emojiOn() ? tabBar(this.place, true, true) : short;
-    const [bar, right] = fits(plain, switches) ? [plain, switches] : fits(shortPlain, switches) ? [shortPlain, switches] : [shortPlain, ""];
-    return frameEdge(title(bar, view.plain?.title ?? view.title), right, width, "╭╮");
+    return plainly(() => {
+      const name = view.plain?.name ?? view.name;
+      const fits = (bar: string, right: string) => visibleWidth(title(bar, "", name)) + 2 <= inner - (right ? visibleWidth(right) + 2 : 0);
+      const [full, short, right] = [tabBar(this.place), tabBar(this.place, true), switchesLine(view)];
+      const [bar, edge] = fits(full, right) ? [full, right] : fits(short, right) ? [short, right] : [short, ""];
+      return frameEdge(title(bar, view.plain?.title ?? view.title, name), edge, width, "╭╮");
+    });
   }
 
   render(width: number): string[] {
@@ -965,6 +965,33 @@ export class FlockDashboard {
     // Set first: the key bar and the list read it.
     this.narrow = width < NARROW_WIDTH;
     const view = this.view();
+    // QO-2: emoji glyphs only while every line with a glyph column fits with them; else the whole dashboard plain, decided on every render.
+    if (emojiOn() && !this.glyphsFit(view, width)) return plainly(() => this.draw(this.view(), width));
+    return this.draw(view, width);
+  }
+
+  /** The list's width in a dashboard `width` wide: 12–32 columns, always leaving the details at least 2; none when narrow. */
+  private listWidth(width: number): number {
+    const inner = width - 2;
+    return this.narrow ? 0 : Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
+  }
+
+  /**
+   * The Children tab's lines led by a glyph fit on one line each, uncut and unwrapped: the list's child rows, and in the
+   * details Home's Needs you rows or the child's head line (the help decides for itself, helpLines).
+   */
+  private glyphsFit(view: DashboardView, width: number): boolean {
+    if (this.place.tab !== "children") return true;
+    const child = this.current(view);
+    const review = this.currentReview(child);
+    const list = this.listWidth(width);
+    const detail = Math.max(1, (this.narrow ? width - 2 : width - 3 - list) - 1);
+    const rows = this.narrow ? [] : this.items(view, child).filter((item) => item.child && !item.review).map((item) => this.listLabel(view, item, child, review));
+    const details = this.place.help ? [] : child ? [child.closed ? closedHead(child) : childHead(child)] : view.children.filter(needsYou).map(needsLine);
+    return rows.every((line) => visibleWidth(line) <= list) && details.every((line) => visibleWidth(line) <= detail);
+  }
+
+  private draw(view: DashboardView, width: number): string[] {
     const place = this.place;
     if (place.tab !== "children") {
       // No numbers on screen here: Alt+N goes by the live ones.
@@ -993,8 +1020,7 @@ export class FlockDashboard {
     const keys = (this.filter ? this.filter.render(inner - 1) : packKeys(this.keyBar(view, child), inner - 1)).map((line) => row(` ${line}`));
     // DT-1: under 70 columns the list collapses (↑↓ still select) so the timeline keeps the width.
     const narrow = this.narrow;
-    // The list takes 12–32 columns, but always leaves the details at least 2.
-    const leftWidth = narrow ? 0 : Math.max(0, Math.min(Math.max(12, Math.min(32, Math.floor(inner * 0.3))), inner - 3));
+    const leftWidth = this.listWidth(width);
     const rightWidth = narrow ? inner : inner - leftWidth - 1;
     const bodyHeight = Math.max(3, height - 2 - head.length - 2 - keys.length);
     const left = this.listLines(view, child, leftWidth, bodyHeight);
@@ -1174,10 +1200,7 @@ export class FlockDashboard {
       ...(goal ? [field("ticket", goal.ticket ?? dim("none"))] : []),
       "",
       `${BOLD}Needs you${RESET}`,
-      ...(needs.length ? needs.map((child) => {
-        const next = recommendedKey(child);
-        return ` ${child.glyph} ${child.identity}  ${child.status}${next ? dim(`  → ${next.action === "focus" && child.attention === "decision" ? "f decide" : `${DASHBOARD_KEYS.find((key) => key.action === next.action)?.label} ${ACTION_WORDS[next.action]}`}`) : ""}`;
-      }) : [dim(fit(width, () => ` ${flair(QUIPS.touchGrass, "Nothing needs you")}`))]),
+      ...(needs.length ? needs.map(needsLine) : [dim(fit(width, () => ` ${flair(QUIPS.touchGrass, "Nothing needs you")}`))]),
       "",
       pick(both(() => field("children", `${(emojiOn() ? view.counts : view.plain?.counts ?? view.counts) ?? `${view.children.length - closed} open`}${closed ? dim(` · ${closed} closed`) : ""}`)), width),
       ...(view.unread ? [fit(width, () => field("unread", `${BOLD}${flair(QUACK.unread, "•")} ${view.unread} unread${RESET} ${dim("· M mark all seen")}`))] : []),
@@ -1185,7 +1208,7 @@ export class FlockDashboard {
       `${BOLD}Latest events${RESET} ${dim("· e opens the Feed")}`,
       ...(events.length ? events.map((event, i) => `${picking && i === at ? `${ACCENT}${BOLD}›${RESET}` : " "} ${eventLine(feedSource(view), event, width - 2)}`) : [dim(fit(width, () => ` ${flair(QUIPS.noCrumbs, "No events yet.")}`))]),
       "",
-      field("switches", switchesLine(view)),
+      fit(width, () => field("switches", switchesLine(view))),
       ...(view.children.length ? [] : ["", view.flockOn ? `Spawn agent ${ACCENT}${BOLD}(s)${RESET}` : dim("Flock mode is off · o to turn it on")]),
     ];
   }
@@ -1235,19 +1258,23 @@ export class FlockDashboard {
     const review = this.currentReview(child);
     const index = Math.max(0, items.findIndex((item) => item.child === child && item.review === review));
     const offset = Math.max(0, Math.min(index - height + 1, items.length - height));
+    const lines = items.slice(offset, offset + height).map((item) => truncateToWidth(this.listLabel(view, item, child, review), width, "…"));
+    return items.length > 1 ? lines : [...lines, dim(view.children.length ? " no match" : fit(width, () => ` ${flair(QUIPS.quietPond, "no children")}`))];
+  }
+
+  /** One list row, uncut: Home, a child, or a review of the selected `child`. */
+  private listLabel(view: DashboardView, item: ListItem, child: DashboardChild | undefined, review: DashboardReview | undefined): string {
     // Unnumbered rows (closed, past 9) line up with the numbered ones.
     const keyed = view.children.some((item) => item.key);
     // DX-3: names line up whether or not a row has the unread `•`.
     const marks = view.children.some((item) => item.unread);
-    const lines = items.slice(offset, offset + height).map((item) => {
-      const mark = item.child === child && item.review === review ? `${this.place.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
-      if (!item.child) return truncateToWidth(` ${mark} ${keyed ? "   " : ""}${HOME} ${marks ? "  " : ""}Home`, width, "…");
-      if (item.review) return truncateToWidth(`   ${mark} ↳ ${item.review.line}`, width, "…");
-      const unread = item.child.unread ? `${BOLD}•${RESET} ` : marks ? "  " : "";
-      const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? (unread ? `${dim(item.child.glyph)} ${unread}${dim(item.child.identity)}` : dim(`${item.child.glyph} ${item.child.identity}`)) : `${item.child.glyph} ${unread}${item.child.identity}`}`;
-      return truncateToWidth(` ${mark} ${label}`, width, "…");
-    });
-    return items.length > 1 ? lines : [...lines, dim(view.children.length ? " no match" : fit(width, () => ` ${flair(QUIPS.quietPond, "no children")}`))];
+    const mark = item.child === child && item.review === review ? `${this.place.focus === "list" ? `${ACCENT}${BOLD}` : DIM}›${RESET}` : " ";
+    // QO-2: Home's mark takes a glyph slot, so its name lines up with the children's.
+    if (!item.child) return ` ${mark} ${keyed ? "   " : ""}${slot(HOME)} ${marks ? "  " : ""}Home`;
+    if (item.review) return `   ${mark} ↳ ${item.review.line}`;
+    const unread = item.child.unread ? `${BOLD}•${RESET} ` : marks ? "  " : "";
+    const label = `${focusKeyTag(item.child.key, keyed)}${item.child.closed ? (unread ? `${dim(item.child.glyph)} ${unread}${dim(item.child.identity)}` : dim(`${item.child.glyph} ${item.child.identity}`)) : `${item.child.glyph} ${unread}${item.child.identity}`}`;
+    return ` ${mark} ${label}`;
   }
 
   private keyBar(view: DashboardView, child: DashboardChild | undefined): string[] {
@@ -1299,11 +1326,11 @@ function goalKeyEnabled(action: DashboardAction, goal: DashboardView["goal"]): b
 const keyItem = (label: string, word: string, on = true) => (on ? `${ACCENT}${BOLD}${label}${RESET} ${word}` : dim(`${label} ${word}`));
 
 /**
- * `[Children] Feed Worktrees Goal Settings Legend`, the current tab bold in the accent; `short`: the current one alone; `plain`: without the QO-1 emoji.
+ * `[Children] Feed Worktrees Goal Settings Legend`, the current tab bold in the accent; `short`: the current one alone.
  * DX-10: a tab with a filter has it after its title: `[Children /api]`.
  */
-function tabBar({ tab: current, filters }: Pick<DashboardPlace, "tab" | "filters">, short = false, plain = false): string {
-  const title = (name: DashboardTab) => `${plain ? TAB_TITLES[name] : prefixed(TAB_EMOJI[name], TAB_TITLES[name])}${filters.has(name) ? ` /${oneLine(filters.get(name)!)}` : ""}`;
+function tabBar({ tab: current, filters }: Pick<DashboardPlace, "tab" | "filters">, short = false): string {
+  const title = (name: DashboardTab) => `${prefixed(TAB_EMOJI[name], TAB_TITLES[name])}${filters.has(name) ? ` /${oneLine(filters.get(name)!)}` : ""}`;
   const tab = (name: DashboardTab) => (name === current ? `${ACCENT}${BOLD}[${title(name)}]${RESET}` : dim(title(name)));
   return short ? tab(current) : TABS.map(tab).join(" ");
 }
@@ -1313,7 +1340,7 @@ const FILTER_HINT = "type to filter · Enter keep · Esc clear";
 
 /** The switches on the top edge and in Home; flock mode's dot is in the title (`🦆 ● flock`). */
 const switchesLine = (view: DashboardView) =>
-  `${dot(view.autoSpawn)} autospawn | ${dot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
+  `${switchDot(view.autoSpawn)} autospawn | ${switchDot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
 
 /** What the Feed reads, from this frame's view. */
 const feedSource = (view: DashboardView): FeedSource => ({
@@ -1335,7 +1362,12 @@ function packKeys(items: string[], width: number): string[] {
   return lines;
 }
 
-const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET}` : `${DIM}○${RESET}`);
+
+/** Home's Needs you row: the child, its state and the key for its next step. */
+function needsLine(child: DashboardChild): string {
+  const next = recommendedKey(child);
+  return ` ${child.glyph} ${child.identity}  ${child.status}${next ? dim(`  → ${next.action === "focus" && child.attention === "decision" ? "f decide" : `${DASHBOARD_KEYS.find((key) => key.action === next.action)?.label} ${ACTION_WORDS[next.action]}`}`) : ""}`;
+}
 
 /** Boxed amber banner for an open question: who it is for, the full question, and the key to answer it. */
 export function questionBanner(q: DashboardQuestion, width: number): string[] {
@@ -1387,11 +1419,18 @@ function headerLines(child: DashboardChild, timeline: Timeline | undefined): str
   ];
 }
 
+/** A live child's head line in its details: glyph, identity, profile, state. */
+const childHead = (child: DashboardChild) =>
+  `${child.glyph} ${child.identity}${child.agent ? dim(` ${child.agent}`) : ""}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`;
+/** A closed child's head line. */
+const closedHead = (child: DashboardChild) =>
+  `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}${child.reviewChip ? `  ${child.reviewChip}` : ""}`;
+
 function detailLines(child: DashboardChild, width: number, timeline?: Timeline): string[] {
   const asked = firstQuestion(child.questions);
   const lines = [
     ...(asked ? [...questionBanner(asked, width), ""] : child.waiting ? [...waitingBanner(child.name, child.waiting, width), ""] : []),
-    `${child.glyph} ${child.identity}${child.agent ? dim(` ${child.agent}`) : ""}  ${child.status}${child.reminded ? "  ⏰ reminder sent" : ""}`,
+    childHead(child),
     ...(child.parked ? [dim(`${child.parked} · m send order · c close`)] : []),
     "",
     ...headerLines(child, timeline),
@@ -1419,7 +1458,7 @@ function detailLines(child: DashboardChild, width: number, timeline?: Timeline):
 /** A closed child: what it was, its header, and how `m` reopens it; its timeline follows. */
 function closedLines(child: DashboardChild, timeline?: Timeline): string[] {
   return [
-    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}${child.reviewChip ? `  ${child.reviewChip}` : ""}`,
+    closedHead(child),
     "",
     ...headerLines(child, timeline),
     ...(child.intent ? [field("intent", child.intent)] : []),
@@ -1452,9 +1491,17 @@ function helpLines(tab: DashboardTab, width = Infinity): string[] {
   if (tab !== "children") {
     return [`${BOLD}${TAB_TITLES[tab]} keys${RESET}`, ...TAB_KEYS[tab].filter(({ key }) => key !== "k" && key !== "j").map(({ label, text }) => helpKey(label, text)), "", ...globalHelp(width)];
   }
-  return [
+  return [...childrenHelp(width), ...globalHelp(width)];
+}
+
+/**
+ * `?` on Children: what to do in each state, the keys, the review gate. QO-2: its glyphs with emoji at any width the
+ * Legend keeps them (a scrolled body), else all of it plain.
+ */
+function childrenHelp(width: number): string[] {
+  const lines = () => [
     `${BOLD}What to do when a child…${RESET}`,
-    ...NEXT_STEPS.map(({ phase, when, todo, glyph }) => `${PALETTE[phase].ansi}${glyph ?? PALETTE[phase].glyph} ${when.padEnd(15)}${RESET} ${todo}`),
+    ...NEXT_STEPS.map(({ phase, when, todo, swatch }) => `${PALETTE[phase].ansi}${glyphOf(swatch ?? PALETTE[phase])} ${when.padEnd(15)}${RESET} ${todo}`),
     dim("The highlighted key is the selected child's next step."),
     "",
     `${BOLD}Keys${RESET} ${dim("· unlit keys don't apply to the selection")}`,
@@ -1471,13 +1518,13 @@ function helpLines(tab: DashboardTab, width = Infinity): string[] {
     "",
     `${BOLD}Review gate${RESET} ${dim("· v cycles off → ask → auto → always; a review is always a reviewer agent's session")}`,
     helpKey("off", "no gate; r still reviews by hand"),
-    helpKey("ask", `done work with new commits waits for your decision (${REVIEW_PALETTE.decision.glyph} ${REVIEW_PALETTE.decision.word})`),
-    helpKey("auto", `the report goes on; the lead decides with subagent_review (${REVIEW_PALETTE.lead.glyph} ${REVIEW_PALETTE.lead.word})`),
+    helpKey("ask", `done work with new commits waits for your decision (${glyphOf(REVIEW_PALETTE.decision)} ${REVIEW_PALETTE.decision.word})`),
+    helpKey("auto", `the report goes on; the lead decides with subagent_review (${glyphOf(REVIEW_PALETTE.lead)} ${REVIEW_PALETTE.lead.word})`),
     helpKey("always", "a reviewer starts by itself; after 3 rounds of one child it asks you again"),
     dim("REVIEW? dialog: Enter review · e note · d diff · l lead decides · s skip · a always · Esc skip"),
     "",
-    ...globalHelp(width),
   ];
+  return emojiOn() && width < LEGEND_EMOJI_WIDTH ? plainly(lines) : lines();
 }
 
 /** Open the dashboard overlay at `place` (DX-9); resolves with the picked action, or undefined on Esc. */

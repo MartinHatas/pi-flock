@@ -2,11 +2,12 @@ import { PROGRESS_CHANGED } from "./progress.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkContextFiles } from "./checkout.ts";
 import { hangingWrap } from "./display.ts";
+import { flair } from "./flair.ts";
 
 export const goalBadges = {
-  active: { label: "◎ goal active", color: "accent" },
-  paused: { label: "Ⅱ goal paused", color: "warning" },
-  complete: { label: "✓ goal done", color: "success" },
+  active: { label: "◎ goal active", emoji: "🥅 goal active", color: "accent" },
+  paused: { label: "Ⅱ goal paused", emoji: "💤 goal paused", color: "warning" },
+  complete: { label: "✓ goal done", emoji: "🏆 goal done", color: "success" },
 } as const;
 
 const ENTRY = "pi-orchestrator-goal";
@@ -16,8 +17,8 @@ export type Goal = { objective: string; criteria: string[]; status: "active" | "
 /** A ticket key: `ABC-1234`. */
 export const TICKET_KEY = /^[A-Z][A-Z0-9]+-[0-9]+$/;
 
-/** HL-2: the goal badge, a short goal status that never reads as flock activity and never shows the objective: `◎ goal active · ABC-1234`, `Ⅱ goal paused`, `✓ goal done`. */
-export const goalBadgeLabel = (goal: Pick<Goal, "status" | "ticket">) => `${goalBadges[goal.status].label}${goal.ticket ? ` · ${goal.ticket}` : ""}`;
+/** HL-2: the goal badge, a short goal status that never reads as flock activity and never shows the objective: `◎ goal active · ABC-1234`, `Ⅱ goal paused`, `✓ goal done`; QO-2: `🥅`, `💤`, `🏆` with emoji on. */
+export const goalBadgeLabel = (goal: Pick<Goal, "status" | "ticket">) => `${flair(goalBadges[goal.status].emoji, goalBadges[goal.status].label)}${goal.ticket ? ` · ${goal.ticket}` : ""}`;
 
 export function readGoal(ctx: ExtensionContext): Goal | undefined {
   const entry = ctx.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === ENTRY);

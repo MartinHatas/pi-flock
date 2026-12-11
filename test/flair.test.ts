@@ -8,7 +8,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { emojiOn, eventQuip, flair, QUACK, QUIPS, setEmoji, TAB_EMOJI } from "../pi-extension/subagents/flair.ts";
-import { renderFlockPanelLines, legendLines } from "../pi-extension/subagents/panel.ts";
+import { renderFlockPanelLines, legendLines, widgetGlyph } from "../pi-extension/subagents/panel.ts";
+import { PALETTE, REPORTED_PALETTE, REVIEW_CAP_TEXT, REVIEW_PALETTE, reviewGlyph, switchDot } from "../pi-extension/subagents/palette.ts";
+import { goalBadges } from "../pi-extension/subagents/goal.ts";
 import { dashboardPlace, FlockDashboard, HOME, TABS } from "../pi-extension/subagents/flock-dashboard.ts";
 import { FlockSettings } from "../pi-extension/subagents/flock-settings.ts";
 import { eventLine } from "../pi-extension/subagents/feed.ts";
@@ -25,8 +27,14 @@ const SOURCES = join(import.meta.dirname, "..", "pi-extension", "subagents");
 const TEXT_GLYPHS = new Set(["⚠", "⚙", "✎", "↪", "✉"]);
 const theme = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text };
 
+/** QO-2: the structure's emoji: state, step and review glyphs, the review cap, the switches' dots, the goal badges, stalled and launching. */
+const structure = () => [
+  ...[PALETTE, REPORTED_PALETTE, REVIEW_PALETTE].flatMap((palette) => Object.values(palette).flatMap((swatch: { emoji?: string }) => (swatch.emoji ? [swatch.emoji] : []))),
+  reviewGlyph({ phase: "skipped", text: REVIEW_CAP_TEXT }), strip(switchDot(true)), strip(switchDot(false)),
+  ...Object.values(goalBadges).map((badge) => badge.emoji.split(" ")[0]), widgetGlyph("stalled", 0, true), widgetGlyph("starting", 0, true),
+];
 /** Every string the catalog holds. */
-const catalog = () => [...Object.values(QUACK), ...Object.values(QUIPS), ...Object.values(TAB_EMOJI)];
+const catalog = () => [...Object.values(QUACK), ...Object.values(QUIPS), ...Object.values(TAB_EMOJI), ...structure()];
 
 /** Why `text` has an emoji a terminal may draw at the wrong width, or undefined. */
 function unsafe(text: string, allowText = false): string | undefined {
@@ -47,7 +55,8 @@ afterEach(() => setEmoji(false));
 describe("QO-1: emoji safety", () => {
   it("every emoji in the catalog is one Emoji_Presentation code point, 2 columns, no VS16, ZWJ, skin tone or flag", () => {
     for (const text of catalog()) assert.equal(unsafe(text), undefined, text);
-    for (const emoji of [...Object.values(QUACK), ...Object.values(TAB_EMOJI)]) assert.equal([...emoji].length, 1, emoji);
+    for (const emoji of [...Object.values(QUACK), ...Object.values(TAB_EMOJI), ...structure()]) assert.equal([...emoji].length, 1, emoji);
+    assert.equal(structure().length, 27, "QO-2: 19 swatches (working keeps its spinner), the cap, two dots, three badges, stalled and launching");
     // The checks themselves: these must fail.
     for (const bad of ["⚙️", "🗣️", "❤️", "✔️", "☕️", "🅿️", "🗺", "👍🏽", "🇨🇿", "👨‍💻"]) assert.ok(unsafe(bad), bad);
   });
@@ -183,12 +192,12 @@ const PHASES = new Map([["%91", "working"], ["%92", "question"], ["%93", "done"]
 describe("QO-1: the panel with emoji on", () => {
   it("no children: the pond is quiet; off: as before", () => {
     const one = strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]);
-    assert.match(one, /^🦆 ● flock · 💤 no children, the pond is quiet · ○ autospawn/);
+    assert.match(one, /^🦆🟢 flock · 💤 no children, the pond is quiet · ⚫ autospawn/);
     setEmoji(false);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { flockOn: true, autoSpawn: false })[0]), /^🦆 ● flock · no children · ○ autospawn/);
   });
 
-  it("children: the ready-to-close hint flies south; the state glyph column doesn't move", () => {
+  it("children: the ready-to-close hint flies south; the state glyph column doesn't move (QO-2: its glyphs are emoji)", () => {
     const now = 1_200_000;
     const real = Date.now;
     Date.now = () => now;
@@ -197,10 +206,13 @@ describe("QO-1: the panel with emoji on", () => {
       setEmoji(false);
       const off = renderFlockPanelLines(agents(now), 140, PHASES).map(strip);
       assert.equal(on.length, off.length);
-      // Every row's glyph sits where it sat.
-      for (let i = 1; i < on.length - 1; i++) assert.equal([...on[i]].slice(0, 6).join(""), [...off[i]].slice(0, 6).join(""), on[i]);
+      // Every row's glyph sits where it sat, 2 columns wide.
+      const rows = (lines: string[]) => lines.filter((line) => /^│ \d› /.test(line));
+      const column = (line: string, text: string) => visibleWidth(line.slice(0, line.indexOf(text)));
+      for (const [i, row] of rows(on).entries()) assert.equal(column(row, "01:01"), column(rows(off)[i], "01:01") + 1, row);
+      assert.deepEqual(rows(on).map((line) => [...line][5]), ["🧊", "❓", "🏁"]);
       setEmoji(true);
-      assert.match(strip(renderFlockPanelLines(agents(now).slice(2), 140, PHASES).at(-1)!), /db is ready to fly south 🏁 · \/flock then c to close/);
+      assert.match(strip(renderFlockPanelLines(agents(now).slice(2), 140, PHASES).at(-1)!), /^╰ 🏁 db is ready to fly south · \/flock then c to close/);
       setEmoji(false);
       assert.match(strip(renderFlockPanelLines(agents(now).slice(2), 140, PHASES).at(-1)!), /db is ready to close · \/flock then c ─/);
     } finally {
@@ -281,7 +293,7 @@ describe("QO-1: the dashboard with emoji on", () => {
     assert.match(screen("worktrees"), /├─ 🪺 Worktrees · 1 · 1 to prune/);
     assert.match(strip(dashboard(dashboardData(), "worktrees", { worktrees: () => [] }).render(200).join("\n")), /🪺 No nests: no flock worktrees/);
     assert.match(screen("goal"), /├─ 🥅 Goal · 2\/2 checks · 🏆 all checks green, ship it \(responsibly\)/);
-    assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +● on 🦆 quack ops/);
+    assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +🟢 on 🦆 quack ops/);
     assert.match(screen("legend"), /├─ 📜 Legend · what the colours mean/);
     assert.ok(legendLines().some((line) => strip(line).startsWith("Quack Ops  decoration only")));
     assert.ok(!legendLines(30).some((line) => strip(line).startsWith("🦆 waddles")), "a Quack Ops line too wide for the tab is left out");
@@ -329,7 +341,7 @@ describe("QO-1: the dashboard with emoji on", () => {
 describe("QO-1: settings row and child card", () => {
   it("the Settings tab's emoji row", () => {
     const rows = new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, emoji: true }), () => true, () => {}, "emoji").lines().map(strip);
-    assert.equal(rows.at(-1), " › emoji        ● on 🦆 quack ops");
+    assert.equal(rows.at(-1), " › emoji        🟢 on 🦆 quack ops");
     setEmoji(false);
     assert.equal(new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, emoji: false }), () => true, () => {}).lines().map(strip).at(-1), "   emoji        ○ off");
   });

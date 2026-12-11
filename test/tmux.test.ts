@@ -1,5 +1,5 @@
 // tmux.ts: exit sidecar, escaping, column layout and pane chrome.
-import { fakeTmux } from "./helpers.ts";
+import { fakeTmux, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { readFileSync, existsSync, writeFileSync } from "node:fs";
@@ -337,6 +337,55 @@ describe("tmux pane chrome", () => {
     assert.equal(depth, 0);
   });
 
+  it("QO-2: a pane marked @pi-child-emoji leads its phase label with the state's emoji; unmarked, the plain label", async () => {
+    const { childBorderFormat } = await import("../pi-extension/subagents/tmux.ts");
+    const format = childBorderFormat("#{pane_title}");
+    const child = { "@pi-child-label": "◆5 api", "@pi-child-color": "colour81", mouse: "" };
+    const label = (vars: Record<string, string>, emoji: boolean) => plain(renderBorder(format, { ...child, ...vars, ...(emoji ? { "@pi-child-emoji": "1" } : {}) })).trim();
+    const phases: Record<string, [string, string]> = {
+      working: ["◆5 api · ⠹ working", "◆5 api · ⠹ working"],
+      question: ["● ◆5 api · asking", "● ◆5 api · ❓ asking"],
+      approval: ["◆5 api · needs approval", "◆5 api · 🛂 needs approval"],
+      reported: ["● ◆5 api · reported", "● ◆5 api · 📨 reported"],
+      done: ["◆5 api · ✓ READY TO CLOSE", "◆5 api · 🏁 READY TO CLOSE"],
+      interrupted: ["◆5 api · interrupted", "◆5 api · 🛑 interrupted"],
+      failed: ["◆5 api · failed", "◆5 api · 🍳 failed"],
+      ready: ["◆5 api · idle", "◆5 api · 💤 idle"],
+    };
+    for (const [phase, [off, on]] of Object.entries(phases)) {
+      const vars = { "@pi-child-phase": phase, "@pi-child-spin": phase === "working" ? "⠹" : "" };
+      assert.equal(label(vars, false), off, phase);
+      assert.equal(label(vars, true), on, phase);
+    }
+    const reviews: Record<string, [string, string]> = { decision: ["◆", "🙋"], lead: ["◇", "👔"], reviewing: ["◉", "🦉"], block: ["✗", "🚫"], fixing: ["↻", "🩹"], failed: ["!", "🙈"] };
+    for (const [mark, [off, on]] of Object.entries(reviews)) {
+      const vars = { "@pi-child-phase": "done", "@pi-child-review": mark };
+      assert.ok(label(vars, false).startsWith(`◆5 api · ${off} `), mark);
+      assert.equal(label(vars, true), label(vars, false).replace(` ${off} `, ` ${on} `), mark);
+    }
+    assert.equal(label({ "@pi-child-phase": "done", "@pi-child-unmerged": "1" }, true), "◆5 api · 🏁 DONE · NOT MERGED");
+    assert.equal(label({ "@pi-child-phase": "done", "@pi-child-unmerged": "1" }, false), "◆5 api · ✓ DONE · NOT MERGED");
+    // The lead pane and other panes don't change.
+    assert.equal(plain(renderBorder(format, { "@pi-lead": "1", "@pi-lead-name": "x", "@pi-child-emoji": "1" })).trim(), "🦆 lead · x");
+  });
+
+  it("QO-2: a child marks its pane @pi-child-emoji as its lead's switch says, once per change", async () => {
+    const tmux = fakeTmux();
+    try {
+      const { setChildEmojiMark } = await import("../pi-extension/subagents/tmux.ts");
+      setChildEmojiMark("%5", true);
+      setChildEmojiMark("%5", true);
+      await until(() => tmux.calls().length === 1);
+      setChildEmojiMark("%5", false);
+      await until(() => tmux.calls().length === 2);
+      setChildEmojiMark(undefined, true);
+      setChildEmojiMark("bad", true);
+      assert.deepEqual(tmux.calls(), ["set-option -p -t %5 @pi-child-emoji 1", "set-option -p -u -t %5 @pi-child-emoji"]);
+    } finally {
+      tmux.restore();
+    }
+  });
+
   it("upgrades every earlier pi-flock border format and leaves custom ones alone", async () => {
     const { childBorderFormat, ourBorderFallback } = await import("../pi-extension/subagents/tmux.ts");
     /** The format without its `fixing` conditional: its head and the brace that closes it. */
@@ -349,6 +398,9 @@ describe("tmux pane chrome", () => {
       for (; depth; end++) depth += format.startsWith("#{", end) ? 1 : format[end] === "}" ? -1 : 0;
       return format.slice(0, start) + format.slice(start + head.length, end - 1) + format.slice(end);
     };
+    /** The format without QO-2's emoji conditionals: v0.7.0's (checked against it when QO-2 was written). */
+    const withoutEmoji = (format: string) => format.replace(/#\{\?@pi-child-emoji,[^,{}]*,([^,{}]*)\}/g, "$1");
+    assert.notEqual(withoutEmoji(childBorderFormat("x")), childBorderFormat("x"));
     const user = '#{?pane_active,#[reverse],}#{pane_index}#[default] "#{pane_title}"#{?#{mouse},#[align=right]#[range=control|9][x]#[norange],}';
     const RG1 = `#{?@pi-child-label,#{?#{mouse},#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡,⤢}]#[norange]#[default],}#[fg=#{@pi-child-color}]#{?#{||:#{==:#{@pi-child-phase},question},#{==:#{@pi-child-phase},review}},#[reverse] ● , }#{@pi-child-label}#{?@pi-child-phase, · #{?#{==:#{@pi-child-phase},working},#[fg=colour39]#{?@pi-child-spin,#{@pi-child-spin} ,}working,#{?#{==:#{@pi-child-phase},question},#[fg=colour214]asking,#{?#{==:#{@pi-child-phase},approval},#[fg=colour214]needs approval,#{?#{==:#{@pi-child-phase},review},#[fg=colour170]reported,#{?#{==:#{@pi-child-phase},done},#[fg=colour42]#{?@pi-child-unmerged,✓ DONE · NOT MERGED,✓ READY TO CLOSE},#{?#{==:#{@pi-child-phase},interrupted},#[fg=colour208]interrupted,#{?#{==:#{@pi-child-phase},failed},#[fg=colour203]failed,#{?#{==:#{@pi-child-phase},ready},#[fg=colour244]idle,#{@pi-child-phase}}}}}}}}},} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange] #[range=control|9][✕ close]#[norange]#[default],},#{?@pi-lead,#[bold]#{?@pi-lead-attention,#[fg=colour214]#[reverse] ● NEEDS YOU #[noreverse],} 🦆 lead · #{@pi-lead-name} #[default]#{?#{mouse},#[align=right]#[fg=colour244]#[range=control|8][#{?#{window_zoomed_flag},⤡ unzoom,⤢ zoom}]#[norange] #[range=control|7][⧉ #{?#{pane_floating_flag},dock,float}]#[norange]#[default],},${user}}}`;
     const earlier = [
@@ -361,9 +413,11 @@ describe("tmux pane chrome", () => {
       RG1,
       RG1.replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
       RG1.replace(/#\{\?@pi-child-unmerged,[^,]*,(✓ READY TO CLOSE)\}/, "$1"),
-      childBorderFormat(user).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
+      withoutEmoji(childBorderFormat(user)).replace(/#\{\?@pi-lead-attention,[^}]*\}/, ""),
       // Before RC-1's `↻ FIXING`.
-      withoutFixing(childBorderFormat(user)),
+      withoutFixing(withoutEmoji(childBorderFormat(user))),
+      // Before QO-2's emoji.
+      withoutEmoji(childBorderFormat(user)),
       childBorderFormat(user),
     ];
     assert.notEqual(earlier.at(-2), earlier.at(-1));

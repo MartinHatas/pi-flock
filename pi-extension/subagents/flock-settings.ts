@@ -1,5 +1,5 @@
 import { matchesKey } from "@earendil-works/pi-tui";
-import { ACCENT, PALETTE, paintReviewMode, RESET } from "./palette.ts";
+import { ACCENT, PALETTE, paintReviewMode, RESET, switchDot } from "./palette.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 import { fit, flair, QUACK } from "./flair.ts";
@@ -41,7 +41,7 @@ export const stepReviewMode = (mode: ReviewMode, step: 1 | -1): ReviewMode =>
 const DIM = PALETTE.ready.ansi;
 const BOLD = "\x1b[1m";
 const dim = (text: string) => `${DIM}${text}${RESET}`;
-const dot = (on: boolean) => (on ? `${PALETTE.done.ansi}●${RESET} on` : `${DIM}○${RESET} off`);
+const dot = (on: boolean) => `${switchDot(on)} ${on ? "on" : "off"}`;
 export const SETTINGS_HINT = "↑↓ choose · Space/←→ change · Esc back";
 export const SETTINGS_SHORTCUTS = "Ctrl+Alt+D/S/C/R";
 

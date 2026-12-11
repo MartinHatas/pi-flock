@@ -60,6 +60,9 @@ export function both(render: () => string): Flaired {
 /** The form of `text` to draw in `width` columns: the rich one when it fits. */
 export const pick = (text: Flaired, width: number): string => (typeof text === "string" ? text : visibleWidth(text.rich) <= width ? text.rich : text.plain);
 
+/** QO-2: a glyph slot, 2 columns while on (a 1-column glyph gets a space after it), the glyph as it is while off. */
+export const slot = (glyph: string): string => (on && visibleWidth(glyph) < 2 ? `${glyph} ` : glyph);
+
 /** `on` text while emoji are on, else `off` (the plain text). */
 export const flair = (onText: string, offText = ""): string => (on ? onText : offText);
 /** `🐣 text` while on, `text` while off. */
@@ -71,7 +74,8 @@ export const QUIPS = {
   touchGrass: `Nothing needs you. Go touch grass ${QUACK.grass}`,
   noCrumbs: `${QUACK.feed} No events yet: no crumbs`,
   inboxZero: `${QUACK.inboxZero} inbox zero. Achievement unlocked.`,
-  flySouth: `ready to fly south ${QUACK.south}`,
+  /** QO-2: the hint it ends is led by the ready-to-close glyph, 🏁 already. */
+  flySouth: "ready to fly south",
   napping: `${QUACK.nap} napping by the pond`,
   allGreen: `${QUACK.trophy} all checks green, ship it (responsibly)`,
   reading: `${QUACK.owl} reading your diff…`,
