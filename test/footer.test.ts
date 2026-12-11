@@ -90,11 +90,11 @@ describe("flock footer", () => {
       assert.ok(lines.every((line) => visibleWidth(line) === width), `width ${width}`);
       return strip(lines.at(-1)!);
     };
-    assert.match(bottom(120), /^╰ \/flock to open the dashboard ─+ ⎇ main · claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M ╯$/);
+    assert.match(bottom(120), /^╰ \/fl to open the dashboard ─+ ⎇ main · claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M ╯$/);
     assert.match(bottom(85), /─ claude-opus-5\.5 • medium · \$39\.63 · 40\.7%\/1\.0M ╯$/, "branch goes first");
     assert.match(bottom(60), /─ \$39\.63 · 40\.7%\/1\.0M ╯$/, "then the model");
     assert.match(bottom(50), /─ 40\.7%\/1\.0M ╯$/, "then the cost");
-    assert.match(bottom(30), /^╰ \/flock to open… 40\.7%\/1\.0M ╯$/, "context % stays longest, cutting the hint");
+    assert.match(bottom(30), /^╰ \/fl to open th… 40\.7%\/1\.0M ╯$/, "context % stays longest, cutting the hint");
     assert.doesNotMatch(bottom(12), /%/, "too narrow for any bit");
     assert.doesNotMatch(bottom(120), /%.*%/, "no duplicate");
   });

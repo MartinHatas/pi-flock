@@ -293,7 +293,7 @@ describe("subagents widget rendering", () => {
       assert.match(lines[1], /^│ 1› ⠋ 00:30  child-number-1 \(worker\) +working · bash 6m silent · \/flock → p │$/, lines.join("\n"));
       assert.match(lines[2], /child-number-2 \(worker\) +working · bash 4m │$/);
       assert.match(lines[0], /2 working/, "not counted as stalled or failed");
-      assert.match(lines.at(-1)!, /\/flock to open the dashboard/);
+      assert.match(lines.at(-1)!, /\/fl to open the dashboard/);
     } finally {
       Date.now = originalNow;
     }
@@ -673,7 +673,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(lines[0], /^╭ 🦆 ● flock · ◎ goal active · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal }))[0], /^╭ 🦆 ● flock · ◎ goal active · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · 0\/2 checks +│$/, "an old session without accepted states shows 0/total");
-    assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
+    assert.match(lines[2], /^╰ \/fl to open the dashboard ─+╯$/);
     const paused = strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
     assert.match(paused[0], /^╭ 🦆 ● flock · Ⅱ goal paused · no children ─/);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal: { ...goal, status: "complete" } }))[0], /· ✓ goal done · no children/);
@@ -808,7 +808,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(hint([idle, done, review, leadQ, userQ])!, /^╰ \? smoke needs your answer · \/fl then a ─+╯$/);
     assert.match(text([idle, done, leadQ, review], 130).at(-1)!, /^╰ ✋ web reported partial on order 4 — the lead didn't reply · \/fl: m order · c close · f pane · n ask lead ─+╯$/);
     assert.match(hint([idle, leadQ, done])!, /^╰ ✓ docs is ready to close · \/flock then c ─+╯$/);
-    assert.match(hint([idle, leadQ])!, /^╰ \/flock to open the dashboard ─+╯$/);
+    assert.match(hint([idle, leadQ])!, /^╰ \/fl to open the dashboard ─+╯$/);
     // Bold, in the state's colour.
     assert.ok(render([userQ]).at(-1)!.includes(`\x1b[1m${PALETTE.question.ansi}? smoke needs your answer`));
     assert.ok(render([done]).at(-1)!.includes(`\x1b[1m${PALETTE.done.ansi}✓ docs is ready to close`));
@@ -1093,7 +1093,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const lines = strip(renderFlockPanelLines([unmerged], 100, phases, on));
     assert.ok(lines.some((line) => /✓ .*unmerged .* done · not merged │$/.test(line)), lines.join("\n"));
     assert.match(lines[0], /· 1 done ─/);
-    assert.match(lines.at(-1)!, /^╰ \/flock to open the dashboard ─+╯$/);
+    assert.match(lines.at(-1)!, /^╰ \/fl to open the dashboard ─+╯$/);
     // Auto-close still follows the phase: a done report with nothing open closes, merged or not; an asking child never does.
     assert.equal(isFinished(unmerged, "done"), true);
     assert.equal(isFinished(asking, "question"), false);

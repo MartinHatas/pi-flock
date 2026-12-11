@@ -213,7 +213,7 @@ const RST = "\x1b[0m";
 
 /** Widget key of the lead's single flock surface. */
 const FLOCK_PANEL = "flock-panel";
-const PANEL_HINT = "/flock to open the dashboard";
+const PANEL_HINT = "/fl to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, the lead's latest recap and the three switches. */

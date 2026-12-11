@@ -235,7 +235,7 @@ describe("reported steps (RX-1)", () => {
     assert.equal(widgetIcon(state, 0, false), widgetIcon(state, 700, false), "no pulse");
     const lines = renderFlockPanelLines([ops], 140, reported(ops), on).map(strip);
     assert.ok(lines.some((line) => /^│   ↳ parked by lead: "Correct call: that 0\.0\.70 order was stale, don't run it\." · \/flock → m order · c close +│$/.test(line)), lines.join("\n"));
-    assert.match(lines.at(-1)!, /^╰ \/flock to open the dashboard ─+╯$/, "nothing for the user");
+    assert.match(lines.at(-1)!, /^╰ \/fl to open the dashboard ─+╯$/, "nothing for the user");
     // Dashboard: the same line in its details, no banner, n unlit.
     const view = dashboardView([ops], on, reported(ops));
     let pick: any;
