@@ -25,7 +25,7 @@ import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout, sessionModel } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
 import { recordEvent, recordMessage } from "./events.ts";
-import { REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
+import { REVIEW_CAP_TEXT, REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 
 /** off: no gate. ask: the user decides. auto: the lead decides (subagent_review). always: the reviewer starts. */
 export const REVIEW_MODES = ["off", "ask", "auto", "always"] as const;
@@ -929,7 +929,7 @@ export function recordState(record: ReviewRecord): ReviewState {
 
 /** A decision that left the child's work unreviewed, as a state; undefined for one that started a review. */
 function skipState(decision: Decision): ReviewState | undefined {
-  if (decision.capped) return { phase: "skipped", text: "review cap" };
+  if (decision.capped) return { phase: "skipped", text: REVIEW_CAP_TEXT };
   if (decision.lead === "skip") return { phase: "skipped", text: `lead skipped: ${oneLine(decision.reason ?? "")}` };
   if (decision.lead === "none") return { phase: "skipped", text: "lead: no review" };
   if (decision.skipped) return { phase: "skipped", text: REVIEW_PALETTE.skipped.word };

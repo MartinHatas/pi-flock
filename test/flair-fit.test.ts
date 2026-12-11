@@ -22,7 +22,8 @@ const theme = { fg: (_c: string, text: string) => text, bg: (_c: string, text: s
 const WIDTHS = Array.from({ length: 171 }, (_, i) => 30 + i);
 
 /** Words the puns replace by design (`launched api` → `api hatched`, `worktree` → `🪺 nest`); every other word counts. */
-const PUN_WORDS = new Set(["launched", "launching", "worktree"]);
+// QO-2: `Ⅱ`, the interrupted glyph, is a letter number: a glyph, not a word (🛑 with emoji on).
+const PUN_WORDS = new Set(["launched", "launching", "worktree", "ⅱ"]);
 // A scroll position (`1–23 of 26`) counts lines, not text: the help's one joke line adds two.
 const words = (text: string) => strip(text).replace(/\d+–\d+ of \d+/g, "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word && !PUN_WORDS.has(word));
 /** How many of the plain text's words (each as often as it has them) `shown` has whole. */
@@ -46,6 +47,22 @@ function sweep(kind: string, render: (width: number) => string) {
     setEmoji(true);
     const on = render(width);
     assert.ok(kept(on, whole) >= kept(off, whole), `${kind} at ${width}:\non:  ${strip(on)}\noff: ${strip(off)}`);
+  }
+}
+
+/**
+ * QO-2: a scrolled body (the Legend, the Children `?` help) keeps its emoji glyphs at every width their key column fits,
+ * so it may reflow by a line; nothing is cut. Drawn tall enough to show all of it: every word of the plain body is there
+ * with emoji on too (reachable by scrolling), and every line is exactly `width`.
+ */
+function sweepScrolled(kind: string, render: (width: number) => string) {
+  for (const width of WIDTHS) {
+    setEmoji(false);
+    const off = render(width);
+    setEmoji(true);
+    const on = render(width);
+    for (const body of [off, on]) assert.ok(body.split("\n").every((line) => visibleWidth(line) === width), `${kind} at ${width}:\n${strip(body)}`);
+    assert.equal(kept(on, off), words(off).length, `${kind} at ${width}:\non:  ${strip(on)}\noff: ${strip(off)}`);
   }
 }
 
@@ -163,14 +180,14 @@ function view(agents: any[]) {
   return { ...base, events: () => EVENTS, now: () => Date.parse("2026-12-10T07:30:00Z"), timeline: (name: string) => buildTimeline({ name, entries: [] }), markAllSeen: () => 2 };
 }
 
-function screen(tab: (typeof TABS)[number], over: { agents?: any[]; worktrees?: any[]; help?: boolean; mark?: boolean } = {}) {
-  // One view and dashboard per switch state: panel.ts builds the view's title and counts under the switch.
+function screen(tab: (typeof TABS)[number], over: { agents?: any[]; worktrees?: any[]; help?: boolean; mark?: boolean; rows?: number } = {}) {
+  // One dashboard per switch state; its view is built on every call, as the lead's is (QO-2: a plain fallback builds it plain).
   const dashboards = new Map<boolean, FlockDashboard>();
   const make = () => {
-    const shown = view(over.agents ?? [agent(1, "api")]);
+    const agents = over.agents ?? [agent(1, "api")];
     const settings = { view: () => ({ flockOn: true, autoSpawn: false, emoji: true }), change: () => true };
     const worktrees = over.worktrees ?? [{ path: "/r/api/.worktrees/api-1a2b", branch: "feat/X-1", root: "/r/api", target: "main", merged: true, live: false }];
-    const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => shown as any, () => {}, dashboardPlace({ tab, selected: HOME }), { worktrees: () => worktrees, settings } as any);
+    const dash = new FlockDashboard({ terminal: { rows: over.rows ?? 40 }, requestRender() {} }, () => view(agents) as any, () => {}, dashboardPlace({ tab, selected: HOME }), { worktrees: () => worktrees, settings } as any);
     if (over.help) dash.handleInput("?");
     if (over.mark) dash.handleInput("M");
     return dash;
@@ -227,10 +244,12 @@ describe("the sweep: flair never costs the plain text a word, 30–200 columns",
   it("the dashboard: every tab, an empty flock, no worktrees, the help and M", () => {
     loadEvents([]);
     recordEvent({ kind: "info", level: "info", child: "api", text: "api ← you: info" });
-    for (const tab of TABS) sweep(tab, screen(tab));
+    for (const tab of TABS) if (tab !== "legend") sweep(tab, screen(tab));
+    sweepScrolled("legend", screen("legend", { rows: 500 }));
     // The empty states live in these three; the help is the tab's keys and the same global block in every tab.
     for (const tab of ["children", "feed", "worktrees"] as const) sweep(`${tab}, empty`, screen(tab, { agents: [], worktrees: [] }));
-    for (const tab of ["children", "settings"] as const) sweep(`${tab} help`, screen(tab, { help: true }));
+    sweep("settings help", screen("settings", { help: true }));
+    sweepScrolled("children help", screen("children", { help: true, rows: 500 }));
     sweep("M", screen("feed", { mark: true }));
     loadEvents([]);
   });

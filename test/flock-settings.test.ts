@@ -314,11 +314,12 @@ describe("persistence across /reload", () => {
       const reloaded = boot(first.entries);
       assert.equal(transcriptMode(), "full", "restored on /reload");
       assert.equal(emojiOn(), true, "QO-1: emoji restored on /reload");
-      assert.deepEqual(await reloaded.panel(), ["delegate ● on", "autospawn ● on", "autoclose ● on", "review off ask auto [always]", "rounds ‹ unlimited ›", "recap ● on · 60 s", "transcript compact [full]", "emoji ● on 🦆 quack ops"]);
+      // QO-2: with emoji on the switches' dots are 🟢/⚫.
+      assert.deepEqual(await reloaded.panel(), ["delegate 🟢 on", "autospawn 🟢 on", "autoclose 🟢 on", "review off ask auto [always]", "rounds ‹ unlimited ›", "recap 🟢 on · 60 s", "transcript compact [full]", "emoji 🟢 on 🦆 quack ops"]);
       assert.deepEqual([reviewGate.mode, reviewGate.maxRounds], ["always", Infinity]);
       // An entry written before DX-4 (or QO-1) has no transcript (or emoji): the older entry's value stays.
       const off = boot([...first.entries, { type: "custom", customType: "flock-settings", data: { v: 1, delegate: false, autospawn: false, autoclose: false, review: "auto", rounds: 2, recap: false } }], "resume");
-      assert.deepEqual(await off.panel(), ["delegate ○ off", "autospawn ○ off", "autoclose ○ off", "review [off] ask auto always", "rounds ‹ 2 ›", "recap ○ off · 60 s", "transcript compact [full]", "emoji ● on 🦆 quack ops"]);
+      assert.deepEqual(await off.panel(), ["delegate ⚫ off", "autospawn ⚫ off", "autoclose ⚫ off", "review [off] ask auto always", "rounds ‹ 2 ›", "recap ⚫ off · 60 s", "transcript compact [full]", "emoji 🟢 on 🦆 quack ops"]);
       assert.equal(off.active().includes("subagent"), false);
       assert.equal(reviewGate.mode, "off", "the gate is off while delegate is off");
       await off.flock("emoji off");

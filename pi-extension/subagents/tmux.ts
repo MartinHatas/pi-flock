@@ -610,6 +610,17 @@ export function setLeadEmoji(on: boolean): void {
   execFile("tmux", ["set-option", "-p", "-t", pane, "@pi-lead-emoji", on ? "on" : "off"], { timeout: 2000 }, () => {});
 }
 
+/**
+ * QO-2: a child marks its own pane `@pi-child-emoji` while it follows a lead whose emoji are on, so its border's phase
+ * label leads with the emoji (childBorderFormat). Best effort; a failed write is tried again at the next call.
+ */
+let emojiMarked: boolean | undefined;
+export function setChildEmojiMark(pane: string | undefined, on: boolean): void {
+  if (!pane || !/^%\d+$/.test(pane) || on === emojiMarked) return;
+  emojiMarked = on;
+  execFile("tmux", ["set-option", "-p", ...(on ? [] : ["-u"]), "-t", pane, "@pi-child-emoji", ...(on ? ["1"] : [])], { timeout: 2000 }, (error) => { if (error) emojiMarked = undefined; });
+}
+
 /** The lead pane's emoji switch, async; undefined when it has none (an older lead) or on any error. */
 export function readLeadEmoji(pane: string | undefined, done: (on: boolean | undefined) => void): void {
   if (!pane || !/^%\d+$/.test(pane)) return done(undefined);
@@ -692,7 +703,7 @@ const LEGACY_BORDER_PREFIXES = [
 /** The user's own format inside one we wrote (any version), or undefined when the format is not ours. */
 export function ourBorderFallback(format: string): string | undefined {
   // Current layout, then the right-aligned-zoom layout (with today's and earlier phase words), each also with the older `@pi-child-attention` reverse and without the lead's NEEDS YOU.
-  const layouts: Array<[PhaseWord[], string]> = [[PHASE_WORDS, ATTENTION], [PHASE_WORDS_BEFORE_FIXING, ATTENTION], ...[PHASE_WORDS_BEFORE_REPORTED, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS].map((words): [PhaseWord[], string] => [words, RG1_ATTENTION])];
+  const layouts: Array<[PhaseWord[], string]> = [[PHASE_WORDS, ATTENTION], [PHASE_WORDS_BEFORE_EMOJI, ATTENTION], [PHASE_WORDS_BEFORE_FIXING, ATTENTION], ...[PHASE_WORDS_BEFORE_REPORTED, PHASE_WORDS_BEFORE_UNMERGED, PREVIOUS_PHASE_WORDS].map((words): [PhaseWord[], string] => [words, RG1_ATTENTION])];
   for (const [words, attention] of layouts) for (const zoomLeft of [true, false]) {
     const [head, tail] = childBorderFormat("\0", zoomLeft, words, attention).split("\0");
     for (const ours of [head, head.replace(attention, legacyAttention(attention))].flatMap((h) => [h, h.replace(LEAD_ATTENTION, "")])) {
@@ -705,29 +716,36 @@ export function ourBorderFallback(format: string): string | undefined {
 
 /** One `@pi-child-phase` value, its tmux colour and the word the border shows for it. */
 type PhaseWord = readonly [value: string, colour: string, text: string];
-/** Phase word after the badge, in the state colour (the palette word; done stands out upper-cased); the spinner only shows while working. */
-const phaseWord = (phase: StatePhase): string =>
+/** QO-2 `emoji`: a swatch's glyph in a border, its emoji while the pane is marked `@pi-child-emoji` (setChildEmojiMark). */
+const borderGlyph = (swatch: { glyph: string; emoji?: string }, emoji: boolean) => (emoji && swatch.emoji ? `#{?@pi-child-emoji,${swatch.emoji},${swatch.glyph}}` : swatch.glyph);
+/**
+ * Phase word after the badge, in the state colour (the palette word; done stands out upper-cased); the spinner only shows
+ * while working. QO-2 `emoji`: led by the state's emoji while the pane is marked (`🏁 READY TO CLOSE`, `❓ asking`).
+ */
+const phaseWord = (phase: StatePhase, emoji = false): string =>
   phase === "working" ? `#{?@pi-child-spin,#{@pi-child-spin} ,}${PALETTE.working.word}`
-  : phase === "done" ? `${PALETTE.done.glyph} ${PALETTE.done.word.toUpperCase()}`
-  : PALETTE[phase].word;
+  : phase === "done" ? `${borderGlyph(PALETTE.done, emoji)} ${PALETTE.done.word.toUpperCase()}`
+  : `${emoji ? `#{?@pi-child-emoji,${PALETTE[phase].emoji} ,}` : ""}${PALETTE[phase].word}`;
 /** A2-22: a done child whose worktree branch isn't merged sets `@pi-child-unmerged`; its border reads like its card (`✓ DONE · NOT MERGED`). */
-const unmergedWord = (word: string) => `#{?@pi-child-unmerged,${PALETTE.done.glyph} ${UNMERGED_TITLE},${word}}`;
+const unmergedWord = (word: string, emoji = false) => `#{?@pi-child-unmerged,${borderGlyph(PALETTE.done, emoji)} ${UNMERGED_TITLE},${word}}`;
 /**
  * RG-2: a done child whose work waits for a review decision, is under review, got BLOCK (RC-1: or is fixing its
  * findings) or a failed review reads that (`◉ REVIEWING`, in its review colour) instead of `✓ READY TO CLOSE`, which only
  * an OK, a skip or no review leaves.
  */
 const REVIEW_HOLDS: ReviewPhase[] = ["decision", "lead", "reviewing", "block", "fixing", "failed"];
-const reviewWord = (word: string, holds = REVIEW_HOLDS) => holds.reduceRight(
-  (rest, phase) => `#{?#{==:#{@pi-child-review},${phase}},#[fg=${REVIEW_PALETTE[phase].tmux}]${REVIEW_PALETTE[phase].glyph} ${REVIEW_PALETTE[phase].word.toUpperCase()},${rest}}`,
+const reviewWord = (word: string, holds = REVIEW_HOLDS, emoji = false) => holds.reduceRight(
+  (rest, phase) => `#{?#{==:#{@pi-child-review},${phase}},#[fg=${REVIEW_PALETTE[phase].tmux}]${borderGlyph(REVIEW_PALETTE[phase], emoji)} ${REVIEW_PALETTE[phase].word.toUpperCase()},${rest}}`,
   word,
 );
-/** Today's words (`holds`: the review phases a done border reads); a pane still publishing the pre-RG-2 `review` reads `reported` too. */
-const phaseWords = (holds = REVIEW_HOLDS): PhaseWord[] => (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
-  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase)), holds) : phaseWord(phase)];
+/** Today's words (`holds`: the review phases a done border reads; `emoji`: QO-2's); a pane still publishing the pre-RG-2 `review` reads `reported` too. */
+const phaseWords = (holds = REVIEW_HOLDS, emoji = false): PhaseWord[] => (Object.keys(PALETTE) as StatePhase[]).flatMap((phase): PhaseWord[] => {
+  const word: PhaseWord = [phase, PALETTE[phase].tmux, phase === "done" ? reviewWord(unmergedWord(phaseWord(phase, emoji), emoji), holds, emoji) : phaseWord(phase, emoji)];
   return phase === "reported" ? [word, ["review", PALETTE.reported.tmux, PALETTE.reported.word]] : [word];
 });
-const PHASE_WORDS = phaseWords();
+const PHASE_WORDS = phaseWords(REVIEW_HOLDS, true);
+/** The words before QO-2's emoji, so those borders are still recognised and upgraded. */
+const PHASE_WORDS_BEFORE_EMOJI = phaseWords();
 /** The words before RC-1's `fixing`, so those borders are still recognised and upgraded. */
 const PHASE_WORDS_BEFORE_FIXING = phaseWords(REVIEW_HOLDS.filter((phase) => phase !== "fixing"));
 /** RG-1's phases (the human phase `reported` was published as `review`), with and before A2-22's unmerged word. */

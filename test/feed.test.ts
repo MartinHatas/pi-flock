@@ -390,7 +390,7 @@ describe("unread (DX-3)", () => {
     assert.doesNotMatch(strip(panelHeader(["working"], 120, ms(0), panel)), /unread|•/);
     recordEvent({ kind: "report", level: "info", child: "api", text: "api ✓ reported done" });
     recordEvent({ kind: "report", level: "info", child: "web", text: "web ✓ reported done" });
-    assert.match(strip(panelHeader(["working", "working"], 120, ms(0), panel)), /^╭ .*● flock · 2 working · • 2 unread ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);
+    assert.match(strip(panelHeader(["working", "working"], 120, ms(0), panel)), /^╭ .*● flock {0,2} · 2 working · • 2 unread ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);
     assert.match(strip(dashboardView([], panel as any, new Map(), []).title), /• 2 unread$/);
     // Narrower: the name goes, then the counts and unread shorten to glyphs; the switches stay.
     assert.match(strip(panelHeader(["working", "working"], 64, ms(0), panel)), /^╭ 2\S+ · •2 ─+ ○ autospawn \| ○ autoclose \| review ask ╮$/);

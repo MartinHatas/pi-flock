@@ -29,7 +29,7 @@ import {
   type UserQuestionNote,
   type ReportStatus,
 } from "./reports.ts";
-import { focusLeadPane, paneBadge, readChildReviewMark, readChildStepMark, readLeadEmoji, ringBell } from "./tmux.ts";
+import { focusLeadPane, paneBadge, readChildReviewMark, readChildStepMark, readLeadEmoji, ringBell, setChildEmojiMark } from "./tmux.ts";
 import { emojiOn, setEmoji } from "./flair.ts";
 import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion, type ReportedStep, type ReviewPhase } from "./palette.ts";
@@ -165,7 +165,10 @@ export default function (pi: ExtensionAPI) {
     });
     // QO-1: the lead's emoji switch, for this card.
     readLeadEmoji(process.env.PI_SUBAGENT_LEAD_PANE, (on) => {
-      if (on === undefined || on === emojiOn()) return;
+      if (on === undefined) return;
+      // QO-2: and for its border.
+      setChildEmojiMark(pane, on);
+      if (on === emojiOn()) return;
       setEmoji(on);
       refreshProgress();
     });
