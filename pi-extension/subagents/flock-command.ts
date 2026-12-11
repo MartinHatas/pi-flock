@@ -10,6 +10,7 @@ import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type Revie
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 import { flair, QUACK } from "./flair.ts";
 import { stepReviewMode, stepRounds, type SettingsChange } from "./flock-settings.ts";
+import { TELEGRAM_SUBCOMMANDS } from "../telegram/command.ts";
 
 /** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
 
@@ -93,6 +94,8 @@ export type FlockHost = {
   setTranscript(ctx: ExtensionContext, mode: TranscriptMode): void;
   /** QO-1: `/flock emoji [on|off]`: emoji and jokes in the panel, dashboard, chips, cards and notices, or plain text. */
   setEmoji(ctx: ExtensionContext, on: boolean): void;
+  /** TG-1: `/flock telegram [status|pair|revoke]`: the Telegram bot (docs/telegram.md). */
+  telegram(ctx: ExtensionContext, args: string): Promise<void>;
   /** `/flock recap [on|off|status|delay <seconds>]`: write a recap now, or set automatic recaps. */
   recap(ctx: ExtensionContext, args: string): Promise<void>;
   toggleTools?(ctx: ExtensionContext): void;
@@ -135,6 +138,7 @@ function settingActions(state: FlockState): typeof ACTIONS {
     { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
     { name: "transcript", description: `currently ${state.transcript ?? "compact"} · toggle, or compact|full: flock messages in this pane as one line (the rest in /fl) or as boxes`, args: true },
     { name: "emoji", description: `currently ${onOff(state.emoji ?? true)} · toggle, or on|off: emoji and duck puns in the panel, dashboard, chips and cards, or plain text`, args: true },
+    { name: "telegram", description: "Telegram bot: status, pair (one-time code), revoke", args: true },
     { name: "settings", description: `Dashboard Settings tab: delegate, autospawn, autoclose, review, rounds, recap, transcript, emoji · ${SETTING_SHORTCUTS} toggle without it` },
     { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
     { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },
@@ -196,6 +200,7 @@ export function flockCompletions(prefix: string, state: FlockState, profiles: ()
     pick(names.map(({ name, description }) => ({ value: `${action} ${name}`, label: name, ...(description ? { description } : {}) })), rest);
   if (action === "recap") return sub(RECAP_SETTINGS);
   if (state.inChild) return null;
+  if (action === "telegram") return sub([...TELEGRAM_SUBCOMMANDS]);
   if (action === "focus" || action === "peek" || action === "close") return sub(state.children.map(({ name, label }) => ({ name, description: label })));
   if (action === "goal") return sub(GOAL_COMMANDS.map((name) => ({ name, description: GOAL_DESCRIPTIONS[name] })));
   if (action === "spawn") return sub(profiles().map(({ name, description }) => ({ name, description: description ?? "Agent profile" })));
@@ -248,6 +253,7 @@ export async function runFlock(args: string, ctx: ExtensionContext, host: FlockH
     case "progress": return dashboard(ctx, host, dashboardPlace({ selected: HOME }));
     case "feed": case "legend": case "worktrees": case "settings": return dashboard(ctx, host, dashboardPlace({ tab: action as DashboardTab }));
     case "recap": return host.recap(ctx, arg);
+    case "telegram": return host.telegram(ctx, arg);
     case "focus": case "peek": case "close": {
       const name = state.children.some((child) => child.name === arg) ? arg : await pickChild(ctx, host, action);
       if (name) await childAction(ctx, host, action, name);

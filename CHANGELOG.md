@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Added: Telegram, first slice (TG-1). `/fl telegram status` shows the Bot API base URL's host, where the bot token comes from (`keychain`, `env` or `none`, never the token), the bot's username and whether a Telegram user is paired; `/fl telegram pair` shows a one-time code (8 characters, 10 minutes, one use) to send to the bot as `/pair <code>` in a private chat, and saves that user and chat as the only ones flock listens to (`~/.pi/flock/telegram/pairing.json`, mode 0600); `/fl telegram revoke` forgets them. The token is read at runtime from the macOS Keychain (service `pi-flock-telegram`), else `PI_FLOCK_TELEGRAM_TOKEN`, never from config, and every error is redacted. New config key `flock.telegram.baseUrl` (default `https://api.telegram.org`) for a proxy. Nothing Telegram runs until a `/fl telegram` command is typed. Setup and the design of the next slices: docs/telegram.md.
 - Changed: with `emoji` on the switch dots are back to `●`/`○` (green/grey), as with emoji off: panel header, one-line panel and flock dot (`🦆 ● flock`, waddling `🦆· ● flock `), dashboard and Settings; `🟢`/`⚫` are gone from the glyph table and the Legend.
 
 ## [0.7.1] - 2026-12-11
