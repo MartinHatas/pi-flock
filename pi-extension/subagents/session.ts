@@ -381,6 +381,28 @@ export function findLastAssistantMessage(entries: SessionEntry[]): string | null
   return null;
 }
 
+/**
+ * RN-1: the model a session ran on, `provider/model` from its last `model_change` or assistant message, and its last
+ * thinking level (`off` dropped). Undefined when the file can't be read or names no model.
+ */
+export function sessionModel(sessionFile: string): { model: string; thinking?: string } | undefined {
+  let entries: SessionEntry[];
+  try {
+    entries = readEntries(sessionFile);
+  } catch {
+    return undefined;
+  }
+  let model: string | undefined;
+  let thinking: string | undefined;
+  for (const entry of entries) {
+    const e = entry as { provider?: unknown; modelId?: unknown; thinkingLevel?: unknown; message?: { role?: string; provider?: unknown; model?: unknown } };
+    const pair = entry.type === "model_change" ? [e.provider, e.modelId] : entry.type === "message" && e.message?.role === "assistant" ? [e.message.provider, e.message.model] : undefined;
+    if (pair && typeof pair[1] === "string" && pair[1]) model = typeof pair[0] === "string" && pair[0] ? `${pair[0]}/${pair[1]}` : pair[1];
+    if (entry.type === "thinking_level_change" && typeof e.thinkingLevel === "string") thinking = e.thinkingLevel === "off" ? undefined : e.thinkingLevel;
+  }
+  return model ? { model, ...(thinking ? { thinking } : {}) } : undefined;
+}
+
 export interface SessionStats {
   /** Provider of `model` (e.g. `github-copilot`); absent in stats saved before item 17. */
   provider?: string | null;

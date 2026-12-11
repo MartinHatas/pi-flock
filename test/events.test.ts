@@ -93,7 +93,7 @@ describe("events from messages to the lead (one per send, when it lands)", () =>
       { kind: "close", level: "info", child: "web", re: undefined, text: "web ○ closed by you" },
       { kind: "undelivered", level: "warn", child: "api", re: undefined, text: "api ⚠ closed with open work: 1 unreported order(s)" },
       { kind: "error", level: "error", child: "db", re: undefined, text: "db ✗ pane gone" },
-      { kind: "review", level: "warn", child: "api", re: "rv-2", text: "api ◆ review rv-2 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1" },
+      { kind: "review", level: "warn", child: "api", re: "rv-2", text: "api ◆ review rv-2 on order 1 @abc1234: BLOCK · 1 P0 · 0 P1 · model not recorded" },
     ]);
   });
 

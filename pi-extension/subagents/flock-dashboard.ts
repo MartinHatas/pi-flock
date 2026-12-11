@@ -1389,7 +1389,7 @@ function detailLines(child: DashboardChild, width: number, timeline?: Timeline):
 /** A closed child: what it was, its header, and how `m` reopens it; its timeline follows. */
 function closedLines(child: DashboardChild, timeline?: Timeline): string[] {
   return [
-    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}`,
+    `${dim(`${child.glyph} ${child.identity}`)}${child.agent ? dim(` ${child.agent}`) : ""}  ${dim("closed")}${child.report ? `  ${child.report.chip}` : ""}${child.reviewChip ? `  ${child.reviewChip}` : ""}`,
     "",
     ...headerLines(child, timeline),
     ...(child.intent ? [field("intent", child.intent)] : []),

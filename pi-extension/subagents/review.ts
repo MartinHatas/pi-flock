@@ -19,10 +19,10 @@ import { basename, join } from "node:path";
 import { askReview, type ReviewChoice } from "./approval.ts";
 import { loadAgentDefaults } from "./agents.ts";
 import { parseReportFields } from "./child-report.ts";
-import { humanIds, oneLine } from "./display.ts";
+import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
-import { readNameRegistry, readSubagentLoadout } from "./session.ts";
+import { readNameRegistry, readSubagentLoadout, sessionModel } from "./session.ts";
 import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
 import { recordEvent, recordMessage } from "./events.ts";
 import { REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
@@ -52,7 +52,7 @@ export function savedReviewMode(data: unknown): ReviewMode | undefined {
   return v === 2 ? mode as ReviewMode : mode === "auto" ? "always" : mode as ReviewMode;
 }
 
-/** What index.ts launches: a `reviewer` named `name` (made unique) in `cwd` with `task`, running `review`. Resolves to its name. */
+/** What index.ts launches: a `reviewer` named `name` (made unique) in `cwd` with `task`, running `review`. Resolves to its name and the model it launched with (launch.ts launchModelName). */
 /** `signal`: the lead session's review work; aborted (shutdown, reload), the launch must not send the reviewer's command. */
 export type ReviewLaunch = { name: string; cwd: string; task: string; review: ReviewRef; signal?: AbortSignal };
 
@@ -63,7 +63,7 @@ export const reviewGate = {
   maxRounds: DEFAULT_REVIEW_ROUNDS as ReviewRounds,
   /** The dialog's `a` always: switch to always and persist it. */
   always: () => {},
-  launch: (_spec: ReviewLaunch): Promise<string> => Promise.reject(new Error("no reviewer launcher")),
+  launch: (_spec: ReviewLaunch): Promise<{ name: string; model?: string }> => Promise.reject(new Error("no reviewer launcher")),
   /** The set of reports waiting for the lead's decision changed: subagent_review is active in auto, or while any waits. */
   leadTool: () => {},
 };
@@ -104,6 +104,8 @@ export type ReviewRecord = {
   /** starting: being launched; lost: its reviewer ended while the lead was away, with no result. */
   state: "starting" | "running" | "done" | "failed" | "lost";
   reviewer?: string; error?: string; note?: string;
+  /** RN-1: `provider/model[:thinking]` the reviewer ran on: its launch model (a fallback included), corrected from its session at finish. Missing before RN-1. */
+  model?: string;
   verdict?: ReviewVerdict; rawVerdict?: string; p0?: number; p1?: number; p2?: number; findings?: string[];
   /** When it started and finished (ms); missing in RG-1 records. */
   at?: number; doneAt?: number;
@@ -629,7 +631,9 @@ function startReview(found: ReviewTarget, note?: string, decided?: (id: string) 
   const signal = reviewSession.controller.signal;
   const launched = (async () => {
     try {
-      record.reviewer = await reviewGate.launch({ name: `review-${found.child}`, cwd: found.cwd, task: reviewTask(found, id, note), review: { id, child: found.child, re: found.re, sha: found.sha }, signal });
+      const launched = await reviewGate.launch({ name: `review-${found.child}`, cwd: found.cwd, task: reviewTask(found, id, note), review: { id, child: found.child, re: found.re, sha: found.sha }, signal });
+      record.reviewer = launched.name;
+      if (launched.model) record.model = launched.model;
       record.state = "running";
     } catch (error) {
       record.state = "failed";
@@ -815,10 +819,56 @@ function verdictLine(record: Pick<ReviewRecord, "verdict" | "rawVerdict" | "p0" 
 }
 
 /**
- * A gate-launched reviewer finished (watch.ts completionMessage): record its verdict and return the tag line its
- * result leads with, `Review rv-N of <child> <wo-N> @<sha>: <VERDICT> · n P0 · n P1`. Undefined for other children.
+ * RN-1: the model the reviewer's session actually ran, when it differs from `recorded`: another `provider/model`, or the
+ * same one with another thinking level. A session without a thinking level keeps the recorded one.
  */
-export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registryDir">, summary: string, failed: boolean): { line: string; record: ReviewRecord } | undefined {
+function actualModel(sessionFile: string | undefined, recorded: string | undefined): string | undefined {
+  const actual = sessionFile ? sessionModel(sessionFile) : undefined;
+  if (!actual) return;
+  const full = actual.thinking ? `${actual.model}:${actual.thinking}` : actual.model;
+  if (recorded === full || (!actual.thinking && recorded?.startsWith(`${actual.model}:`))) return;
+  return full;
+}
+
+/** Legacy records' models read from their reviewer's session once, by `<registryDir>\0<id>`; reviews.json is not rewritten for them. */
+const derivedModels = new Map<string, string | undefined>();
+
+/**
+ * RN-1: the model a review ran on: recorded, else (a record from before RN-1) read once from its reviewer's session file
+ * via the registry, while that file exists. Undefined: `model not recorded`.
+ */
+export function reviewModel(registryDir: string | undefined, record: ReviewRecord): string | undefined {
+  if (record.model || !record.reviewer || !registryDir) return record.model;
+  const key = `${registryDir}\0${record.id}`;
+  if (!derivedModels.has(key)) {
+    const actual = actualModel(readNameRegistry(registryDir)[record.reviewer]?.sessionFile, undefined);
+    // A reviewer still launching has no session yet: ask again later.
+    if (!actual && record.state === "starting") return;
+    derivedModels.set(key, actual);
+  }
+  return derivedModels.get(key);
+}
+
+/**
+ * RN-1: what a child reviews, when it is a gate reviewer: its live review ref, else the review record naming it as the
+ * reviewer (a reviewer from before its ref was kept). Undefined for any other child.
+ */
+export function reviewerOf(child: Pick<RunningSubagent, "name" | "registryDir"> & { review?: ReviewRef }): { id: string; child: string } | undefined {
+  if (child.review) return child.review;
+  return Object.values(store(child.registryDir).reviews).find((record) => record.reviewer === child.name);
+}
+
+/** A review by its id. */
+export function reviewRecord(registryDir: string | undefined, id: string): ReviewRecord | undefined {
+  return store(registryDir).reviews[id];
+}
+
+/**
+ * A gate-launched reviewer finished (watch.ts completionMessage): record its verdict and the model its session ran, and
+ * return the tag line its result leads with, `Review rv-N of <child> <wo-N> @<sha>: <VERDICT> · n P0 · n P1 · by <model>`.
+ * Undefined for other children.
+ */
+export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registryDir"> & Partial<Pick<RunningSubagent, "sessionFile">>, summary: string, failed: boolean): { line: string; record: ReviewRecord } | undefined {
   const ref = reviewer.review;
   if (!ref) return;
   const reviews = store(reviewer.registryDir);
@@ -830,15 +880,17 @@ export function finishReview(reviewer: Pick<RunningSubagent, "review" | "registr
     ? { state: "failed", error: "the reviewer failed", verdict: undefined, p0: undefined, p1: undefined, p2: undefined }
     : { state: "done", verdict: parsed.verdict, ...(parsed.raw ? { rawVerdict: parsed.raw } : {}), p0: parsed.p0, p1: parsed.p1, p2: parsed.p2, findings: parsed.findings });
   Object.assign(record, { doneAt: Date.now(), text: summary.slice(0, REVIEW_TEXT_MAX) });
+  const actual = actualModel(reviewer.sessionFile, record.model);
+  if (actual) record.model = actual;
   save(reviewer.registryDir);
   updateWidget();
-  return { line: `Review ${ref.id} of ${ref.child}${ref.re ? ` ${ref.re}` : ""} @${short(ref.sha)}: ${verdictLine(record)}`, record };
+  return { line: `Review ${ref.id} of ${ref.child}${ref.re ? ` ${ref.re}` : ""} @${short(ref.sha)}: ${verdictLine(record)} · ${record.model ? `by ${record.model}` : modelText(undefined)}`, record };
 }
 
 /** What a review message's renderer needs: ids, verdict counts, its chip and its P0/P1 headlines. */
 export function reviewDetails(record: ReviewRecord) {
   const { phase, text } = recordState(record);
-  return { id: record.id, child: record.child, re: record.re, sha: record.sha, round: record.round, verdict: record.verdict, p0: record.p0, p1: record.p1, p2: record.p2, phase, text, findings: record.findings ?? [] };
+  return { id: record.id, child: record.child, re: record.re, sha: record.sha, round: record.round, ...(record.model ? { model: record.model } : {}), verdict: record.verdict, p0: record.p0, p1: record.p1, p2: record.p2, phase, text, findings: record.findings ?? [] };
 }
 
 /** Lead start: a review whose reviewer is not running (it ended while the lead was away) never reports; mark it lost. */

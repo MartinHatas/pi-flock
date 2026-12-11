@@ -121,6 +121,7 @@ import {
   launchingDirectories,
   launchingIntents,
   launchModelLine,
+  launchModelName,
   launchSubagent,
   notesText,
   reservedNames,
@@ -1274,7 +1275,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       running.review = review;
       labelChild(running, ctx.sessionManager.getSessionId());
       watchLaunched(running, registryDir);
-      return name;
+      return { name, model: launchModelName(model, ctx.model) };
     } finally {
       reservedNames.delete(name);
     }
@@ -1296,7 +1297,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.registerShortcut(`alt+${n}`, {
         description: `Focus flock child ${n} (its number in the panel)`,
         handler: (ctx) => {
-          const row = orderedChildRows([...runningSubagents.values()], live.childPhases, Date.now()).rows[n - 1];
+          const row = orderedChildRows([...runningSubagents.values()], live.childPhases, Date.now()).rows.find((item) => item.key === n);
           if (row) flockHost.focus(ctx, row.agent.name);
         },
       });

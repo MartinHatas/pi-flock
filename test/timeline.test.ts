@@ -88,7 +88,7 @@ function source(closed = false): TimelineSource & { repo: ReturnType<typeof chec
     entries: records(reviewed, fixed, closed),
     orders: new Map([["wo-1", { state: "reported" as const, goal: "Add the odds v2 endpoint.", acceptance: "- npm test green" }], ["wo-2", { state: "reported" as const }]]),
     reviews: [
-      { id: "rv-1", child: "api", re: "wo-1", sha: reviewed, base: "", round: 1, state: "done", reviewer: "review-api", verdict: "BLOCK", p0: 1, p1: 1, p2: 0, at: ms(11), doneAt: ms(15), text: "## Review\n- Finding: P0, the cache is never invalidated, cache.ts:12\n- Finding: P1, no test for the string price\n- Merge verdict: BLOCK" },
+      { id: "rv-1", child: "api", re: "wo-1", sha: reviewed, base: "", round: 1, state: "done", reviewer: "review-api", model: "openai/o5:high", verdict: "BLOCK", p0: 1, p1: 1, p2: 0, at: ms(11), doneAt: ms(15), text: "## Review\n- Finding: P0, the cache is never invalidated, cache.ts:12\n- Finding: P1, no test for the string price\n- Merge verdict: BLOCK" },
       // Recorded before reviews kept the reviewer's output, and with no verdict message in the lead session.
       { id: "rv-2", child: "api", re: "wo-2", sha: fixed, base: "", round: 2, state: "done", reviewer: "review-api-2", verdict: "OK", p0: 0, p1: 0, p2: 0, at: ms(32), doneAt: ms(35) },
     ],
@@ -130,14 +130,14 @@ describe("timeline (timeline.ts)", () => {
     assert.ok(contract.includes(PALETTE.reported.ansi), "contract changes highlighted");
     assert.ok(lines.find((line) => line.includes("Open questions: Should v1"))!.includes(PALETTE.question.ansi), "open questions highlighted");
     // rv-1: round, verdict chip, counts, reviewer, duration and the reviewer's full findings.
-    assert.match(text, /◆ \S+ rv-1 round 1 ✗ BLOCK 1·P0 1·P1 · P0 1 · P1 1 · review-api · 4m\n {4}## Review\n {4}- Finding: P0, the cache is never invalidated, cache\.ts:12\n {4}- Finding: P1, no test/);
+    assert.match(text, /◆ \S+ rv-1 round 1 ✗ BLOCK 1·P0 1·P1 · P0 1 · P1 1 · review-api · openai\/o5:high · 4m\n {4}## Review\n {4}- Finding: P0, the cache is never invalidated, cache\.ts:12\n {4}- Finding: P1, no test/);
     assert.equal(strip(lines[anchors.get("rv-1")!]).trim().startsWith("◆"), true, "rv-1's anchor is its first line");
     assert.match(text, /◇ \S+ gate · held for you \(gate ask\) · you chose rv-1/);
     // Order 2: the fix report names the review it follows and the commits since the reviewed sha.
     assert.match(text, new RegExp(`report done · feat/odds@${src.repo.fixed.slice(0, 7)} · follow-up typed in its pane\\n {4}↻ fixes rv-1 · ${src.repo.reviewed.slice(0, 7)}\\.\\.${src.repo.fixed.slice(0, 7)}\\n {6}${src.repo.fixed.slice(0, 7)} invalidate the odds cache\\n {7}cache\\.ts \\| 1 \\+\\n {7}1 file changed, 1 insertion\\(\\+\\)`));
     assert.match(text, /◇ \S+ gate · held for you · you skipped the review/);
     assert.match(text, /◇ \S+ gate · you started rv-2 by hand \(review-api-2\)/);
-    assert.match(text, /◆ \S+ rv-2 round 2 ✓ OK · P0 0 · P1 0 · review-api-2 · 3m\n {4}verdict \(not recorded\)/);
+    assert.match(text, /◆ \S+ rv-2 round 2 ✓ OK · P0 0 · P1 0 · review-api-2 · model not recorded · 3m\n {4}verdict \(not recorded\)/);
     assert.match(text, /◌ \S+ parked by lead:\n {4}Hold until the API freeze lifts on Monday\./);
     assert.ok(text.indexOf("━━ order 2") < text.indexOf("parked by lead"), "an info without an order goes to the order sent last before it");
     assert.doesNotMatch(text, /web/);
@@ -182,7 +182,7 @@ describe("timeline (timeline.ts)", () => {
     });
     const text4 = timelineLines(timeline, 120, () => [], ms(10)).lines.map(strip).join("\n");
     assert.match(text4, /\? \S+ question 2 for YOU\n {4}Drop the v1 route\?\n {4}↳ \S+ you in its pane answered\n {6}\(answered in its pane\)/);
-    assert.match(text4, /report done · x@aaaaaaa\n[^]*\n {2}◇ \S+ gate · review gate always started rv-4\n\n {2}◆ \S+ rv-4 round 4 ◉ reviewing rv-4 · review-api-4 · running since \S+$/);
+    assert.match(text4, /report done · x@aaaaaaa\n[^]*\n {2}◇ \S+ gate · review gate always started rv-4\n\n {2}◆ \S+ rv-4 round 4 ◉ reviewing rv-4 · review-api-4 · model not recorded · running since \S+$/);
   });
 
   it("a report past the round cap: the gate entry shows the recorded cap pass-over (rounds/max), not a constant", () => {

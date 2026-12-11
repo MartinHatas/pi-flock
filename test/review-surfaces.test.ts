@@ -44,14 +44,14 @@ describe("panel", () => {
     const row = lines.findIndex((line) => line.includes(" api "));
     assert.ok(row > 0, lines.join("\n"));
     assert.match(lines[row], /ready to close · \/flock → c to close ◉ reviewing rv-1 │$/);
-    assert.match(lines[row + 1], /^│   ↳ \S rv-1 reviewing 41s +│$/);
+    assert.match(lines[row + 1], /^│   ↳ \S rv-1 reviewing 41s · gpt-6\.2-sol +│$/);
     assert.ok(!lines.some((line) => line.includes("review-api")), "no top-level reviewer row");
     // DX-3: the report api sent is unread.
     assert.match(lines[0], /· 1 ready to close · • 1 new ─/);
     assert.ok(raw.join("").includes(`${REVIEW_PALETTE.reviewing.ansi}◉ reviewing rv-1`), "the chip in its swatch");
     assert.ok(raw[0].includes(`review ${REVIEW_PALETTE.reviewing.ansi}always`), "the mode, coloured");
-    // A reviewer whose child is gone stays a row of its own.
-    assert.ok(strip(renderFlockPanelLines([rv], 120, phases, panel).join("\n")).includes("review-api"));
+    // RN-1: a reviewer whose child is not live is one labelled row: `rv-1 of api`.
+    assert.match(strip(renderFlockPanelLines([rv], 120, phases, panel).join("\n")), /│ \S rv-1 of api reviewing 41s · gpt-6\.2-sol +│/);
   });
 
   it("review? and BLOCK feed the bottom hint; attention orders question > approval > review? > BLOCK > reported > failed > done", async () => {
@@ -102,12 +102,12 @@ describe("dashboard", () => {
     assert.deepEqual(view.children.map((item) => item.name), ["api"], "the reviewer is nested");
     const api = view.children[0];
     assert.equal(api.reviews!.length, 1);
-    assert.match(strip(api.reviews![0].line), new RegExp(`^rv-1 r1 @${t.sha.slice(0, 7)} ◉ reviewing · \\d+s$`));
+    assert.match(strip(api.reviews![0].line), new RegExp(`^rv-1 r1 @${t.sha.slice(0, 7)} ◉ reviewing · gpt-6\\.2-sol · \\d+s$`));
     assert.equal(api.reviews![0].running, "review-api");
     const picks: any[] = [];
     const dash = new FlockDashboard({ terminal: { rows: 40 }, requestRender() {} }, () => view, (pick) => picks.push(pick), "api");
     let screen = dash.render(140).map(strip);
-    assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ◉ reviewing rv-1 · review-api · running since/.test(line)), screen.join("\n"));
+    assert.ok(screen.some((line) => /│ +◆ \S+ rv-1 round 1 ◉ reviewing rv-1 · review-api · github-copilot\/gpt-6\.2-sol · running since/.test(line)), screen.join("\n"));
     dash.handleInput("\x1b[B"); // ↓ onto rv-1
     screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => /│ +› ↳ rv-1 r1/.test(line)), screen.join("\n"));
@@ -117,7 +117,7 @@ describe("dashboard", () => {
 
     completionMessage(t.rv, { name: t.rv.name, task: "", summary: "- Finding: P1, missing test\n- Merge verdict: BLOCK", exitCode: 0, elapsed: 1 });
     view = dashboardView([t.api], panel as any, phases);
-    assert.match(strip(view.children[0].reviews![0].line), /^rv-1 r1 @\w{7} ✗ BLOCK 1·P1 · 0s$/);
+    assert.match(strip(view.children[0].reviews![0].line), /^rv-1 r1 @\w{7} ✗ BLOCK 1·P1 · gpt-6\.2-sol · 0s$/);
     screen = dash.render(140).map(strip);
     assert.ok(screen.some((line) => line.includes("Enter details")));
     dash.handleInput("\r");
@@ -137,7 +137,7 @@ describe("dashboard", () => {
     const { timelineLines } = await import("../pi-extension/subagents/timeline.ts");
     const view = dashboardView([t.api], panel as any, t.phases);
     const lines = timelineLines(view.timeline!("api")!, 100).lines.map(strip);
-    const at = lines.findIndex((line) => / rv-1 round 1 ✓ OK \+1 notes · P0 0 · P1 0 · review-api · \d+s$/.test(line));
+    const at = lines.findIndex((line) => / rv-1 round 1 ✓ OK \+1 notes · P0 0 · P1 0 · review-api · github-copilot\/gpt-6\.2-sol · \d+s$/.test(line));
     assert.ok(at >= 0, lines.join("\n"));
     assert.deepEqual(lines.slice(at + 1, at + 3), ["    ## Review", "    All good."]);
   });

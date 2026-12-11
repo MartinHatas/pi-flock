@@ -36,7 +36,7 @@ describe("no recursion, rounds, verdicts", () => {
     assert.equal(launches.length, 1);
     const summary = "## Review\n- Correct: tests\n- Finding: P0, cache never invalidated, api.ts:12\n- **Finding:** P1, missing test\n- Finding: P2, naming\n- Merge verdict: **BLOCK**";
     const final = completionMessage(reviewer, { name: "review-api", task: "", summary, exitCode: 0, elapsed: 60 });
-    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1\n\nSub-agent "review-api" completed`));
+    assert.match(final.message.content, new RegExp(`^Review rv-1 of api wo-1 @${sha.slice(0, 7)}: BLOCK · 1 P0 · 1 P1 · by github-copilot/gpt-6.2-sol\n\nSub-agent "review-api" completed`));
     assert.equal(final.message.details.review.verdict, "BLOCK");
     assert.equal(reviewStatus(api), "BLOCK 1·P0 1·P1");
     // Round 2 carries round 1's verdict and findings.
@@ -183,7 +183,7 @@ describe("mode switch and manual review", () => {
   it("/flock review <child> reviews its last report's commit in any mode and leaves the lead a quiet note", async () => {
     const pi = boot([]);
     const launches: any[] = [];
-    reviewGate.launch = async (spec) => { launches.push(spec); return spec.name; };
+    reviewGate.launch = async (spec) => { launches.push(spec); return { name: spec.name }; };
     await pi.flock("review off");
     const { cwd, base, sha } = repo();
     const api = child("api", cwd, base);
@@ -245,8 +245,9 @@ describe("the reviewer launch", () => {
     try {
       const { cwd, sha } = repo();
       registerName(join(sessionDir, "artifacts", "lead"), "review-api", { sessionFile: join(fixture.root, "old.jsonl"), sessionId: null });
-      const name = await reviewGate.launch({ name: "review-api", cwd, task: "Review it", review: { id: "rv-1", child: "api", re: "wo-1", sha } });
+      const { name, model } = await reviewGate.launch({ name: "review-api", cwd, task: "Review it", review: { id: "rv-1", child: "api", re: "wo-1", sha } });
       assert.equal(name, "review-api-2", "unique against every registered name");
+      assert.equal(model, "openai-codex/gpt-6.2-sol:high", "RN-1: the launch model goes to the review record");
       assert.equal(previews, 0, "the review decision is the approval");
       const reviewer = [...runningSubagents.values()].find((running) => running.name === name)!;
       assert.deepEqual([reviewer.agent, reviewer.persistent, reviewer.cwd, reviewer.review], ["reviewer", false, cwd, { id: "rv-1", child: "api", re: "wo-1", sha }]);

@@ -3,12 +3,12 @@ import { existsSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { parseReportFields, workOrderSection } from "./child-report.ts";
-import { humanIds, oneLine } from "./display.ts";
+import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders } from "./orders.ts";
 import { ACCENT, PALETTE, RESET, REVIEW_PALETTE, paint, paintReview } from "./palette.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import type { ReportFields, ReportStatus } from "./reports.ts";
-import { childDecisions, childReviews, recordState, savedReviewMode, type Decision, type ReviewMode, type ReviewRecord } from "./review.ts";
+import { childDecisions, childReviews, recordState, reviewModel, savedReviewMode, type Decision, type ReviewMode, type ReviewRecord } from "./review.ts";
 import { readNameRegistry, readSubagentLoadout, type ClosedChild, type NameRegistryEntry } from "./session.ts";
 import { formatElapsedDuration } from "./status.ts";
 import { live, runningSubagents, type OrderRecord, type RunningSubagent } from "./state.ts";
@@ -287,7 +287,8 @@ export function childTimeline(name: string, closed: readonly ClosedChild[] = [])
     entries: live.ctx?.sessionManager.getBranch() ?? [],
     // A closed child's ledger is read from disk each build; a live one's is the lead's own copy.
     orders: childOrders(agent ?? { sessionFile }),
-    reviews: childReviews(registryDir, name),
+    // RN-1: a record from before models were kept gets the one its reviewer's session ran, when that file is still there.
+    reviews: childReviews(registryDir, name).map((record) => (record.model ? record : { ...record, model: reviewModel(registryDir, record) })),
     decisions: childDecisions(registryDir, name),
     registry: registryDir ? readNameRegistry(registryDir)[name] : undefined,
     lastReport: agent?.lastReport,
@@ -475,7 +476,7 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
         const counts = record?.state === "done" ? `P0 ${record.p0 ?? 0} · P1 ${record.p1 ?? 0}` : "";
         // Cached lines: a running review shows its start, not an age that would go stale.
         const took = record?.at !== undefined ? (record.doneAt !== undefined ? formatElapsedDuration(record.doneAt - record.at) : record.state === "running" || record.state === "starting" ? `running since ${clock(record.at, now)}` : "") : "";
-        const meta = [counts, record?.reviewer ?? "", took].filter(Boolean).join(" · ");
+        const meta = [counts, record?.reviewer ?? "", record ? modelText(record.model) : "", took].filter(Boolean).join(" · ");
         lines.push("");
         anchors.set(event.id, lines.length);
         entry(event.text ?? "");

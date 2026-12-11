@@ -207,7 +207,7 @@
   {
     "message": {
       "customType": "subagent_review",
-      "content": "Review rv-1 of api wo-1 @<SHA7>: BLOCK · 0 P0 · 1 P1\n\nSub-agent \"review-api\" completed (1m 0s).\n\n- Finding: P1, missing test\n- Merge verdict: BLOCK\n\nFollow up with subagent_message({ name: \"review-api\", message: \"…\" })",
+      "content": "Review rv-1 of api wo-1 @<SHA7>: BLOCK · 0 P0 · 1 P1 · by github-copilot/gpt-6.2-sol\n\nSub-agent \"review-api\" completed (1m 0s).\n\n- Finding: P1, missing test\n- Merge verdict: BLOCK\n\nFollow up with subagent_message({ name: \"review-api\", message: \"…\" })",
       "display": true,
       "details": {
         "review": {
@@ -216,6 +216,7 @@
           "re": "wo-1",
           "sha": "<SHA>",
           "round": 1,
+          "model": "github-copilot/gpt-6.2-sol",
           "verdict": "BLOCK",
           "p0": 0,
           "p1": 1,
