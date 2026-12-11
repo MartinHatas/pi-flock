@@ -29,7 +29,7 @@ Pin one goal per lead session. The lead sees the active goal and the checks you 
 
 - Only you accept checks and complete the goal. The lead has no tool for either, and children never get permission to close the overall goal.
 - With flock mode off, the goal stays saved but leaves the lead's prompt until flock mode is back on.
-- **Ticket.** A key is uppercase letters and digits, a dash and a number (`ABC-1234`). It shows in the goal badge (`◎ goal: <objective> · ABC-1234`), the dashboard's goal line and Goal tab, and the lead's prompt. The lead then puts `Ticket: ABC-1234` in every work order's Context and launches each worktree child with `branch: "<type>/ABC-1234"`. It takes the type (`feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `chore`) from the order and asks you when it is unclear. When a second worktree child needs a branch for the same ticket, it picks another valid name or asks you.
+- **Ticket.** A key is uppercase letters and digits, a dash and a number (`ABC-1234`). It shows in the goal badge (`◎ goal active · ABC-1234`), the dashboard's goal line and Goal tab, and the lead's prompt. The lead then puts `Ticket: ABC-1234` in every work order's Context and launches each worktree child with `branch: "<type>/ABC-1234"`. It takes the type (`feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `chore`) from the order and asks you when it is unclear. When a second worktree child needs a branch for the same ticket, it picks another valid name or asks you.
 - **Notes.** While the goal is active, the notes file's path goes under `Read these first:` in every new work order: `subagent`, `subagent_message` orders and orders you send with dashboard `m`.
 - `lead-may` items show in the lead's prompt, the Goal tab and the dashboard top.
 

@@ -226,6 +226,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | DX-10 | `/` filter for the children list and feed | done (c1e314d) | P2 S |
 | DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | done (c1e314d) | P3 S |
 | HL-1 | Header labels say what they mean: goal badge `◎ goal: <objective…>` / `Ⅱ goal paused: …` / `✓ goal done` (objective drops first when narrow); `• N new` → `• N unread` (`•N` narrow); dashboard `M` marks all seen (help, Home line, notice) | done (fec487a) | user: "IN PROGRESS" read as flock activity, "3 new" as new children |
+| HL-2 | Goal badge is a short status, never the objective: `◎ goal active` / `Ⅱ goal paused` / `✓ goal done` (+ `· ABC-1234`); `objective` option and its narrow step removed from goal.ts / panel.ts | review | user: objective too long, cut anyway when narrow; wants status scoped to the goal |
 
 ## Log
 

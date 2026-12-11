@@ -562,18 +562,19 @@ describe("subagent display helpers", () => {
       assert.equal(widgetState(classifyStatus(state, 20), "question"), "asking");
     });
 
-    it("drops the goal's objective, then the name, abbreviates counts to glyphs, then drops the goal badge, before truncating", () => {
+    it("drops the name, abbreviates counts to glyphs, then drops the goal badge, before truncating; never shows the objective", () => {
       const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
       const states = ["waiting", "asking", "waiting", "stalled", "ready"];
-      const panel = { flockOn: true, autoSpawn: false, goal: { objective: "x", criteria: [], status: "active" } };
+      const panel = { flockOn: true, autoSpawn: false, goal: { objective: "Ship the odds-api v2 contract", criteria: [], status: "active" } };
       const header = (width: number) => strip(panelHeader(states, width, 0, panel));
-      assert.match(header(139), /^╭ 🦆 ● flock · ◎ goal: x · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
-      assert.match(header(116), /^╭ 🦆 ● flock · ◎ goal · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
-      assert.match(header(101), /^╭ ◎ goal · 1 asking · 2 idle · 1 stalled · 1 ready to close +○ autospawn \| ○ autoclose \| review off ╮$/);
-      assert.match(header(91), /^╭ 🦆 ● flock · ◎ goal · 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(140), /^╭ 🦆 ● flock · ◎ goal active · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(115), /^╭ ◎ goal active · 1 asking · 2 idle · 1 stalled · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      assert.match(header(95), /^╭ 🦆 ● flock · ◎ goal active · 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
       assert.match(header(75), /^╭ 🦆 ● flock · 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
-      assert.match(header(65), /^╭ 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
-      for (const width of [139, 116, 101, 91, 75, 65, 24, 12, 3]) assert.equal(visibleWidth(panelHeader(states, width, 0, panel)), width);
+      assert.match(header(60), /^╭ 1\? 2○ 1✗ 1✓ ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+      // HL-2: the objective is in no header at any width.
+      for (let width = 3; width <= 300; width++) assert.doesNotMatch(header(width), /Ship|odds/, `${width}`);
+      for (const width of [140, 115, 95, 75, 60, 24, 12, 3]) assert.equal(visibleWidth(panelHeader(states, width, 0, panel)), width);
     });
   });
 });
@@ -669,14 +670,12 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
   it("shows the goal badge and a goal line with the check count, with or without children", withLead(() => {
     const lines = strip(renderFlockPanelLines([], 91, new Map(), { ...on, goal }));
     assert.equal(lines.length, 3);
-    // 91 columns: the objective gives way; wider, it is cut to 24 columns.
-    assert.match(lines[0], /^╭ 🦆 ● flock · ◎ goal · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
-    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal }))[0], /^╭ 🦆 ● flock · ◎ goal: Ship odds-api v2 contra… · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆 ● flock · ◎ goal active · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+    assert.match(strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal }))[0], /^╭ 🦆 ● flock · ◎ goal active · no children ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /^│ ◎ Ship odds-api v2 contract · 0\/2 checks +│$/, "an old session without accepted states shows 0/total");
     assert.match(lines[2], /^╰ \/flock to open the dashboard ─+╯$/);
     const paused = strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal: { ...goal, status: "paused" } }));
-    assert.match(paused[0], /· Ⅱ goal paused: Ship odds-api v2 contra… ·/);
-    assert.match(strip(renderFlockPanelLines([], 80, new Map(), { ...on, goal: { ...goal, status: "paused" } }))[0], /^╭ Ⅱ goal paused · no children ─/);
+    assert.match(paused[0], /^╭ 🦆 ● flock · Ⅱ goal paused · no children ─/);
     assert.match(strip(renderFlockPanelLines([], 120, new Map(), { ...on, goal: { ...goal, status: "complete" } }))[0], /· ✓ goal done · no children/);
     // A long objective keeps the count.
     const long = strip(renderFlockPanelLines([], 40, new Map(), { ...on, goal: { ...goal, objective: "x".repeat(100) } }));
@@ -761,7 +760,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const panel = (now: number, width = 120) => { Date.now = () => now; return renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
     const lines = strip(panel(1_000_000));
     assert.equal(lines.length, 7);
-    assert.match(lines[0], /^╭ 🦆.. ● flock · ◎ goal · 1 working · 1 asking · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆.. ● flock · ◎ goal active · 1 working · 1 asking · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /◎ Ship odds-api v2 contract · 0\/2 checks/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api order 7 \(\/|◆5 api order 7 /);
@@ -937,6 +936,16 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const top = (panel: any) => strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], panel, new Map()), () => {}).render(100))[0];
     assert.match(top({ ...on, autoClose: true, reviewMode: "ask", reviewRounds: 1 }), /^╭ 🦆 ● flock · \[Children\] · 1 starting ─+ ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
     assert.match(top({ flockOn: false, autoSpawn: false }), /^╭ 🦆 ○ flock · \[Children\] · 1 starting ─+ ○ autospawn \| ○ autoclose \| review off · , settings ╮$/);
+    // HL-2: the goal badge is its status and ticket; the objective is in no dashboard title at any width.
+    const goal = { objective: "Ship the odds-api v2 contract", criteria: [], status: "active", ticket: "ABC-1234" };
+    assert.equal(strip([dashboardView([child], { ...on, goal }, new Map()).title])[0], "◎ goal active · ABC-1234 · 1 starting");
+    for (const status of ["active", "paused", "complete"]) {
+      const panel = { ...on, goal: { ...goal, status } };
+      for (const width of [200, 160, 120, 90, 70, 40]) {
+        const title = strip(new FlockDashboard({ requestRender() {}, terminal: { rows: 40 } }, () => dashboardView([child], panel, new Map()), () => {}).render(width))[0];
+        assert.doesNotMatch(title, /Ship|odds/, `${status} ${width}`);
+      }
+    }
   }));
 
   it("/flock opens the dashboard overlay on live data; m sends an order and the note renders dim", withLead(async (dir) => {

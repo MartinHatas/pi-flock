@@ -18,7 +18,7 @@ The lead's panel and dashboard with its tabs, each child's card, the footer and 
 The lead shows one panel above its editor. Children don't; they have their own [card](#child-card). A `worker` that runs helpers of its own shows the panel while they run, without the numbers.
 
 ```
-╭ 🦆 ● flock · ◎ goal · 1⠸ 1? 1✓ · •2 ────────────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
+╭ 🦆 ● flock · ◎ goal active · 1⠸ 1? 1✓ · •2 ─────────── ○ autospawn | ○ autoclose | review ask ×1 ╮
 │ ◎ Ship odds-api v2 contract · 2/5 checks                                                         │
 │ 1› ⠸ 12:34  ◆5 api order 7 +1 queued (v2)  ↳ running npm test                            working │
 │ 2› ? 03:10  ◆6 web order 3                                             asking · question 2 → YOU │
@@ -29,7 +29,7 @@ The lead shows one panel above its editor. Children don't; they have their own [
 
 | Part | Shows |
 | --- | --- |
-| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◎ goal: <objective>` cut to 24 columns, `Ⅱ goal paused: <objective>`, `✓ goal done`, plus `· ABC-1234` with a ticket; it is the goal's status, not the flock's activity), the child count per state (`1 working · 1 asking`) and `• 2 unread` (see [Unread](#unread)). The duck waddles while a child works. When space runs short, the header drops the goal's objective (`◎ goal`), then `🦆 ● flock`, then shortens the counts and unread to glyphs (`1⠸ 1? · •2`), then drops the goal badge, then `•2`. |
+| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◎ goal active`, `Ⅱ goal paused` or `✓ goal done`, plus `· ABC-1234` with a ticket; it is the goal's status, not the flock's activity, and never the objective, which the goal line, Home, the Goal tab and `/fl goal show` show), the child count per state (`1 working · 1 asking`) and `• 2 unread` (see [Unread](#unread)). The duck waddles while a child works. When space runs short, the header drops `🦆 ● flock`, then shortens the counts and unread to glyphs (`1⠸ 1? · •2`), then drops the goal badge, then `•2`. |
 | Header, right | The switches: `● autospawn \| ○ autoclose \| review ask ×1`. Green `●` on, dim `○` off; the review mode in its colour, then the round cap. |
 | Goal line | `◎ <objective> · 2/5 checks` (`no checks` without any). No goal, no line. |
 | Recap line | `↳ recap · 3m: <text>`, the lead's latest [recap](workflow.md#recap). No recap, no line. |
