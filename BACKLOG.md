@@ -225,7 +225,7 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | DX-9 | Dashboard returns to the same tab/child/focus/scroll after any action | done (6442977) | P1 S |
 | DX-10 | `/` filter for the children list and feed | done (c1e314d) | P2 S |
 | DX-11 | `y` copies the selected entry (OSC 52, pbcopy fallback) | done (c1e314d) | P3 S |
-| HL-1 | Header labels say what they mean: goal badge `◎ goal: <objective…>` / `Ⅱ goal paused: …` / `✓ goal done` (objective drops first when narrow); `• N new` → `• N unread` (`•N` narrow); dashboard `M` marks all seen (help, Home line, notice) | review | user: "IN PROGRESS" read as flock activity, "3 new" as new children |
+| HL-1 | Header labels say what they mean: goal badge `◎ goal: <objective…>` / `Ⅱ goal paused: …` / `✓ goal done` (objective drops first when narrow); `• N new` → `• N unread` (`•N` narrow); dashboard `M` marks all seen (help, Home line, notice) | done (fec487a) | user: "IN PROGRESS" read as flock activity, "3 new" as new children |
 
 ## Log
 
