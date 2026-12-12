@@ -14,9 +14,9 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { stopPoller } from "../pi-extension/telegram/poller.ts";
 import { cardHtml, CARD_WIDTH, ICON_COLORS, iconColor, savedTopic, TOPIC_ENTRY, topicTitle, TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
 import { setEmoji } from "../pi-extension/subagents/flair.ts";
-import { telegramCardLines } from "../pi-extension/subagents/panel.ts";
+import { renderFlockPanelLines, telegramCardLines } from "../pi-extension/subagents/panel.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
-import { at, flock, GOAL, PHASES } from "./quack-fixtures.ts";
+import { at, flock, GOAL, NOW, PHASES } from "./quack-fixtures.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const EVERY = 300;
@@ -283,6 +283,81 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(savedTopic([], "s1"), undefined);
   });
 
+  it("rv-27: the card is still: no spinner, waddle or seconds, so a working flock isn't edited on every tick", () => {
+    const panel = { flockOn: true, autoSpawn: false, goal: GOAL };
+    const atTime = <T>(time: number, run: () => T): T => {
+      const real = Date.now;
+      Date.now = () => time;
+      try {
+        return run();
+      } finally {
+        Date.now = real;
+      }
+    };
+    // The screen moves between these two moments (a working child: spinner frame, elapsed seconds)...
+    const screen = (time: number) => atTime(time, () => renderFlockPanelLines(flock(), 40, PHASES, panel).join("\n"));
+    assert.notEqual(screen(NOW + 1_130), screen(NOW + 7_000));
+    // ...the card doesn't, within the same minute.
+    const card = (time: number) => atTime(time, () => telegramCardLines(flock(), PHASES, panel));
+    assert.deepEqual(card(NOW + 1_130), card(NOW + 7_000));
+    assert.deepEqual(card(NOW + 1_130), card(NOW + 59_990));
+    assert.ok(card(NOW).every((line) => !/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(line)), "no spinner frame");
+  });
+
+  it("rv-27: overlapping on() calls share one start: one topic, one card, one timer", async () => {
+    const h = host();
+    const topic = session(h.host);
+    const [a, b] = await Promise.all([topic.on(), topic.on()]);
+    assert.equal(a, b);
+    assert.equal(calls("createForumTopic").length, 1);
+    assert.equal(calls("sendMessage").length, 1);
+    topic.stop();
+    const resumed = session({ ...h.host, saved: () => h.saves.at(-1) });
+    await Promise.all([resumed.on(), resumed.on()]);
+    assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 1);
+    resumed.stop();
+    const before = edits().length;
+    h.setCard(["after stop"]);
+    await sleep(EVERY * 3);
+    assert.equal(edits().length, before, "no leaked timer edits after stop");
+  });
+
+  it("rv-27: a quiet re-attach (reload) posts no `↩ resumed`; a deleted topic is still replaced", async () => {
+    const h = host();
+    const first = session(h.host);
+    await first.on();
+    first.stop();
+    const quiet = session({ ...h.host, saved: () => h.saves.at(-1) });
+    await quiet.on(false);
+    assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
+    assert.equal(calls("createForumTopic").length, 1);
+    quiet.stop();
+    api.topics.clear();
+    api.messages.clear();
+    const gone = session({ ...h.host, saved: () => h.saves.at(-1) });
+    await gone.on(false);
+    assert.equal(calls("createForumTopic").length, 2);
+    const { threadId, cardId } = h.saves.at(-1)!;
+    assert.equal(api.messages.get(cardId!)!.message_thread_id, threadId);
+    assert.equal(readTopics(dir)[h.saves[0].threadId].state, "closed", "the old topic's mapping is closed");
+    assert.equal(readTopics(dir)[threadId].state, "open");
+  });
+
+  it("rv-27: quit marks the topic closed locally before any Telegram call", async () => {
+    const h = host();
+    const topic = session(h.host);
+    await topic.on();
+    const { threadId } = h.saves.at(-1)!;
+    let stateAtSend: string | undefined;
+    api.on("sendMessage", () => {
+      stateAtSend = readTopics(dir)[threadId].state;
+      return { ok: false, error_code: 502, description: "Bad Gateway" };
+    });
+    await topic.close();
+    assert.equal(stateAtSend, "closed");
+    assert.equal(readTopics(dir)[threadId].state, "closed");
+  });
+
   describe("/fl telegram on|off and the session hooks", () => {
     const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
     const deps = (h: TopicHost) => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: h, cardEveryMs: EVERY });
@@ -334,6 +409,20 @@ describe("Telegram topic and pinned card (TG-3)", () => {
       assert.equal(calls("closeForumTopic").length, 1, "quit closes it");
       assert.equal(api.topics.get(threadId)!.closed, true);
       assert.equal(readTopics(dir)[threadId].state, "closed");
+    });
+
+    it("rv-27: session start after a reload re-attaches quietly; a resume says `↩ resumed`", async () => {
+      savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
+      const h = host();
+      await runTelegram("on", ui, deps(h.host));
+      await stopTelegram("reload");
+      await startTelegram(deps(h.host), ui, "reload");
+      await until(() => readTopics(dir)[h.saves.at(-1)!.threadId]?.state === "open" && h.saves.length >= 2);
+      await sleep(100);
+      assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
+      await stopTelegram("resume");
+      await startTelegram(deps(h.host), ui, "resume");
+      await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
     });
 
     it("a saved topic that is off stays off at session start", async () => {

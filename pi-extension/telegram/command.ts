@@ -102,7 +102,7 @@ async function topicOff(ui: TelegramUi): Promise<void> {
 }
 
 /** Session start (lead only): this session's poller, when paired or a pair is pending. Reads no token otherwise. */
-export async function startTelegram(deps: TelegramDeps, ui: TelegramUi): Promise<void> {
+export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?: string): Promise<void> {
   const dir = deps.dir ?? TELEGRAM_DIR;
   if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
   const found = await (deps.token ?? getToken)();
@@ -112,7 +112,8 @@ export async function startTelegram(deps: TelegramDeps, ui: TelegramUi): Promise
   if (!deps.topic?.saved()) return;
   const topic = await topicFor({ ...deps, token: async () => found }, ui);
   if (typeof topic !== "string" && topic.topic?.enabled) {
-    await topic.on().catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
+    // A reload re-attaches quietly; a resume (or a new start) says `↩ resumed` in the topic (rv-27).
+    await topic.on(reason !== "reload").catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
   }
 }
 

@@ -89,6 +89,8 @@ export class TopicSession {
   private lastNoticeAt = -Infinity;
   private timer?: ReturnType<typeof setInterval>;
   private trailing?: ReturnType<typeof setTimeout>;
+  /** The `on()` in flight: a second caller (a re-attach racing a typed `on`) gets the same one (rv-27). */
+  private starting?: Promise<string>;
 
   constructor(options: TopicOptions) {
     this.o = options;
@@ -100,36 +102,62 @@ export class TopicSession {
     return this.state;
   }
 
-  /** Create or reuse this session's topic, then publish the card. Throws (redacted) when the topic can't be had. */
-  async on(): Promise<string> {
-    const { client, chatId, host, dir } = this.o;
+  /**
+   * Create or reuse this session's topic, then publish the card. Throws (redacted) when the topic can't be had.
+   * `announce`: post `↩ resumed` in a reused topic; a reload re-attaches quietly (rv-27).
+   */
+  on(announce = true): Promise<string> {
+    this.starting ??= this.start(announce).finally(() => (this.starting = undefined));
+    return this.starting;
+  }
+
+  private async start(announce: boolean): Promise<string> {
+    const { host } = this.o;
     if (this.active && this.state?.enabled) return `Telegram: already on, topic ${this.state.title} (#${this.state.threadId}).`;
     let resumed = false;
-    if (this.state) resumed = await this.reuse(this.state);
-    if (!resumed) {
-      const title = topicTitle(host.ticket(), host.cwd);
-      const topic = await client.call<{ message_thread_id: number }>("createForumTopic", { chat_id: chatId, name: title, icon_color: iconColor(host.cwd) });
-      this.state = { threadId: topic.message_thread_id, enabled: true, title };
-      this.lastText = undefined;
-    }
-    const state = (this.state = { ...this.state!, enabled: true });
-    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
-    this.save();
-    this.active = true;
+    if (this.state) resumed = await this.reuse(this.state, announce);
+    if (!resumed) await this.create();
+    this.enable();
     try {
       await this.writeCard(cardHtml(host.card()));
     } catch (error) {
-      this.problem("card", error);
+      // A quiet re-attach doesn't probe the topic: the card finds out it's gone, and a new topic takes its place.
+      if (resumed && gone(error)) {
+        resumed = false;
+        await this.create();
+        this.enable();
+        await this.writeCard(cardHtml(host.card())).catch((again) => this.problem("card", again));
+      } else this.problem("card", error);
     }
+    clearInterval(this.timer);
     this.timer = setInterval(() => void this.refresh(), this.everyMs);
     this.timer.unref?.();
+    const state = this.state!;
     return resumed
       ? `Telegram: publishing again to topic ${state.title} (#${state.threadId}).`
       : `Telegram: publishing to the new topic ${state.title} (#${state.threadId}).`;
   }
 
-  /** The saved topic, reopened when it was closed, with a silent `↩ resumed`; false when Telegram no longer has it. */
-  private async reuse(saved: TopicState): Promise<boolean> {
+  /** A new topic for this session; a previous one's mapping is closed. */
+  private async create(): Promise<void> {
+    const { client, chatId, host, dir } = this.o;
+    const title = topicTitle(host.ticket(), host.cwd);
+    const topic = await client.call<{ message_thread_id: number }>("createForumTopic", { chat_id: chatId, name: title, icon_color: iconColor(host.cwd) });
+    if (this.state) closeTopic(dir, this.state.threadId);
+    this.state = { threadId: topic.message_thread_id, enabled: true, title };
+    this.lastText = undefined;
+  }
+
+  private enable(): void {
+    const { host, dir } = this.o;
+    const state = (this.state = { ...this.state!, enabled: true });
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
+    this.save();
+    this.active = true;
+  }
+
+  /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
+  private async reuse(saved: TopicState, announce: boolean): Promise<boolean> {
     const { client, chatId, dir } = this.o;
     try {
       if (readTopics(dir)[saved.threadId]?.state === "closed") {
@@ -137,7 +165,7 @@ export class TopicSession {
           if (!notModified(error)) throw error;
         });
       }
-      await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true });
+      if (announce) await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true });
       return true;
     } catch (error) {
       if (gone(error)) return false;
@@ -169,6 +197,9 @@ export class TopicSession {
     // Both now, while the session's state is still there (shutdown clears it right after).
     const summary = host.summary();
     const card = cardHtml([...host.card(), "■ session ended"]);
+    // Local first (rv-27): when Telegram is slow or gone and the quit's wait runs out, the poller still answers this
+    // topic with "session not running" instead of filing messages for a session that has ended.
+    closeTopic(dir, state.threadId);
     if (state.enabled) {
       await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
       await this.writeCard(card).catch((error) => this.problem("card", error));
@@ -176,7 +207,6 @@ export class TopicSession {
     await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }).catch((error) => {
       if (!notModified(error)) this.problem("closeForumTopic", error);
     });
-    closeTopic(dir, state.threadId);
     this.active = false;
   }
 

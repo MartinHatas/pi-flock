@@ -344,7 +344,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
 
   // Capture the UI context for widget updates
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     live.ctx = ctx;
     // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
     loadEvents(ctx.sessionManager.getBranch());
@@ -372,7 +372,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoClose = false;
     }
     // TG-2: a lead session joins the shared Telegram poller when paired (or a pair is pending); nothing runs otherwise.
-    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
+    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui, event.reason).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
     const patternProblem = branchPatternProblem(statusConfig);
     if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
