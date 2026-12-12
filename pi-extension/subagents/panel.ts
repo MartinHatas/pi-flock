@@ -548,6 +548,19 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   return sameLayout(() => framedPanel(agents, width, phases, panel, now, recap, termRows, stats));
 }
 
+/**
+ * TG-3: the pinned Telegram card's lines: the panel at `width` (a phone, 40 columns), plain text (no colour; emoji
+ * glyphs when they're on, as on screen), then the goal's status and checks with the unread count.
+ */
+export function telegramCardLines(agents = [...runningSubagents.values()], phases = live.childPhases, panel = readPanelState(), width = 40): string[] {
+  // eslint-disable-next-line no-control-regex
+  const plain = (line: string) => line.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+  const lines = renderFlockPanelLines(agents, width, phases, panel).map(plain);
+  // The ticket is in the topic's name already.
+  const goal = panel.goal ? `goal ${panel.goal.status} · ${goalChecks(panel.goal)}` : "no goal";
+  return [...lines, plain(truncateToWidth(`${goal} · ${unreadChildren().length} unread`, width, "…"))];
+}
+
 /** The framed panel: header, goal, rows within the line budget, hint. */
 function framedPanel(agents: RunningSubagent[], width: number, phases: Map<string, string>, panel: PanelState, now: number, recap: string | undefined, termRows: number | undefined, stats: string[]): string[] {
   const { rows: ordered, nested } = orderedChildRows(agents, phases, now);

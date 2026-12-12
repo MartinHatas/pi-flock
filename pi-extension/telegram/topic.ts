@@ -1,0 +1,258 @@
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { BotClient } from "./client.ts";
+import { logLine } from "./files.ts";
+import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
+
+/**
+ * TG-3: a lead session's own topic in the paired private chat. Opt-in (`/fl telegram on`), saved in the session
+ * (`flock-telegram` entries) so resume and reload re-attach to the same topic; only a real quit closes it. One pinned
+ * status card per topic, edited when its text changes, at most once per `everyMs`. Bot API errors never reach the
+ * session: they are logged (redacted) and shown at most once a minute.
+ */
+
+export const TOPIC_ENTRY = "flock-telegram";
+/** Phone width of the card, in terminal columns. */
+export const CARD_WIDTH = 40;
+/** The icon colours createForumTopic accepts. */
+export const ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
+const CARD_EVERY_MS = 3_000;
+const NOTICE_EVERY_MS = 60_000;
+
+export type TopicState = { threadId: number; enabled: boolean; cardId?: number; title: string };
+/** What the topic needs from its lead session (index.ts builds it). */
+export type TopicHost = {
+  sessionId: string;
+  cwd: string;
+  /** The goal's ticket, for the topic's name. */
+  ticket(): string | undefined;
+  /** The card's plain lines, each at most CARD_WIDTH columns. */
+  card(): string[];
+  /** One line for the end of the session: children, unread, goal. */
+  summary(): string;
+  /** This session's saved topic, if any. */
+  saved(): TopicState | undefined;
+  save(state: TopicState): void;
+};
+
+/** `<ticket> · <cwd basename>`, or the basename; at most 128 characters. */
+export function topicTitle(ticket: string | undefined, cwd: string): string {
+  const base = basename(cwd.replace(/\/+$/, "")) || cwd;
+  return Array.from(ticket ? `${ticket} · ${base}` : base).slice(0, 128).join("");
+}
+
+/** One of ICON_COLORS, the same for the same cwd. */
+export const iconColor = (cwd: string) => ICON_COLORS[createHash("sha256").update(cwd).digest()[0] % ICON_COLORS.length];
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+
+/** The card message: each line cut to CARD_WIDTH columns, escaped, inside `<pre>` (parse_mode HTML). */
+export const cardHtml = (lines: string[]) => `<pre>${lines.map((line) => escapeHtml(stripAnsi(truncateToWidth(line, CARD_WIDTH, "…")))).join("\n")}</pre>`;
+
+/** The latest topic state this session saved; a fork (another session id) has none. */
+export function savedTopic(branch: readonly any[], sessionId: string | undefined): TopicState | undefined {
+  let saved: TopicState | undefined;
+  for (const entry of branch) {
+    const data = entry?.type === "custom" && entry.customType === TOPIC_ENTRY ? entry.data : undefined;
+    if (data?.v !== 1 || !sessionId || data.session !== sessionId || !Number.isSafeInteger(data.threadId)) continue;
+    saved = { threadId: data.threadId, enabled: !!data.enabled, ...(Number.isSafeInteger(data.cardId) ? { cardId: data.cardId } : {}), title: String(data.title ?? "") };
+  }
+  return saved;
+}
+
+const gone = (error: unknown) => /TOPIC_ID_INVALID|TOPIC_DELETED|thread not found/i.test((error as Error).message);
+const notModified = (error: unknown) => /not modified|TOPIC_NOT_MODIFIED/i.test((error as Error).message);
+const cardGone = (error: unknown) => /message to edit not found|MESSAGE_ID_INVALID/i.test((error as Error).message);
+
+export type TopicOptions = {
+  client: BotClient;
+  dir: string;
+  /** The paired chat. */
+  chatId: number;
+  host: TopicHost;
+  notify: (message: string, type?: "info" | "warning" | "error") => void;
+  everyMs?: number;
+};
+
+export class TopicSession {
+  private readonly o: TopicOptions;
+  private readonly everyMs: number;
+  private state?: TopicState;
+  /** Publishing in this process right now. */
+  private active = false;
+  private lastText?: string;
+  private lastEditAt = 0;
+  private editing = false;
+  private lastNoticeAt = -Infinity;
+  private timer?: ReturnType<typeof setInterval>;
+  private trailing?: ReturnType<typeof setTimeout>;
+
+  constructor(options: TopicOptions) {
+    this.o = options;
+    this.everyMs = options.everyMs ?? CARD_EVERY_MS;
+    this.state = options.host.saved();
+  }
+
+  get topic(): TopicState | undefined {
+    return this.state;
+  }
+
+  /** Create or reuse this session's topic, then publish the card. Throws (redacted) when the topic can't be had. */
+  async on(): Promise<string> {
+    const { client, chatId, host, dir } = this.o;
+    if (this.active && this.state?.enabled) return `Telegram: already on, topic ${this.state.title} (#${this.state.threadId}).`;
+    let resumed = false;
+    if (this.state) resumed = await this.reuse(this.state);
+    if (!resumed) {
+      const title = topicTitle(host.ticket(), host.cwd);
+      const topic = await client.call<{ message_thread_id: number }>("createForumTopic", { chat_id: chatId, name: title, icon_color: iconColor(host.cwd) });
+      this.state = { threadId: topic.message_thread_id, enabled: true, title };
+      this.lastText = undefined;
+    }
+    const state = (this.state = { ...this.state!, enabled: true });
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
+    this.save();
+    this.active = true;
+    try {
+      await this.writeCard(cardHtml(host.card()));
+    } catch (error) {
+      this.problem("card", error);
+    }
+    this.timer = setInterval(() => void this.refresh(), this.everyMs);
+    this.timer.unref?.();
+    return resumed
+      ? `Telegram: publishing again to topic ${state.title} (#${state.threadId}).`
+      : `Telegram: publishing to the new topic ${state.title} (#${state.threadId}).`;
+  }
+
+  /** The saved topic, reopened when it was closed, with a silent `↩ resumed`; false when Telegram no longer has it. */
+  private async reuse(saved: TopicState): Promise<boolean> {
+    const { client, chatId, dir } = this.o;
+    try {
+      if (readTopics(dir)[saved.threadId]?.state === "closed") {
+        await client.call("reopenForumTopic", { chat_id: chatId, message_thread_id: saved.threadId }).catch((error) => {
+          if (!notModified(error)) throw error;
+        });
+      }
+      await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true });
+      return true;
+    } catch (error) {
+      if (gone(error)) return false;
+      throw error;
+    }
+  }
+
+  /** Stop publishing; topic and mapping stay. The card says so, once. */
+  async off(): Promise<string> {
+    if (!this.state?.enabled) return "Telegram: publishing is already off.";
+    this.stopTimers();
+    this.state = { ...this.state, enabled: false };
+    this.save();
+    try {
+      await this.writeCard(cardHtml([...this.o.host.card(), "⏸ publishing off"]));
+    } catch (error) {
+      this.problem("card", error);
+    }
+    this.active = false;
+    return `Telegram: publishing off; topic ${this.state.title} (#${this.state.threadId}) stays.`;
+  }
+
+  /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
+  async close(): Promise<void> {
+    this.stopTimers();
+    const state = this.state;
+    if (!state) return;
+    const { client, chatId, host, dir } = this.o;
+    // Both now, while the session's state is still there (shutdown clears it right after).
+    const summary = host.summary();
+    const card = cardHtml([...host.card(), "■ session ended"]);
+    if (state.enabled) {
+      await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
+      await this.writeCard(card).catch((error) => this.problem("card", error));
+    }
+    await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }).catch((error) => {
+      if (!notModified(error)) this.problem("closeForumTopic", error);
+    });
+    closeTopic(dir, state.threadId);
+    this.active = false;
+  }
+
+  /** A reload or a session switch: stop here, keep the topic open. */
+  stop(): void {
+    this.stopTimers();
+    this.active = false;
+  }
+
+  /** Edit the card when its text changed: at most once per `everyMs`; a change inside the wait lands at its end. */
+  async refresh(): Promise<void> {
+    if (!this.active || !this.state?.enabled) return;
+    const text = cardHtml(this.o.host.card());
+    if (text === this.lastText) return;
+    const wait = this.lastEditAt + this.everyMs - Date.now();
+    if (wait > 0 || this.editing) return this.later(Math.max(wait, 10));
+    this.editing = true;
+    try {
+      await this.writeCard(text);
+    } catch (error) {
+      this.problem("editMessageText", error);
+    } finally {
+      this.editing = false;
+    }
+  }
+
+  private later(ms: number) {
+    if (this.trailing) return;
+    this.trailing = setTimeout(() => {
+      this.trailing = undefined;
+      void this.refresh();
+    }, ms);
+    this.trailing.unref?.();
+  }
+
+  /** Edit the card, or send and pin one when there is none (or it was deleted). */
+  private async writeCard(text: string): Promise<void> {
+    const { client, chatId } = this.o;
+    const state = this.state!;
+    this.lastEditAt = Date.now();
+    if (state.cardId !== undefined) {
+      try {
+        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML" });
+        this.lastText = text;
+        return;
+      } catch (error) {
+        if (notModified(error)) {
+          this.lastText = text;
+          return;
+        }
+        if (!cardGone(error)) throw error;
+      }
+    }
+    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true });
+    this.state = { ...this.state!, cardId: sent.message_id };
+    this.lastText = text;
+    this.save();
+    await client.call("pinChatMessage", { chat_id: chatId, message_id: sent.message_id, disable_notification: true });
+  }
+
+  private save() {
+    if (this.state) this.o.host.save(this.state);
+  }
+
+  private stopTimers() {
+    clearInterval(this.timer);
+    clearTimeout(this.trailing);
+    this.timer = this.trailing = undefined;
+  }
+
+  /** Logged every time (redacted by the client and the log), shown at most once a minute. */
+  private problem(what: string, error: unknown) {
+    const message = (error as Error).message;
+    logLine(this.o.dir, `topic ${what} failed: ${message}`);
+    if (Date.now() - this.lastNoticeAt < NOTICE_EVERY_MS) return;
+    this.lastNoticeAt = Date.now();
+    this.o.notify(`Telegram: ${what} failed: ${message} (details in telegram.log)`, "warning");
+  }
+}

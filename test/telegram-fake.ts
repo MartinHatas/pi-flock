@@ -25,6 +25,11 @@ export type FakeBotApi = {
   hold(ms: number): void;
   /** getUpdates requests open now. */
   polls(): number;
+  /** TG-3: forum topics by thread id, and the messages sent or edited (by message_id). */
+  topics: Map<number, { name: string; icon_color?: number; closed: boolean }>;
+  messages: Map<number, { chat_id: number; message_thread_id?: number; text: string; pinned?: boolean; disable_notification?: boolean; parse_mode?: string }>;
+  /** The user deletes a message (the pinned card, say). */
+  deleteMessage(id: number): void;
   /** The next `n` getUpdates calls get 409 Conflict, as when another poller uses the token. */
   conflict(n: number): void;
   close(): Promise<void>;
@@ -52,10 +57,52 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   let confirmDelay = 0;
   let conflicts = 0;
   let holdMs = 100;
+  const topics: FakeBotApi["topics"] = new Map();
+  const messages: FakeBotApi["messages"] = new Map();
+  let nextThread = 100;
+  let nextMessage = 5000;
+  const bad = (description: string) => ({ ok: false, error_code: 400, description: `Bad Request: ${description}` });
   const handlers = new Map<string, (params: any, req: FakeRequest) => Reply | Promise<Reply>>();
   const ok = (result: unknown) => ({ ok: true, result });
   handlers.set("getMe", () => ok({ id: 777, is_bot: true, first_name: "flock", username: "flock27_bot" }));
-  handlers.set("sendMessage", (params) => ok({ message_id: 5, chat: { id: params.chat_id, type: "private" }, text: params.text }));
+  handlers.set("sendMessage", (params) => {
+    const thread = params.message_thread_id;
+    // Threads from 100 up are the fake's own topics: gone from `topics`, they were deleted.
+    if (thread !== undefined && thread >= 100 && !topics.has(thread)) return bad("message thread not found");
+    if (thread !== undefined && topics.get(thread)?.closed) return bad("TOPIC_CLOSED");
+    const message_id = nextMessage++;
+    messages.set(message_id, { chat_id: params.chat_id, message_thread_id: params.message_thread_id, text: params.text, disable_notification: params.disable_notification, parse_mode: params.parse_mode });
+    return ok({ message_id, chat: { id: params.chat_id, type: "private" }, text: params.text });
+  });
+  handlers.set("createForumTopic", (params) => {
+    if (!params.name || params.name.length > 128) return bad("TOPIC_NAME_INVALID");
+    const id = nextThread++;
+    topics.set(id, { name: params.name, icon_color: params.icon_color, closed: false });
+    return ok({ message_thread_id: id, name: params.name, icon_color: params.icon_color ?? 7322096 });
+  });
+  for (const [method, closed] of [["closeForumTopic", true], ["reopenForumTopic", false]] as const) {
+    handlers.set(method, (params) => {
+      const topic = topics.get(params.message_thread_id);
+      if (!topic) return bad("TOPIC_ID_INVALID");
+      if (topic.closed === closed) return bad("TOPIC_NOT_MODIFIED");
+      topic.closed = closed;
+      return ok(true);
+    });
+  }
+  handlers.set("pinChatMessage", (params) => {
+    const message = messages.get(params.message_id);
+    if (!message) return bad("message to pin not found");
+    message.pinned = true;
+    return ok(true);
+  });
+  handlers.set("editMessageText", (params) => {
+    const message = messages.get(params.message_id);
+    if (!message) return bad("message to edit not found");
+    if (message.text === params.text) return bad("message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message");
+    message.text = params.text;
+    message.parse_mode = params.parse_mode;
+    return ok({ message_id: params.message_id, text: params.text });
+  });
   handlers.set("getUpdates", async (params) => {
     if (conflicts > 0) {
       conflicts--;
@@ -102,6 +149,9 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     slowConfirm: (ms) => void (confirmDelay = ms),
     conflict: (n) => void (conflicts = n),
     hold: (ms) => void (holdMs = ms),
+    topics,
+    messages,
+    deleteMessage: (id) => void messages.delete(id),
     polls: () => polls,
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
   };
