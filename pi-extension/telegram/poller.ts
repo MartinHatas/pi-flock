@@ -253,6 +253,8 @@ export class Poller {
   }
 
   private lose() {
+    // rv-28: a failure of the poll this poller no longer makes isn't the switch's to show.
+    telegramOk("poller");
     this.owner = false;
     clearInterval(this.heartbeat);
     this.inflight?.abort();

@@ -637,7 +637,7 @@ export default function (pi: ExtensionAPI) {
    */
   async function askUserInPane(ui: any, sessionFile: string, question: QueuedQuestion, signal?: AbortSignal) {
     const { id, re } = question;
-    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled" }) => {
+    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled"; options?: string[] }) => {
       try {
         const full = { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote;
         queueReport(sessionFile, { ...full, report: userQuestionLine(full) });
@@ -648,7 +648,8 @@ export default function (pi: ExtensionAPI) {
     publishPhase();
     refreshProgress();
     ringBell(`${question.name} asks you: ${oneLine(question.question).slice(0, 120)}`);
-    note({ state: "asked-user", id, question: question.question });
+    // TG-4: the choices' labels go along, so the lead's Telegram topic can offer them as buttons.
+    note({ state: "asked-user", id, question: question.question, ...(question.options?.length ? { options: question.options.map((option) => option.label) } : {}) });
     let answer: string | undefined;
     try {
       answer = await askInPane(ui, question, signal);

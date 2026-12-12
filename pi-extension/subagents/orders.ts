@@ -589,9 +589,16 @@ function inboxNoteMessage(running: RunningSubagent, payload: InboxNote): ParentM
   };
 }
 
+/** TG-4: a child's choice labels, as sent (strings only, at most 8); undefined without any. */
+const labels = (options: unknown): string[] | undefined => {
+  const list = Array.isArray(options) ? options.filter((option): option is string => typeof option === "string" && !!option.trim()).slice(0, 8) : [];
+  return list.length ? list : undefined;
+};
+
 /** An in-pane question opens on `asked-user` and settles on `user-answered` (answered or cancelled). */
-function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { state?: unknown; id: string; re?: string; question?: string }): void {
-  if (note.state === "asked-user") (running.questions ??= new Map()).set(note.id, { re: note.re, audience: "user", question: note.question, inPane: true });
+function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { state?: unknown; id: string; re?: string; question?: string; options?: unknown }): void {
+  const options = labels(note.options);
+  if (note.state === "asked-user") (running.questions ??= new Map()).set(note.id, { re: note.re, audience: "user", question: note.question, inPane: true, ...(options ? { options } : {}) });
   else running.questions?.delete(note.id);
 }
 
@@ -656,7 +663,7 @@ function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestion
       customType: "subagent_user_question",
       content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
       display: true,
-      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
+      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}), ...(payload.state === "asked-user" && labels(payload.options) ? { options: labels(payload.options) } : {}) },
     },
     options: { triggerTurn: false },
   };
@@ -676,7 +683,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience, options, multiSelect } = payload;
     const fresh = !running.questions?.has(id);
-    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
+    const optionLabels = labels(options?.map((option) => option?.label));
+    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question, ...(optionLabels ? { options: optionLabels } : {}) });
     const toUser = audience === "user";
     // A headless child routes the user's question here; tell the user where to answer, once per question.
     if (toUser && fresh && live.ctx?.hasUI) {

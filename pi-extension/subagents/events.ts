@@ -56,8 +56,15 @@ export function recordEvent(e: FlockEventInput): FlockEvent | undefined {
     live.pi?.appendEntry(EVENT_ENTRY, event);
   } catch {} // Not saved: still in this session's feed.
   index(event);
+  try {
+    recorded?.(event);
+  } catch {} // A listener's failure is its own.
   return event;
 }
+
+/** TG-4: hears each event as it is recorded (index.ts: the session's Telegram topic). */
+let recorded: ((event: FlockEvent) => void) | undefined;
+export const onEventRecorded = (listener: ((event: FlockEvent) => void) | undefined) => void (recorded = listener);
 
 /** The current branch's events, oldest first. Cached: no session read. */
 export function flockEvents(): readonly FlockEvent[] {

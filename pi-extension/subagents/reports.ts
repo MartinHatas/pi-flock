@@ -65,7 +65,7 @@ export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: strin
  * it stays in the child's own transcript.
  */
 export type UserQuestionNote =
-  | { v: 2; re?: string; state: "asked-user"; id: string; question: string; report: string }
+  | { v: 2; re?: string; state: "asked-user"; id: string; question: string; report: string; options?: string[] }
   | { v: 2; re?: string; state: "user-answered"; id: string; question: string; status: "answered" | "cancelled"; report: string };
 
 /** The note line, from the id, order, question and status only: any other field a child sends is ignored. */

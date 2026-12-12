@@ -51,9 +51,20 @@ export function redact(text: string, token?: string): string {
   return out.replace(/bot\d+(:|%3A)[\w-]+/gi, "bot<token>");
 }
 
+/** TG-4: a file to upload (sendDocument): multipart form data instead of JSON. */
+export type BotFile = { field: string; name: string; content: string };
+export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile };
 export type BotClient = {
-  call<T = unknown>(method: string, params?: object, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<T>;
+  call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
 };
+
+/** Params as form fields (objects as JSON, as the Bot API reads them) plus the file. */
+function formBody(params: object, file: BotFile): FormData {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(params)) if (value !== undefined) form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+  form.append(file.field, new Blob([file.content], { type: "text/markdown" }), file.name);
+  return form;
+}
 
 type BotReply = { ok: boolean; result?: unknown; error_code?: number; description?: string; parameters?: { retry_after?: number } };
 
@@ -90,7 +101,7 @@ export function createBotClient(options: {
   const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const fail = (method: string, message: string, code?: number, retryAfter?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter);
 
-  async function once(method: string, params: object, ms: number, signal?: AbortSignal): Promise<{ reply: BotReply; status: number }> {
+  async function once(method: string, params: object, ms: number, signal?: AbortSignal, file?: BotFile): Promise<{ reply: BotReply; status: number }> {
     const problem = baseUrlProblem(base);
     if (problem) throw fail(method, `base URL ${problem}: the token is part of every request path`);
     if (debugLogsRequests()) throw fail(method, "refused while NODE_DEBUG logs undici/fetch requests: they print the request URL, which holds the bot token. Unset NODE_DEBUG (or drop undici/fetch from it) and restart pi");
@@ -100,8 +111,7 @@ export function createBotClient(options: {
     try {
       response = await fetch(`${base}/bot${token}/${method}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(params),
+        ...(file ? { body: formBody(params, file) } : { headers: { "content-type": "application/json" }, body: JSON.stringify(params) }),
         // Bot API calls never redirect; following one could take the token elsewhere, or to plain http.
         redirect: "error",
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
@@ -122,9 +132,9 @@ export function createBotClient(options: {
   }
 
   return {
-    async call<T>(method: string, params: object = {}, callOptions: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+    async call<T>(method: string, params: object = {}, callOptions: CallOptions = {}): Promise<T> {
       for (let attempt = 0; ; attempt++) {
-        const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal);
+        const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal, callOptions.file);
         if (reply.ok) return reply.result as T;
         const code = reply.error_code ?? status;
         const retryAfter = reply.parameters?.retry_after;

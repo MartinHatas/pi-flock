@@ -1,6 +1,6 @@
 # Telegram
 
-Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller) and TG-3 (topic lifecycle and pinned card) are built; the rest is the spec.
+Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card) and TG-4 (events out) are built; the rest is the spec.
 
 - [Setup](#setup)
 - [Commands](#commands)
@@ -204,6 +204,40 @@ The lead's switches carry this session's Telegram state after autoclose, in the 
 - `/fl telegram status.` (a trailing `.`, `,` or `!`) is `status`; so is any `/fl` action word with one.
 - A reply that isn't the Bot API (a filter's page, a wrong host) names the host and the setting: `Telegram getMe: api.telegram.org answered HTTP 403 (not a Bot API reply): is flock.telegram.baseUrl set to your proxy? (config.json)`.
 
+## Events out (TG-4)
+
+While a session publishes (`/fl telegram on`), flock sends its topic:
+
+| What | Notification | Text | Buttons |
+| --- | --- | --- | --- |
+| A child's question to you (in its pane, or routed through the lead) | rings | `❓ api: Ship v1 or v2?` | one per choice (at most 8, labels cut to 40 characters), then `✍ reply` |
+| A launch approval waiting in the TUI | rings | `🛂 Launch api (repo)?`, its details, `Work order: <first line>` | `✅ yes` `❌ no` |
+| A review-gate decision waiting in the TUI (`ask`) | rings | `🙋 Review api · order 3?` and the summary lines | `🦉 review` `⏭ skip` `🙋 leave to me` |
+| The lead's reply at the end of a run (once it has settled: a retry's earlier text doesn't go) | rings | the Markdown as Telegram HTML (bold, italic, code, pre, http(s) links, headings as bold; the rest escaped); plain text if Telegram refuses it | none |
+| Every other flock event (reports, verdicts, closes, failures, goal and gate notes…) | silent | the Feed's line and quip, plain: `api ✓ reported done on order 3 · feat/x@abc1234` | none |
+
+- Not sent: tool calls, streaming, thinking; flock's own confirm dialogs you opened in the TUI; the question-to-you and answer events (the question rings, and its message is edited when it is settled).
+- Text over 4096 characters goes as `reply.md` (`sendDocument`), its first line as the caption (at most 1024).
+- **Settled in the TUI** (or cancelled, timed out, closed): the message is edited to its text plus `✓ answered in TUI: v2`, `✗ cancelled in TUI`, `✓ answered by the lead: …`, `✓ approved in TUI`, `✗ declined in TUI`, `✓ review chosen in TUI`, `✓ skipped in TUI`, `✓ left to the lead in TUI` or `✗ no longer waiting`, without its keyboard. Not sent yet: it never goes.
+- **Queue:** one per topic, sends in order at least 1 s apart (429 retried by the client), at most 100 waiting. When full the oldest silent items go first; ringing items and edits never do; drops are logged. Off clears it; a reload drops it; a quit sends what is left (up to 4 s, inside the 8 s quit window). Errors are logged redacted, turn the switch red, and never reach the session.
+
+### callback_data (TG-5 reads it)
+
+Every message with buttons gets a short key (base 36, counting up per session) in `outbox/<sessionId>.json` (0600):
+
+```json
+{ "1a": { "kind": "question", "ref": "api/q-2", "messageId": 5012, "text": "❓ api: Ship v1 or v2?", "open": true },
+  "1b": { "kind": "approval", "ref": "launch-3", "messageId": 5013, "text": "…", "open": false, "resolution": "✓ approved in TUI" } }
+```
+
+| Button | callback_data | `ref` |
+| --- | --- | --- |
+| a choice / `✍ reply` | `q:<key>:<index>` / `q:<key>:reply` | `<child>/<q-N>` |
+| `✅ yes` / `❌ no` | `a:<key>:y` / `a:<key>:n` | `launch-<n>` (this process's launch dialog) |
+| `🦉 review` / `⏭ skip` / `🙋 leave to me` | `g:<key>:review` / `g:<key>:skip` / `g:<key>:user` | `review-<n>` (this process's review dialog) |
+
+`open: false` means it was settled (`resolution` says how): a late press gets "already answered". Keys keep callback_data far under Telegram's 64 bytes whatever the child names and ids; anything longer is refused before it is sent. A new run marks approvals and gates left open by an earlier one `✗ no longer waiting`. The newest 500 entries are kept.
+
 ## Slices
 
 | Slice | Scope |
@@ -211,6 +245,6 @@ The lead's switches carry this session's Telegram state after autoclose, in the 
 | TG-1 | Bot API client, token sources, pairing, revoke, status, `isAllowed`, `flock.telegram.baseUrl`. |
 | TG-2 | Shared poller: lock with heartbeat, takeover, routing by `message_thread_id` to session inboxes, dropped-update log, pairing on the poller. |
 | TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end (built). |
-| TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters. |
+| TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters (built). |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins. |
 | TG-6 | Extras: reactions, state in topic names, details button, diffs as files. |

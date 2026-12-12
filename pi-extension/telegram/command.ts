@@ -5,6 +5,7 @@ import { getToken, tokenKnown, type Token } from "./token.ts";
 import { telegramChanged, telegramFailing } from "./health.ts";
 import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
+import type { AskKind, OpenQuestion } from "./publisher.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -37,10 +38,30 @@ export type TelegramDeps = {
   topic?: TopicHost;
   /** How often the pinned card may be edited. */
   cardEveryMs?: number;
+  /** TG-4: the send queue's spacing and bound (tests). */
+  publish?: { gapMs?: number; max?: number };
 };
 
 /** This lead session's topic, once on or saved. */
 let topicSession: TopicSession | undefined;
+/** The topicFor() making it, while it reads the token. */
+let topicStarting: Promise<TopicSession | string> | undefined;
+
+/** TG-4: this session's publisher while it publishes; never in a child pane. */
+const out = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.out);
+/**
+ * TG-4: flock → its Telegram topic. Every call is a no-op unless this lead session publishes (`/fl telegram on`); none
+ * throws. `questions` reconciles the child questions to you (new ones ring, settled ones are edited); `ask`/`done`
+ * a launch approval or a review-gate decision and its outcome in the TUI; `reply` the lead's text at the end of a turn;
+ * `event` a silent one-liner.
+ */
+export const telegramOut = {
+  questions: (open: OpenQuestion[], settled: (ref: string) => string) => out()?.questions(open, settled),
+  ask: (kind: AskKind, ref: string, text: string) => out()?.ask(kind, ref, text),
+  done: (ref: string, resolution: string) => out()?.done(ref, resolution),
+  reply: (markdown: string) => out()?.reply(markdown),
+  event: (text: string) => out()?.event(text),
+};
 
 /** The running pair attempt: one at a time, a new pair or a revoke stops it. */
 let active: { abort: AbortController; done: Promise<void> } | undefined;
@@ -93,10 +114,15 @@ async function topicFor(deps: TelegramDeps, ui: TelegramUi): Promise<TopicSessio
   const pairing = readPairing(dir);
   if (!pairing) return "Telegram isn't paired yet: /fl telegram pair first, then /fl telegram on.";
   if (topicSession) return topicSession;
-  const found = await (deps.token ?? getToken)();
-  if (found.source === "none") return `No Telegram bot token. ${found.help}`;
-  const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token });
-  return (topicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs }));
+  // rv-28: a second caller in the same tick waits for the first one's session instead of making its own.
+  const host = deps.topic;
+  topicStarting ??= (async () => {
+    const found = await (deps.token ?? getToken)();
+    if (found.source === "none") return `No Telegram bot token. ${found.help}`;
+    const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token });
+    return (topicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish }));
+  })().finally(() => (topicStarting = undefined));
+  return topicStarting;
 }
 
 async function topicOn(ui: TelegramUi, deps: TelegramDeps): Promise<void> {

@@ -4,6 +4,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
+import { Publisher } from "./publisher.ts";
 import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
 
 /**
@@ -76,6 +77,8 @@ export type TopicOptions = {
   host: TopicHost;
   notify: (message: string, type?: "info" | "warning" | "error") => void;
   everyMs?: number;
+  /** TG-4: the send queue's spacing and bound (tests). */
+  publish?: { gapMs?: number; max?: number };
 };
 
 export class TopicSession {
@@ -90,6 +93,8 @@ export class TopicSession {
   private lastNoticeAt = -Infinity;
   private timer?: ReturnType<typeof setInterval>;
   private trailing?: ReturnType<typeof setTimeout>;
+  /** TG-4: this topic's send queue; kept across off and on in this process. */
+  private publisher?: Publisher;
   /** The `on()` in flight: a second caller (a re-attach racing a typed `on`) gets the same one (rv-27). */
   private starting?: Promise<string>;
 
@@ -106,6 +111,11 @@ export class TopicSession {
   /** TG-3b: publishing from this process now (the `telegram` switch's green). */
   get publishing(): boolean {
     return this.active && !!this.state?.enabled;
+  }
+
+  /** TG-4: where events go while publishing; undefined otherwise. */
+  get out(): Publisher | undefined {
+    return this.publishing ? this.publisher : undefined;
   }
 
   /**
@@ -160,6 +170,11 @@ export class TopicSession {
     registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
     this.save();
     this.active = true;
+    this.publisher ??= new Publisher({
+      client: this.o.client, dir, chatId: this.o.chatId, thread: () => this.state!.threadId, sessionId: host.sessionId, ...this.o.publish,
+      onError: (what, error) => this.problem(what, error),
+      onOk: () => telegramOk("topic"),
+    });
   }
 
   /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
@@ -183,6 +198,7 @@ export class TopicSession {
   async off(): Promise<string> {
     if (!this.state?.enabled) return "Telegram: publishing is already off.";
     this.stopTimers();
+    this.publisher?.clear();
     this.state = { ...this.state, enabled: false };
     this.save();
     try {
@@ -206,6 +222,9 @@ export class TopicSession {
     // Local first (rv-27): when Telegram is slow or gone and the quit's wait runs out, the poller still answers this
     // topic with "session not running" instead of filing messages for a session that has ended.
     closeTopic(dir, state.threadId);
+    // TG-4: what is queued goes first, within the quit's window.
+    await this.publisher?.flush(4_000);
+    this.publisher?.stop();
     if (state.enabled) {
       await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
       await this.writeCard(card).catch((error) => this.problem("card", error));
@@ -216,9 +235,10 @@ export class TopicSession {
     this.active = false;
   }
 
-  /** A reload or a session switch: stop here, keep the topic open. */
+  /** A reload or a session switch: stop here, keep the topic open; what is queued is dropped. */
   stop(): void {
     this.stopTimers();
+    this.publisher?.stop();
     this.active = false;
   }
 

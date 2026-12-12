@@ -131,7 +131,7 @@ export interface RunningSubagent {
    * P-6 open questions by id: routed to the orchestrator, or (`inPane`, U-8) asked of the user in the child's own pane.
    * `delivered`: the question is in the lead's session (A2-26: only then does its reminder run).
    */
-  questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean; delivered?: boolean }>;
+  questions?: Map<string, { re?: string; audience?: string; question?: string; inPane?: boolean; delivered?: boolean; options?: string[] }>;
   /** A `reviewer` the review gate launched: the review it runs (review.ts); its result is tagged with it. */
   review?: ReviewRef;
   /** Latest terminal report, for the dashboard. */
