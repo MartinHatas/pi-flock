@@ -8,9 +8,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createBotClient } from "../pi-extension/telegram/client.ts";
-import { clearPairing, clearPendingPair, isAllowed, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, savePairing, TELEGRAM_DIR, writePendingPair } from "../pi-extension/telegram/pairing.ts";
+import { clearPairing, clearPendingPair, consumePendingPair, hashCode, isAllowed, pairOnCode, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, savePairing, TELEGRAM_DIR, writePendingPair } from "../pi-extension/telegram/pairing.ts";
 import { pairingDone, runTelegram, startTelegram, stopPairing, TELEGRAM_SUBCOMMANDS } from "../pi-extension/telegram/command.ts";
-import { currentPoller, Poller, stopPoller } from "../pi-extension/telegram/poller.ts";
+import { currentPoller, Poller, readLock, stopPoller } from "../pi-extension/telegram/poller.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, groupMessage, privateMessage, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -49,6 +49,35 @@ describe("Telegram pairing (TG-1)", () => {
     assert.equal(clearPendingPair(dir, "not-its-hash"), false);
     assert.ok(readPendingPair(dir));
     assert.equal(clearPendingPair(dir, readPendingPair(dir)!.codeHash), true);
+    assert.equal(readPendingPair(dir), undefined);
+  });
+
+  it("rv-26: consumePendingPair succeeds only once, and only for its own pending pair", () => {
+    const pending = writePendingPair(dir, newPairCode());
+    assert.equal(consumePendingPair(dir, "another-hash"), false);
+    assert.deepEqual(readPendingPair(dir), pending, "a different pending pair stays");
+    assert.equal(consumePendingPair(dir, pending.codeHash), true);
+    assert.equal(readPendingPair(dir), undefined);
+    assert.equal(consumePendingPair(dir, pending.codeHash), false);
+  });
+
+  it("rv-26: pairOnCode pairs only when it consumed the pending pair; a revoke or a newer pair in between rolls back", () => {
+    const user = { id: 42, username: "hat" };
+    const chat = { id: 42 };
+    // A revoke (pending gone) between the save and the consume: no pairing.
+    let pending = writePendingPair(dir, newPairCode());
+    assert.equal(pairOnCode(dir, pending, user, chat, () => clearPendingPair(dir)), undefined);
+    assert.equal(readPairing(dir), undefined);
+    // A newer pair in between: the earlier pairing comes back, the newer pending pair stays.
+    savePairing(dir, { userId: 1, chatId: 1, pairedAt: "2026-12-11T00:00:00.000Z" });
+    pending = writePendingPair(dir, newPairCode());
+    const newer = newPairCode();
+    assert.equal(pairOnCode(dir, pending, user, chat, () => writePendingPair(dir, newer)), undefined);
+    assert.equal(readPairing(dir)!.userId, 1);
+    assert.equal(readPendingPair(dir)!.codeHash, hashCode(newer.code));
+    // Nothing in between: paired, pending consumed.
+    assert.equal(pairOnCode(dir, readPendingPair(dir)!, user, chat)?.userId, 42);
+    assert.equal(readPairing(dir)!.username, "hat");
     assert.equal(readPendingPair(dir), undefined);
   });
 
@@ -303,7 +332,7 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
     assert.equal(readPairing(dir), undefined);
     assert.match(said(), /Telegram pairing revoked: user 42/);
     assert.equal(currentPoller(), undefined);
-    assert.equal(existsSync(join(dir, "poller.lock")), false);
+    assert.equal(readLock(dir)!.released, true);
   });
 
   it("an unknown subcommand lists the ones there are", async () => {

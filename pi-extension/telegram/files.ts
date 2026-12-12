@@ -1,5 +1,6 @@
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { redact } from "./client.ts";
 
 /** TG-2: the private files under `~/.pi/flock/telegram`: directories 0700, files 0600. */
 
@@ -36,5 +37,30 @@ export function readJson<T>(file: string): T | undefined {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return undefined;
     throw error;
+  }
+}
+
+/** Creates `file` (0600) with `data` only if it doesn't exist, content included in one step (a temp file linked in). */
+export function createExclusive(file: string, data: string): boolean {
+  privateDir(dirname(file));
+  const temp = `${file}.${process.pid}.${++temps}.new`;
+  writeFileSync(temp, data, { mode: 0o600 });
+  try {
+    linkSync(temp, file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+/** One line in `telegram.log`, redacted; ids and kinds only, never message text. Never throws. */
+export function logLine(dir: string, line: string): void {
+  try {
+    appendPrivate(join(dir, "telegram.log"), `${new Date().toISOString()} ${redact(line)}\n`);
+  } catch {
+    // The log must never stop the poller or a reader.
   }
 }

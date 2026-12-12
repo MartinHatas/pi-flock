@@ -1,6 +1,6 @@
 import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
-import { lockIsStale, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
+import { lockIsFree, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
 import { getToken, type Token } from "./token.ts";
 
 /**
@@ -78,7 +78,7 @@ export async function stopTelegram(): Promise<void> {
 
 function pollerLine({ dir = TELEGRAM_DIR, timing, ...deps }: TelegramDeps): string {
   const lock = readLock(dir);
-  if (!lock || lockIsStale(lock, timing?.staleMs ?? POLLER_TIMING.staleMs)) return "none";
+  if (!lock || lockIsFree(lock, timing?.staleMs ?? POLLER_TIMING.staleMs)) return "none";
   const owner = lock.pid === process.pid && lock.sessionId === sessionOf(deps) ? "this session" : `session ${lock.sessionId} (pid ${lock.pid})`;
   return `${owner}${lock.lastPollAt ? ` · last poll ${Math.round((Date.now() - lock.lastPollAt) / 1000)} s ago` : ""}`;
 }

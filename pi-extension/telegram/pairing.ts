@@ -1,5 +1,5 @@
-import { createHash, randomInt } from "node:crypto";
-import { rmSync } from "node:fs";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { linkSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { readJson, writePrivate } from "./files.ts";
@@ -103,4 +103,45 @@ export function clearPendingPair(dir = TELEGRAM_DIR, codeHash?: string): boolean
   if (!pending || (codeHash !== undefined && pending.codeHash !== codeHash)) return false;
   rmSync(pendingFile(dir), { force: true });
   return true;
+}
+
+/**
+ * rv-26: takes the pending pair if it is still `codeHash`'s, in one rename (a revoke or a newer pair in another pane
+ * can't slip in between). True only when this call removed it. Someone else's pending pair goes back in place.
+ */
+export function consumePendingPair(dir: string, codeHash: string): boolean {
+  const taken = `${pendingFile(dir)}.${randomUUID()}.taken`;
+  try {
+    renameSync(pendingFile(dir), taken);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    if (readJson<PendingPair>(taken)?.codeHash === codeHash) return true;
+    try {
+      // Back in place, unless an even newer pair was written meanwhile.
+      linkSync(taken, pendingFile(dir));
+    } catch {}
+    return false;
+  } finally {
+    rmSync(taken, { force: true });
+  }
+}
+
+/**
+ * The poller's side of a matching `/pair <code>`: saves the pairing, then consumes the pending pair. When the consume
+ * fails (revoked, or replaced by a newer pair, between the two), the pairing is rolled back and undefined returned:
+ * no "paired" reply. `afterSave` lets a test put a revoke in between.
+ */
+export function pairOnCode(dir: string, pending: PendingPair, from: User, chat: { id: number }, afterSave?: () => void): Pairing | undefined {
+  const previous = readPairing(dir);
+  const pairing: Pairing = { userId: from.id, chatId: chat.id, ...(from.username ? { username: from.username } : {}), pairedAt: new Date().toISOString() };
+  savePairing(dir, pairing);
+  afterSave?.();
+  if (consumePendingPair(dir, pending.codeHash)) return pairing;
+  // A newer pair keeps the pairing from before it; a revoke leaves none.
+  if (readPendingPair(dir) && previous) savePairing(dir, previous);
+  else clearPairing(dir);
+  return undefined;
 }

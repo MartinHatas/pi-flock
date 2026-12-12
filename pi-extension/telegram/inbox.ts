@@ -1,6 +1,6 @@
-import { closeSync, openSync, readFileSync, readSync, fstatSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
-import { appendPrivate, readJson, writePrivate } from "./files.ts";
+import { appendPrivate, logLine, readJson, writePrivate } from "./files.ts";
 import { TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
@@ -34,31 +34,41 @@ export function closeTopic(dir: string, threadId: number): void {
 export const threadOf = (update: Update): number | undefined =>
   (update.message ?? update.edited_message)?.message_thread_id ?? update.callback_query?.message?.message_thread_id;
 
-/** The update_id of the inbox's last complete line, or -1. */
-function lastId(file: string): number {
-  // shortcut: reads the whole inbox each batch; keep a tail read or an index once inboxes reach megabytes.
-  let text: string;
+/** The inbox's bytes, or an empty buffer when there is none yet. */
+function readBytes(file: string): Buffer {
   try {
-    text = readFileSync(file, "utf8");
+    return readFileSync(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return -1;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Buffer.alloc(0);
     throw error;
-  }
-  const last = text.slice(0, text.lastIndexOf("\n")).split("\n").at(-1);
-  try {
-    return last ? (JSON.parse(last) as Update).update_id : -1;
-  } catch {
-    return -1;
   }
 }
 
+/** The update_id of the last readable complete line, or -1. */
+function lastId(complete: string): number {
+  const lines = complete.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const id = (JSON.parse(lines[i]) as Update).update_id;
+      if (typeof id === "number") return id;
+    } catch {}
+  }
+  return -1;
+}
+
 /**
- * Appends updates to `inbox/<name>.jsonl`, skipping update_ids at or below the last one written: delivery is
- * at least once (a takeover may read a batch again), update_ids only grow. Returns how many were written.
+ * Appends updates to `inbox/<name>.jsonl`, skipping update_ids at or below the last one written: delivery is at least
+ * once (a takeover may read a batch again), update_ids only grow. An unfinished last line (an append cut short) is cut
+ * off first, so the replay starts on a line of its own. The poller calls it under its commit lock. Returns how many
+ * were written.
  */
 export function appendToInbox(dir: string, name: string, updates: Update[]): number {
   const file = inboxFile(dir, name);
-  const after = lastId(file);
+  // shortcut: reads the whole inbox each batch; keep a tail read or an index once inboxes reach megabytes.
+  const bytes = readBytes(file);
+  const complete = bytes.lastIndexOf(0x0a) + 1;
+  if (complete < bytes.length) truncateSync(file, complete);
+  const after = lastId(bytes.subarray(0, complete).toString("utf8"));
   const fresh = updates.filter((update) => update.update_id > after);
   if (fresh.length) appendPrivate(file, fresh.map((update) => `${JSON.stringify(update)}\n`).join(""));
   return fresh.length;
@@ -87,7 +97,16 @@ export function readInbox(sessionId: string, dir = TELEGRAM_DIR): Update[] {
   }
   const end = chunk.lastIndexOf(0x0a);
   if (end < 0) return [];
-  const updates = chunk.subarray(0, end).toString("utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Update);
+  const updates: Update[] = [];
+  for (const line of chunk.subarray(0, end).toString("utf8").split("\n")) {
+    if (!line) continue;
+    try {
+      updates.push(JSON.parse(line) as Update);
+    } catch {
+      // Never stuck on one bad line: skipped, and the cursor moves past it.
+      logLine(dir, `skipped an unreadable line in inbox ${sessionId}`);
+    }
+  }
   writePrivate(cursorFile, String(cursor + end + 1));
   return updates;
 }

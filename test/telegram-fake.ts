@@ -21,6 +21,10 @@ export type FakeBotApi = {
   maxPolls(): number;
   /** Delay the offset confirmation (getUpdates with timeout 0) by this many ms. */
   slowConfirm(ms: number): void;
+  /** getUpdates with nothing new holds up to min(timeout, ms) before it answers []; 100 ms by default (fast tests). */
+  hold(ms: number): void;
+  /** getUpdates requests open now. */
+  polls(): number;
   /** The next `n` getUpdates calls get 409 Conflict, as when another poller uses the token. */
   conflict(n: number): void;
   close(): Promise<void>;
@@ -47,6 +51,7 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   let maxPolls = 0;
   let confirmDelay = 0;
   let conflicts = 0;
+  let holdMs = 100;
   const handlers = new Map<string, (params: any, req: FakeRequest) => Reply | Promise<Reply>>();
   const ok = (result: unknown) => ({ ok: true, result });
   handlers.set("getMe", () => ok({ id: 777, is_bot: true, first_name: "flock", username: "flock27_bot" }));
@@ -59,10 +64,10 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     const offset = params.offset ?? 0;
     if (!params.timeout && confirmDelay) await new Promise((resolve) => setTimeout(resolve, confirmDelay));
     confirmed = Math.max(confirmed, offset);
-    // A real long poll waits up to `timeout` s; a short wait keeps the tests fast.
-    for (let waited = 0; ; waited += 20) {
+    // A long poll, held by the clock like Telegram's: answers by `timeout` s, capped by holdMs (100 ms keeps tests fast).
+    for (const started = Date.now(); ;) {
       const found = updates.filter((update) => update.update_id >= offset).slice(0, params.limit ?? 100);
-      if (found.length || waited >= Math.min((params.timeout ?? 0) * 1000, 100)) return ok(found);
+      if (found.length || Date.now() - started >= Math.min((params.timeout ?? 0) * 1000, holdMs) - 20) return ok(found);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   });
@@ -96,12 +101,14 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     maxPolls: () => maxPolls,
     slowConfirm: (ms) => void (confirmDelay = ms),
     conflict: (n) => void (conflicts = n),
+    hold: (ms) => void (holdMs = ms),
+    polls: () => polls,
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
   };
 }
 
 /** Poller timings for tests: settle > heartbeat (an old owner notices before the new one polls), stale well above both. */
-export const FAST = { heartbeatMs: 50, staleMs: 1_000, settleMs: 90, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, closedReplyMs: 600_000 };
+export const FAST = { heartbeatMs: 50, staleMs: 1_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
 
 /** Waits until `check` holds; fails after `ms`. */
 export async function until(check: () => boolean, ms = 5_000, what = "condition") {

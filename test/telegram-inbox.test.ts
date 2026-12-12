@@ -116,6 +116,27 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     assert.deepEqual(readInbox("s2", dir), [], "each session has its own cursor");
   });
 
+  it("rv-26: an interrupted append (a partial last line) is cut before the replay: a clean inbox", () => {
+    const u = (id: number) => ({ update_id: id, ...privateMessage(`m${id}`) });
+    appendToInbox(dir, "s1", [u(1)]);
+    appendFileSync(inbox("s1"), '{"update_id":2,"message":{"te');
+    assert.equal(appendToInbox(dir, "s1", [u(2), u(3)]), 2);
+    assert.deepEqual(lines(inbox("s1")).map((update) => update.update_id), [1, 2, 3]);
+    assert.deepEqual(readInbox("s1", dir).map((update) => update.update_id), [1, 2, 3]);
+  });
+
+  it("rv-26: readInbox never throws on a bad line: skips it, moves past it, logs it without its text", () => {
+    const u = (id: number) => ({ update_id: id, ...privateMessage(`m${id}`) });
+    appendToInbox(dir, "s1", [u(1)]);
+    appendFileSync(inbox("s1"), "{not json, secret words\n");
+    assert.equal(appendToInbox(dir, "s1", [u(1), u(3)]), 1, "de-dup looks past the bad line");
+    assert.deepEqual(readInbox("s1", dir).map((update) => update.update_id), [1, 3]);
+    assert.deepEqual(readInbox("s1", dir), []);
+    const log = readFileSync(join(dir, "telegram.log"), "utf8");
+    assert.match(log, /skipped an unreadable line in inbox s1/);
+    assert.ok(!log.includes("secret"));
+  });
+
   it("a session id that isn't a safe file name is never a path", async () => {
     registerTopic(dir, 13, { sessionId: "../../evil", cwd: "/r/c", title: "c" });
     api.push(topicMessage("x", 13));

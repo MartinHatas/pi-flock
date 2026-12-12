@@ -2,7 +2,8 @@
 // heartbeat and takeover, offset continuity, 409 and network backoff, when it runs at all. Against a local fake Bot API.
 import "./helpers.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { savePairing, writePendingPair, newPairCode } from "../pi-extension/telegram/pairing.ts";
 import { ALLOWED_UPDATES, Poller, pollWanted, readLock, startPoller, stopPoller } from "../pi-extension/telegram/poller.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, topicMessage, until, type FakeBotApi } from "./telegram-fake.ts";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -108,11 +111,19 @@ describe("Telegram shared poller (TG-2)", () => {
     assert.ok(Date.now() - started < FAST.staleMs, "did not wait for the heartbeat to age");
   });
 
-  it("releases the lock on stop", async () => {
+  it("releases the lock on stop: marked released (the generation stays), the next poller takes it at once with the next generation", async () => {
     const first = poller("a").start();
     await until(() => first.isOwner);
+    const generation = readLock(dir)!.generation!;
+    assert.ok(generation >= 1);
     await first.stop();
-    assert.equal(existsSync(join(dir, "poller.lock")), false);
+    assert.equal(readLock(dir)!.released, true);
+    assert.equal(readLock(dir)!.generation, generation);
+    const started = Date.now();
+    const next = poller("b").start();
+    await until(() => next.isOwner && getUpdates().length > 1);
+    assert.ok(Date.now() - started < 500, "a released lock needs no wait");
+    assert.equal(readLock(dir)!.generation, generation + 1);
   });
 
   it("offset continuity: a takeover resumes from offset.json, nothing lost, nothing twice (de-duplicated by update_id)", async () => {
@@ -197,7 +208,7 @@ describe("Telegram shared poller (TG-2)", () => {
       await until(() => getUpdates().length > 0);
       // The pending pair expires, nothing is paired: the poller stops and releases the lock.
       await until(() => !started.running, 3_000, "stop");
-      assert.equal(existsSync(join(empty, "poller.lock")), false);
+      assert.equal(readLock(empty)!.released, true);
     } finally {
       await stopPoller();
       rmSync(join(empty, ".."), { recursive: true, force: true });
@@ -213,5 +224,85 @@ describe("Telegram shared poller (TG-2)", () => {
     } finally {
       delete process.env.PI_SUBAGENT_SESSION;
     }
+  });
+
+  it("rv-26: a suspended owner's open poll: the successor waits for its recorded pollDeadline, never two getUpdates at once", async () => {
+    api.hold(60_000);
+    const timing = { ...FAST, pollSeconds: 2, pollMarginMs: 1_000, staleMs: 600 };
+    const child = spawn(process.execPath, [join(here, "telegram-owner-child.ts"), api.baseUrl, dir, "frozen", JSON.stringify(timing)], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (data) => (out += data));
+    try {
+      await until(() => out.includes("owner") && api.polls() === 1, 15_000, "the child polling");
+      child.kill("SIGSTOP");
+      const before = getUpdates().length;
+      const successor = poller("b", { timing }).start();
+      await until(() => successor.isOwner, 5_000, "takeover");
+      await until(() => getUpdates().length > before, 6_000, "the successor's first poll");
+      await sleep(300);
+      assert.equal(api.maxPolls(), 1);
+      // Resumed, the old owner finds the lock gone to the next generation: it stops, and polls no more.
+      child.kill("SIGCONT");
+      await sleep(500);
+      assert.equal(api.maxPolls(), 1);
+      assert.equal(readLock(dir)!.sessionId, "b");
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  it("rv-26: an owner displaced while its poll was open drops the batch: no inbox, no offset", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let calls = 0;
+    api.on("getUpdates", async () => {
+      if (++calls === 1) {
+        await gate;
+        return { ok: true, result: [{ update_id: 500, ...topicMessage("late", 11) }] };
+      }
+      await sleep(100);
+      return { ok: true, result: [] };
+    });
+    const a = poller("a").start();
+    await until(() => calls === 1);
+    // What B's takeover writes: another instance, the next generation.
+    const lock = readLock(dir)!;
+    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ ...lock, sessionId: "b", instance: "b-instance", generation: (lock.generation ?? 0) + 1, heartbeatAt: Date.now() }));
+    release();
+    await until(() => !a.isOwner, 2_000, "a lost the lock");
+    await sleep(200);
+    assert.equal(existsSync(join(dir, "inbox", "s1.jsonl")), false);
+    assert.equal(existsSync(join(dir, "offset.json")), false);
+  });
+
+  it("rv-26: a 409 after a takeover means the lock is lost: no notice, no conflict log, stop polling", async () => {
+    const notes: string[] = [];
+    let calls = 0;
+    api.on("getUpdates", async () => {
+      if (++calls > 1) return { ok: true, result: [] };
+      const lock = readLock(dir)!;
+      writeFileSync(join(dir, "poller.lock"), JSON.stringify({ ...lock, sessionId: "b", instance: "b-instance", generation: (lock.generation ?? 0) + 1, heartbeatAt: Date.now() }));
+      return { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request" };
+    });
+    const a = poller("a", { notify: (text: string) => notes.push(text) }).start();
+    await until(() => calls >= 1);
+    await until(() => !a.isOwner, 2_000);
+    await sleep(200);
+    assert.deepEqual(notes, []);
+    assert.equal(calls, 1);
+    assert.ok(!existsSync(join(dir, "telegram.log")) || !/409/.test(readFileSync(join(dir, "telegram.log"), "utf8")));
+  });
+
+  it("rv-26: an instant empty reply is throttled to one poll per second; stop cuts the wait", async () => {
+    api.on("getUpdates", () => ({ ok: true, result: [] }));
+    const a = poller("a", { timing: { ...FAST, minPollMs: 1_000 } }).start();
+    await until(() => getUpdates().length > 0);
+    const first = getUpdates().length;
+    await sleep(2_000);
+    const extra = getUpdates().length - first;
+    assert.ok(extra <= 3, `${extra} requests in 2 s`);
+    const stopping = Date.now();
+    await a.stop();
+    assert.ok(Date.now() - stopping < 500);
   });
 });

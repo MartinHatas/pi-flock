@@ -139,7 +139,8 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 | --- | --- |
 | `pairing.json` | `{ userId, chatId, username?, pairedAt }`. |
 | `pair-pending.json` | `{ codeHash, expiresAt }` while `/fl telegram pair` waits: the code's sha256, never the code. |
-| `poller.lock` | `{ pid, sessionId, heartbeatAt, lastPollAt?, instance }`: who polls. |
+| `poller.lock` | `{ pid, sessionId, heartbeatAt, generation, instance, lastPollAt?, pollDeadline?, released? }`: who polls, at which generation, until when its open poll may run. |
+| `commit.lock` | Held for a few milliseconds around every change to `poller.lock`, every poll start and every batch commit. |
 | `offset.json` | `{ offset }`: the next update_id to ask for. |
 | `topics.json` | `{ "<threadId>": { sessionId, cwd, title, state: "open" \| "closed" } }`; TG-3 writes it (`registerTopic`, `closeTopic`). |
 | `inbox/<sessionId>.jsonl` | One update per line for that session; `inbox/_unrouted.jsonl` for the rest. |
@@ -150,22 +151,25 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 
 **The lock.**
 
-- Taken by an exclusive create with its content in one step (a temp file linked to `poller.lock`).
-- The owner rewrites it every 5 s. It is stale after 20 s without a heartbeat, or when its pid is dead.
-- The other sessions check every 5 s. A stale lock is taken over by renaming a new one over it; the taker waits 6 s (longer than a heartbeat, so an owner that was only slow notices and aborts its poll), re-reads the lock and polls only if it is still its own.
-- An owner checks the lock before every `getUpdates` and on every heartbeat, and stops (aborting its poll) when it isn't its own, or when its own last heartbeat is older than 15 s (someone may have taken over).
-- On shutdown the owner aborts its poll and deletes the lock; another session takes over within 5 s.
+- Every change to `poller.lock` happens under `commit.lock` (exclusive create; a holder dead for 5 s is broken), after reading `poller.lock` again from disk.
+- Taking it: free when missing, `released`, without a heartbeat for 20 s, or when its pid is dead. The taker writes itself in with `generation` one higher, so takers can't race: the second one finds a fresh lock.
+- The owner heartbeats every 5 s, on its own generation only; the other sessions check every 5 s.
+- Fencing: a poll starts only after recording `pollDeadline` (start + 25 s timeout + 5 s; the client gives up by then) on the owner's own generation, and a batch is committed (inbox appends, pairing, `offset.json`) only while the lock on disk still holds that generation. A displaced owner can neither poll again nor commit; its batch is dropped and read again by the new owner.
+- A taker of a stale lock waits until the previous owner's `pollDeadline` before its first `getUpdates`, so a frozen owner's open poll has ended.
+- A `409` to a poller whose generation is no longer on disk means it lost the lock (Telegram ends the older of two polls): it stops, with no notice.
+- On shutdown the owner aborts its poll, waits for it to end, and marks the lock `released` (keeping the generation, dropping `pollDeadline`): another session takes it within 5 s, without waiting.
+- Remaining assumption: a request leaves the process within 5 s of recording its deadline. A lead frozen exactly in between can overlap its successor once; Telegram then ends the older poll with 409.
 
-**Polling.** `getUpdates` with `timeout: 25` and `allowed_updates: ["message", "edited_message", "callback_query", "message_reaction"]`. Each batch goes to the inboxes first, then `offset.json`; a takeover resumes from `offset.json`. Delivery is at least once: a batch read again after a crash is skipped by update_id in each inbox. A poller that lost the lock while polling drops its batch; the new owner reads it again.
+**Polling.** `getUpdates` with `timeout: 25` and `allowed_updates: ["message", "edited_message", "callback_query", "message_reaction"]`. Each batch goes to the inboxes first, then `offset.json`; a takeover resumes from `offset.json`. Delivery is at least once: a batch read again after a crash is skipped by update_id in each inbox. An append cut short leaves a partial last line; the next append cuts it off before it writes. A poll that comes back empty in under 1 s (a proxy that doesn't long-poll) is followed by a pause up to 1 s.
 
 **Errors.** 409 Conflict (another program polls the bot): one log line and one TUI notice, then a retry every 30 s with the lock kept. Other failures: back off 1 s, 2 s, 4 s … up to 60 s. Every error is redacted.
 
 **Filter and routing.**
 
-- `/pair <code>` in a private chat while a pair is pending is the poller's: the right code writes `pairing.json`, deletes `pair-pending.json` and replies `paired with pi-flock ✓`; a wrong one is dropped and logged. If the pending pair is gone or replaced while `pairing.json` is written (a revoke, a newer pair), the pairing is undone and nothing is sent.
+- `/pair <code>` in a private chat while a pair is pending is the poller's: the right code writes `pairing.json`, then takes `pair-pending.json` in one rename, and replies `paired with pi-flock ✓` only if that rename got its own pending pair. If a revoke or a newer pair got there first, the pairing is rolled back (a newer pair keeps the pairing from before) and nothing is sent. A wrong code is dropped and logged.
 - Anything else must pass `isAllowed` (paired user, paired private chat); the rest is dropped without a reply.
 - An allowed update in a topic (`message_thread_id`; a button press: its message's) mapped to an open session goes to `inbox/<sessionId>.jsonl`. Without a topic, in an unknown or a closed one, it goes to `inbox/_unrouted.jsonl`; a closed topic also gets `session not running`, at most once per topic per 10 minutes (per poller). Reactions carry no topic: unrouted.
-- `readInbox(sessionId)` returns the complete lines written since its cursor and moves the cursor.
+- `readInbox(sessionId)` returns the complete lines written since its cursor and moves the cursor. It never throws on a bad line: it skips it, moves past it and logs that it did (without the line).
 
 ## Slices
 
