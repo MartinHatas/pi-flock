@@ -116,6 +116,7 @@ import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolW
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, recordEvent, toolEvent } from "./events.ts";
+import { runTelegram, stopPairing } from "../telegram/command.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
@@ -403,6 +404,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", (event, _ctx) => {
     stopWidgetRefresh();
     stopStatusRefresh();
+    stopPairing();
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
     if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
@@ -1114,6 +1116,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       await recap?.(args, ctx);
       if (/^\s*(on|off)\s*$/i.test(args)) saveSettings();
     },
+    telegram: (ctx, args) => runTelegram(args, ctx.ui, { baseUrl: statusConfig.telegramBaseUrl }),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;

@@ -87,6 +87,7 @@ describe("/flock command (flock-command.ts)", async () => {
       worktrees: () => [],
       pruneWorktree: () => undefined,
       reviewDialogs: async () => { calls.push("dialogs"); },
+      telegram: async (_: any, args: string) => { calls.push(`telegram ${args}`); },
       ...extra,
     };
     return { calls, confirms, screens, run: (args: string) => runFlock(args, ctx, host as any) };
@@ -102,6 +103,15 @@ describe("/flock command (flock-command.ts)", async () => {
     const h = harness({ children });
     for (const args of ["recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal ticket ABC-1", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout map auth", "on", "off", "autospawn on", "autospawn off", "autoclose on", "autoclose off"]) await h.run(args);
     assert.deepEqual(h.calls, ["recap", "recap delay 90", "focus api", "peek web", "goal set ship it", "goal check tests pass", "goal check 2", "goal uncheck 2", "goal ticket ABC-1", "goal pause", "goal resume", "goal complete", "goal clear", "spawn scout: map auth", "flock true", "confirm:Turn flock mode off?", "autospawn true", "autospawn false", "autoclose true", "autoclose false"]);
+  });
+
+  it("/fl telegram <sub> goes to the host's telegram module as is; a child pane gets its menu (TG-1)", async () => {
+    const h = harness({ flockOn: false });
+    for (const args of ["telegram status", "telegram pair", "telegram revoke", "telegram"]) await h.run(args);
+    assert.deepEqual(h.calls, ["telegram status", "telegram pair", "telegram revoke", "telegram "]);
+    const child = harness({ inChild: { persistent: true, toolsShown: false } }, [undefined]);
+    await child.run("telegram status");
+    assert.ok(!child.calls.some((call) => call.startsWith("telegram")));
   });
 
   it("flock off: /flock spawn starts no turn and opens no dialog (A2-13)", async () => {
@@ -702,7 +712,7 @@ describe("/flock command (flock-command.ts)", async () => {
   it("completes actions, then child names, goal subcommands, profiles and on/off", () => {
     const state = { children, flockOn: true, autoSpawn: false };
     const complete = (prefix: string, s: any = state) => flockCompletions(prefix, s, () => profiles)?.map((item: any) => `${item.value}|${item.description}`) ?? null;
-    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "feed", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "emoji ", "settings", "as", "ac", "rv ", "rr "]);
+    assert.deepEqual(complete("")!.map((item) => item.split("|")[0]), ["progress", "recap ", "legend", "feed", "focus ", "peek ", "close ", "worktrees", "goal ", "spawn ", "on", "off", "autospawn ", "autoclose ", "review ", "transcript ", "emoji ", "telegram ", "settings", "as", "ac", "rv ", "rr "]);
     assert.deepEqual(complete("p"), ["progress|Dashboard Home: goal, what needs you, counts and the latest events", "peek |Show a child pane without moving"]);
     assert.deepEqual(complete("focus "), ["focus api|◆5 api · active · wo-7", "focus web|◆6 web · waiting"]);
     assert.deepEqual(complete("close w"), ["close web|◆6 web · waiting"]);
@@ -713,6 +723,8 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("autospawn "), ["autospawn on|Launch without asking", "autospawn off|Ask before each launch"]);
     assert.deepEqual(complete("autoclose o")!.map((item) => item.split("|")[0]), ["autoclose on", "autoclose off"]);
     assert.deepEqual(complete("emoji ")!.map((item) => item.split("|")[0]), ["emoji on", "emoji off"], "QO-1");
+    assert.deepEqual(complete("telegram ")!.map((item) => item.split("|")[0]), ["telegram status", "telegram pair", "telegram revoke"], "TG-1");
+    assert.deepEqual(complete("telegram p")!.map((item) => item.split("|")[0]), ["telegram pair"]);
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
     assert.equal(complete("on "), null);

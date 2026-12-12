@@ -33,6 +33,7 @@ describe("status.ts", () => {
       enabled: false,
       lineLimit: 4,
       reviewMaxRounds: 1,
+      telegramBaseUrl: "https://api.telegram.org",
       flockDefaults: FLOCK_DEFAULTS,
     });
   });
@@ -62,6 +63,19 @@ describe("status.ts", () => {
     assert.throws(() => parse({ emoji: true }), /flock\.defaults\.emoji must be one of on, off/, "QO-1");
     assert.throws(() => parse({ rounds: 0 }), /flock\.defaults\.rounds must be an integer >= 1 or "unlimited"/);
     assert.throws(() => parse({ recap: true }), /flock\.defaults has unsupported key\(s\): recap/);
+  });
+
+  it("reads flock.telegram.baseUrl: http(s), trailing slash stripped, api.telegram.org by default (TG-1)", () => {
+    const parse = (telegram: unknown) => parseStatusConfig({ status: { enabled: true }, flock: { telegram } });
+    assert.equal(parseStatusConfig({ status: { enabled: true } }).telegramBaseUrl, "https://api.telegram.org");
+    assert.equal(parse({}).telegramBaseUrl, "https://api.telegram.org");
+    assert.equal(parse({ baseUrl: "https://tg.hat.monster/" }).telegramBaseUrl, "https://tg.hat.monster");
+    assert.equal(parse({ baseUrl: "http://127.0.0.1:8080/tg//" }).telegramBaseUrl, "http://127.0.0.1:8080/tg");
+    assert.equal(parse({ baseUrl: "http://localhost:8080" }).telegramBaseUrl, "http://localhost:8080");
+    assert.equal(parse({ baseUrl: "http://[::1]:8080" }).telegramBaseUrl, "http://[::1]:8080");
+    // rv-25 P0: the token is in the path, so a remote proxy must be https.
+    for (const bad of ["", "tg.hat.monster", "ftp://tg.hat.monster", "http://tg.hat.monster", "http://10.0.0.1:80", 3]) assert.throws(() => parse({ baseUrl: bad }), /flock\.telegram\.baseUrl must be an https URL \(http only for localhost\)/, String(bad));
+    assert.throws(() => parse({ token: "x" }), /flock\.telegram has unsupported key\(s\): token/, "never a token in config");
   });
 
   it("reads worktrees.branchPattern: a regex a named worktree branch must match; none by default (JB-1)", () => {
@@ -94,6 +108,7 @@ describe("status.ts", () => {
       enabled: true,
       lineLimit: 4,
       reviewMaxRounds: 1,
+      telegramBaseUrl: "https://api.telegram.org",
       flockDefaults: FLOCK_DEFAULTS,
     });
   });
@@ -112,6 +127,8 @@ describe("status.ts", () => {
         enabled: true,
         lineLimit: 4,
         reviewMaxRounds: 1,
+        telegramBaseUrl: "https://api.telegram.org",
+      telegramBaseUrl: "https://api.telegram.org",
         flockDefaults: FLOCK_DEFAULTS,
       });
     });

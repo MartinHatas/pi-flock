@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { baseUrlProblem, DEFAULT_BASE_URL } from "../telegram/client.ts";
 
 /** `stalled`: no readable activity file (missing, invalid, wrong id) or stuck at start for this long. A valid but old file is not stalled. */
 export const SNAPSHOT_STALLED_AFTER_MS = 60_000;
@@ -28,6 +29,8 @@ export interface StatusConfig {
   flockDefaults: FlockDefaults;
   /** `worktrees.branchPattern`: a `branch` passed to a worktree launch must match it; none by default. */
   branchPattern?: RegExp;
+  /** TG-1: `flock.telegram.baseUrl`, the Bot API's base (a proxy may stand in for it); no trailing slash. */
+  telegramBaseUrl: string;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
   branchPatternError?: string;
 }
@@ -173,9 +176,10 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds = parseRounds(review.maxRounds, "review.maxRounds") ?? reviewMaxRounds;
   }
   const flockDefaults = { ...FLOCK_DEFAULTS };
+  let telegramBaseUrl = DEFAULT_BASE_URL;
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
-    rejectUnsupportedKeys(flock, ["defaults"], source, "flock");
+    rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
     rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
@@ -194,6 +198,10 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
       flockDefaults.emoji = defaults.emoji as FlockDefaults["emoji"];
     }
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
+    // TG-1: no token here, ever: it lives in the Keychain or the environment.
+    const telegram = requireObject(flock.telegram ?? {}, source, "flock.telegram");
+    rejectUnsupportedKeys(telegram, ["baseUrl"], source, "flock.telegram");
+    if (telegram.baseUrl !== undefined) telegramBaseUrl = parseBaseUrl(telegram.baseUrl, source);
   }
 
   let branchPattern: RegExp | undefined;
@@ -216,9 +224,16 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     lineLimit: DEFAULT_STATUS_LINE_LIMIT,
     reviewMaxRounds,
     flockDefaults,
+    telegramBaseUrl,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),
   };
+}
+
+function parseBaseUrl(value: unknown, source: string): string {
+  const problem = typeof value === "string" ? baseUrlProblem(value) : "must be an https URL (http only for localhost)";
+  if (problem) invalidStatusConfig(source, `flock.telegram.baseUrl ${problem}: the bot token is part of every request path`);
+  return (value as string).replace(/\/+$/, "");
 }
 
 function readStatusConfigFile(configPath: string, examplePath: string): { sourcePath: string; rawConfig: string } {

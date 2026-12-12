@@ -11,6 +11,9 @@
       "rounds": 1,
       "transcript": "compact",
       "emoji": "on"
+    },
+    "telegram": {
+      "baseUrl": "https://api.telegram.org"
     }
   },
   "//": "Optional: a branch passed to a worktree launch must match worktrees.branchPattern. Example (<type>/<JIRA-KEY>): \"worktrees\": { \"branchPattern\": \"^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$\" }"
