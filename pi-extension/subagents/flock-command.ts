@@ -10,6 +10,7 @@ import { nextReviewMode, parseReviewRounds, REVIEW_MODES, roundsText, type Revie
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 import { flair, QUACK } from "./flair.ts";
 import { stepReviewMode, stepRounds, type SettingsChange } from "./flock-settings.ts";
+import type { TelegramSwitch } from "./palette.ts";
 import { TELEGRAM_SUBCOMMANDS } from "../telegram/command.ts";
 
 /** The single `/flock` command (also `/fl`): the dashboard in the lead, a child menu in child panes, a direct form and Tab completions. */
@@ -46,6 +47,8 @@ export type FlockState = {
   transcript?: TranscriptMode;
   /** QO-1: emoji and jokes in the UI. */
   emoji?: boolean;
+  /** TG-3b: this session's Telegram switch; absent without Telegram. */
+  telegram?: TelegramSwitch;
 };
 /** What the user can send a child from the dashboard; the same kinds as subagent_message. */
 export type UserMessageKind = "order" | "info" | "answer" | "cancel";
@@ -236,7 +239,9 @@ const REVIEW_ROUNDS = [
 
 /** Runs `/flock [args]`: a direct action when the args name one, else the matching dialog or the dashboard. */
 export async function runFlock(args: string, ctx: ExtensionContext, host: FlockHost): Promise<void> {
-  const [, typed = "", typedArg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
+  const [, word = "", typedArg = ""] = args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
+  // TG-3b: `/fl status.` is `/fl status`: the action word drops a trailing . , or ! (arguments are left as typed).
+  const typed = word.replace(/[.,!]+$/, "");
   const state = host.state(ctx);
   // Lead-only aliases: `rr <n>` is `review rounds <n>`.
   const alias = state.inChild ? undefined : ALIASES[typed];
@@ -452,6 +457,8 @@ function changeSetting(ctx: ExtensionContext, host: FlockHost, { row, step }: Se
   else if (row === "rounds") host.setReviewRounds(ctx, stepRounds(state.reviewRounds ?? 1, step));
   else if (row === "transcript") host.setTranscript(ctx, state.transcript === "full" ? "compact" : "full");
   else if (row === "emoji") host.setEmoji(ctx, !(state.emoji ?? true));
+  // TG-3b: the same path as /fl telegram on|off (unpaired, `on` says to pair first); its result comes as a notice.
+  else if (row === "telegram") void host.telegram(ctx, state.telegram === "off" ? "on" : "off");
   else void host.recap(ctx, state.recap?.on ? "off" : "on");
   return true;
 }

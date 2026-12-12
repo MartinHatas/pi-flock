@@ -43,3 +43,5 @@ export async function getToken(deps?: TokenDeps): Promise<Token> {
   return token;
 }
 export const forgetToken = () => void (cached = undefined);
+/** TG-3b: a token this process already knows (found earlier, or in the environment); never runs the Keychain. */
+export const tokenKnown = () => !!cached || !!process.env[TOKEN_ENV]?.trim();

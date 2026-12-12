@@ -1,7 +1,9 @@
 import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
 import { lockIsFree, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
-import { getToken, type Token } from "./token.ts";
+import { getToken, tokenKnown, type Token } from "./token.ts";
+import { telegramChanged, telegramFailing } from "./health.ts";
+import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
 
 /**
@@ -63,8 +65,19 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   }, { once: true });
 });
 
+/**
+ * TG-3b: the `telegram` switch: `on` while this session publishes (`error` when the last Telegram call failed), `off`
+ * when paired or a token is known but it doesn't, undefined (not shown) without Telegram and in child panes.
+ */
+export function telegramIndicator(dir = TELEGRAM_DIR): TelegramSwitch | undefined {
+  if (process.env.PI_SUBAGENT_SESSION) return undefined;
+  if (topicSession?.publishing) return telegramFailing() ? "error" : "on";
+  return readPairing(dir) || tokenKnown() ? "off" : undefined;
+}
+
 export async function runTelegram(args: string, ui: TelegramUi, deps: TelegramDeps): Promise<void> {
-  const sub = args.trim() || "status";
+  // TG-3b: `status.` is `status`.
+  const sub = args.trim().replace(/[.,!]+$/, "").trim() || "status";
   if (sub === "status") return status(ui, deps);
   if (sub === "pair") return pair(ui, deps);
   if (sub === "revoke") return revoke(ui, deps);
@@ -114,6 +127,8 @@ export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?:
   if (typeof topic !== "string" && topic.topic?.enabled) {
     // A reload re-attaches quietly; a resume (or a new start) says `↩ resumed` in the topic (rv-27).
     await topic.on(reason !== "reload").catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
+    // TG-3b: the switch turns green once it publishes.
+    telegramChanged();
   }
 }
 
@@ -208,7 +223,10 @@ async function pair(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
         }
         // Gone: the poller paired on it, or a revoke or a newer pair removed it.
         const pairing = readPairing(dir);
-        if (pairing && Date.parse(pairing.pairedAt) >= started) ui.notify(`Paired with Telegram ${who(pairing)}: only this user, in this private chat, reaches flock.`, "info");
+        if (pairing && Date.parse(pairing.pairedAt) >= started) {
+          ui.notify(`Paired with Telegram ${who(pairing)}: only this user, in this private chat, reaches flock.`, "info");
+          telegramChanged();
+        }
         return;
       }
     } finally {

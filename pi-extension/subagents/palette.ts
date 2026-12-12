@@ -89,6 +89,11 @@ export const reviewGlyph = (state: { phase: ReviewPhase; text: string }): string
 export const LEGEND_EMOJI_WIDTH = 30;
 /** A switch's dot, green when on, dim when off: `●`/`○` with emoji on or off (QO-3). */
 export const switchDot = (on: boolean): string => (on ? paint("done", "●") : paint("ready", "○"));
+/** TG-3b: this session's Telegram publishing: on, off (paired, not publishing), or on with the last call failed. */
+export type TelegramSwitch = "on" | "off" | "error";
+/** ` | ● telegram` after autoclose; nothing for users without Telegram. */
+export const telegramSwitch = (state?: TelegramSwitch): string =>
+  state ? ` | ${state === "error" ? paint("failed", "●") : switchDot(state === "on")} telegram` : "";
 
 export const RESET = "\x1b[0m";
 /** Frame colour of the lead's flock panel and dashboard. */
