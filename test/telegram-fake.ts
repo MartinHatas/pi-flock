@@ -21,11 +21,19 @@ export type FakeBotApi = {
   maxPolls(): number;
   /** Delay the offset confirmation (getUpdates with timeout 0) by this many ms. */
   slowConfirm(ms: number): void;
+  /** The next `n` getUpdates calls get 409 Conflict, as when another poller uses the token. */
+  conflict(n: number): void;
   close(): Promise<void>;
 };
 
 export const privateMessage = (text: string, from = { id: 42, username: "hat" }, chatId = from.id) =>
   ({ message: { message_id: 1, date: Math.floor(Date.now() / 1000), text, from: { is_bot: false, first_name: "Hat", ...from }, chat: { id: chatId, type: "private" } } });
+
+/** A private message in a topic (`message_thread_id`). */
+export const topicMessage = (text: string, threadId: number, from = { id: 42, username: "hat" }) => {
+  const update = privateMessage(text, from);
+  return { message: { ...update.message, message_thread_id: threadId, is_topic_message: true } };
+};
 
 export const groupMessage = (text: string, from = { id: 42, username: "hat" }) =>
   ({ message: { message_id: 1, date: Math.floor(Date.now() / 1000), text, from: { is_bot: false, first_name: "Hat", ...from }, chat: { id: -100123, type: "supergroup", title: "g" } } });
@@ -38,11 +46,16 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   let polls = 0;
   let maxPolls = 0;
   let confirmDelay = 0;
+  let conflicts = 0;
   const handlers = new Map<string, (params: any, req: FakeRequest) => Reply | Promise<Reply>>();
   const ok = (result: unknown) => ({ ok: true, result });
   handlers.set("getMe", () => ok({ id: 777, is_bot: true, first_name: "flock", username: "flock27_bot" }));
   handlers.set("sendMessage", (params) => ok({ message_id: 5, chat: { id: params.chat_id, type: "private" }, text: params.text }));
   handlers.set("getUpdates", async (params) => {
+    if (conflicts > 0) {
+      conflicts--;
+      return { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running" };
+    }
     const offset = params.offset ?? 0;
     if (!params.timeout && confirmDelay) await new Promise((resolve) => setTimeout(resolve, confirmDelay));
     confirmed = Math.max(confirmed, offset);
@@ -82,6 +95,17 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     confirmedOffset: () => confirmed,
     maxPolls: () => maxPolls,
     slowConfirm: (ms) => void (confirmDelay = ms),
+    conflict: (n) => void (conflicts = n),
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
   };
+}
+
+/** Poller timings for tests: settle > heartbeat (an old owner notices before the new one polls), stale well above both. */
+export const FAST = { heartbeatMs: 50, staleMs: 1_000, settleMs: 90, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, closedReplyMs: 600_000 };
+
+/** Waits until `check` holds; fails after `ms`. */
+export async function until(check: () => boolean, ms = 5_000, what = "condition") {
+  for (const started = Date.now(); !check(); await new Promise((resolve) => setTimeout(resolve, 10))) {
+    if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}`);
+  }
 }

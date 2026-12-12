@@ -116,7 +116,7 @@ import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolW
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, recordEvent, toolEvent } from "./events.ts";
-import { runTelegram, stopPairing } from "../telegram/command.ts";
+import { runTelegram, startTelegram, stopTelegram, type TelegramDeps } from "../telegram/command.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
@@ -243,6 +243,9 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
   return saved;
 }
 
+/** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
+const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({ baseUrl: statusConfig.telegramBaseUrl, sessionId: ctx.sessionManager.getSessionId?.() });
+
 export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
   /** A launched child (a spawn, or the review gate's reviewer): its first order, the panel and status ticks, and its watcher. */
@@ -344,6 +347,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoSpawn = false;
       autoClose = false;
     }
+    // TG-2: a lead session joins the shared Telegram poller when paired (or a pair is pending); nothing runs otherwise.
+    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
     const patternProblem = branchPatternProblem(statusConfig);
     if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
@@ -404,7 +409,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", (event, _ctx) => {
     stopWidgetRefresh();
     stopStatusRefresh();
-    stopPairing();
+    // TG-2: the pair attempt and this session's Telegram poller; the lock goes, another lead takes over.
+    void stopTelegram();
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
     if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
@@ -1116,7 +1122,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       await recap?.(args, ctx);
       if (/^\s*(on|off)\s*$/i.test(args)) saveSettings();
     },
-    telegram: (ctx, args) => runTelegram(args, ctx.ui, { baseUrl: statusConfig.telegramBaseUrl }),
+    telegram: (ctx, args) => runTelegram(args, ctx.ui, telegramDeps(ctx)),
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;

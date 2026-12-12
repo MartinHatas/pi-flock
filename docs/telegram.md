@@ -1,6 +1,6 @@
 # Telegram
 
-Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status) is built; the rest is the spec.
+Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status) and TG-2 (the shared poller) are built; the rest is the spec.
 
 - [Setup](#setup)
 - [Commands](#commands)
@@ -51,11 +51,11 @@ It must be an `https` URL, since the token is part of every request path; plain 
 
 | Command | Use |
 | --- | --- |
-| `/fl telegram` or `/fl telegram status` | Base URL host, token source (`keychain`, `env` or `none`; never the token), the bot's username (`getMe`), and paired `yes · user <id> (@name)` or `no`. |
-| `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`; a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
-| `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`) and stop a running pair. |
+| `/fl telegram` or `/fl telegram status` | Base URL host, token source (`keychain`, `env` or `none`; never the token), the bot's username (`getMe`), paired `yes · user <id> (@name)` or `no`, and the poller: `this session`, `session <id> (pid <n>)` or `none`, with `last poll <n> s ago`. |
+| `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`. The shared poller reads it (this session starts one when none runs); a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
+| `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`), stop a running pair and this session's poller; the others stop on their next round. |
 
-Nothing Telegram runs until one of these is typed. TG-2 onward add `/fl telegram on|off` per session.
+Until you pair, nothing Telegram runs: no poller, no Keychain read. Once paired, every lead session started afterwards joins the [shared poller](#polling-implementation-tg-2). TG-3 adds `/fl telegram on|off` per session.
 
 ## Design
 
@@ -72,7 +72,7 @@ Only one process may call `getUpdates` per token; a second gets `409 Conflict`.
 - When it exits, another session takes over. Telegram keeps updates for 24 h.
 - Any session sends messages itself.
 
-Until TG-2, `/fl telegram pair` runs its own short long poll (`allowed_updates: ["message"]`) for the code and confirms the offset of every update it reads.
+See [Polling implementation](#polling-implementation-tg-2) for the lock rules, files and failure handling.
 
 ### 3. Lifecycle
 
@@ -126,14 +126,53 @@ A module `pi-extension/telegram/` inside pi-flock, behind a narrow interface to 
 | `client.ts` | `createBotClient({ baseUrl, token })`: `call(method, params)`, JSON over `fetch`, `ok: false` → `TelegramError`, 429 waits `retry_after` (an abort stops the wait), a timeout per call, https only (loopback aside), no redirects, no calls under `NODE_DEBUG=undici`/`fetch`; `redact()`. |
 | `token.ts` | Keychain (`security find-generic-password -s pi-flock-telegram -w`, no shell), then the env var; cached in memory. |
 | `pairing.ts` | Pair codes, `waitForPair`, `pairing.json`, `isAllowed`. |
-| `command.ts` | `/fl telegram status\|pair\|revoke`. |
+| `command.ts` | `/fl telegram status\|pair\|revoke`; `startTelegram`/`stopTelegram` for the session hooks. |
+| `poller.ts` | The shared poller: lock, heartbeat, takeover, `getUpdates`, routing, pairing, 409 and network backoff. |
+| `inbox.ts` | `topics.json` (`registerTopic`, `closeTopic`), the session inboxes and `readInbox`. |
+| `files.ts` | 0600 files in 0700 directories, written through a temp file and a rename. |
+
+## Polling implementation (TG-2)
+
+Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it moves with `PI_CODING_AGENT_DIR`): directories `0700`, files `0600`.
+
+| File | Holds |
+| --- | --- |
+| `pairing.json` | `{ userId, chatId, username?, pairedAt }`. |
+| `pair-pending.json` | `{ codeHash, expiresAt }` while `/fl telegram pair` waits: the code's sha256, never the code. |
+| `poller.lock` | `{ pid, sessionId, heartbeatAt, lastPollAt?, instance }`: who polls. |
+| `offset.json` | `{ offset }`: the next update_id to ask for. |
+| `topics.json` | `{ "<threadId>": { sessionId, cwd, title, state: "open" \| "closed" } }`; TG-3 writes it (`registerTopic`, `closeTopic`). |
+| `inbox/<sessionId>.jsonl` | One update per line for that session; `inbox/_unrouted.jsonl` for the rest. |
+| `inbox/<sessionId>.cursor` | How far `readInbox(sessionId)` has read (bytes). |
+| `telegram.log` | Errors, the one 409 line, pairs and dropped updates (kind, `from.id`, chat type; never text). |
+
+**Who polls.** Lead sessions only, never child panes, and only while paired or while a pair is pending. A session paired after other leads started: those join at their next start (or `/reload`).
+
+**The lock.**
+
+- Taken by an exclusive create with its content in one step (a temp file linked to `poller.lock`).
+- The owner rewrites it every 5 s. It is stale after 20 s without a heartbeat, or when its pid is dead.
+- The other sessions check every 5 s. A stale lock is taken over by renaming a new one over it; the taker waits 6 s (longer than a heartbeat, so an owner that was only slow notices and aborts its poll), re-reads the lock and polls only if it is still its own.
+- An owner checks the lock before every `getUpdates` and on every heartbeat, and stops (aborting its poll) when it isn't its own, or when its own last heartbeat is older than 15 s (someone may have taken over).
+- On shutdown the owner aborts its poll and deletes the lock; another session takes over within 5 s.
+
+**Polling.** `getUpdates` with `timeout: 25` and `allowed_updates: ["message", "edited_message", "callback_query", "message_reaction"]`. Each batch goes to the inboxes first, then `offset.json`; a takeover resumes from `offset.json`. Delivery is at least once: a batch read again after a crash is skipped by update_id in each inbox. A poller that lost the lock while polling drops its batch; the new owner reads it again.
+
+**Errors.** 409 Conflict (another program polls the bot): one log line and one TUI notice, then a retry every 30 s with the lock kept. Other failures: back off 1 s, 2 s, 4 s … up to 60 s. Every error is redacted.
+
+**Filter and routing.**
+
+- `/pair <code>` in a private chat while a pair is pending is the poller's: the right code writes `pairing.json`, deletes `pair-pending.json` and replies `paired with pi-flock ✓`; a wrong one is dropped and logged. If the pending pair is gone or replaced while `pairing.json` is written (a revoke, a newer pair), the pairing is undone and nothing is sent.
+- Anything else must pass `isAllowed` (paired user, paired private chat); the rest is dropped without a reply.
+- An allowed update in a topic (`message_thread_id`; a button press: its message's) mapped to an open session goes to `inbox/<sessionId>.jsonl`. Without a topic, in an unknown or a closed one, it goes to `inbox/_unrouted.jsonl`; a closed topic also gets `session not running`, at most once per topic per 10 minutes (per poller). Reactions carry no topic: unrouted.
+- `readInbox(sessionId)` returns the complete lines written since its cursor and moves the cursor.
 
 ## Slices
 
 | Slice | Scope |
 | --- | --- |
 | TG-1 | Bot API client, token sources, pairing, revoke, status, `isAllowed`, `flock.telegram.baseUrl`. |
-| TG-2 | Shared poller: lock with heartbeat, takeover, routing by `message_thread_id` to session inboxes, dropped-update log. |
+| TG-2 | Shared poller: lock with heartbeat, takeover, routing by `message_thread_id` to session inboxes, dropped-update log, pairing on the poller. |
 | TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end. |
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters. |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins. |
