@@ -111,6 +111,8 @@ describe("QO-2: the panel", () => {
     assert.ok(plain.length, "narrower: the plain counts");
     for (const line of plain) assert.ok(!/[🥅❓💤🏁]/u.test(line) && !/\d🦆/u.test(line), line);
     for (const width of WIDTHS) assert.equal(visibleWidth(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL }))), width);
+    // TG-3b: and with the telegram switch, in each state.
+    for (const telegram of ["on", "off", "error"]) for (const width of WIDTHS) assert.equal(visibleWidth(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL, telegram } as any))), width);
   });
 
   it("width sweep 30–200: children, no children, goal, nested reviewers; exact width, one glyph column per render", async () => {
@@ -118,8 +120,10 @@ describe("QO-2: the panel", () => {
     // The lead's boot set the switch from flock.defaults (off in tests).
     setEmoji(true);
     const cases: Array<[string, () => string[][]]> = [
-      ["children", () => WIDTHS.map((width) => at(() => renderFlockPanelLines(flock(), width, PHASES, { flockOn: true, autoSpawn: true, goal: GOAL, recap: { text: "all good", timestamp: new Date(NOW).toISOString() } }, 60, ["main", "$0.12"])))],
+      ["children", () => WIDTHS.map((width) => at(() => renderFlockPanelLines(flock(), width, PHASES, { flockOn: true, autoSpawn: true, goal: GOAL, recap: { text: "all good", timestamp: new Date(NOW).toISOString() }, telegram: "on" } as any, 60, ["main", "$0.12"])))],
       ["no children", () => WIDTHS.map((width) => renderFlockPanelLines([], width, new Map(), { flockOn: true, autoSpawn: false }, 40, ["main"]))],
+      // TG-3b: the telegram switch in the one-line panel.
+      ["no children, telegram", () => WIDTHS.map((width) => renderFlockPanelLines([], width, new Map(), { flockOn: true, autoSpawn: false, telegram: "error" } as any, 40, ["main"]))],
       ["goal only", () => WIDTHS.map((width) => renderFlockPanelLines([], width, new Map(), { flockOn: true, autoSpawn: false, goal: GOAL }))],
       ["nested reviewer", () => WIDTHS.map((width) => renderFlockPanelLines([t.api, t.rv], width, t.phases, { flockOn: true, autoSpawn: false, reviewMode: "always" } as any))],
       ["top-level reviewer", () => WIDTHS.map((width) => at(() => renderFlockPanelLines([t.rv as any, ...flock().slice(1, 2)], width, new Map([...t.phases, ...PHASES]), { flockOn: true, autoSpawn: false } as any)))],
@@ -127,7 +131,7 @@ describe("QO-2: the panel", () => {
     for (const [kind, renders] of cases) {
       renders().forEach((lines, i) => {
         const width = WIDTHS[i];
-        const framed = kind === "no children" ? lines.every((line) => visibleWidth(line) <= width) : lines.every((line) => visibleWidth(line) === width);
+        const framed = kind.startsWith("no children") ? lines.every((line) => visibleWidth(line) <= width) : lines.every((line) => visibleWidth(line) === width);
         assert.ok(framed, `${kind} at ${width}:\n${lines.map(strip).join("\n")}`);
         const columns = new Set(lines.map(rowColumns).filter(Boolean).map((column) => JSON.stringify(column)));
         assert.ok(columns.size <= 1, `${kind} at ${width}: ${[...columns]}`);
@@ -170,7 +174,7 @@ async function reviewing() {
 /** The dashboard over the eight-state flock, its view built on every call as the lead's is. */
 function dashboard(tab: (typeof TABS)[number], selected: string = HOME) {
   const view = () => {
-    const base = at(() => dashboardView(flock(), { flockOn: true, autoSpawn: false, autoClose: true, reviewMode: "ask", reviewRounds: 1, goal: GOAL }, PHASES, []));
+    const base = at(() => dashboardView(flock(), { flockOn: true, autoSpawn: false, autoClose: true, reviewMode: "ask", reviewRounds: 1, goal: GOAL, telegram: "on" } as any, PHASES, []));
     return { ...base, events: () => [], now: () => NOW, timeline: (name: string) => buildTimeline({ name, entries: [] }) };
   };
   const settings = { view: () => ({ flockOn: true, autoSpawn: false, emoji: true }), change: () => true };
@@ -188,7 +192,7 @@ const listBadges = (lines: string[]) => lines.map(strip).flatMap((line) => {
 describe("QO-2: the dashboard", () => {
   it("the list, Home and the title wear the emoji glyphs, switches and goal badge", () => {
     const screen = dashboard("children").render(320).map(strip);
-    assert.match(screen[0], /^╭ 🦆 ● flock · \[🐥 Children\] .* · 🥅 goal active · ABC-1 · .* ○ autospawn \| ● autoclose \| review ask ×1 · , settings ╮$/);
+    assert.match(screen[0], /^╭ 🦆 ● flock · \[🐥 Children\] .* · 🥅 goal active · ABC-1 · .* ○ autospawn \| ● autoclose \| ● telegram \| review ask ×1 · , settings ╮$/);
     const list = screen.map((line) => line.split("│")[1] ?? "").filter((cell) => /\d› /.test(cell));
     assert.deepEqual(list.map((cell) => [...cell.trim()][3]), ["🧊", "❓", "🛂", "🛑", "🍳", "💤", "⏳", "🏁"]);
     assert.match(screen.join("\n"), / ⌂  {1,3}Home/);
@@ -278,11 +282,12 @@ describe("rv-24: emoji never change the layout", () => {
   });
 
   it("QO-3: the switches read the same with emoji on and off: panel, one-line panel, dashboard, Settings", () => {
-    const SWITCHES = /\S+ autospawn \| \S+ autoclose \| review .*?(?= ╮|$| · , settings)/u;
+    const SWITCHES = /\S+ autospawn \| \S+ autoclose \| \S+ telegram \| review .*?(?= ╮|$| · , settings)/u;
     const surfaces = () => {
-      const panel = { flockOn: true, autoSpawn: false, autoClose: true, reviewMode: "ask", reviewRounds: 1, goal: GOAL } as any;
+      // TG-3b: the telegram switch too, on every surface.
+      const panel = { flockOn: true, autoSpawn: false, autoClose: true, reviewMode: "ask", reviewRounds: 1, goal: GOAL, telegram: "error" } as any;
       const screen = dashboard("children").render(320);
-      const settings = new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, autoClose: true, emoji: true, recap: { on: true, delaySeconds: 60 } }), () => true, () => {}).lines();
+      const settings = new FlockSettings({ requestRender() {} }, () => ({ flockOn: true, autoSpawn: false, autoClose: true, emoji: true, recap: { on: true, delaySeconds: 60 }, telegram: "on" as const }), () => true, () => {}).lines();
       return {
         header: SWITCHES.exec(at(() => renderFlockPanelLines(flock().slice(0, 1), 200, PHASES, panel))[0])![0],
         oneLine: SWITCHES.exec(renderFlockPanelLines([], 120, new Map(), panel)[0])![0],
@@ -293,7 +298,8 @@ describe("rv-24: emoji never change the layout", () => {
       };
     };
     const on = surfaces();
-    assert.match(strip(on.header), /^○ autospawn \| ● autoclose \| review ask/);
+    assert.match(strip(on.header), /^○ autospawn \| ● autoclose \| ● telegram \| review ask/);
+    assert.ok(on.settings.some((row) => /telegram +● on/.test(strip(row))));
     setEmoji(false);
     assert.deepEqual(on, surfaces());
   });

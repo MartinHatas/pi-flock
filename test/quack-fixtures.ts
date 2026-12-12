@@ -56,7 +56,8 @@ export function busy(n: number): any[] {
  * state; the emoji panel's layout is plain's (body read without glyphs), or it shows no structure emoji.
  */
 export function layoutSweep(n: number) {
-  const panel = { flockOn: true, autoSpawn: false, goal: GOAL };
+  // TG-3b: the telegram switch on the header too.
+  const panel = { flockOn: true, autoSpawn: false, goal: GOAL, telegram: "on" } as any;
   const fleets = [busy, (count: number) => flock().slice(0, count)];
   // A height only sets the panel's line budget (panelLineBudget): one height per budget covers 10–40.
   const heights = [...new Map(Array.from({ length: 31 }, (_, i) => 10 + i).map((rows) => [panelLineBudget(rows), rows])).values()];

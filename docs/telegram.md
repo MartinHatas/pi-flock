@@ -183,6 +183,27 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 - **Errors.** Bot API errors never reach the session: each is logged (redacted) in `telegram.log` and shown at most once a minute. A failed `on` says why.
 - **Revoke** stops publishing; the saved topic stays for the next pairing.
 
+## The telegram switch (TG-3b)
+
+The lead's switches carry this session's Telegram state after autoclose, in the panel header, the one-line panel, the dashboard's top edge and Home, and the Settings tab:
+
+```
+╭ 🦆 ● flock · 1 working · 1 asking ──── ○ autospawn | ● autoclose | ● telegram | review ask ×1 ╮
+```
+
+| Switch | Meaning |
+| --- | --- |
+| green `● telegram` | This session publishes to its topic. |
+| dim `○ telegram` | Paired (or a token is known) but not publishing: never `on`, or `off`. |
+| red `● telegram` | Publishing, and the last Telegram call failed: the card or the topic, or the poller (409, network). The next success clears it. |
+| no switch | No pairing and no token known; child panes. |
+
+- A token counts as known when this process found one already (a `/fl telegram` command) or `PI_FLOCK_TELEGRAM_TOKEN` is set; the switch never runs the Keychain.
+- The Settings row toggles through `/fl telegram on|off`; unpaired, `on` explains `/fl telegram pair`.
+- It is read with the panel's state (once per slow tick and on changes), not on every frame, and drops with the other switches when the line is short.
+- `/fl telegram status.` (a trailing `.`, `,` or `!`) is `status`; so is any `/fl` action word with one.
+- A reply that isn't the Bot API (a filter's page, a wrong host) names the host and the setting: `Telegram getMe: api.telegram.org answered HTTP 403 (not a Bot API reply): is flock.telegram.baseUrl set to your proxy? (config.json)`.
+
 ## Slices
 
 | Slice | Scope |

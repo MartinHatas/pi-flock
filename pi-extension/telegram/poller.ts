@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { BotClient, TelegramError } from "./client.ts";
 import { createExclusive, logLine, privateDir, readJson, writePrivate } from "./files.ts";
+import { telegramFailed, telegramOk } from "./health.ts";
 import { appendToInbox, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
 import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Update } from "./pairing.ts";
 
@@ -304,6 +305,7 @@ export class Poller {
     if (abort.signal.aborted) return;
     this.backoff = 0;
     this.conflict = false;
+    telegramOk("poller");
     if (!updates.length) {
       // A proxy that answers at once instead of long-polling must not spin.
       const left = this.t.minPollMs - (Date.now() - started);
@@ -327,6 +329,7 @@ export class Poller {
     if (error.code === 409) {
       // Telegram ends the older of two polls with 409: ours, when the lock went to someone else.
       if (!this.isMine(readLock(this.dir))) return this.lose();
+      telegramFailed("poller");
       if (!this.conflict) this.log(`getUpdates 409 Conflict: another consumer polls this bot; retrying every ${this.t.conflictMs / 1000} s`);
       this.conflict = true;
       if (!this.conflictNoticed) {
@@ -335,6 +338,7 @@ export class Poller {
       }
       return this.sleep(this.t.conflictMs);
     }
+    telegramFailed("poller");
     this.backoff = Math.min(this.backoff ? this.backoff * 2 : this.t.backoffMs, this.t.maxBackoffMs);
     this.log(`getUpdates failed, retrying in ${this.backoff} ms: ${error.message}`);
     return this.sleep(this.backoff);

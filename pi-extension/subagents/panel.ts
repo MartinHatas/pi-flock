@@ -3,7 +3,7 @@ import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_I
 import { fitsWithBits, frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
 import { emojiOn, fitted, flair, glyphsOn, plainGlyphs, plainly, prefixed, QUACK, QUIPS, sameLayout, slot } from "./flair.ts";
-import { glyphOf, LEGEND_EMOJI_WIDTH, paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, stillMotion, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { glyphOf, LEGEND_EMOJI_WIDTH, paint, telegramSwitch, type TelegramSwitch, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, stillMotion, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
@@ -238,12 +238,12 @@ const PANEL_HINT = "/fl to open the dashboard";
 /** Narrowest snippet worth showing inline after a row's identity. */
 const MIN_INLINE_SNIPPET = 16;
 /** What the panel and dashboard need beyond the children: goal, the lead's latest recap and the three switches. */
-type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; reviewRounds?: number; leadEdits?: string };
+type PanelState = { goal?: Goal; recap?: { text: string; timestamp: string }; flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; reviewRounds?: number; leadEdits?: string; telegram?: TelegramSwitch };
 const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paused: "interrupted", complete: "done" };
 
-/** `● autospawn | ○ autoclose | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
+/** `● autospawn | ○ autoclose | ● telegram | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
 const panelSwitches = (panel: PanelState) =>
-  `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
+  `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose${telegramSwitch(panel.telegram)} | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
 /**
  * Bold `🦆 ● flock`: the duck, flock mode's dot, the name; the same with emoji on (QO-3). `pad`: what the
  * waddle's frame leaves over, after the name, so the title keeps its width between frames.
@@ -633,6 +633,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     flockOn: panel.flockOn,
     autoSpawn: panel.autoSpawn,
     autoClose: !!panel.autoClose,
+    ...(panel.telegram ? { telegram: panel.telegram } : {}),
     reviewMode: panel.reviewMode ?? "off",
     // DT-1: the dashboard builds a child's timeline when its selection or this stamp changes.
     timeline: (name) => childTimeline(name, closed),

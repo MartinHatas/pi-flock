@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId, type OverlayHandle } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
-import { ACCENT, glyphOf, LEGEND_EMOJI_WIDTH, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, switchDot, type StatePhase } from "./palette.ts";
+import { ACCENT, glyphOf, LEGEND_EMOJI_WIDTH, PALETTE, paintReviewMode, RESET, REPORTED_PALETTE, REVIEW_PALETTE, switchDot, telegramSwitch, type StatePhase, type TelegramSwitch } from "./palette.ts";
 import { displayPath, hangingWrap, humanIds, oneLine, textMatch } from "./display.ts";
 import { copyText } from "./clipboard.ts";
 import { frameEdge } from "./frame.ts";
@@ -103,6 +103,8 @@ export type DashboardView = {
   flockOn: boolean;
   autoSpawn: boolean;
   autoClose?: boolean;
+  /** TG-3b: this session's Telegram switch; absent without Telegram. */
+  telegram?: TelegramSwitch;
   /** Review gate mode in effect. */
   reviewMode?: string;
   /** Reviews per fix loop (Infinity: unlimited). */
@@ -1118,7 +1120,7 @@ export class FlockDashboard {
       case "goal": return this.goalTab(view, width);
       case "settings": {
         const panel = this.settingsPanel();
-        const row = panel ? SETTINGS_ROWS.indexOf(panel.row) : -1;
+        const row = panel ? panel.index : -1;
         return { heading: both(() => flair(`${TAB_EMOJI.settings} Settings`, "⚙ Settings")), lines: panel?.lines(width) ?? [dim("Settings are unavailable here.")], ...(row >= 0 ? { cursor: { start: row, end: row } } : {}), keys: [keyItem("↑↓", "choose"), keyItem("Space/←→", "change")], hint: SETTINGS_HINT, hintRight: SETTINGS_SHORTCUTS };
       }
       default: return { heading: both(() => prefixed(TAB_EMOJI.legend, "Legend · what the colours mean")), lines: wrapAll(view.legend?.(width) ?? [], width), keys: [keyItem("↑↓", "scroll")], hint: "↑↓ PgUp/Dn Home/End scroll · Esc back" };
@@ -1331,8 +1333,8 @@ function tabBar({ tab: current, filters }: Pick<DashboardPlace, "tab" | "filters
 const FILTER_HINT = "type to filter · Enter keep · Esc clear";
 
 /** The switches on the top edge and in Home; flock mode's dot is in the title (`🦆 ● flock`). */
-const switchesLine = (view: DashboardView) =>
-  `${switchDot(view.autoSpawn)} autospawn | ${switchDot(!!view.autoClose)} autoclose | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
+export const switchesLine = (view: Pick<DashboardView, "autoSpawn" | "autoClose" | "telegram" | "reviewMode" | "reviewRounds">) =>
+  `${switchDot(view.autoSpawn)} autospawn | ${switchDot(!!view.autoClose)} autoclose${telegramSwitch(view.telegram)} | review ${reviewSwitch(view.reviewMode, view.reviewRounds)} ${dim("· , settings")}`;
 
 /** What the Feed reads, from this frame's view. */
 const feedSource = (view: DashboardView): FeedSource => ({

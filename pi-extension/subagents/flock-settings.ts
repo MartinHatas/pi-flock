@@ -1,5 +1,5 @@
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { ACCENT, PALETTE, paintReviewMode, RESET, switchDot } from "./palette.ts";
+import { ACCENT, paint, PALETTE, paintReviewMode, RESET, switchDot, type TelegramSwitch } from "./palette.ts";
 import { REVIEW_MODES, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { TRANSCRIPT_MODES, type TranscriptMode } from "./transcript.ts";
 import { flair, QUACK, sameLayout } from "./flair.ts";
@@ -9,8 +9,10 @@ import { flair, QUACK, sameLayout } from "./flair.ts";
  * change it; each change runs at once through flock-command.ts, which owns the host setters. It only draws and routes keys.
  */
 
-export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "review", "rounds", "recap", "transcript", "emoji"] as const;
+export const SETTINGS_ROWS = ["delegate", "autospawn", "autoclose", "telegram", "review", "rounds", "recap", "transcript", "emoji"] as const;
 export type SettingsRow = (typeof SETTINGS_ROWS)[number];
+/** The rows shown: TG-3b's telegram row only where its switch shows (paired, or a token known; never in a child). */
+export const settingRows = (view: Pick<SettingsView, "telegram">): SettingsRow[] => SETTINGS_ROWS.filter((row) => row !== "telegram" || !!view.telegram);
 export type SettingsView = {
   flockOn: boolean;
   autoSpawn: boolean;
@@ -22,6 +24,8 @@ export type SettingsView = {
   transcript?: TranscriptMode;
   /** QO-1: emoji and jokes in the UI (on by default). */
   emoji?: boolean;
+  /** TG-3b: this session's Telegram publishing; absent without Telegram. */
+  telegram?: TelegramSwitch;
 };
 /** `step`: +1 for Space and →, -1 for ←; a toggle flips either way. */
 export type SettingsChange = { row: SettingsRow; step: 1 | -1 };
@@ -51,6 +55,7 @@ export function settingValue(row: SettingsRow, view: SettingsView): string {
     case "delegate": return dot(view.flockOn);
     case "autospawn": return dot(view.autoSpawn);
     case "autoclose": return dot(!!view.autoClose);
+    case "telegram": return view.telegram === "error" ? `${paint("failed", "●")} on · last call failed` : dot(view.telegram === "on");
     case "review": {
       const current = view.reviewMode ?? "off";
       return REVIEW_MODES.map((mode) => (mode === current ? `[${paintReviewMode(mode)}]` : dim(mode))).join("  ");
@@ -63,7 +68,8 @@ export function settingValue(row: SettingsRow, view: SettingsView): string {
 }
 
 export class FlockSettings {
-  private index: number;
+  /** The selected row by name: the telegram row can come and go under it. */
+  private selected: SettingsRow;
   private readonly tui: { requestRender(): void };
   private readonly view: () => SettingsView;
   /** Applies a change in place; false: it needs a dialog first (delegate off asks), so the dashboard closes for it. */
@@ -81,23 +87,29 @@ export class FlockSettings {
     this.view = view;
     this.change = change;
     this.ask = ask;
-    this.index = Math.max(0, SETTINGS_ROWS.indexOf(selected));
+    this.selected = selected;
   }
 
   /** The selected row, so the dashboard reopens on it (DX-9). */
   get row(): SettingsRow {
-    return SETTINGS_ROWS[this.index];
+    return settingRows(this.view()).includes(this.selected) ? this.selected : "delegate";
+  }
+
+  /** The selected row's line. */
+  get index(): number {
+    return settingRows(this.view()).indexOf(this.row);
   }
 
   handleInput(data: string) {
     if (matchesKey(data, "up") || matchesKey(data, "down") || data === "k" || data === "j") {
       const step = matchesKey(data, "up") || data === "k" ? -1 : 1;
-      this.index = Math.max(0, Math.min(SETTINGS_ROWS.length - 1, this.index + step));
+      const rows = settingRows(this.view());
+      this.selected = rows[Math.max(0, Math.min(rows.length - 1, this.index + step))];
       return this.tui.requestRender();
     }
     const step = matchesKey(data, "left") ? -1 : matchesKey(data, "right") || matchesKey(data, "space") || data === " " ? 1 : 0;
     if (!step) return;
-    const change = { row: SETTINGS_ROWS[this.index], step } as const;
+    const change = { row: this.row, step } as const;
     if (!this.change(change)) return this.ask(change);
     this.tui.requestRender();
   }
@@ -109,8 +121,9 @@ export class FlockSettings {
   lines(width = Infinity): string[] {
     const view = this.view();
     const cut = (line: string) => (width === Infinity ? line : truncateToWidth(line, width, "…"));
-    return sameLayout(() => SETTINGS_ROWS.map((row, i) => {
-      const mark = i === this.index ? `${ACCENT}${BOLD}›${RESET}` : " ";
+    const selected = this.row;
+    return sameLayout(() => settingRows(view).map((row) => {
+      const mark = row === selected ? `${ACCENT}${BOLD}›${RESET}` : " ";
       // Autospawn and the review gate need delegate on; their setters say so.
       const name = !view.flockOn && (row === "autospawn" || row === "review" || row === "rounds") ? dim(row.padEnd(12)) : row.padEnd(12);
       const line = ` ${mark} ${name} ${settingValue(row, view)}`;

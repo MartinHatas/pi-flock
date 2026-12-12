@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
+import { telegramFailed, telegramOk } from "./health.ts";
 import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
 
 /**
@@ -100,6 +101,11 @@ export class TopicSession {
 
   get topic(): TopicState | undefined {
     return this.state;
+  }
+
+  /** TG-3b: publishing from this process now (the `telegram` switch's green). */
+  get publishing(): boolean {
+    return this.active && !!this.state?.enabled;
   }
 
   /**
@@ -251,10 +257,12 @@ export class TopicSession {
       try {
         await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML" });
         this.lastText = text;
+        telegramOk("topic");
         return;
       } catch (error) {
         if (notModified(error)) {
           this.lastText = text;
+          telegramOk("topic");
           return;
         }
         if (!cardGone(error)) throw error;
@@ -265,6 +273,7 @@ export class TopicSession {
     this.lastText = text;
     this.save();
     await client.call("pinChatMessage", { chat_id: chatId, message_id: sent.message_id, disable_notification: true });
+    telegramOk("topic");
   }
 
   private save() {
@@ -281,6 +290,7 @@ export class TopicSession {
   private problem(what: string, error: unknown) {
     const message = (error as Error).message;
     logLine(this.o.dir, `topic ${what} failed: ${message}`);
+    telegramFailed("topic");
     if (Date.now() - this.lastNoticeAt < NOTICE_EVERY_MS) return;
     this.lastNoticeAt = Date.now();
     this.o.notify(`Telegram: ${what} failed: ${message} (details in telegram.log)`, "warning");

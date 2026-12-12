@@ -116,7 +116,8 @@ export function createBotClient(options: {
     try {
       return { reply: JSON.parse(text) as BotReply, status: response.status };
     } catch {
-      throw fail(method, `HTTP ${response.status}, not a Bot API reply`, response.status);
+      // TG-3b: a filter or a wrong host answers with a page of its own: say which host, and where it is set.
+      throw fail(method, `${new URL(base).host} answered HTTP ${response.status} (not a Bot API reply): is flock.telegram.baseUrl set to your proxy? (config.json)`, response.status);
     }
   }
 

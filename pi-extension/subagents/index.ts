@@ -117,7 +117,9 @@ import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolW
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, recordEvent, toolEvent, unreadChildren } from "./events.ts";
-import { runTelegram, startTelegram, stopTelegram, type TelegramDeps } from "../telegram/command.ts";
+import { runTelegram, startTelegram, stopTelegram, telegramIndicator, type TelegramDeps } from "../telegram/command.ts";
+import { onTelegramChange } from "../telegram/health.ts";
+import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -313,6 +315,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
+  /** TG-3b: the `telegram` switch, read with the panel state (once per slow tick and on changes), never per frame. */
+  let telegramState: TelegramSwitch | undefined;
+  const refreshTelegramSwitch = () => (telegramState = telegramIndicator());
+  onTelegramChange(() => updateWidget());
   registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
@@ -326,6 +332,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       reviewMode: reviewGate.mode,
       reviewRounds: reviewGate.maxRounds,
       leadEdits: leadRole.editsLabel(),
+      ...(refreshTelegramSwitch() ? { telegram: telegramState } : {}),
     };
   });
   // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
@@ -1139,6 +1146,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         autoClose,
         reviewMode: reviewGate.mode,
         reviewRounds: reviewGate.maxRounds,
+        ...(telegramState ? { telegram: telegramState } : {}),
         recap: recap?.settings(),
         transcript: transcriptMode(),
         emoji: emojiOn(),
@@ -1149,7 +1157,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       await recap?.(args, ctx);
       if (/^\s*(on|off)\s*$/i.test(args)) saveSettings();
     },
-    telegram: (ctx, args) => runTelegram(args, ctx.ui, telegramDeps(ctx)),
+    telegram: async (ctx, args) => {
+      await runTelegram(args, ctx.ui, telegramDeps(ctx));
+      updateWidget();
+    },
     focus: (ctx, name) => {
       const child = findChild(ctx, name);
       if (!child) return;
