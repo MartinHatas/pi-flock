@@ -1,64 +1,53 @@
-import { randomInt } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { linkSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { BotClient } from "./client.ts";
+import { dirname, join } from "node:path";
+import { readJson, writePrivate } from "./files.ts";
 
 /**
  * TG-1: pairing. `/fl telegram pair` shows a one-time code; the user sends `/pair <code>` to the bot in a private chat,
  * and that user and chat become the only ones flock listens to (`isAllowed`). Saved in `~/.pi/flock/telegram/pairing.json`.
+ * TG-2: the shared poller reads the `/pair` message (poller.ts), against the pending pair below.
  */
 
-export const TELEGRAM_DIR = join(homedir(), ".pi", "flock", "telegram");
+/** `~/.pi/flock/telegram`, beside Pi's agent dir: it moves with PI_CODING_AGENT_DIR (the tests' hermetic dir included). */
+export const TELEGRAM_DIR = join(dirname(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent")), "flock", "telegram");
 export const PAIR_CODE_TTL_MS = 10 * 60_000;
 /** Lowercase letters and digits a phone keyboard types without Shift, minus look-alikes (0/o, 1/l/i). */
 const CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const CODE_LENGTH = 8;
-/** One getUpdates long poll, in seconds. */
-const POLL_SECONDS = 25;
 export const PAIRED_REPLY = "paired with pi-flock ✓";
 
 export type Pairing = { userId: number; chatId: number; username?: string; pairedAt: string };
-export type PairCode = { code: string; expiresAt: number; used: boolean };
-export type PairResult = { status: "paired"; pairing: Pairing; replyError?: string } | { status: "expired" | "used" | "aborted" };
+export type PairCode = { code: string; expiresAt: number };
 
 type Chat = { id: number; type: string };
 type User = { id: number; username?: string };
-type Message = { text?: string; from?: User; chat: Chat };
+type Message = { text?: string; from?: User; chat: Chat; message_thread_id?: number };
 /** The parts of a Bot API Update flock reads. */
 export type Update = {
   update_id: number;
   message?: Message;
   edited_message?: Message;
-  callback_query?: { id?: string; from: User; message?: { chat: Chat } };
+  callback_query?: { id?: string; from: User; message?: { chat: Chat; message_thread_id?: number } };
+  message_reaction?: { chat: Chat; user?: User };
 };
 
-export const newPairCode = (now = Date.now()): PairCode => ({
+export const newPairCode = (now = Date.now(), ttlMs = PAIR_CODE_TTL_MS): PairCode => ({
   code: Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join(""),
-  expiresAt: now + PAIR_CODE_TTL_MS,
-  used: false,
+  expiresAt: now + ttlMs,
 });
 
 const pairingFile = (dir: string) => join(dir, "pairing.json");
 
 export function readPairing(dir = TELEGRAM_DIR): Pairing | undefined {
-  try {
-    const saved = JSON.parse(readFileSync(pairingFile(dir), "utf8"));
-    return Number.isSafeInteger(saved?.userId) && Number.isSafeInteger(saved?.chatId) ? saved : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return undefined;
-    throw error;
-  }
+  const saved = readJson<Pairing>(pairingFile(dir));
+  return Number.isSafeInteger(saved?.userId) && Number.isSafeInteger(saved?.chatId) ? saved : undefined;
 }
 
 /** Directory 0700, file 0600, written through a temp file and a rename. */
 export function savePairing(dir: string, pairing: Pairing): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const temp = `${pairingFile(dir)}.tmp`;
-  rmSync(temp, { force: true });
-  writeFileSync(temp, `${JSON.stringify(pairing, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, pairingFile(dir));
+  writePrivate(pairingFile(dir), `${JSON.stringify(pairing, null, 2)}\n`);
 }
 
 /** Deletes the pairing; false when there was none. */
@@ -68,10 +57,11 @@ export function clearPairing(dir = TELEGRAM_DIR): boolean {
   return had;
 }
 
-/** The update's sender and chat: a message, an edited message or a button press. */
-const origin = (update: Update): { from?: User; chat?: Chat } => {
+/** The update's sender and chat: a message, an edited message, a button press or a reaction. */
+export const origin = (update: Update): { from?: User; chat?: Chat } => {
   const message = update.message ?? update.edited_message;
   if (message) return { from: message.from, chat: message.chat };
+  if (update.message_reaction) return { from: update.message_reaction.user, chat: update.message_reaction.chat };
   return { from: update.callback_query?.from, chat: update.callback_query?.message?.chat };
 };
 
@@ -81,57 +71,77 @@ export function isAllowed(update: Update, pairing: Pairing | undefined): boolean
   return !!pairing && chat?.type === "private" && from?.id === pairing.userId && chat.id === pairing.chatId;
 }
 
-/** `/pair <code>` or `/pair@<bot> <code>` with exactly this code, in a private chat. */
-const pairsWith = (update: Update, code: string) => {
+/** The code typed in a private `/pair <code>` (or `/pair@<bot> <code>`) message, else undefined. */
+export function pairCodeIn(update: Update): string | undefined {
   const message = update.message;
-  const typed = message?.text?.trim().match(/^\/pair(?:@\w+)?\s+(\S+)$/)?.[1];
-  return message?.chat.type === "private" && !!message.from && typed === code;
-};
+  if (message?.chat.type !== "private" || !message.from) return undefined;
+  return message.text?.trim().match(/^\/pair(?:@\w+)?\s+(\S+)$/)?.[1];
+}
 
 /**
- * Long-polls getUpdates (messages only) until `/pair <code>` arrives, the code expires or `signal` aborts. Every update
- * it reads is confirmed (offset), the match too; others are ignored without a reply. Until TG-2's shared poller.
+ * TG-2: a pair in progress, for the shared poller (whichever session runs it): the code's sha256 and its expiry, never
+ * the code. `/fl telegram pair` writes it; the poller pairs on a match and deletes it; revoke and cancel delete it.
  */
-export async function waitForPair(client: BotClient, code: PairCode, options: { dir?: string; signal?: AbortSignal; pollSeconds?: number } = {}): Promise<PairResult> {
-  const { dir = TELEGRAM_DIR, signal, pollSeconds = POLL_SECONDS } = options;
-  if (code.used) return { status: "used" };
-  let offset: number | undefined;
-  const confirm = (next: number) => client.call("getUpdates", { offset: next, timeout: 0, limit: 1, allowed_updates: ["message"] }, { signal });
+export type PendingPair = { codeHash: string; expiresAt: number };
+export const hashCode = (code: string) => createHash("sha256").update(code).digest("hex");
+const pendingFile = (dir: string) => join(dir, "pair-pending.json");
+
+export function writePendingPair(dir: string, code: Pick<PairCode, "code" | "expiresAt">): PendingPair {
+  const pending = { codeHash: hashCode(code.code), expiresAt: code.expiresAt };
+  writePrivate(pendingFile(dir), `${JSON.stringify(pending)}\n`);
+  return pending;
+}
+
+export function readPendingPair(dir = TELEGRAM_DIR): PendingPair | undefined {
+  const pending = readJson<PendingPair>(pendingFile(dir));
+  return typeof pending?.codeHash === "string" && typeof pending.expiresAt === "number" ? pending : undefined;
+}
+
+/** Deletes the pending pair: only the one with `codeHash` when given (a newer pair stays). True when one was deleted. */
+export function clearPendingPair(dir = TELEGRAM_DIR, codeHash?: string): boolean {
+  const pending = readPendingPair(dir);
+  if (!pending || (codeHash !== undefined && pending.codeHash !== codeHash)) return false;
+  rmSync(pendingFile(dir), { force: true });
+  return true;
+}
+
+/**
+ * rv-26: takes the pending pair if it is still `codeHash`'s, in one rename (a revoke or a newer pair in another pane
+ * can't slip in between). True only when this call removed it. Someone else's pending pair goes back in place.
+ */
+export function consumePendingPair(dir: string, codeHash: string): boolean {
+  const taken = `${pendingFile(dir)}.${randomUUID()}.taken`;
   try {
-    for (;;) {
-      if (signal?.aborted) return { status: "aborted" };
-      const left = code.expiresAt - Date.now();
-      if (left <= 0) {
-        // The last batch read is confirmed, so TG-2's poller never sees it again.
-        if (offset !== undefined) await confirm(offset);
-        return { status: "expired" };
-      }
-      const timeout = Math.min(pollSeconds, Math.ceil(left / 1000));
-      const updates = await client.call<Update[]>("getUpdates", { offset, timeout, allowed_updates: ["message"] }, { timeoutMs: (timeout + 10) * 1000, signal });
-      let match: Update | undefined;
-      for (const update of updates) {
-        offset = update.update_id + 1;
-        if (!match && Date.now() <= code.expiresAt && pairsWith(update, code.code)) match = update;
-      }
-      if (!match) continue;
-      // A cancel (new pair, revoke) that landed with this batch: nothing is written.
-      if (signal?.aborted) return { status: "aborted" };
-      code.used = true;
-      const { from, chat } = match.message as Required<Message>;
-      const pairing: Pairing = { userId: from.id, chatId: chat.id, ...(from.username ? { username: from.username } : {}), pairedAt: new Date().toISOString() };
-      savePairing(dir, pairing);
-      try {
-        // Confirms the batch the match came in, then says so in the chat.
-        await confirm(offset!);
-        await client.call("sendMessage", { chat_id: chat.id, text: PAIRED_REPLY }, { signal });
-      } catch (error) {
-        if (signal?.aborted) return { status: "aborted" };
-        return { status: "paired", pairing, replyError: (error as Error).message };
-      }
-      return { status: "paired", pairing };
-    }
+    renameSync(pendingFile(dir), taken);
   } catch (error) {
-    if (signal?.aborted) return { status: "aborted" };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+  try {
+    if (readJson<PendingPair>(taken)?.codeHash === codeHash) return true;
+    try {
+      // Back in place, unless an even newer pair was written meanwhile.
+      linkSync(taken, pendingFile(dir));
+    } catch {}
+    return false;
+  } finally {
+    rmSync(taken, { force: true });
+  }
+}
+
+/**
+ * The poller's side of a matching `/pair <code>`: saves the pairing, then consumes the pending pair. When the consume
+ * fails (revoked, or replaced by a newer pair, between the two), the pairing is rolled back and undefined returned:
+ * no "paired" reply. `afterSave` lets a test put a revoke in between.
+ */
+export function pairOnCode(dir: string, pending: PendingPair, from: User, chat: { id: number }, afterSave?: () => void): Pairing | undefined {
+  const previous = readPairing(dir);
+  const pairing: Pairing = { userId: from.id, chatId: chat.id, ...(from.username ? { username: from.username } : {}), pairedAt: new Date().toISOString() };
+  savePairing(dir, pairing);
+  afterSave?.();
+  if (consumePendingPair(dir, pending.codeHash)) return pairing;
+  // A newer pair keeps the pairing from before it; a revoke leaves none.
+  if (readPendingPair(dir) && previous) savePairing(dir, previous);
+  else clearPairing(dir);
+  return undefined;
 }
