@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Changed: the waddling duck (`🦆·· ● flock`) is gone; a fixed 1-column slot between the duck and the dot shows the rows' braille spinner while a child works (`🦆⠋● flock`) and a space otherwise or under reduced motion (`🦆 ● flock`), so `● flock` no longer shifts (panel header, dashboard title; emoji on and off).
 - Added: a `telegram` switch after autoclose (panel header, one-line panel, dashboard top edge and Home, Settings): green `● telegram` while this session publishes to its Telegram topic, dim `○` when paired but not publishing, red `●` while publishing and the last Telegram call failed (card, topic, poller 409 or network; the next success clears it). Not shown without a pairing or a known token, nor in child panes. The Settings row runs `/fl telegram on|off` (unpaired: says to pair first).
 - Fixed: a Telegram reply that isn't the Bot API (a corporate filter's page, a wrong host) said only `HTTP 403, not a Bot API reply`; it now names the host and asks whether `flock.telegram.baseUrl` is set to your proxy in config.json.
 - Fixed: `/fl telegram status.` (and any `/fl` action word with a trailing `.`, `,` or `!`) was `Unknown`.

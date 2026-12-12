@@ -70,9 +70,6 @@ export const SLOW_WIDGET_TICK_MS = 1000;
 /** Spinner frame derived from wall-clock time, so every render and test agrees. */
 const spinnerFrame = (now: number) => SPINNER_FRAMES[Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
 const MAX_DETAILED_WIDGET_ROWS = 6;
-/** The waddle: the duck and its steps; the name after it takes the padding, so the dot stays one space from the duck (rv-24). */
-const DUCK_FRAMES = ["🦆", "🦆·", "🦆··"];
-const DUCK_FRAME_MS = 400;
 /** The panel's height, frame included: at most this many lines, and at most a third of the terminal. */
 const MAX_PANEL_LINES = 10;
 
@@ -119,7 +116,7 @@ export function formatStateCounts(states: WidgetState[], short?: { now: number }
     .map((word) => [WIDGET_STATE_ORDER.find((state) => WIDGET_STATE_NAMES[state] === word)!, states.filter((s) => WIDGET_STATE_NAMES[s] === word).length] as const)
     .filter(([, n]) => n > 0)
     .map(([state, n]) => {
-      // QO-2: a working count reads `1🦆`: the duck waddles while a child works.
+      // QO-2: a working count reads `1🦆`: the duck's spinner turns while a child works.
       const text = short ? `${n}${glyphsOn() && WIDGET_PHASE[state] === "working" ? QUACK.duck : widgetGlyph(state, short.now)}` : `${n} ${WIDGET_STATE_NAMES[state]}`;
       return paintAfter === undefined ? text : `${stateSwatch(state).ansi}${text}${paintAfter}`;
     })
@@ -162,7 +159,7 @@ export function legendLines(width = Infinity): string[] {
   // QO-1: what the other emoji mean. A line too wide for the tab is left out.
   return [...key, ...(emojiOn() ? ["", ...[
     `${BOLD}Quack Ops${RST}  decoration only (, → emoji)`,
-    `${QUACK.duck} waddles: a child works   ${QUACK.hatched} launched`,
+    `${QUACK.duck}⠋ the duck's spinner: a child works   ${QUACK.hatched} launched`,
     `${widgetGlyph("stalled", 0, true)} stalled   ${widgetGlyph("starting", 0, true)} launching   ${reviewGlyph({ phase: "skipped", text: REVIEW_CAP_TEXT })} review cap`,
     `${QUACK.nest} worktree   ${QUACK.feather} closed`,
     `${QUACK.goal} goal active   ${QUACK.quiet} goal paused   ${QUACK.trophy} goal done, all checks`,
@@ -244,17 +241,12 @@ const GOAL_PHASE: Record<Goal["status"], StatePhase> = { active: "working", paus
 /** `● autospawn | ○ autoclose | ● telegram | review ask`; flock mode's dot sits in the name (`🦆 ● flock`). */
 const panelSwitches = (panel: PanelState) =>
   `${switchDot(panel.autoSpawn)} autospawn | ${switchDot(!!panel.autoClose)} autoclose${telegramSwitch(panel.telegram)} | review ${reviewSwitch(panel.reviewMode, panel.reviewRounds)}`;
-/**
- * Bold `🦆 ● flock`: the duck, flock mode's dot, the name; the same with emoji on (QO-3). `pad`: what the
- * waddle's frame leaves over, after the name, so the title keeps its width between frames.
- */
-const flockName = ([duck, pad]: readonly [string, string], on: boolean) => `${BOLD}${duck}${RST} ${switchDot(on)} ${BOLD}flock${RST}${pad}`;
+/** Bold `🦆 ● flock`: the duck, its one-column activity slot (QO-4), flock mode's dot, the name; the same with emoji on (QO-3). */
+const flockName = (slot: string, on: boolean) => `${BOLD}🦆${slot}${RST}${switchDot(on)} ${BOLD}flock${RST}`;
 
-/** The duck waddles while a child works; still otherwise and under reduced motion. */
-function panelDuck(states: WidgetState[], now: number, still = reducedMotion()): readonly [string, string] {
-  const working = !still && states.some((state) => WIDGET_PHASE[state] === "working");
-  const frame = Math.floor(now / DUCK_FRAME_MS) % DUCK_FRAMES.length;
-  return working ? [DUCK_FRAMES[frame], " ".repeat(DUCK_FRAMES.length - 1 - frame)] : ["🦆", ""];
+/** QO-4: the duck's slot, always one column so `● flock` never moves: the rows' spinner while a child works, else a space (and under reduced motion). */
+function duckSlot(states: WidgetState[], now: number, still = reducedMotion()): string {
+  return !still && states.some((state) => WIDGET_PHASE[state] === "working") ? spinnerFrame(now) : " ";
 }
 
 /** Header title: duck, flock mode's dot and name, the goal badge (HL-2: its status, never the objective), the state counts (glyph counts when `short`) and DX-3's `• N unread` (`•N` when `short`). */
@@ -262,7 +254,7 @@ function panelTitle(states: WidgetState[], now: number, panel: PanelState, opts:
   const counts = states.length ? formatStateCounts(states, opts.short ? { now } : undefined, RST) : flair(QUIPS.quietPond, "no children");
   const badge = panel.goal && opts.badge !== false ? paint(GOAL_PHASE[panel.goal.status], goalBadgeLabel(panel.goal)) : "";
   const unread = opts.unread !== false ? unreadChildren().length : 0;
-  return [opts.name !== false ? flockName(panelDuck(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `${flair(QUACK.unread, "•")} ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
+  return [opts.name !== false ? flockName(duckSlot(states, now), panel.flockOn) : "", badge, counts, unread ? `${BOLD}${opts.short ? `•${unread}` : `${flair(QUACK.unread, "•")} ${unread} unread`}${RST}` : ""].filter(Boolean).join(" · ");
 }
 
 /** Top border; when the title doesn't fit, drop the name, then abbreviate counts and unread to glyphs, then drop the goal badge, then `•N`, then truncate; the switches stay. */
@@ -538,7 +530,7 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
-    const text = fitted(() => `${flockName(["🦆", ""], true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, (rich) => fitsWithBits(rich, stats, width - 1));
+    const text = fitted(() => `${flockName(" ", true)} · ${flair(QUIPS.quietPond, "no children")} · ${panelSwitches(panel)} · ${ICON_DIM}/fl${RST}`, (rich) => fitsWithBits(rich, stats, width - 1));
     const line = lineWithBits(text, stats, width);
     // Unframed and dim, like the one-line panel it sits under.
     return recap ? [line, `${ICON_DIM}${truncateToWidth(recap, width, "…")}${RST}`] : [line];
@@ -618,7 +610,7 @@ export function dashboardView(agents = [...runningSubagents.values()], panel = p
     ...(() => {
       const heads = () => ({
         // DX-7: the tabs go between the name and the rest of the title.
-        name: flockName(panelDuck(rows.map((row) => row.state), now), panel.flockOn),
+        name: flockName(duckSlot(rows.map((row) => row.state), now), panel.flockOn),
         title: panelTitle(rows.map((row) => row.state), now, panel, { name: false }),
         counts: rows.length ? formatStateCounts(rows.map((row) => row.state), undefined, RST) : flair(QUIPS.quietPond, "no children"),
       });

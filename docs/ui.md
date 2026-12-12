@@ -29,7 +29,7 @@ The lead shows one panel above its editor. Children don't; they have their own [
 
 | Part | Shows |
 | --- | --- |
-| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◎ goal active`, `Ⅱ goal paused` or `✓ goal done`, plus `· ABC-1234` with a ticket; it is the goal's status, not the flock's activity, and never the objective, which the goal line, Home, the Goal tab and `/fl goal show` show), the child count per state (`1 working · 1 asking`) and `• 2 unread` (see [Unread](#unread)). The duck waddles while a child works. When space runs short, the header drops `🦆 ● flock`, then shortens the counts and unread to glyphs (`1⠸ 1? · •2`), then drops the goal badge, then `•2`. |
+| Header, left | `🦆 ● flock` (the dot is flock mode), the goal badge (`◎ goal active`, `Ⅱ goal paused` or `✓ goal done`, plus `· ABC-1234` with a ticket; it is the goal's status, not the flock's activity, and never the objective, which the goal line, Home, the Goal tab and `/fl goal show` show), the child count per state (`1 working · 1 asking`) and `• 2 unread` (see [Unread](#unread)). Between the duck and the dot is a 1-column slot: the rows' braille spinner while a child works (`🦆⠋● flock`), a space otherwise and under reduced motion (`🦆 ● flock`), so `● flock` never moves; the same with emoji on and off, in the dashboard title too. When space runs short, the header drops `🦆 ● flock`, then shortens the counts and unread to glyphs (`1⠸ 1? · •2`), then drops the goal badge, then `•2`. |
 | Header, right | The switches: `● autospawn \| ○ autoclose \| review ask ×1`. Green `●` on, dim `○` off; the review mode in its colour, then the round cap. With [Telegram](telegram.md) set up, `● telegram` after autoclose: green while this session publishes to its topic, dim `○` when paired but not publishing, red `●` while publishing and the last Telegram call failed (it clears on the next success). Without a pairing or a token it isn't there. |
 | Goal line | `◎ <objective> · 2/5 checks` (`no checks` without any). No goal, no line. |
 | Recap line | `↳ recap · 3m: <text>`, the lead's latest [recap](workflow.md#recap). No recap, no line. |
@@ -416,7 +416,7 @@ If your window has pane border status off, pi-flock turns on top borders and lab
 
 One colour per state: blue working, amber asking and needs approval, magenta reported and waiting, green ready to close, orange interrupted, red failed, grey idle and parked. Asking, needs approval and waiting for next step pulse to bold-inverse; lead reading, next order queued, parked and a reported child you typed in stay calm; failed stays steady red. The `◆` badge colour says which child, not its state. The panel follows the phase a child publishes; activity data only adds the tool label and flags a stall.
 
-`l` in the dashboard (or `/fl legend`) opens the Legend tab with the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners, pulses and the duck. Emoji and puns: [Quack Ops](#quack-ops).
+`l` in the dashboard (or `/fl legend`) opens the Legend tab with the full key, with Reported and Reviews blocks. `PI_FLOCK_REDUCED_MOTION=1` stops spinners (the duck's too), pulses and blinking. Emoji and puns: [Quack Ops](#quack-ops).
 
 ## Quack Ops
 
@@ -523,7 +523,7 @@ A 104-column panel with six children (its header steps down plain: the emoji cou
 ╰ ❓ web needs your answer · /fl then a ───────────────────────────────────────────────── main · $0.12 ╯
 ```
 
-Headers at 200 and 80 columns: `╭ 🦆 ● flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 waiting for next step · 1 idle · 1 ready to close ─…`, `╭ 🦆 ● flock · 1🦆 1❓ 1⏳ 1💤 1🏁  ○ autospawn | ○ autoclose | review off ╮` (while a child works the duck waddles, `🦆· ● flock `: one step more, one space less after the name, so the title keeps its width).
+Headers at 200 and 80 columns: `╭ 🦆 ● flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 waiting for next step · 1 idle · 1 ready to close ─…`, `╭ 🦆 ● flock · 1🦆 1❓ 1⏳ 1💤 1🏁  ○ autospawn | ○ autoclose | review off ╮` (while a child works the slot after the duck spins, `🦆⠋● flock`; the title keeps its width).
 
 ## Layout, peek and focus
 
