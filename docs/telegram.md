@@ -1,6 +1,6 @@
 # Telegram
 
-Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status) and TG-2 (the shared poller) are built; the rest is the spec.
+Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller) and TG-3 (topic lifecycle and pinned card) are built; the rest is the spec.
 
 - [Setup](#setup)
 - [Commands](#commands)
@@ -51,11 +51,13 @@ It must be an `https` URL, since the token is part of every request path; plain 
 
 | Command | Use |
 | --- | --- |
-| `/fl telegram` or `/fl telegram status` | Base URL host, token source (`keychain`, `env` or `none`; never the token), the bot's username (`getMe`), paired `yes · user <id> (@name)` or `no`, and the poller: `this session`, `session <id> (pid <n>)` or `none`, with `last poll <n> s ago`. |
+| `/fl telegram` or `/fl telegram status` | Base URL host, token source (`keychain`, `env` or `none`; never the token), the bot's username (`getMe`), paired `yes · user <id> (@name)` or `no`, and the poller: `this session`, `session <id> (pid <n>)` or `none`, with `last poll <n> s ago`; in a lead session also `topic: <title> (#<thread>) on|off`. |
 | `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`. The shared poller reads it (this session starts one when none runs); a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
+| `/fl telegram on` | Lead sessions, once paired: publish this session to its own topic (`<goal ticket> · <cwd basename>`, or the basename), created on first use, reused (reopened if closed, with a silent `↩ resumed`) after that, with a pinned status card. Saved in the session, so a resume or `/reload` re-attaches. Again while on: nothing. |
+| `/fl telegram off` | Stop publishing; the topic and its mapping stay, the card says `⏸ publishing off` once. Saved too. |
 | `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`), stop a running pair and this session's poller; the others stop on their next round. |
 
-Until you pair, nothing Telegram runs: no poller, no Keychain read. Once paired, every lead session started afterwards joins the [shared poller](#polling-implementation-tg-2). TG-3 adds `/fl telegram on|off` per session.
+Until you pair, nothing Telegram runs: no poller, no Keychain read. Once paired, every lead session started afterwards joins the [shared poller](#polling-implementation-tg-2); a session publishes to Telegram only after `/fl telegram on`.
 
 ## Design
 
@@ -171,13 +173,23 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 - An allowed update in a topic (`message_thread_id`; a button press: its message's) mapped to an open session goes to `inbox/<sessionId>.jsonl`. Without a topic, in an unknown or a closed one, it goes to `inbox/_unrouted.jsonl`; a closed topic also gets `session not running`, at most once per topic per 10 minutes (per poller). Reactions carry no topic: unrouted.
 - `readInbox(sessionId)` returns the complete lines written since its cursor and moves the cursor. It never throws on a bad line: it skips it, moves past it and logs that it did (without the line).
 
+## Topic implementation (TG-3)
+
+- **State.** A `flock-telegram` session entry `{ v: 1, session, threadId, enabled, cardId?, title }`, latest wins; read back only by the session that wrote it, so a fork starts without a topic. Never sent to the model.
+- **On.** `createForumTopic` in the paired chat with `icon_color` picked from the six allowed colours by a hash of the cwd; then `registerTopic` (open), the entry, and the card. A saved topic is reused instead: `reopenForumTopic` when `topics.json` has it closed, then a silent `↩ resumed` in it (not after a `/reload`: that re-attaches quietly, and the card finds out if the topic is gone). If Telegram no longer has the topic, a new one is made and the old mapping is closed. Two `on` calls at once share one start.
+- **Session start.** A saved, enabled topic is re-attached the same way. A saved topic that is off stays off.
+- **Session end.** Pi's `session_shutdown` says why: only `quit` (Ctrl+C, Ctrl+D, `/quit`, SIGTERM, SIGHUP) closes the topic: a silent summary (`🏁 session ended · N children closed · N open · N unread · goal …`, while publishing), the card's final state (`■ session ended`), `closeForumTopic`. `topics.json` is marked closed first, before any Telegram call, so a quit that runs out of time still gets later messages in that topic the "session not running" reply. `reload`, `new`, `resume` and `fork` leave it open. A quit waits at most 8 s for this.
+- **Card.** One message per topic, sent with `disable_notification` and pinned with `disable_notification`; its `message_id` is in the entry. Text: the flock panel at 40 columns, plain (emoji glyphs when they're on), then `goal <status> · n/m checks · N unread` (or `no goal · …`), each line cut to 40 columns, HTML-escaped inside `<pre>` (`parse_mode: HTML`). The card is still: no spinner, waddle or pulse, and its clock is cut to the minute, so a working flock changes it at most once a minute plus real changes (states, snippets, goal), not on every tick. Checked every 3 s and edited only when the text changed, at most once per 3 s; a change inside the wait lands at its end. `message is not modified` is ignored; a deleted card is sent and pinned again.
+- **Errors.** Bot API errors never reach the session: each is logged (redacted) in `telegram.log` and shown at most once a minute. A failed `on` says why.
+- **Revoke** stops publishing; the saved topic stays for the next pairing.
+
 ## Slices
 
 | Slice | Scope |
 | --- | --- |
 | TG-1 | Bot API client, token sources, pairing, revoke, status, `isAllowed`, `flock.telegram.baseUrl`. |
 | TG-2 | Shared poller: lock with heartbeat, takeover, routing by `message_thread_id` to session inboxes, dropped-update log, pairing on the poller. |
-| TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end. |
+| TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end (built). |
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters. |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins. |
 | TG-6 | Extras: reactions, state in topic names, details button, diffs as files. |

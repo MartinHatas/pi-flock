@@ -138,7 +138,7 @@ function settingActions(state: FlockState): typeof ACTIONS {
     { name: "review", description: `${review} · cycle off → ask → auto → always, or a mode, rounds <n|unlimited>, <child> to review now · ${shortcut("review")}`, args: true },
     { name: "transcript", description: `currently ${state.transcript ?? "compact"} · toggle, or compact|full: flock messages in this pane as one line (the rest in /fl) or as boxes`, args: true },
     { name: "emoji", description: `currently ${onOff(state.emoji ?? true)} · toggle, or on|off: emoji and duck puns in the panel, dashboard, chips and cards, or plain text`, args: true },
-    { name: "telegram", description: "Telegram bot: status, pair (one-time code), revoke", args: true },
+    { name: "telegram", description: "Telegram: status, pair (one-time code), revoke, on|off (this session's topic)", args: true },
     { name: "settings", description: `Dashboard Settings tab: delegate, autospawn, autoclose, review, rounds, recap, transcript, emoji · ${SETTING_SHORTCUTS} toggle without it` },
     { name: "as", description: `autospawn — currently ${onOff(state.autoSpawn)} · ${shortcut("autospawn")}` },
     { name: "ac", description: `autoclose — currently ${onOff(state.autoClose)} · ${shortcut("autoclose")}` },

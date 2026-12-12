@@ -112,5 +112,17 @@ export function paintReviewMode(mode: string | undefined): string {
 
 /** Set PI_FLOCK_REDUCED_MOTION=1 to stop spinners, pulses and blinking. */
 export function reducedMotion(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.PI_FLOCK_REDUCED_MOTION === "1";
+  return stillRender || env.PI_FLOCK_REDUCED_MOTION === "1";
+}
+
+let stillRender = false;
+/** Render `fn` without motion (no spinner frames, waddle or pulse), whatever the setting: a still copy such as the Telegram card. */
+export function stillMotion<T>(fn: () => T): T {
+  const was = stillRender;
+  stillRender = true;
+  try {
+    return fn();
+  } finally {
+    stillRender = was;
+  }
 }

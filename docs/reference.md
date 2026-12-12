@@ -52,7 +52,7 @@ The spawning tools are active only while flock mode is on.
 | `/fl review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
 | `/fl transcript [compact\|full]` | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each, the whole in `/fl` or the expand key (`compact`), or boxes (`full`); no argument toggles. Display only. |
 | `/fl emoji [on\|off]` | [Quack Ops](ui.md#quack-ops): emoji and duck puns in the panel, dashboard, chips, cards and notices, or plain text; no argument toggles. Display only. |
-| `/fl telegram [status\|pair\|revoke]` | The [Telegram bot](telegram.md): base URL, token source, bot and pairing (`status`, also with no argument); a one-time code to send as `/pair <code>` (`pair`); forget the paired user (`revoke`). |
+| `/fl telegram [status\|pair\|revoke\|on\|off]` | The [Telegram bot](telegram.md): base URL, token source, bot, pairing, poller and topic (`status`, also with no argument); a one-time code to send as `/pair <code>` (`pair`); forget the paired user (`revoke`); publish this lead session to its own topic with a pinned status card, or stop (`on`, `off`). |
 
 In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so Enter takes it; also `/flock lead`), **Progress** (persistent children) and **Tools list** (`Ctrl+Alt+O`). `/flock recap` works there too.
 

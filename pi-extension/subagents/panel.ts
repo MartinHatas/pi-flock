@@ -3,7 +3,7 @@ import { PULSE_INTERVAL_MS, readRecapUpdate, recapAge, SPINNER_FRAMES, SPINNER_I
 import { fitsWithBits, frameEdge, frameEdgeBits, frameRow, lineWithBits } from "./frame.ts";
 import { footerBits } from "./footer.ts";
 import { emojiOn, fitted, flair, glyphsOn, plainGlyphs, plainly, prefixed, QUACK, QUIPS, sameLayout, slot } from "./flair.ts";
-import { glyphOf, LEGEND_EMOJI_WIDTH, paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
+import { glyphOf, LEGEND_EMOJI_WIDTH, paint, paintReview, paintReviewMode, PALETTE, reducedMotion, REPORTED_PALETTE, REVIEW_PALETTE, REVIEW_CAP_TEXT, reviewGlyph, stillMotion, switchDot, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { goalBadgeLabel, goalChecks, type Goal } from "./goal.ts";
 import { attentionSwatch, firstQuestion, focusKeyTag, mostUrgent, reviewSwitch, urgency, type Attention, type DashboardReview, type DashboardView } from "./flock-dashboard.ts";
 import { hasActiveReminder } from "./reminders.ts";
@@ -222,7 +222,7 @@ let widgetTui: { requestRender(): void } | null = null;
 let lastWidgetUpdate = 0;
 
 function formatElapsedMMSS(startTime: number, now = Date.now()): string {
-  const seconds = Math.floor((now - startTime) / 1000);
+  const seconds = Math.max(0, Math.floor((now - startTime) / 1000));
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
@@ -532,10 +532,9 @@ function rowLines(row: PanelRow, width: number, now: number, mode: "detailed" | 
  * The lead's one flock surface: header with counts and switches, goal line, one row per child, dim hint.
  * `stats`: the bits of Pi's footer (footer.ts), right-aligned on the bottom edge or the one-line panel.
  */
-export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = []): string[] {
+export function renderFlockPanelLines(agents: RunningSubagent[], width: number, phases = live.childPhases, panel: PanelState = { flockOn: true, autoSpawn: false }, termRows?: number, stats: string[] = [], now = Date.now()): string[] {
   if (width <= 0) return [];
   if (!panel.flockOn) return [lineWithBits(`${ICON_DIM}🦆 ○ flock · /fl${RST}`, stats, width)];
-  const now = Date.now();
   // `↳ recap · 3m: …` on one line; the age is worked out on every render.
   const recap = panel.recap && `↳ recap${recapAge(panel.recap.timestamp, now).replace(/^(.+) ago$/, " · $1")}: ${oneLine(panel.recap.text)}`;
   if (!agents.length && !panel.goal) {
@@ -546,6 +545,21 @@ export function renderFlockPanelLines(agents: RunningSubagent[], width: number, 
   }
   // QO-2 (rv-24): the emoji glyphs only while the panel's layout is plain's (same lines, rows, order, snippets), on every render.
   return sameLayout(() => framedPanel(agents, width, phases, panel, now, recap, termRows, stats));
+}
+
+/**
+ * TG-3: the pinned Telegram card's lines: the panel at `width` (a phone, 40 columns), plain text (no colour; emoji
+ * glyphs when they're on, as on screen), then the goal's status and checks with the unread count. Still (rv-27): no
+ * motion and the clock cut to the minute, so the text only changes when something does and the card isn't edited on
+ * every tick.
+ */
+export function telegramCardLines(agents = [...runningSubagents.values()], phases = live.childPhases, panel = readPanelState(), width = 40, now = Math.floor(Date.now() / 60_000) * 60_000): string[] {
+  // eslint-disable-next-line no-control-regex
+  const plain = (line: string) => line.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+  const lines = stillMotion(() => renderFlockPanelLines(agents, width, phases, panel, undefined, [], now)).map(plain);
+  // The ticket is in the topic's name already.
+  const goal = panel.goal ? `goal ${panel.goal.status} · ${goalChecks(panel.goal)}` : "no goal";
+  return [...lines, plain(truncateToWidth(`${goal} · ${unreadChildren().length} unread`, width, "…"))];
 }
 
 /** The framed panel: header, goal, rows within the line budget, hint. */

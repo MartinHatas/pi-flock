@@ -107,6 +107,7 @@ import {
   SLOW_WIDGET_TICK_MS,
   startWidgetRefresh,
   stopWidgetRefresh,
+  telegramCardLines,
   updateWidget,
   WIDGET_STATE_NAMES,
 } from "./panel.ts";
@@ -115,8 +116,9 @@ import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
-import { flockEvents, loadEvents, recordEvent, toolEvent } from "./events.ts";
+import { flockEvents, loadEvents, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, type TelegramDeps } from "../telegram/command.ts";
+import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
@@ -244,7 +246,29 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
 }
 
 /** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
-const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({ baseUrl: statusConfig.telegramBaseUrl, sessionId: ctx.sessionManager.getSessionId?.() });
+const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
+  baseUrl: statusConfig.telegramBaseUrl,
+  sessionId: ctx.sessionManager.getSessionId?.(),
+  ...(process.env.PI_SUBAGENT_SESSION ? {} : { topic: topicHost(ctx) }),
+});
+
+/** TG-3: a lead session's side of its Telegram topic: name, card, end summary, and its state in `flock-telegram` entries. */
+function topicHost(ctx: ExtensionContext): TopicHost {
+  const sessionId = ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`;
+  return {
+    sessionId,
+    cwd: ctx.cwd ?? process.cwd(),
+    ticket: () => readGoal(ctx)?.ticket,
+    card: () => telegramCardLines(),
+    summary: () => {
+      const open = runningSubagents.size;
+      const goal = readGoal(ctx);
+      return `🏁 session ended · ${Math.max(0, registryNames(ctx).length - open)} children closed · ${open} open · ${unreadChildren().length} unread · ${goal ? `goal ${goal.status}` : "no goal"}`;
+    },
+    saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
+    save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
+  };
+}
 
 export default function subagentsExtension(pi: ExtensionAPI) {
   live.pi = pi;
@@ -320,7 +344,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
 
   // Capture the UI context for widget updates
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     live.ctx = ctx;
     // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
     loadEvents(ctx.sessionManager.getBranch());
@@ -348,7 +372,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoClose = false;
     }
     // TG-2: a lead session joins the shared Telegram poller when paired (or a pair is pending); nothing runs otherwise.
-    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
+    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui, event.reason).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
     const patternProblem = branchPatternProblem(statusConfig);
     if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
@@ -406,11 +430,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", () => settleHandoffs(leadRunSettled));
 
   // Clean up on session shutdown
-  pi.on("session_shutdown", (event, _ctx) => {
+  pi.on("session_shutdown", async (event, _ctx) => {
     stopWidgetRefresh();
     stopStatusRefresh();
     // TG-2: the pair attempt and this session's Telegram poller; the lock goes, another lead takes over.
-    void stopTelegram();
+    // TG-3: a quit also closes this session's topic (its summary and card are read now, before the state below goes).
+    const telegram = stopTelegram(event.reason);
     const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
     const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
     if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
@@ -422,6 +447,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     dropHandoffs();
     // Open and pending review dialogs close undecided; their held reports stay on disk for the next session.
     abortReviews();
+    // A quit waits for the topic to close, but never long: Telegram must not hold up the exit.
+    if (event.reason === "quit") await Promise.race([telegram, new Promise((resolve) => setTimeout(resolve, 8_000).unref())]);
   });
 
   // The lead asks the user in flock's question dialog, flock mode on or off; children have ask_question.

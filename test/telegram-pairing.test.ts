@@ -140,7 +140,7 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
   const said = () => notes.map((note) => note.text).join("\n");
 
   it("subcommands", () => {
-    assert.deepEqual(TELEGRAM_SUBCOMMANDS.map((sub) => sub.name), ["status", "pair", "revoke"]);
+    assert.deepEqual(TELEGRAM_SUBCOMMANDS.map((sub) => sub.name), ["status", "pair", "revoke", "on", "off"]);
   });
 
   it("status: base URL host, token source, bot username, paired yes/no, poller none; never the token", async () => {
@@ -337,7 +337,7 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
 
   it("an unknown subcommand lists the ones there are", async () => {
     await runTelegram("frobnicate", ui, deps());
-    assert.match(said(), /\/fl telegram status\|pair\|revoke/);
+    assert.match(said(), /\/fl telegram status\|pair\|revoke\|on\|off/);
     assert.equal(api.requests.length, 0);
   });
 });

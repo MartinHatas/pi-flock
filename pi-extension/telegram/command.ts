@@ -2,16 +2,20 @@ import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
 import { lockIsFree, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
 import { getToken, type Token } from "./token.ts";
+import { TopicSession, type TopicHost } from "./topic.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
  * session's shared poller starts here (`startTelegram`) when it is paired or a pair is pending, and nothing runs otherwise.
+ * TG-3: `on|off` publish this session to its own topic (topic.ts); a saved, enabled topic re-attaches at session start.
  */
 
 export const TELEGRAM_SUBCOMMANDS = [
   { name: "status", description: "Base URL, token source, bot, pairing and poller" },
   { name: "pair", description: "Show a one-time code to send to the bot as /pair <code>" },
   { name: "revoke", description: "Forget the paired Telegram user" },
+  { name: "on", description: "Publish this session to its own topic, with a pinned status card" },
+  { name: "off", description: "Stop publishing; the topic stays" },
 ] as const;
 
 export type TelegramUi = { notify(message: string, type?: "info" | "warning" | "error"): void };
@@ -27,7 +31,14 @@ export type TelegramDeps = {
   /** How often a pair attempt looks for its result. */
   watchMs?: number;
   codeTtlMs?: number;
+  /** TG-3: this lead session's side of its topic; undefined in a child pane. */
+  topic?: TopicHost;
+  /** How often the pinned card may be edited. */
+  cardEveryMs?: number;
 };
+
+/** This lead session's topic, once on or saved. */
+let topicSession: TopicSession | undefined;
 
 /** The running pair attempt: one at a time, a new pair or a revoke stops it. */
 let active: { abort: AbortController; done: Promise<void> } | undefined;
@@ -57,23 +68,68 @@ export async function runTelegram(args: string, ui: TelegramUi, deps: TelegramDe
   if (sub === "status") return status(ui, deps);
   if (sub === "pair") return pair(ui, deps);
   if (sub === "revoke") return revoke(ui, deps);
-  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke.`, "warning");
+  if (sub === "on") return topicOn(ui, deps);
+  if (sub === "off") return topicOff(ui);
+  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off.`, "warning");
+}
+
+/** This session's TopicSession in the paired chat, or why there is none. */
+async function topicFor(deps: TelegramDeps, ui: TelegramUi): Promise<TopicSession | string> {
+  if (!deps.topic) return "Telegram topics are for lead sessions only.";
+  const dir = deps.dir ?? TELEGRAM_DIR;
+  const pairing = readPairing(dir);
+  if (!pairing) return "Telegram isn't paired yet: /fl telegram pair first, then /fl telegram on.";
+  if (topicSession) return topicSession;
+  const found = await (deps.token ?? getToken)();
+  if (found.source === "none") return `No Telegram bot token. ${found.help}`;
+  const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token });
+  return (topicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs }));
+}
+
+async function topicOn(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
+  const topic = await topicFor(deps, ui);
+  if (typeof topic === "string") return ui.notify(topic, "warning");
+  try {
+    ui.notify(await topic.on(), "info");
+  } catch (error) {
+    ui.notify(`Telegram on failed: ${redact((error as Error).message)}`, "error");
+  }
+}
+
+async function topicOff(ui: TelegramUi): Promise<void> {
+  if (!topicSession?.topic) return ui.notify("Telegram: this session has no topic. /fl telegram on to start one.", "info");
+  ui.notify(await topicSession.off(), "info");
 }
 
 /** Session start (lead only): this session's poller, when paired or a pair is pending. Reads no token otherwise. */
-export async function startTelegram(deps: TelegramDeps, ui: TelegramUi): Promise<void> {
+export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?: string): Promise<void> {
   const dir = deps.dir ?? TELEGRAM_DIR;
   if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
   const found = await (deps.token ?? getToken)();
   if (found.source === "none") return;
   startPoller({ client: createBotClient({ baseUrl: deps.baseUrl, token: found.token }), sessionId: sessionOf(deps), dir, notify: (text, type) => ui.notify(text, type), timing: deps.timing });
+  // TG-3: a saved topic is this session's again (a quit closes it even while off); an enabled one publishes at once.
+  if (!deps.topic?.saved()) return;
+  const topic = await topicFor({ ...deps, token: async () => found }, ui);
+  if (typeof topic !== "string" && topic.topic?.enabled) {
+    // A reload re-attaches quietly; a resume (or a new start) says `↩ resumed` in the topic (rv-27).
+    await topic.on(reason !== "reload").catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
+  }
 }
 
-/** Session shutdown: the pair attempt (its pending pair goes) and the poller (its lock goes). */
-export async function stopTelegram(): Promise<void> {
+/**
+ * Session shutdown: the pair attempt (its pending pair goes) and the poller (its lock goes). TG-3: only `quit` closes
+ * the topic (summary, final card, closeForumTopic); reload, new, resume and fork leave it open for the next start.
+ */
+export async function stopTelegram(reason?: string): Promise<void> {
   stopPairing();
+  const topic = topicSession;
+  topicSession = undefined;
   // stopPoller lets go of this process's poller at once, so a session starting next (a reload) gets a new one.
-  await Promise.all([pairingDone(), stopPoller()]);
+  const stopping = Promise.all([pairingDone(), stopPoller()]);
+  if (reason === "quit") await topic?.close();
+  else topic?.stop();
+  await stopping;
 }
 
 function pollerLine({ dir = TELEGRAM_DIR, timing, ...deps }: TelegramDeps): string {
@@ -81,6 +137,11 @@ function pollerLine({ dir = TELEGRAM_DIR, timing, ...deps }: TelegramDeps): stri
   if (!lock || lockIsFree(lock, timing?.staleMs ?? POLLER_TIMING.staleMs)) return "none";
   const owner = lock.pid === process.pid && lock.sessionId === sessionOf(deps) ? "this session" : `session ${lock.sessionId} (pid ${lock.pid})`;
   return `${owner}${lock.lastPollAt ? ` · last poll ${Math.round((Date.now() - lock.lastPollAt) / 1000)} s ago` : ""}`;
+}
+
+function topicLine(host: TopicHost): string {
+  const topic = topicSession?.topic ?? host.saved();
+  return topic ? `${topic.title} (#${topic.threadId}) ${topic.enabled ? "on" : "off"}` : "none · /fl telegram on";
 }
 
 async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
@@ -102,6 +163,7 @@ async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
     `  bot       ${bot}`,
     `  paired    ${pairing ? `yes · ${who(pairing)}` : "no · /fl telegram pair"}`,
     `  poller    ${pollerLine(deps)}`,
+    ...(deps.topic ? [`  topic     ${topicLine(deps.topic)}`] : []),
     ...(found.help ? ["", found.help] : []),
   ].join("\n"), found.source === "none" || bot.startsWith("✗") ? "warning" : "info");
 }
@@ -167,6 +229,9 @@ async function pair(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
 
 async function revoke(ui: TelegramUi, { dir = TELEGRAM_DIR }: TelegramDeps): Promise<void> {
   stopPairing();
+  // The chat is no longer ours to write to: stop publishing (the saved topic stays for a new pairing).
+  topicSession?.stop();
+  topicSession = undefined;
   // Pending first: a poller that just wrote a pairing for it sees the pending pair gone and undoes it.
   clearPendingPair(dir);
   const pairing = readPairing(dir);
