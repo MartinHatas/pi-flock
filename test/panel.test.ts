@@ -177,7 +177,7 @@ describe("subagents widget rendering", () => {
       const lines = renderFlockPanelLines(agents, 50);
       const plain = lines.map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
       // Word counts (without the name) from 66 columns, glyph counts (with it) below.
-      assert.match(renderFlockPanelLines(agents, 65)[0].replace(/\x1b\[[0-9;]*m/g, ""), /^╭ 🦆·{0,2} ● flock {0,2} · 1⠋ 1◌ ─+ ○ autospawn/);
+      assert.match(renderFlockPanelLines(agents, 65)[0].replace(/\x1b\[[0-9;]*m/g, ""), /^╭ 🦆⠋● flock · 1⠋ 1◌ ─+ ○ autospawn/);
       assert.match(renderFlockPanelLines(agents, 66)[0].replace(/\x1b\[[0-9;]*m/g, ""), /1 working · 1 starting/);
       assert.match(plain[1], /⠋ 00:30  child-number-1/);
       assert.match(plain[2], /↳ working · bash 5s/);
@@ -752,7 +752,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.deepEqual(render(15).slice(2, 4).map((line) => line.replace(/ +│$/, "")), [lines[2].replace(/ +│$/, ""), "│ +12 more · 1 working · 5 asking · 6 needs approval · /flock"]);
   }));
 
-  it("lists several children with their states, question ids, → YOU for the user, and waddles the duck while one works", withLead((dir) => {
+  it("lists several children with their states, question ids, → YOU for the user, and turns the duck's spinner while one works", withLead((dir) => {
     const working = makeChild(dir, "api", "%5", { orders: new Map([["wo-7", { state: "accepted" }]]), activity: { toolActive: false, lastText: "running npm test" } });
     const asking = makeChild(dir, "web", "%6", { questions: new Map([["q-2", { re: "wo-3", audience: "user", question: "v1?" }]]) });
     const done = makeChild(dir, "docs", "%7", { merged: true });
@@ -760,7 +760,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     const panel = (now: number, width = 120) => { Date.now = () => now; return renderFlockPanelLines([working, asking, done], width, phases, { ...on, goal }); };
     const lines = strip(panel(1_000_000));
     assert.equal(lines.length, 7);
-    assert.match(lines[0], /^╭ 🦆·{0,2} ● flock {0,2} · ◎ goal active · 1 working · 1 asking · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
+    assert.match(lines[0], /^╭ 🦆[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]● flock · ◎ goal active · 1 working · 1 asking · 1 ready to close ─+ ○ autospawn \| ○ autoclose \| review off ╮$/);
     assert.match(lines[1], /◎ Ship odds-api v2 contract · 0\/2 checks/);
     assert.match(lines[2], /◉|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏/);
     assert.match(lines[2], /◆5 api order 7 \(\/|◆5 api order 7 /);
@@ -769,15 +769,14 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
     assert.match(lines[4], /^│   ↳ asks YOU: "v1\?" · \/flock → a to answer +│$/);
     assert.match(lines[5], /✓ .*◆7 docs .* ready to close · merged · \/flock → c to close │$/);
     assert.match(lines[6], /^╰ \? web needs your answer · \/fl then a ─+╯$/);
-    // The duck waddles one frame per 400ms while a child works and stays still under reduced motion.
-    const duck = (now: number) => strip(panel(now))[0].slice(0, 7);
-    assert.notEqual(duck(1_000_000), duck(1_000_400));
-    // rv-24: one space from the duck to the dot; the name takes the frame's padding, so the title keeps its width.
-    for (const now of [1_000_000, 1_000_400, 1_000_800]) assert.match(strip(panel(now))[0], /^╭ 🦆( ● flock  |· ● flock |·· ● flock) · ◎/);
-    assert.equal(new Set([1_000_000, 1_000_400, 1_000_800].map((now) => strip(panel(now))[0].length)).size, 1);
+    // QO-4: the duck's one-column slot turns with the rows' spinner while a child works, a space under reduced motion.
+    const duck = (now: number) => strip(panel(now))[0].slice(0, 6);
+    assert.notEqual(duck(1_000_000), duck(1_000_120));
+    for (const now of [1_000_000, 1_000_120, 1_000_240]) assert.match(strip(panel(now))[0], /^╭ 🦆[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]● flock · ◎/);
+    assert.equal(new Set([1_000_000, 1_000_120, 1_000_240].map((now) => strip(panel(now))[0].length)).size, 1);
     process.env.PI_FLOCK_REDUCED_MOTION = "1";
-    assert.match(strip(panel(1_000_400))[0], /^╭ 🦆 ● flock ·/);
-    assert.equal(duck(1_000_000), duck(1_000_400));
+    assert.match(strip(panel(1_000_120))[0], /^╭ 🦆 ● flock ·/);
+    assert.equal(duck(1_000_000), duck(1_000_120));
     // No one working: the duck sits still.
     delete process.env.PI_FLOCK_REDUCED_MOTION;
     assert.match(strip(renderFlockPanelLines([done], 100, phases, on))[0], /^╭ 🦆 ● flock · 1 ready to close/);

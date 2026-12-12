@@ -296,7 +296,7 @@ describe("QO-1: the dashboard with emoji on", () => {
     assert.match(screen("settings"), /├─ 🔧 Settings[^]*emoji +● on 🦆 quack ops/);
     assert.match(screen("legend"), /├─ 📜 Legend · what the colours mean/);
     assert.ok(legendLines().some((line) => strip(line).startsWith("Quack Ops  decoration only")));
-    assert.ok(!legendLines(30).some((line) => strip(line).startsWith("🦆 waddles")), "a Quack Ops line too wide for the tab is left out");
+    assert.ok(!legendLines(30).some((line) => strip(line).startsWith("🦆⠋ the duck's spinner")), "a Quack Ops line too wide for the tab is left out");
     const help = dashboard(dashboardData(), "feed", {}, 150);
     help.handleInput("?");
     assert.match(strip(help.render(200).join("\n")), /🦆 Quack Ops: , → emoji or \/fl emoji off for plain text\. git blame says it was the duck\./);
