@@ -120,6 +120,13 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     });
   }
   // TG-5: reactions and button answers, recorded in `requests` like everything else.
+  handlers.set("editForumTopic", (params) => {
+    const topic = topics.get(params.message_thread_id);
+    if (!topic) return bad("TOPIC_ID_INVALID");
+    if (topic.name === params.name) return bad("TOPIC_NOT_MODIFIED");
+    topic.name = params.name;
+    return ok(true);
+  });
   handlers.set("setMessageReaction", () => ok(true));
   handlers.set("answerCallbackQuery", () => ok(true));
   handlers.set("pinChatMessage", (params) => {

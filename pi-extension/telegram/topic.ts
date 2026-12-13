@@ -22,6 +22,7 @@ export const CARD_WIDTH = 40;
 /** The icon colours createForumTopic accepts. */
 export const ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
 const CARD_EVERY_MS = 3_000;
+const NAME_EVERY_MS = 30_000;
 const NOTICE_EVERY_MS = 60_000;
 
 /**
@@ -98,6 +99,8 @@ export type TopicOptions = {
   remote?: RemoteActions;
   /** How often the inbox is read while publishing (TG-5; at most 1 s). */
   inboxEveryMs?: number;
+  /** TG-6: at most one rename per this many ms (30 s). */
+  nameEveryMs?: number;
 };
 
 export class TopicSession {
@@ -109,6 +112,12 @@ export class TopicSession {
   private lastText?: string;
   private lastEditAt = 0;
   private lastPinAt = 0;
+  /** TG-6: the state the topic's name shows, the one wanted, and the rename throttle. */
+  private shownState = "";
+  private wantedState = "";
+  private lastRenameAt = 0;
+  private renaming = false;
+  private nameTimer?: ReturnType<typeof setTimeout>;
   /** rv-36: bumped by stop, off and close; a start under way that sees it change ends there. */
   private life = 0;
   private editing = false;
@@ -131,6 +140,8 @@ export class TopicSession {
     options.binding?.onLost(() => this.stop());
     // rv-33: a saved topic, on or off, has its publisher from the start: settlement edits are owed either way.
     if (this.state) this.ensurePublisher();
+    // TG-6: a saved topic's name may show a state from before (a reload): unknown, so the first state is written.
+    if (this.state) this.shownState = "?";
   }
 
   private ensurePublisher(): void {
@@ -265,6 +276,7 @@ export class TopicSession {
     this.stopTimers();
     this.stopConsumer();
     this.publisher?.clear();
+    await this.plainName();
     this.state = { ...this.state, enabled: false };
     this.save();
     try {
@@ -274,6 +286,55 @@ export class TopicSession {
     }
     this.active = false;
     return `Telegram: publishing off; topic ${this.state.title} (#${this.state.threadId}) stays.`;
+  }
+
+  /**
+   * TG-6: the session's state in the topic's name (`🙋 ABC-1 · api`; "" is the plain title). Only while publishing,
+   * only on change, at most once per `nameEveryMs`; a change inside the wait lands at its end.
+   */
+  setState(state: string): void {
+    this.wantedState = state;
+    this.syncName();
+  }
+
+  private syncName(): void {
+    if (!this.publishing || this.wantedState === this.shownState || this.renaming) return;
+    const wait = this.lastRenameAt + (this.o.nameEveryMs ?? NAME_EVERY_MS) - Date.now();
+    if (wait > 0) {
+      this.nameTimer ??= setTimeout(() => {
+        this.nameTimer = undefined;
+        this.syncName();
+      }, wait);
+      this.nameTimer.unref?.();
+      return;
+    }
+    void this.rename(this.wantedState);
+  }
+
+  /** Names the topic for `state` now (no wait: off and quit put the plain title back at once). */
+  private async rename(state: string): Promise<void> {
+    const topic = this.state;
+    if (!topic) return;
+    this.renaming = true;
+    this.lastRenameAt = Date.now();
+    try {
+      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name: Array.from(state ? `${state} ${topic.title}` : topic.title).slice(0, 128).join("") });
+      this.shownState = state;
+    } catch (error) {
+      if (/not modified/i.test((error as Error).message)) this.shownState = state;
+      else this.problem("editForumTopic", error);
+    } finally {
+      this.renaming = false;
+    }
+    if (this.wantedState !== this.shownState) this.syncName();
+  }
+
+  /** Off or quit: the plain title back, if the name shows a state. */
+  private async plainName(): Promise<void> {
+    clearTimeout(this.nameTimer);
+    this.nameTimer = undefined;
+    this.wantedState = "";
+    if (this.shownState) await this.rename("");
   }
 
   /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
@@ -294,6 +355,7 @@ export class TopicSession {
     // TG-4: what is queued goes first, within the quit's window.
     await this.publisher?.flush(4_000);
     this.publisher?.stop();
+    await this.plainName();
     if (state.enabled) {
       await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
       await this.writeCard(card).catch((error) => this.problem("card", error));
@@ -397,6 +459,8 @@ export class TopicSession {
   private stopTimers() {
     clearInterval(this.timer);
     clearTimeout(this.trailing);
+    clearTimeout(this.nameTimer);
+    this.nameTimer = undefined;
     this.timer = this.trailing = undefined;
   }
 
