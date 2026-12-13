@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { createBotClient } from "../pi-extension/telegram/client.ts";
 import { openTopicSession, type TelegramDeps } from "../pi-extension/telegram/command.ts";
 import type { RemoteActions, RemoteAnswer } from "../pi-extension/telegram/consumer.ts";
-import { appendToInbox } from "../pi-extension/telegram/inbox.ts";
+import { appendToInbox, readTopics } from "../pi-extension/telegram/inbox.ts";
 import { clearPairing, savePairing } from "../pi-extension/telegram/pairing.ts";
 import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegram/topic.ts";
 import { approvePane, askReview } from "../pi-extension/subagents/approval.ts";
@@ -93,6 +93,60 @@ describe("TG-5: the topic's input", () => {
     session?.stop();
     await api.close();
     rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  it("TG-2c: a message from General, routed here by the poller (flock_thread), is live input; one without the stamp isn't", async () => {
+    await attach();
+    const routed = { ...message("from General", { message_thread_id: undefined }), flock_thread: thread };
+    const stray = message("stray", { message_thread_id: undefined });
+    deliver(routed, stray);
+    await until(() => calls.length === 1);
+    await sleep(200);
+    assert.deepEqual(calls, ["steer from General"]);
+  });
+
+  it("rv-42: a session switch (stop) marks its route not publishing, keeps the saved setting, and never touches a newer attachment's route", async () => {
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+    const topic = host();
+    const first = (await openTopicSession(deps(topic), ui)) as TopicSession;
+    await first.on();
+    thread = topic.saved()!.threadId;
+    assert.deepEqual([readTopics(dir)[thread].publishing, readTopics(dir)[thread].generalInput], [true, true]);
+    first.stop();
+    assert.equal(readTopics(dir)[thread].publishing, false, "nobody reads it now");
+    assert.equal(readTopics(dir)[thread].state, "open");
+    assert.equal(topic.saved()!.enabled, true, "re-attach resumes publishing");
+    // Back (a reload): publishing again. A stale stop of an earlier attachment after that changes nothing.
+    const second = (await openTopicSession(deps(topic), ui)) as TopicSession;
+    session = second;
+    await second.on();
+    assert.equal(readTopics(dir)[thread].publishing, true);
+    first.stop();
+    assert.equal(readTopics(dir)[thread].publishing, true, "the newer attachment's route stays");
+  });
+
+  it("TG-2c: on attach, this topic's updates in _unrouted (an older poller missed its route) are listed, taken out, never run", async () => {
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+    const topic = host();
+    session = (await openTopicSession(deps(topic), ui)) as TopicSession;
+    await session.on();
+    thread = topic.saved()!.threadId;
+    session.stop();
+    const mine = [message("the reply that went nowhere"), press("d:abcdef")];
+    const other = message("someone else's", { message_thread_id: thread + 1, date: Math.floor(Date.now() / 1000) - 60 });
+    appendToInbox(dir, "_unrouted", [mine[0], other, mine[1]] as any);
+    notes = [];
+    session = (await openTopicSession(deps(topic), ui)) as TopicSession;
+    await session.on();
+    await sleep(300);
+    assert.deepEqual(calls, [], "listed, not run");
+    assert.ok(notes.some((note) => /2 messages arrived while this session was closed/.test(note) && /the reply that went nowhere/.test(note) && /a button press/.test(note)), notes.join("\n---\n"));
+    const left = readFileSync(join(dir, "inbox", "_unrouted.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).message.text);
+    assert.deepEqual(left, ["someone else's"]);
+    // Status counts what is filed unrouted since this attach (the old line was before it).
+    assert.equal(session.unrouted, 0);
+    appendToInbox(dir, "_unrouted", [message("lost now", { message_thread_id: thread + 2 })] as any);
+    assert.equal(session.unrouted, 1);
   });
 
   it("free text goes to the lead, read 👀 then delivered 👍", async () => {
