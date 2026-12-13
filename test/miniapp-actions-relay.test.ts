@@ -70,7 +70,7 @@ describe("relay actions (M2)", () => {
     assert.equal(again.status, 202);
     assert.deepEqual(await again.json(), { id: uuid(1), status: "queued" });
     const got = await (await poll(0)).json();
-    assert.deepEqual(got.actions, [{ id: uuid(1), kind: "answer", ref: "web/q-2", choice: 1, userId: USER, queuedAt: T0 }]);
+    assert.deepEqual(got.actions, [{ id: uuid(1), kind: "answer", ref: "web/q-2", choice: 1, userId: USER, queuedAt: T0, ageMs: 0 }]);
     assert.deepEqual(await (await act(body)).json(), { id: uuid(1), status: "picked" });
     assert.deepEqual((await (await poll(0)).json()).actions, []);
   });
@@ -132,6 +132,29 @@ describe("relay actions (M2)", () => {
     await act({ id: uuid(2), kind: "stop" });
     await fetch(`${base}/api/v1/pi/sessions/lead-1`, { method: "DELETE", headers: { authorization: `Bearer ${SECRET}` } });
     assert.equal((await status(uuid(2))).status, 404, "gone with its session");
+  });
+
+  it("rv-43 4: an action past its 2 min, not swept yet, is never handed out: it reads expired", async () => {
+    await act({ id: uuid(1), kind: "stop" });
+    clock += ACTION_EXPIRE_MS + 1;
+    await put();
+    // No sweep ran: the poll itself must refuse it.
+    assert.deepEqual((await (await poll(0)).json()).actions, []);
+    assert.deepEqual(await (await status(uuid(1))).json(), { sessionId: "lead-1", id: uuid(1), status: "expired", message: "Pi didn't take it within 2 min" });
+    // One taken in time carries how old it is, so Pi can keep the deadline on its own clock.
+    await act({ id: uuid(2), kind: "stop" });
+    clock += 30_000;
+    await put();
+    const [taken] = (await (await poll(0)).json()).actions;
+    assert.equal(taken.ageMs, 30_000);
+  });
+
+  it("rv-43 5: refs Pi emits for children with spaces in their names are accepted and handed out unchanged", async () => {
+    assert.equal((await act({ id: uuid(1), kind: "answer", ref: "data team/q-1", choice: 0 })).status, 202);
+    assert.equal((await act({ id: uuid(2), kind: "order", child: "data team", text: "go" })).status, 202);
+    const actions = (await (await poll(0)).json()).actions;
+    assert.deepEqual(actions.map((a: any) => a.ref ?? a.child), ["data team/q-1", "data team"]);
+    for (const ref of ["", " ", "a\nb", "x".repeat(161)]) assert.equal((await act({ id: uuid(9), kind: "answer", ref, choice: 0 })).status, 400, JSON.stringify(ref));
   });
 
   it("logs path templates only, never ids, bodies or texts", async () => {

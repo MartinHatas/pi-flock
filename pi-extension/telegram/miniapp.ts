@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { snapshotKey, type ActionResultStatus, type QueuedAction, type Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { ACTION_EXPIRE_MS, snapshotKey, type ActionResultStatus, type QueuedAction, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { baseUrlProblem, debugLogsRequests, redact } from "./client.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
-import { redactSnapshot } from "./snapshot-redact.ts";
+import { redactForRelay } from "./snapshot-redact.ts";
 import type { ExecFile } from "./token.ts";
 
 /**
@@ -29,6 +29,8 @@ const DELETE_TIMEOUT_MS = 2_000;
 /** M2: the relay holds Pi's action poll this long (s); the request gives it 10 s more. */
 const ACTIONS_WAIT_SEC = 25;
 const ACTIONS_BACKOFF_MAX_MS = 30_000;
+/** rv-43: an action runs only while this much of its 2 min is left (the relay expires it at 2 min). */
+const ACTION_RUN_MARGIN_MS = 5_000;
 
 const execFileText: ExecFile = (file, args) =>
   new Promise((resolve, reject) => execFile(file, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
@@ -102,8 +104,8 @@ export type PusherOptions = {
   fetch?: typeof globalThis.fetch;
   /** telegram.log, redacted already. */
   log?: (line: string) => void;
-  /** Cuts known secrets (the bot token) out of a body before it goes; the relay secret is cut out always. */
-  redact?: (body: string) => string;
+  /** Known secrets (the bot token) cut out of every body by value, at the door with everything else (redactForRelay). */
+  secrets?: () => readonly (string | undefined)[];
   everyMs?: number;
   keepaliveMs?: number;
   /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
@@ -175,9 +177,13 @@ export class MiniAppPusher {
       try {
         const reply = await this.request("GET", `/actions?wait=${wait}`, undefined, (wait + 10) * 1000, signal);
         backoff = 1_000;
+        const receivedAt = Date.now();
         const actions = ((reply ? JSON.parse(reply) : {}) as { actions?: QueuedAction[] }).actions ?? [];
         for (const action of actions) {
-          const outcome = signal.aborted || !this.o.active() ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : this.o.actions!.run(action);
+          // rv-43: its deadline on this clock (the relay's age at hand-out, never its clock), checked before each one.
+          const late = Date.now() > receivedAt + ACTION_EXPIRE_MS - (action.ageMs ?? 0) - ACTION_RUN_MARGIN_MS;
+          const outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
+            : signal.aborted || !this.o.active() ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : this.o.actions!.run(action);
           await this.request("POST", `/actions/${encodeURIComponent(action.id)}/result`, JSON.stringify(outcome), REQUEST_TIMEOUT_MS)
             .catch((error) => this.fail(`action result failed: ${(error as Error).message}`));
           if (outcome.status === "done" && !signal.aborted) this.pushNow();
@@ -228,8 +234,8 @@ export class MiniAppPusher {
         if (!keepalive || !this.lastBody) return;
         body = this.lastBody;
       } else {
-        // rv-40: every string redacted as it is serialized, whatever built it.
-        body = (this.o.redact ?? ((text: string) => text))(JSON.stringify(redactSnapshot(snapshot)));
+        // Redacted at the door (request), with every other body.
+        body = JSON.stringify(snapshot);
       }
     } catch (error) {
       return this.fail(`snapshot failed: ${(error as Error).message}`);
@@ -270,7 +276,8 @@ export class MiniAppPusher {
     if (debugLogsRequests()) throw new Error("refused while NODE_DEBUG logs undici/fetch requests");
     const secret = await (this.o.secret ?? relaySecret)();
     if (!secret) throw new Error(RELAY_SECRET_HELP);
-    if (body && secret.length >= 8) body = body.split(secret).join("<secret>");
+    // rv-43: nothing reaches the relay unredacted: snapshots, results, whatever comes next.
+    if (body) body = redactForRelay(body, [secret, ...(this.o.secrets?.() ?? [])]);
     let status: number;
     let text = "";
     try {

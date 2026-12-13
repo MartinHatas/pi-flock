@@ -201,7 +201,7 @@ export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; sn
     return {
       key: `${summary.sessionId}:${item.action?.ref ?? `${item.kind}-${i}`}`, sessionId: summary.sessionId, session: summary.title, online: summary.online, icon, label,
       // A dialog's text opens with its own emoji (`🛂 Launch …`); the card shows the kind's already.
-      ...(item.child ? { child: item.child } : {}), text: item.text.replace(/^\p{Extended_Pictographic}\s*/u, ""),
+      ...(item.child ? { child: item.child } : {}), text: item.text.replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, ""),
       ...(item.since ? { since: item.since, waited: ago(item.since, now).replace(/ ago$/, "") } : {}),
       ...(item.action ? { action: item.action } : {}), ...(blocked ? { disabled: blocked } : {}),
     };
@@ -216,7 +216,7 @@ export const needsBadge = (cards: readonly NeedsCard[]) => cards.filter((card) =
  * An action's state on its card or the compose bar: `sending` (the POST), then the relay's statuses, or `failed` when the
  * POST itself failed (no connection, 4xx/5xx), which may be retried.
  */
-export type Pending = { id: string; key: string; said: string; status: ActionStatus | "sending" | "failed"; message?: string; at: number };
+export type Pending = { id: string; key: string; said: string; status: ActionStatus | "sending" | "failed" | "unknown"; message?: string; at: number };
 export type PendingView = { tone: "busy" | "ok" | "warn" | "error"; text: string; settled: boolean; retry: boolean };
 
 export function pendingView(pending: Pending): PendingView {
@@ -229,12 +229,14 @@ export function pendingView(pending: Pending): PendingView {
     case "expired": return { tone: "error", text: pending.message || "Pi didn't take it in time", settled: true, retry: true };
     case "error": return { tone: "error", text: pending.message || "Pi couldn't do it", settled: true, retry: true };
     case "failed": return { tone: "error", text: pending.message || "Couldn't send", settled: true, retry: true };
+    // rv-43: the relay no longer knows it (restarted, or long settled): it may have run, so it is never sent again.
+    case "unknown": return { tone: "warn", text: pending.message || "Outcome unknown: the relay no longer has it. Check the session before you try again.", settled: true, retry: false };
   }
 }
 
 /** A newer state for a pending action; never back from a settled one (an SSE event may come after a poll did). */
 export function advance(pending: Pending, status: Pending["status"], message?: string): Pending {
-  const order: Record<Pending["status"], number> = { sending: 0, queued: 1, picked: 2, done: 3, already: 3, rejected: 3, error: 3, expired: 3, failed: 3 };
+  const order: Record<Pending["status"], number> = { sending: 0, queued: 1, picked: 2, done: 3, already: 3, rejected: 3, error: 3, expired: 3, failed: 3, unknown: 3 };
   // A failed POST may be retried (the same id: the relay keeps it idempotent); anything else settled stays settled.
   if (pending.status !== "failed" && (order[pending.status] === 3 || order[status] < order[pending.status])) return pending;
   const { message: _old, ...rest } = pending;
@@ -245,7 +247,7 @@ export function advance(pending: Pending, status: Pending["status"], message?: s
 export function hapticFor(before: Pending["status"], after: Pending["status"]): "success" | "error" | "warning" | undefined {
   if (before === after) return;
   if (after === "done") return "success";
-  if (after === "already" || after === "rejected") return "warning";
+  if (after === "already" || after === "rejected" || after === "unknown") return "warning";
   if (after === "error" || after === "expired" || after === "failed") return "error";
   return;
 }

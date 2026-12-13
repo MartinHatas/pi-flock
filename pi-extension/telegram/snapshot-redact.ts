@@ -59,6 +59,32 @@ export function redactText(text: string): string {
   return out;
 }
 
+/** Keys whose strings are Pi's own ids, sent as they are: the relay keys on `sessionId`, the app sends `ref` back. */
+const KEEP_KEYS = new Set(["sessionId", "ref"]);
+
+/**
+ * rv-43: the one door to the relay. Every string in a JSON body Pi sends (a snapshot, an action's result, any field
+ * to come) is redacted like a snapshot's, the known secrets cut out by value first; only `sessionId` and `ref` keep
+ * their value. A body that isn't JSON is redacted as one text.
+ */
+export function redactForRelay(body: string, secrets: readonly (string | undefined)[] = []): string {
+  let text = body;
+  for (const secret of secrets) if (secret && secret.length >= 8) text = text.split(secret).join(REDACTED);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return redactText(text);
+  }
+  const walk = (item: unknown, key?: string): unknown => {
+    if (typeof item === "string") return key && KEEP_KEYS.has(key) ? item : redactText(item);
+    if (Array.isArray(item)) return item.map((entry) => walk(entry));
+    if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([name, entry]) => [name, walk(entry, name)]));
+    return item;
+  };
+  return JSON.stringify(walk(value));
+}
+
 /**
  * Every string in `snapshot` redacted; only `sessionId` (the relay keys on it) and M2's action `ref`s (an outbox ref the
  * app sends back: `<child>/<q-N>`, `lead/<toolCallId>`, `launch-<n>`, `review-<n>`) stay as they are: Pi made them.

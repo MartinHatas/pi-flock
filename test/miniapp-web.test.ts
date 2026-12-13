@@ -139,6 +139,11 @@ describe("Mini App web (TG-7)", () => {
       ["off", "Launch approval", "10 min", true, "Pi is offline: actions are off until the session is back."], ["off", "Question", "2 min", true, "Pi is offline: actions are off until the session is back."], ["off", "Launch approval", undefined, false, undefined],
     ]);
     assert.equal(list[1].key, "lead-1:web/q-2", "stable across refreshes");
+    // rv-43 nit: the kind's emoji is on the label only, never again in the text (a VS16 or ZWJ form included).
+    for (const text of ["🙋 Review api · order 3?", "🙋\uFE0F Review api · order 3?", "🙋\u200D\u2642\uFE0F Review api · order 3?"]) {
+      const [card] = needsCards([{ summary: summary("lead-1", true, 1), snapshot: { ...ACTIONABLE, needsYou: [{ kind: "review", text, action: { ref: "review-1", kind: "gate", allowText: false } }] } }], T);
+      assert.deepEqual([card.icon, card.label, card.text], ["🙋", "Review decision", "Review api · order 3?"], JSON.stringify(text));
+    }
     assert.equal(needsBadge(list), 3);
     assert.match(needsCards([{ summary: summary("lead-1", true), snapshot: ACTIONABLE }], T, false)[0].disabled!, /No connection/);
   });

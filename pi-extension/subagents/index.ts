@@ -6,7 +6,7 @@ import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED } from "./progress.ts";
 import { checkLines, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
-import { answerRemote } from "./remote.ts";
+import { answeredFrom, answerRemote } from "./remote.ts";
 import type { RemoteActions } from "../telegram/consumer.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
@@ -1488,10 +1488,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // A user message like one typed in the TUI: a turn when idle, a steer while the lead works (no prefix: the channel
     // doesn't change what the user means, and the lead's reply reaches the phone anyway).
     steer: (text) => pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" }),
-    order: (child, text) => {
+    order: (child, text, via) => {
       if (![...runningSubagents.values()].some((item) => item.name === child)) return `${child} isn't running: nothing sent.`;
       flockHost.message(ctx, child, "order", text);
-      ctx.ui.notify(`↪ from Telegram → ${child}: ${oneLine(text).slice(0, 100)}`, "info");
+      ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${oneLine(text).slice(0, 100)}`, "info");
       return undefined;
     },
     answer: (ref, value) => {
@@ -1503,7 +1503,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const id = ref.slice(cut + 1);
       const question = child.questions?.get(id);
       if (!question) return "already";
-      ctx.ui.notify(`↪ from Telegram → ${child.name}: answered ${humanIds(id)}`, "info");
+      ctx.ui.notify(`↪ from ${answeredFrom(value.via)} → ${child.name}: answered ${humanIds(id)}`, "info");
       if (!question.inPane) {
         flockHost.message(ctx, child.name, "answer", value.text, id);
         return "done";
@@ -1511,7 +1511,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // rv-36: asked in its pane: the child decides there (its dialog may have been answered first) and its note says
       // who won; marked `pane`, the answer never reaches its model.
       notePaneAnswer(ref, value.text);
-      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true });
+      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true, ...(value.via === "Mini App" ? { from: "miniapp" as const } : {}) });
       if ("error" in result.details) {
         ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
         return "unknown";

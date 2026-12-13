@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACTION_ID, actionOf, actionProblem, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
+  ACTION_EXPIRE_MS, ACTION_ID, actionOf, actionProblem, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
   type ActionEvent, type ActionStatus, type QueuedAction, type SessionEvent, type SessionSummary, type Snapshot,
 } from "../shared/snapshot.ts";
 import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
@@ -26,8 +26,8 @@ const STREAM_MAX_MS = 30 * 60_000;
 const STREAMS_PER_USER = 4;
 const PUT_PER_SEC = 2;
 const GET_PER_SEC = 10;
-/** M2: an action Pi hasn't taken (or answered) by then expires. */
-export const ACTION_EXPIRE_MS = 2 * 60_000;
+/** M2: an action Pi hasn't taken (or answered) by then expires (shared/snapshot.ts). */
+export { ACTION_EXPIRE_MS };
 /** A settled action stays this long for `GET …/actions/:id` and for its id's idempotency. */
 const ACTION_KEEP_MS = 10 * 60_000;
 const ACTIONS_PER_MIN = 30;
@@ -131,13 +131,22 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const line = `event: action\ndata: ${JSON.stringify(actionEvent(sessionId, entry))}\n\n`;
     for (const { res } of streams) res.write(line);
   };
-  /** Every queued action of `sessionId`, now picked. */
+  /** rv-43: an action past its 2 min expires now, whenever it is looked at, not only at the next sweep. */
+  const expireIfDue = (sessionId: string, entry: Action, at = now()) => {
+    if ((entry.status !== "queued" && entry.status !== "picked") || at - entry.at <= ACTION_EXPIRE_MS) return;
+    entry.message = entry.status === "queued" ? "Pi didn't take it within 2 min" : "Pi didn't answer within 2 min";
+    entry.status = "expired";
+    emitAction(sessionId, entry);
+  };
+  /** Every queued action of `sessionId` still in time, now picked, with its age (rv-43: an expired one never goes). */
   const take = (sessionId: string): QueuedAction[] => {
     const taken: QueuedAction[] = [];
+    const at = now();
     for (const entry of actions.get(sessionId)?.values() ?? []) {
+      expireIfDue(sessionId, entry, at);
       if (entry.status !== "queued") continue;
       entry.status = "picked";
-      taken.push(entry.action);
+      taken.push({ ...entry.action, ageMs: at - entry.at });
     }
     return taken;
   };
@@ -177,11 +186,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     }
     for (const [sessionId, list] of actions) {
       for (const [id, entry] of list) {
-        if ((entry.status === "queued" || entry.status === "picked") && at - entry.at > ACTION_EXPIRE_MS) {
-          entry.message = entry.status === "queued" ? "Pi didn't take it within 2 min" : "Pi didn't answer within 2 min";
-          entry.status = "expired";
-          emitAction(sessionId, entry);
-        } else if (at - entry.at > ACTION_KEEP_MS) list.delete(id);
+        expireIfDue(sessionId, entry, at);
+        if (at - entry.at > ACTION_KEEP_MS) list.delete(id);
       }
     }
     putLimit.prune(at);
@@ -282,6 +288,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (req.method !== "POST") return empty(res, 405, { allow: "POST" });
     const entry = actions.get(sessionId)?.get(actionId);
     if (!entry) return json(res, 404, { error: "not found" });
+    expireIfDue(sessionId, entry);
     const body = parse((await readBody(req, ACTION_BODY_MAX)) ?? "");
     const status = (body as { status?: unknown } | undefined)?.status;
     const message = (body as { message?: unknown } | undefined)?.message;
@@ -304,6 +311,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
       if (req.method !== "GET") return empty(res, 405, { allow: "GET" });
       if (!getLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "1" });
       const entry = actions.get(sessionId)?.get(actionId);
+      if (entry) expireIfDue(sessionId, entry);
       return entry ? json(res, 200, actionEvent(sessionId, entry)) : json(res, 404, { error: "not found" });
     }
     const user = appUser(req, ACTION_MAX_AGE_SEC);
@@ -322,6 +330,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     let list = actions.get(sessionId);
     if (!list) actions.set(sessionId, (list = new Map()));
     const known = list.get(request.id);
+    if (known) expireIfDue(sessionId, known);
     if (known) return json(res, 202, { id: request.id, status: known.status });
     list.set(request.id, { action: { ...request, userId: user, queuedAt: now() }, status: "queued", at: now() });
     wake(sessionId);

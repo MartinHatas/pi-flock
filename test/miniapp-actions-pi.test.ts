@@ -19,6 +19,10 @@ import { stopPoller } from "../pi-extension/telegram/poller.ts";
 import type { TopicHost, TopicState } from "../pi-extension/telegram/topic.ts";
 import { answerRemote, once, registerRemote, unregisterRemote } from "../pi-extension/subagents/remote.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE } from "./fake-secrets.ts";
+import { MiniAppPusher } from "../pi-extension/telegram/miniapp.ts";
+import { buildSnapshot } from "../pi-extension/subagents/miniapp-snapshot.ts";
+import { at, flock, NOW, PHASES } from "./quack-fixtures.ts";
 import { BOT_ID, initData, publicKey } from "./miniapp-fixtures.ts";
 
 const USER = 42;
@@ -67,7 +71,7 @@ describe("Mini App actions on the Pi side (M2)", () => {
     assert.equal(runAction(action({ kind: "answer", ref: "lead/t1", choice: 0 }), host).status, "rejected", "no lead question registered: no longer waiting");
     assert.deepEqual(calls, [
       ["steer", "look at api"], ["order", "api", "run the tests"], ["order", "gone", "x"], ["stop"],
-      ["answer", "web/q-2", { kind: "question", text: "v2 (new)" }], ["answer", "lead/t1", { kind: "lead", text: "Postgres", index: 0 }],
+      ["answer", "web/q-2", { kind: "question", text: "v2 (new)", via: "Mini App" }], ["answer", "lead/t1", { kind: "lead", text: "Postgres", index: 0, via: "Mini App" }],
     ]);
   });
 
@@ -77,7 +81,7 @@ describe("Mini App actions on the Pi side (M2)", () => {
       const got: unknown[] = [];
       registerRemote(ref, { answer: (v) => (decision.take() ? (got.push(v), true) : false) });
       assert.equal(runAction(action(body), host).status, "done");
-      assert.deepEqual(got, [value]);
+      assert.deepEqual(got, [{ ...value, via: "Mini App" }], "rv-43: it says where it came from");
       // The TUI took the next one first.
       const tui = once();
       tui.take();
@@ -122,14 +126,21 @@ describe("Mini App actions end to end (M2)", () => {
   const ui = { notify: (text: string) => void notes.push(text) };
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   const snapshot = (): Snapshot => ({ v: 1, sessionId: "lead-1", title: "api", cwd: "api", updatedAt: Date.now(), switches: { flock: true, autospawn: false, autoclose: false, review: "ask", telegram: "on" }, children: [], feed: [], unread: calls.length, needsYou: [] });
-  function host(): TopicHost {
+  function host(over: Partial<TopicHost> = {}): TopicHost {
     const saves: TopicState[] = [];
-    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), snapshot, choices: () => undefined, settled: () => undefined };
+    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), snapshot, choices: () => undefined, settled: () => undefined, ...over };
   }
-  const deps = (): TelegramDeps => ({
-    baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: host(), cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: remote(calls), inboxEveryMs: 30,
+  const deps = (over: Partial<TopicHost> = {}, questions?: Set<string>): TelegramDeps => ({
+    baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: host(over), cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: remote(calls, questions), inboxEveryMs: 30,
     miniApp: { url, secret: async () => SECRET, everyMs: 50, keepaliveMs: 60_000, actionsWaitSec: 1 },
   });
+  const settled = async (id: string) => {
+    for (const started = Date.now(); Date.now() - started < 8_000; await new Promise((resolve) => setTimeout(resolve, 30))) {
+      const result = await statusOf(id);
+      if (!["queued", "picked"].includes(result.status)) return result;
+    }
+    throw new Error(`${id} never settled`);
+  };
   let n = 0;
   const post = async (body: object) => {
     const id = `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
@@ -176,6 +187,35 @@ describe("Mini App actions end to end (M2)", () => {
     assert.deepEqual(result, { sessionId: "lead-1", id, status: "done", message: "✓ sent to the lead" });
   });
 
+  it("rv-43 1: every string Pi sends the relay is redacted: an already-answered TUI answer and a choice's label leave no secret or path in the stored result", async () => {
+    const leak = `OPENAI_API_KEY=${FAKE.openai} in /Users/hat/secret-plans/notes.md`;
+    const label = `v2 ${FAKE.github} from ~/keys/id_rsa`;
+    await runTelegram("on", ui, deps({
+      settled: (ref) => (ref === "web/q-9" ? `✓ answered in TUI: ${leak}` : undefined),
+      choices: (ref) => (ref === "web/q-2" ? [label] : undefined),
+    }));
+    const already = await settled(await post({ kind: "answer", ref: "web/q-9", text: "x" }));
+    const chosen = await settled(await post({ kind: "answer", ref: "web/q-2", choice: 0 }));
+    assert.equal(already.status, "already");
+    assert.equal(chosen.status, "done");
+    for (const result of [already, chosen]) {
+      for (const secret of [FAKE.openai, FAKE.github, "/Users/hat", "secret-plans", "~/keys"]) assert.ok(!JSON.stringify(result).includes(secret), `${secret} in ${JSON.stringify(result)}`);
+    }
+    assert.match(already.message, /^already answered: answered in TUI: OPENAI_API_KEY=‹redacted› in …\/notes\.md$/);
+    assert.deepEqual(calls.at(-1), ["answer", "web/q-2", { kind: "question", text: label, via: "Mini App" }], "the child gets the label as asked");
+  });
+
+  it("rv-43 5: a question from a child named `data team` round-trips: snapshot ref → app → relay → Pi → RemoteActions", async () => {
+    const agents = [{ ...flock()[1], name: "data team", questions: new Map([["q-1", { audience: "user", question: "Ship?", options: ["now", "later"] }]]) }];
+    const built = at(() => buildSnapshot({ sessionId: "lead-1", title: "api", cwd: "/r/api", now: NOW, panel: { flockOn: true, autoSpawn: false }, agents, phases: PHASES, events: [], unread: 0, waiting: [], actions: true }));
+    const ref = built.needsYou[0].action!.ref;
+    assert.equal(ref, "data team/q-1");
+    await runTelegram("on", ui, deps({ choices: (asked) => (asked === ref ? ["now", "later"] : undefined) }, new Set([ref])));
+    const result = await settled(await post({ kind: "answer", ref, choice: 1 }));
+    assert.deepEqual(result.status, "done");
+    assert.deepEqual(calls.at(-1), ["answer", "data team/q-1", { kind: "question", text: "later", via: "Mini App" }]);
+  });
+
   it("nothing runs after off, nor after a revoke; queued actions wait (and expire) instead", async () => {
     const config = deps();
     await runTelegram("on", ui, config);
@@ -192,5 +232,38 @@ describe("Mini App actions end to end (M2)", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     assert.deepEqual(calls, [["stop"]]);
     assert.notEqual((await statusOf(afterRevoke)).status, "done");
+  });
+});
+
+describe("Mini App action deadlines on the Pi side (rv-43 4)", () => {
+  it("an action whose 2 min ran out (by the relay's age, on Pi's clock) is not run: Pi answers it rejected", async () => {
+    const results: Array<{ id: string; body: any }> = [];
+    let served = false;
+    const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (init?.method === "GET" && /\/actions\?wait=/.test(path)) {
+        if (served) return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ actions: [] })), 200));
+        served = true;
+        return Response.json({ actions: [
+          { id: "a-fresh-0001", kind: "stop", userId: USER, queuedAt: 0, ageMs: 1_000 },
+          { id: "a-stale-0002", kind: "steer", text: "too late", userId: USER, queuedAt: 0, ageMs: 118_000 },
+          { id: "a-older-0003", kind: "stop", userId: USER, queuedAt: 0, ageMs: 130_000 },
+        ] });
+      }
+      const result = /\/actions\/([^/]+)\/result$/.exec(path);
+      if (result) results.push({ id: result[1], body: JSON.parse(String(init?.body)) });
+      return new Response(null, { status: 204 });
+    };
+    const ran: string[] = [];
+    const pusher = new MiniAppPusher({
+      url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => undefined, secret: async () => "relay-secret-value", fetch: fetch as typeof globalThis.fetch,
+      actions: { run: (action) => (ran.push(action.id), { status: "done", message: "ok" }), waitSec: 1 },
+    });
+    pusher.start();
+    await until(() => results.length === 3, 5_000, "three results");
+    pusher.stop();
+    assert.deepEqual(ran, ["a-fresh-0001"]);
+    assert.deepEqual(results.map((r) => [r.id, r.body.status]), [["a-fresh-0001", "done"], ["a-stale-0002", "rejected"], ["a-older-0003", "rejected"]]);
+    assert.match(results[1].body.message, /expired: it waited over 2 min/);
   });
 });

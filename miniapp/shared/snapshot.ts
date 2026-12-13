@@ -107,8 +107,13 @@ export type ActionRequest = { id: string } & (
   | { kind: "stop" }
 );
 export type ActionKind = ActionRequest["kind"];
-/** What Pi gets: the request plus the Telegram user id the relay verified. */
-export type QueuedAction = ActionRequest & { userId: number; queuedAt: number };
+/**
+ * What Pi gets: the request plus the Telegram user id the relay verified, when it was queued (relay clock) and, rv-43,
+ * how old it was when handed out (`ageMs`), so Pi keeps the deadline on its own clock.
+ */
+export type QueuedAction = ActionRequest & { userId: number; queuedAt: number; ageMs?: number };
+/** An action not taken (or answered) within this expires; Pi never runs one past it. */
+export const ACTION_EXPIRE_MS = 2 * 60_000;
 /** `queued` → (`picked`) → `done` | `already` | `rejected` | `error` | `expired`. */
 export type ActionStatus = "queued" | "picked" | "done" | "already" | "rejected" | "error" | "expired";
 export type ActionResultStatus = "done" | "already" | "rejected" | "error";
@@ -117,7 +122,8 @@ export const RESULT_STATUSES: readonly ActionResultStatus[] = ["done", "already"
 export type ActionEvent = { sessionId: string; id: string; status: ActionStatus; message?: string };
 export const ACTION_TEXT_MAX = 4000;
 export const ACTION_ID = /^[A-Za-z0-9-]{8,64}$/;
-const ACTION_REF = /^[^\s]{1,160}$/;
+/** A ref as Pi emits it: `<child>/<q-N>` (a child's name may hold spaces), `lead/<id>`, `launch-<n>`, `review-<n>`. */
+const ACTION_REF = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,160}$/;
 
 /** Why `body` is no valid action, or undefined. */
 export function actionProblem(body: unknown): string | undefined {

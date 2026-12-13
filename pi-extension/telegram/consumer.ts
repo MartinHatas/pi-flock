@@ -13,18 +13,20 @@ import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publ
  * in the TUI, never acted on.
  */
 
-export type RemoteAnswer =
+/** `via`: where the answer came from when not Telegram (TG-7 M2: the Mini App), for the TUI's and Telegram's wording. */
+export type RemoteAnswer = (
   | { kind: "question"; text: string }
   | { kind: "lead"; text: string; index?: number }
   | { kind: "approval"; yes: boolean }
-  | { kind: "gate"; action: "review" | "skip" | "lead" };
+  | { kind: "gate"; action: "review" | "skip" | "lead" }
+) & { via?: "Mini App" };
 
 /** What flock does for the topic (index.ts). Every call is the TUI's own path. */
 export type RemoteActions = {
   /** Free text: a turn for the lead when idle, a steer while it works. */
   steer(text: string): void;
-  /** A reply to a message about `child`: an order to it; a reason when it can't go. */
-  order(child: string, text: string): string | undefined;
+  /** A reply to a message about `child`: an order to it; a reason when it can't go. `via`: as for RemoteAnswer. */
+  order(child: string, text: string, via?: "Mini App"): string | undefined;
   /** An open item by its outbox ref; the first answer wins. */
   /** `sent`: an answer for a question in a child's pane, which decides there (its note says who won). */
   answer(ref: string, value: RemoteAnswer): "done" | "sent" | "already" | "unknown";

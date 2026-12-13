@@ -133,7 +133,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 
 | `kind` | Fields | Does, through RemoteActions |
 | --- | --- | --- |
-| `answer` | `ref`, `choice?` (index into the item's `choices`), `text?` (≤ 4000) | Answers a child's question (`<child>/<q-N>`) or the lead's own (`lead/<toolCallId>`), as a Telegram `q:`/`u:` button or a reply. |
+| `answer` | `ref`, `choice?` (index into the item's `choices`), `text?` (≤ 4000) | Answers a child's question (`<child>/<q-N>`, a child's name may hold spaces) or the lead's own (`lead/<toolCallId>`), as a Telegram `q:`/`u:` button or a reply. A `ref` is 1–160 characters, not all spaces, no control characters. |
 | `approve` | `ref` (`launch-<n>`), `yes` | A launch approval, as `✅ yes` / `❌ no`. |
 | `gate` | `ref` (`review-<n>`), `decision`: `review` \| `skip` \| `lead` | A review-gate decision, as `🦉 review` / `⏭ skip` / `👔 lead decides`. |
 | `steer` | `text` (≤ 4000) | A message to the lead, as Telegram text: a new turn when idle, a steer while it works. |
@@ -148,17 +148,20 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 
 | Request | Response |
 | --- | --- |
-| `GET /api/v1/pi/sessions/:sessionId/actions?wait=<s>` | `200 {"actions": [{ id, kind, …fields, userId, queuedAt }]}`: every queued action, now `picked`; with none it holds up to `wait` seconds (at most 30) for one, then `{"actions": []}`. `userId` is the Telegram user id the relay verified. |
+| `GET /api/v1/pi/sessions/:sessionId/actions?wait=<s>` | `200 {"actions": [{ id, kind, …fields, userId, queuedAt, ageMs }]}`: every queued action still within its 2 min, now `picked`; with none it holds up to `wait` seconds (at most 30) for one, then `{"actions": []}`. `userId` is the Telegram user id the relay verified; `ageMs` how old it was when handed out. An action past its 2 min is never handed out: it expires on the spot, sweep or not. |
 | `POST /api/v1/pi/sessions/:sessionId/actions/:actionId/result` | Body `{ status: "done" \| "already" \| "rejected" \| "error", message? }` (message ≤ 500). `204`; `400` bad body; `404` unknown. The first result counts. |
 
 ### App ← result
 
-Every stream gets `event: action` with `data: { sessionId, id, status, message? }` on each change (a result, an expiry). Without the stream the app asks `GET …/actions/:id` every 2 s while one is pending.
+Every stream gets `event: action` with `data: { sessionId, id, status, message? }` on each change (a result, an expiry). The relay replays nothing, so the app asks `GET …/actions/:id` for every outstanding action when its stream (re)connects, every 2 s while it has no stream, and for those older than 10 s while it has one. An id the relay no longer knows (it restarted, or settled it over 10 min ago) reads **outcome unknown** and is never sent again: it may have run.
+
+A POST the relay may have taken but whose answer the phone lost reads "it may not have gone"; **Retry** sends the same id and body, so the relay still queues it once. An action Pi settled as `expired` or `error` gets Retry as a fresh start (its buttons come back).
 
 ### Pi side
 
+- Pi keeps each action's deadline on its own clock (`ageMs` at hand-out, never the relay's clock) and runs one only while at least 5 s of its 2 min are left, checked before each action of a batch; a late one is answered `rejected` ("expired: it waited over 2 min before Pi could run it"), never run.
 - The poll runs only while the lead publishes to its topic and the Mini App is configured, and only in a lead with Telegram input (TG-5); `off`, a reload, a quit and a changed pairing stop it and abort the poll under way. An action taken after publishing stopped is answered `rejected`, never run.
-- Each action goes through the same RemoteActions as Telegram's buttons and text (`pi-extension/telegram/miniapp-actions.ts`): the dialogs' once-only decisions and the child questions' open-question lock, so the first answer wins wherever it comes from; one settled already answers `already` with how. A choice is the item's label as asked (the snapshot's copy is redacted). The text goes through `inert()` first, like Telegram text. A child question answered from the app edits its Telegram message to `✓ answered in the Mini App: …`.
+- Each action goes through the same RemoteActions as Telegram's buttons and text (`pi-extension/telegram/miniapp-actions.ts`): the dialogs' once-only decisions and the child questions' open-question lock, so the first answer wins wherever it comes from; one settled already answers `already` with how. A choice is the item's label as asked (the snapshot's copy is redacted). The text goes through `inert()` first, like Telegram text. An answer from the app reads **answered in the Mini App** everywhere: the TUI's notices (`↪ from the Mini App → api: …`, `… answered in the Mini App (yes)`), the dialogs' settlement texts and so the Telegram message edits (`✓ answered in the Mini App: yes`), the lead question's result, and a question in a child's own pane (the pane answer carries `from: "miniapp"`, so the child's notice and the Feed say so too).
 - The relay's `userId` must be the user this session's pairing was made with (else `rejected`), and the pairing must still hold.
 - After an action that did something, the snapshot goes at once, past the 2 s throttle.
 
@@ -205,7 +208,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   - `needsYou[].since`: when it started waiting (ms): the question's event, or the dialog's opening.
   - `children[].canOrder`: the app may send it an order (a running child, not a gate reviewer).
   - `lead.busy`: the lead is in a turn, so a message steers it; idle, it starts a new turn.
-- What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential), and the pusher redacts every string of the snapshot again as it serializes it (`pi-extension/telegram/snapshot-redact.ts`):
+- What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential). rv-43: and every body Pi sends the relay (the snapshot, an action's result, any field to come) passes one door, `redactForRelay()` in the pusher's HTTP call, which cuts the bot token and the relay secret out by value and redacts every string, uncut, before the relay may cut it (`pi-extension/telegram/snapshot-redact.ts`):
   - **Assignments:** `NAME=value`, `NAME: value`, `"name": "value"`, `--name value` where NAME contains KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD, AUTH, CREDENTIAL, PRIVATE, SESSION, COOKIE or BEARER (any case): the value becomes `‹redacted›`.
   - **Known shapes anywhere:** `sk-…`, Stripe `sk_/rk_/pk_live|test_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `xox?-`, `AKIA…`/`ASIA…`, JWTs, PEM private key blocks, Telegram bot tokens, `Bearer …`, `scheme://user:pass@`, 64+ hex, and runs of 32+ base64-ish characters mixing upper case, lower case and digits. The known bot token and relay secret are cut out by value too.
   - **Paths:** `file://` URIs, Windows `C:\…`, and absolute or `~/` paths (`/Users/…`, `/home/…`, `/root/…`, `/private/…`, `/var/folders/…`) keep only their last segment, as `…/name`; URLs, `/fl` commands and `2/5` stay.
@@ -218,13 +221,14 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | --- | --- |
 | Someone pushes fake sessions | Pi's `PUT`/`DELETE` need the bearer secret. The relay holds only its sha256 and compares sha256(bearer) to it with `timingSafeEqual`: both sides are 32 bytes whatever was sent, so the time says nothing. |
 | Someone reads the dashboard | Every app request carries Telegram's `initData`, checked the third-party way ([Validating data for Third-Party Use](https://core.telegram.org/bots/webapps#validating-data-for-third-party-use)): the data-check-string is `<FLOCK_BOT_ID>:WebAppData`, a line feed, and every field but `hash` and `signature` as `key=value`, sorted by key, joined by line feeds; its Ed25519 `signature` (base64url) must verify with Telegram's production key, pinned in [`initdata.ts`](../miniapp/relay/initdata.ts). Then `auth_date` must be at most 24 h old, and `user.id` must be `FLOCK_ALLOWED_USER_ID`. The relay holds no bot token. Any failure: `401`, no detail. |
+| A secret in an action's result (M2) | The result's text (`already answered: answered in TUI: <what was typed>`, a choice's label as asked) goes through the same `redactForRelay()` as the snapshot before it leaves Pi: nothing reaches the relay, where it is stored and broadcast, unredacted. |
 | A stolen secret or initData in logs | The relay logs method, path template, status and time only (`PUT /api/v1/pi/sessions/:sessionId 204 2ms`): no session id, header, query or body. Pi logs push failures to `telegram.log` redacted, and refuses to push while `NODE_DEBUG` logs fetch requests. |
 | The secret goes elsewhere | `https` only (loopback aside), no redirects followed. |
 | Script injection in the app | The app renders every text as a text node (no `innerHTML`). `Content-Security-Policy: default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org` (Telegram Web shows Mini Apps in a frame; the `<style>` it may inject there is refused, which only costs cosmetics), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
 | Too much on the relay | 256 KB per snapshot, 2 `PUT`s per second per session, 10 app requests per second per user, 4 streams per user, offline sessions dropped after 24 h, nothing on disk. The container runs as `node`, read-only root filesystem, no capabilities. |
 | What a snapshot could leak | See [Snapshot v1](#snapshot-v1): basename cwd, scrubbed one-line texts, no bodies. |
 | Someone acts as you (M2) | An action needs initData at most **1 h** old (a stolen or cached one stops working soon), verified as above, for `FLOCK_ALLOWED_USER_ID`. The relay passes the verified `userId` with the action, and Pi runs it only when that is the user its pairing was made with and the pairing still holds; else `rejected`. |
-| An action replayed or doubled (M2) | The app's `id` is the idempotency key: the same id is queued once, and its first result counts. An action Pi didn't take in 2 min expires instead of running late. |
+| An action replayed or doubled (M2) | The app's `id` is the idempotency key: the same id is queued once, and its first result counts; the app's Retry of a POST whose answer was lost sends the same id and body. An action past its 2 min is neither handed out by the relay nor run by Pi (its own clock, a 5 s margin): it expires instead of running late. |
 | Too many actions, or huge ones (M2) | 30 a minute per user, texts ≤ 4000, bodies ≤ 16 KB; only while the session is online (`409` otherwise). |
 | An action does more than the TUI would (M2) | It goes through the same RemoteActions as Telegram's input, with TG-5's fences: only while publishing, only under the session's pairing, the first answer wins, nothing runs after `off`, a reload, a quit or a revoke, and the user's text is made inert (`[orchestrator …` and `__SUBAGENT_DONE_` can't pass for flock's own). |
 | Destructive taps (M2) | Declining a launch, skipping a review and stopping the lead ask first (`showConfirm`). |
@@ -247,7 +251,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 35 KB minified (13 KB gzip), `app.css` 19 KB (5 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 37 KB minified (13 KB gzip), `app.css` 19 KB (5 KB gzip).
 
 ## Files
 
@@ -257,10 +261,10 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/initdata.ts` | Third-party `initData` verification, the pinned key. |
 | `miniapp/relay/server.ts` | The relay: routes, auth, store, limits, SSE, static files, headers, log. |
 | `miniapp/relay/main.ts` | Its entry point (env). |
-| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model). |
+| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
 | `miniapp/build.mjs` | esbuild: `dist/web/` and `dist/relay.mjs` (Node ≥ 20). `npm run build:miniapp`. |
 | `pi-extension/subagents/miniapp-snapshot.ts` | Builds the Snapshot from the panel's rows, the goal and the event log, and scrubs it. |
-| `pi-extension/telegram/snapshot-redact.ts` | `redactText` (credentials, local paths) and `redactSnapshot` (every string of a snapshot). |
+| `pi-extension/telegram/snapshot-redact.ts` | `redactText` (credentials, local paths), `redactSnapshot` (every string of a snapshot) and `redactForRelay` (the door: every body Pi sends the relay). |
 | `pi-extension/telegram/miniapp.ts` | The pusher (throttle, keepalive, DELETE, M2's action poll), the relay secret and `relay-secret`, the menu and card buttons. |
 | `pi-extension/telegram/miniapp-actions.ts` | M2: `runAction`, an action through RemoteActions with the user and pairing checks. |
 

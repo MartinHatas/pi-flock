@@ -22,7 +22,11 @@ export type ActionHost = {
 };
 export type ActionOutcome = { status: ActionResultStatus; message: string };
 
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 300);
+/** One line, never cut here: the relay's door redacts it first (redactForRelay), and only then is it cut. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** rv-43: Telegram's own message edit for a child question (not the relay's) is cut to its length. */
+const short = (text: string) => oneLine(text).slice(0, 300);
+const VIA = "Mini App" as const;
 const GATE_WORD = { review: "review", skip: "skip", lead: "lead decides" } as const;
 
 export function runAction(action: QueuedAction, host: ActionHost): ActionOutcome {
@@ -34,24 +38,24 @@ export function runAction(action: QueuedAction, host: ActionHost): ActionOutcome
         host.remote.steer(inert(action.text.trim()));
         return { status: "done", message: "✓ sent to the lead" };
       case "order": {
-        const problem = host.remote.order(action.child, inert(action.text.trim()));
+        const problem = host.remote.order(action.child, inert(action.text.trim()), VIA);
         return problem ? { status: "rejected", message: problem } : { status: "done", message: `✓ order sent to ${action.child}` };
       }
       case "stop":
         return { status: "done", message: host.remote.stop() };
       case "approve":
-        return answer(host, action.ref, { kind: "approval", yes: action.yes }, action.yes ? "yes" : "no");
+        return answer(host, action.ref, { kind: "approval", yes: action.yes, via: VIA }, action.yes ? "yes" : "no");
       case "gate":
-        return answer(host, action.ref, { kind: "gate", action: action.decision }, GATE_WORD[action.decision]);
+        return answer(host, action.ref, { kind: "gate", action: action.decision, via: VIA }, GATE_WORD[action.decision]);
       case "answer": {
         const lead = action.ref.startsWith("lead/");
         if (action.choice !== undefined) {
           const label = host.choices(action.ref)?.[action.choice];
           if (label === undefined) return gone(host, action.ref);
-          return answer(host, action.ref, lead ? { kind: "lead", text: label, index: action.choice } : { kind: "question", text: label }, label);
+          return answer(host, action.ref, lead ? { kind: "lead", text: label, index: action.choice, via: VIA } : { kind: "question", text: label, via: VIA }, label);
         }
         const text = inert((action.text ?? "").trim());
-        return answer(host, action.ref, lead ? { kind: "lead", text } : { kind: "question", text }, text);
+        return answer(host, action.ref, lead ? { kind: "lead", text, via: VIA } : { kind: "question", text, via: VIA }, text);
       }
     }
   } catch (error) {
@@ -63,7 +67,7 @@ function answer(host: ActionHost, ref: string, value: RemoteAnswer, said: string
   const result = host.remote.answer(ref, value);
   if (result === "done" || result === "sent") {
     const text = result === "sent" ? `sent to its pane: ${oneLine(said)}` : `✓ ${oneLine(said)}`;
-    if (value.kind === "question") host.answered?.(ref, result === "sent" ? `⏳ sent to its pane: ${oneLine(said)}` : `✓ answered in the Mini App: ${oneLine(said)}`);
+    if (value.kind === "question") host.answered?.(ref, result === "sent" ? `⏳ sent to its pane: ${short(said)}` : `✓ answered in the Mini App: ${short(said)}`);
     return { status: "done", message: text };
   }
   if (result === "already") return already(host, ref);

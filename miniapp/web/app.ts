@@ -1,8 +1,9 @@
-import type { ActionEvent, ActionRequest, SessionEvent, SessionSummary, Snapshot } from "../shared/snapshot.ts";
+import type { ActionEvent, SessionEvent, SessionSummary, Snapshot } from "../shared/snapshot.ts";
+import { ActionClient, type ActionBody } from "./actions.ts";
 import {
-  actBlocked, advance, ago, childView, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
+  actBlocked, ago, childView, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS,
-  type ChildRow, type ComposeTarget, type FeedRow, type NeedsCard, type Pending, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
+  type ChildRow, type ComposeTarget, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
 
 /**
@@ -65,8 +66,6 @@ const state = {
   network: true,
   refreshing: false,
   live: "connecting" as "connecting" | "live" | "polling" | "offline",
-  /** Actions in flight or just settled, by the card or compose bar they belong to; `card` keeps a settled card on screen. */
-  pending: new Map<string, Pending & { card?: NeedsCard; sessionId: string }>(),
   seenNeeds: undefined as Set<string> | undefined,
   prefs: undefined as Remembered | undefined,
   prefsLoaded: false,
@@ -240,76 +239,40 @@ function onSessionEvent(event: SessionEvent): void {
   soon("list", () => void loadList().then(afterLoad), 400);
 }
 
-function onActionEvent(event: ActionEvent): void {
-  for (const [key, pending] of state.pending) {
-    if (pending.id !== event.id) continue;
-    settle(key, event.status, event.message);
-  }
-}
-
-/** A pending action's new state: haptics, a render, and once settled, the session fetched and the card let go later. */
-function settle(key: string, status: Pending["status"], message?: string): void {
-  const pending = state.pending.get(key);
-  if (!pending) return;
-  const next = advance(pending, status, message);
-  if (next === pending) return;
-  const feel = hapticFor(pending.status, next.status);
-  if (feel) haptic(feel);
-  state.pending.set(key, { ...next, ...(pending.card ? { card: pending.card } : {}), sessionId: pending.sessionId });
-  if (pendingView(next).settled) {
-    soon(`s:${pending.sessionId}`, () => void loadSession(pending.sessionId).then(afterLoad), 150);
-    setTimeout(() => {
-      const now = state.pending.get(key);
-      if (now?.id === next.id && pendingView(now).settled && !pendingView(now).retry) {
-        state.pending.delete(key);
-        render();
+/**
+ * The app's actions (actions.ts): kept by the card or bar they belong to, with their id and body. A change: haptics, a
+ * render, and once settled, the session fetched and the card let go a little later (an unknown outcome stays).
+ */
+const actions = new ActionClient({
+  headers,
+  uuid,
+  onNetwork: (ok) => void (state.network = ok),
+  onChange: (key, before, now) => {
+    const feel = before === undefined ? undefined : hapticFor(before, now.status);
+    if (feel) haptic(feel);
+    const view = pendingView(now);
+    if (view.settled && now.status !== "failed") {
+      soon(`s:${now.sessionId}`, () => void loadSession(now.sessionId).then(afterLoad), 150);
+      if (!view.retry && now.status !== "unknown") {
+        setTimeout(() => {
+          const still = actions.tracked.get(key);
+          if (still?.id === now.id && pendingView(still).settled && !pendingView(still).retry) {
+            actions.drop(key);
+            render();
+          }
+        }, SETTLED_SHOW_MS);
       }
-    }, SETTLED_SHOW_MS);
-  }
-  render();
-}
+    }
+    render();
+  },
+});
+const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard) => actions.send(key, sessionId, body, said, card);
 
-/** POSTs an action for `key` (a card or a compose bar); a failed one is retried with the same id. */
-/** An action's body without its id (the id is added here). */
-type ActionBody = ActionRequest extends infer A ? (A extends unknown ? Omit<A, "id"> : never) : never;
-async function act(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard): Promise<void> {
-  const before = state.pending.get(key);
-  const id = before?.status === "failed" ? before.id : uuid();
-  state.pending.set(key, { id, key, said, status: "sending", at: Date.now(), sessionId, ...(card ? { card } : {}) });
-  render();
-  let response: Response;
-  try {
-    response = await fetch(`/api/v1/app/sessions/${encodeURIComponent(sessionId)}/actions`, {
-      method: "POST", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify({ id, ...body }), cache: "no-store",
-    });
-  } catch {
-    state.network = false;
-    return settle(key, "failed", "No connection: not sent. Retry?");
-  }
-  state.network = true;
-  if (response.status === 202) {
-    const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"] };
-    return settle(key, reply.status ?? "queued");
-  }
-  const error = ((await response.json().catch(() => ({}))) as { error?: string }).error;
-  const why: Record<number, string> = {
-    401: "Your Telegram sign-in is over an hour old: close and reopen the app to act.",
-    409: "Pi is offline: not sent.",
-    429: "Too many actions in a minute: wait a moment.",
-  };
-  settle(key, "failed", why[response.status] ?? (error ? `Not sent: ${error}` : `Not sent (HTTP ${response.status})`));
-}
-
-/** Without the stream, pending actions are asked after every 2 s. */
-setInterval(() => {
-  if (state.live === "live") return;
-  for (const pending of state.pending.values()) {
-    if (pending.status !== "queued" && pending.status !== "picked") continue;
-    void api<ActionEvent>(`sessions/${encodeURIComponent(pending.sessionId)}/actions/${pending.id}`).then((event) => {
-      if (event !== "gone") onActionEvent(event);
-    }, () => {});
-  }
-}, PENDING_POLL_MS);
+/**
+ * rv-43: without the stream, outstanding actions are asked after every 2 s; with it, those older than 10 s (an event
+ * lost in a quiet drop). A reconnect asks about all of them at once (connect()).
+ */
+setInterval(() => void actions.reconcile(state.live === "live" ? 10_000 : 0), PENDING_POLL_MS);
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 const setLive = (live: typeof state.live) => {
@@ -338,6 +301,8 @@ async function connect(): Promise<void> {
     state.network = true;
     poll(false);
     void refresh();
+    // rv-43: a result that came while the stream was down has no event to replay: ask about every outstanding action.
+    void actions.reconcile();
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -353,7 +318,7 @@ async function connect(): Promise<void> {
         const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
         if (!data) continue;
         try {
-          if (name === "action") onActionEvent(JSON.parse(data) as ActionEvent);
+          if (name === "action") actions.apply(JSON.parse(data) as ActionEvent);
           else onSessionEvent(JSON.parse(data) as SessionEvent);
         } catch {}
       }
@@ -526,7 +491,7 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean } = {}) {
 const networkBanner = () => (!state.network ? banner("warn", "📡 No connection to the relay · showing the last data · retrying", "net") : null);
 
 function pendingLine(key: string): HTMLElement | null {
-  const pending = state.pending.get(key);
+  const pending = actions.tracked.get(key);
   if (!pending) return null;
   const view = pendingView(pending);
   return h("div", { class: `outcome outcome-${view.tone}`, role: "status", "aria-live": "polite", "data-key": "outcome" },
@@ -537,12 +502,12 @@ function pendingLine(key: string): HTMLElement | null {
 
 /** `inSession`: on its own session's screen, where the session's name would only repeat the title. */
 function needsCardView(card: NeedsCard, settledOnly = false, inSession = false): HTMLElement {
-  const pending = state.pending.get(card.key);
+  const pending = actions.tracked.get(card.key);
   const busy = !!pending && !pendingView(pending).settled;
   const done = !!pending && pendingView(pending).settled && !pendingView(pending).retry;
   const blocked = card.disabled;
   const disabled = busy || !!blocked || settledOnly;
-  const actions = (() => {
+  const buttons = (() => {
     if (done || settledOnly) return null;
     const action = card.action;
     if (!action) return h("p", { class: "hint note" }, "Answer it on the laptop: it waits in the child's own pane.");
@@ -565,14 +530,14 @@ function needsCardView(card: NeedsCard, settledOnly = false, inSession = false):
     inSession ? null : h("p", { class: "card-session" }, card.session),
     pendingLine(card.key),
     blocked && !done ? h("p", { class: "blocked" }, blocked) : null,
-    actions);
+    buttons);
 }
 
 /** The cards plus, for a few seconds, the ones just settled from here (their outcome stays readable). */
 function needsList(filter?: string): HTMLElement[] {
   const live = cards().filter((card) => !filter || card.sessionId === filter);
   const shown = new Set(live.map((card) => card.key));
-  const gone = [...state.pending.values()].filter((pending) => pending.card && !shown.has(pending.key) && (!filter || pending.sessionId === filter));
+  const gone = [...actions.tracked.values()].filter((pending) => pending.card && !shown.has(pending.key) && (!filter || pending.sessionId === filter));
   // Just settled from here first: what you did, and how it went, stays in view.
   return [...gone.map((pending) => needsCardView(pending.card!, true, !!filter)), ...live.map((card) => needsCardView(card, false, !!filter))];
 }
@@ -655,7 +620,7 @@ function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } 
   const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network });
   const stopKey = `${id}:stop`;
   return h("div", { class: "composebar", "data-key": "composebar" },
-    pendingLine(state.pending.has(key) ? key : stopKey),
+    pendingLine(actions.tracked.has(key) ? key : stopKey),
     blocked && h("p", { class: "blocked" }, blocked),
     h("div", { class: "composebar-row" },
       h("button", { class: "compose-open", "data-act": "compose", "data-id": id, "data-target": JSON.stringify(target), disabled: !!blocked, "aria-label": view.title },
@@ -822,11 +787,13 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     return act(`${id}:stop`, id, { kind: "stop" }, "stop");
   },
   retry: (el) => {
-    const pending = state.pending.get(el.dataset.keyRef!);
+    const pending = actions.tracked.get(el.dataset.keyRef!);
     if (!pending) return;
+    // rv-43: a POST that may not have arrived goes again as itself (same id and body): never twice on the relay.
+    if (pending.status === "failed") return actions.retry(pending.key);
+    // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
-    // A retry asks again from the top: the card's buttons are back.
-    state.pending.delete(pending.key);
+    actions.drop(pending.key);
     render();
     if (card) root.querySelector<HTMLElement>(`[data-key="${CSS.escape(card.key)}"] button`)?.focus();
   },
