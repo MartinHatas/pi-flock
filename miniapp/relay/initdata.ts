@@ -13,6 +13,8 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 export const TELEGRAM_PUBLIC_KEY_HEX = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d";
 /** initData older than this is refused. */
 export const INIT_DATA_MAX_AGE_SEC = 24 * 60 * 60;
+/** M2: an action needs initData at most this old (an hour-old open app still reads; it acts only when fresh). */
+export const ACTION_MAX_AGE_SEC = 60 * 60;
 /** A header longer than this is no initData. */
 const INIT_DATA_MAX_BYTES = 8 * 1024;
 /** auth_date this far ahead of the relay's clock still counts (clock skew). */
@@ -31,6 +33,8 @@ export type InitDataCheck = {
   publicKey?: KeyObject;
   /** ms since the epoch. */
   now?: number;
+  /** Oldest auth_date accepted (s): INIT_DATA_MAX_AGE_SEC by default, ACTION_MAX_AGE_SEC for actions. */
+  maxAgeSec?: number;
 };
 
 /** The data-check-string for `fields` (hash and signature left out). */
@@ -40,7 +44,7 @@ export function dataCheckString(botId: string, fields: URLSearchParams): string 
 }
 
 /** The allowed user's id when `initData` is Telegram's, fresh and theirs; undefined for anything else. Never throws. */
-export function verifyInitData(initData: string | undefined, { botId, allowedUserId, publicKey = TELEGRAM_PUBLIC_KEY, now = Date.now() }: InitDataCheck): number | undefined {
+export function verifyInitData(initData: string | undefined, { botId, allowedUserId, publicKey = TELEGRAM_PUBLIC_KEY, now = Date.now(), maxAgeSec = INIT_DATA_MAX_AGE_SEC }: InitDataCheck): number | undefined {
   try {
     if (!initData || initData.length > INIT_DATA_MAX_BYTES) return;
     const fields = new URLSearchParams(initData);
@@ -54,7 +58,7 @@ export function verifyInitData(initData: string | undefined, { botId, allowedUse
     if (!verify(null, Buffer.from(dataCheckString(botId, fields)), publicKey, bytes)) return;
     const authDate = Number(fields.get("auth_date"));
     const age = now / 1000 - authDate;
-    if (!Number.isSafeInteger(authDate) || age > INIT_DATA_MAX_AGE_SEC || age < -FUTURE_SKEW_SEC) return;
+    if (!Number.isSafeInteger(authDate) || age > maxAgeSec || age < -FUTURE_SKEW_SEC) return;
     const user = JSON.parse(fields.get("user") ?? "null");
     return user?.id === allowedUserId ? allowedUserId : undefined;
   } catch {

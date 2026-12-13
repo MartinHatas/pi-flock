@@ -46,14 +46,27 @@ export type GoalSnapshot = { objective: string; status: "active" | "paused" | "c
 export type ChildQuestion = { id: string; text: string; toUser: boolean };
 /** `verdict`: `OK`, `OK with notes`, `BLOCK`, `unknown` once done; else the review's state (`starting`, `running`, `failed`, `lost`). */
 export type ChildReview = { id: string; verdict: string; p0: number; p1: number; model: string };
-/** `elapsedSec`: at the snapshot's `updatedAt`; the app adds the time since. `order`: the running order's id (`wo-3`). */
+/**
+ * `elapsedSec`: at the snapshot's `updatedAt`; the app adds the time since. `order`: the running order's id (`wo-3`).
+ * M2 `canOrder`: the app may send it an order (a running child, not a gate reviewer); absent in M1 snapshots.
+ */
 export type SnapshotChild = {
   name: string; profile: string; state: ChildState; label: string; elapsedSec: number;
   order?: string; branch?: string; commit?: string; questions: ChildQuestion[]; reviews: ChildReview[];
+  canOrder?: boolean;
 };
 export type FeedItem = { at: number; child?: string; kind: string; text: string };
-/** What waits on the user: a child's question to you, a launch approval, a review decision, the lead's own question. */
-export type NeedsYou = { kind: "question" | "approval" | "review" | "lead"; child?: string; text: string };
+/**
+ * M2: how the app can settle a needs-you item. `ref` is the item's outbox ref (`<child>/<q-N>`, `lead/<toolCallId>`,
+ * `launch-<n>`, `review-<n>`); `kind` the action that settles it; `choices` the labels an `answer` may pick by index;
+ * `allowText`: a free-text answer is allowed too.
+ */
+export type NeedsYouAction = { ref: string; kind: "answer" | "approve" | "gate"; choices?: string[]; allowText: boolean };
+/**
+ * What waits on the user: a child's question to you, a launch approval, a review decision, the lead's own question.
+ * M2: `action` when the app can settle it (absent: only in the TUI or the child's pane), `since` when it started waiting (ms).
+ */
+export type NeedsYou = { kind: "question" | "approval" | "review" | "lead"; child?: string; text: string; action?: NeedsYouAction; since?: number };
 
 export type Snapshot = {
   v: 1;
@@ -72,6 +85,8 @@ export type Snapshot = {
   /** Children with events newer than the user last looked at them. */
   unread: number;
   needsYou: NeedsYou[];
+  /** M2: the lead is in a turn (`steer` goes into it) or idle (`steer` starts a new turn); absent in M1 snapshots. */
+  lead?: { busy: boolean };
 };
 
 export type Counts = { children: number; working: number; asking: number; reported: number; done: number; failed: number };
@@ -79,6 +94,71 @@ export type Counts = { children: number; working: number; asking: number; report
 export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts };
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
 export type SessionEvent = { sessionId: string; updatedAt: number; online?: boolean; removed?: boolean };
+
+// ── M2: actions (docs/miniapp.md#actions) ──
+
+/** An action's body from the app; `id` is the app's UUID, the idempotency key. */
+export type ActionRequest = { id: string } & (
+  | { kind: "answer"; ref: string; choice?: number; text?: string }
+  | { kind: "approve"; ref: string; yes: boolean }
+  | { kind: "gate"; ref: string; decision: "review" | "skip" | "lead" }
+  | { kind: "steer"; text: string }
+  | { kind: "order"; child: string; text: string }
+  | { kind: "stop" }
+);
+export type ActionKind = ActionRequest["kind"];
+/** What Pi gets: the request plus the Telegram user id the relay verified. */
+export type QueuedAction = ActionRequest & { userId: number; queuedAt: number };
+/** `queued` → (`picked`) → `done` | `already` | `rejected` | `error` | `expired`. */
+export type ActionStatus = "queued" | "picked" | "done" | "already" | "rejected" | "error" | "expired";
+export type ActionResultStatus = "done" | "already" | "rejected" | "error";
+export const RESULT_STATUSES: readonly ActionResultStatus[] = ["done", "already", "rejected", "error"];
+/** One `event: action` SSE event, and `GET …/actions/:id`. */
+export type ActionEvent = { sessionId: string; id: string; status: ActionStatus; message?: string };
+export const ACTION_TEXT_MAX = 4000;
+export const ACTION_ID = /^[A-Za-z0-9-]{8,64}$/;
+const ACTION_REF = /^[^\s]{1,160}$/;
+
+/** Why `body` is no valid action, or undefined. */
+export function actionProblem(body: unknown): string | undefined {
+  if (!isObject(body)) return "not an object";
+  if (typeof body.id !== "string" || !ACTION_ID.test(body.id)) return "id must be 8-64 letters, digits or dashes";
+  const text = (value: unknown) => typeof value === "string" && value.trim().length > 0 && value.length <= ACTION_TEXT_MAX;
+  const ref = () => typeof body.ref === "string" && ACTION_REF.test(body.ref);
+  switch (body.kind) {
+    case "answer":
+      if (!ref()) return "ref is required";
+      if (body.choice === undefined && body.text === undefined) return "choice or text is required";
+      if (body.choice !== undefined && !(Number.isInteger(body.choice) && (body.choice as number) >= 0 && (body.choice as number) < 100)) return "choice must be an index";
+      if (body.text !== undefined && !text(body.text)) return `text must be 1-${ACTION_TEXT_MAX} characters`;
+      return undefined;
+    case "approve":
+      return !ref() ? "ref is required" : typeof body.yes !== "boolean" ? "yes must be a boolean" : undefined;
+    case "gate":
+      return !ref() ? "ref is required" : !["review", "skip", "lead"].includes(body.decision as string) ? "decision must be review, skip or lead" : undefined;
+    case "steer":
+      return text(body.text) ? undefined : `text must be 1-${ACTION_TEXT_MAX} characters`;
+    case "order":
+      return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : text(body.text) ? undefined : `text must be 1-${ACTION_TEXT_MAX} characters`;
+    case "stop":
+      return undefined;
+    default:
+      return "unknown kind";
+  }
+}
+
+/** Only the fields of its kind: what the relay queues. */
+export function actionOf(body: Record<string, unknown>): ActionRequest {
+  const id = body.id as string;
+  switch (body.kind) {
+    case "answer": return { id, kind: "answer", ref: body.ref as string, ...(body.choice !== undefined ? { choice: body.choice as number } : {}), ...(body.text !== undefined ? { text: body.text as string } : {}) };
+    case "approve": return { id, kind: "approve", ref: body.ref as string, yes: body.yes as boolean };
+    case "gate": return { id, kind: "gate", ref: body.ref as string, decision: body.decision as "review" | "skip" | "lead" };
+    case "steer": return { id, kind: "steer", text: body.text as string };
+    case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
+    default: return { id, kind: "stop" };
+  }
+}
 
 /** Children per tone family, for the session cards. */
 export function snapshotCounts(snapshot: Pick<Snapshot, "children">): Counts {

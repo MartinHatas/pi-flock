@@ -127,6 +127,7 @@ import { reportDiff } from "./report-diff.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
+import { NOT_OPEN } from "../telegram/publisher.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
@@ -267,6 +268,8 @@ const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
 let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
 let miniAppSnapshot: ((ctx: ExtensionContext) => Snapshot) | undefined;
+/** TG-7 M2: set by the extension (it holds what waits on you): an open item's choices, and how a settled one ended. */
+let miniAppItems: { choices(ref: string): string[] | undefined; settled(ref: string): string | undefined } | undefined;
 
 /** TG-3: a lead session's side of its Telegram topic: name, card, end summary, and its state in `flock-telegram` entries. */
 function topicHost(ctx: ExtensionContext): TopicHost {
@@ -284,6 +287,8 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
     snapshot: () => miniAppSnapshot?.(ctx),
+    choices: (ref) => miniAppItems?.choices(ref),
+    settled: (ref) => miniAppItems?.settled(ref),
   };
 }
 
@@ -331,7 +336,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   /** TG-6: launch approvals, review decisions and the lead's own questions waiting for you now, by ref (TG-7: and what they ask). */
-  const waitingOnYou = new Map<string, { kind: "approval" | "gate" | "lead"; text: string }>();
+  const waitingOnYou = new Map<string, { kind: "approval" | "gate" | "lead"; text: string; since: number; options?: string[] }>();
+  /** TG-7 M2: how the last dialogs and lead questions ended, by ref (the app's `already answered: …`); the newest 200. */
+  const settledRefs = new Map<string, string>();
+  const noteSettled = (ref: string, text: string) => {
+    settledRefs.delete(ref);
+    settledRefs.set(ref, text);
+    if (settledRefs.size > 200) settledRefs.delete(settledRefs.keys().next().value!);
+  };
   /**
    * TG-6: the session's state in the topic's name, from the panel's sources (no polling of its own): with the panel's
    * refresh, and (rv-38) at once when something starts or stops waiting on you, as a solo lead has no panel tick.
@@ -366,8 +378,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     });
     setDialogTap({
-      open: (kind, ref, text) => { waitingOnYou.set(ref, { kind, text }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
-      done: (ref, text) => { waitingOnYou.delete(ref); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
+      open: (kind, ref, text) => { waitingOnYou.set(ref, { kind, text, since: Date.now() }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
+      done: (ref, text) => { waitingOnYou.delete(ref); noteSettled(ref, text); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
     let reply: string | undefined;
@@ -380,13 +392,28 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
   // TG-7: the Mini App's view of this lead, from the panel's own sources (never through the panel reader, which pushes).
+  miniAppItems = {
+    choices: (ref) => {
+      if (waitingOnYou.has(ref)) return waitingOnYou.get(ref)!.options ?? [];
+      const cut = ref.lastIndexOf("/");
+      const question = [...runningSubagents.values()].find((child) => child.name === ref.slice(0, cut))?.questions?.get(ref.slice(cut + 1));
+      return question ? question.options ?? [] : undefined;
+    },
+    settled: (ref) => {
+      if (settledRefs.has(ref)) return settledRefs.get(ref);
+      if (ref.startsWith("lead/") || /^(launch|review)-/.test(ref)) return undefined;
+      const how = settledText(ref);
+      return how === NOT_OPEN ? undefined : how;
+    },
+  };
   miniAppSnapshot = (ctx) => {
     const cwd = ctx.cwd ?? process.cwd();
     const goal = readGoal(ctx);
     return buildSnapshot({
       sessionId: ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`, title: topicTitle(goal?.ticket, cwd), cwd, now: Date.now(),
       panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal },
-      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length, waiting: waitingOnYou.values(),
+      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
+      waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
     });
   };
@@ -539,12 +566,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("tool_execution_start", (event) => {
     if (event.toolName !== "ask_user_question" || askingUser.has(event.toolCallId)) return;
     askingUser.add(event.toolCallId);
-    waitingOnYou.set(`lead/${event.toolCallId}`, { kind: "lead", text: String(event.args?.question ?? "question").split("\n")[0] });
-    pushTopicState();
-    setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
-    // rv-29: it rings in the session's Telegram topic too.
+    // rv-29: it rings in the session's Telegram topic too (TG-7 M2: and waits in the app, with the same choices).
     const args = event.args ?? {};
     const options = Array.isArray(args.options) ? args.options.map((option: any) => String(option?.label ?? "").trim()).filter(Boolean) : [];
+    waitingOnYou.set(`lead/${event.toolCallId}`, { kind: "lead", text: String(event.args?.question ?? "question").split("\n")[0], since: Date.now(), options });
+    pushTopicState();
+    setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
     telegramOut.lead(`lead/${event.toolCallId}`, { question: String(args.question ?? "question"), ...(typeof args.details === "string" ? { details: args.details } : {}), options });
   });
   pi.on("tool_execution_end", (event) => {
@@ -552,7 +579,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     waitingOnYou.delete(`lead/${event.toolCallId}`);
     pushTopicState();
     setLeadAttention(false, "");
-    telegramOut.done(`lead/${event.toolCallId}`, leadAnswerText(event.result, event.isError));
+    const how = leadAnswerText(event.result, event.isError);
+    noteSettled(`lead/${event.toolCallId}`, how);
+    telegramOut.done(`lead/${event.toolCallId}`, how);
   });
 
   // The spawning tools are always registered here. Whether a child process can

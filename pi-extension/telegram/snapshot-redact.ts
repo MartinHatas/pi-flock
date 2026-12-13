@@ -59,12 +59,15 @@ export function redactText(text: string): string {
   return out;
 }
 
-/** Every string in `snapshot` redacted; only `sessionId` stays as it is (the relay keys on it, Pi made it). */
+/**
+ * Every string in `snapshot` redacted; only `sessionId` (the relay keys on it) and M2's action `ref`s (an outbox ref the
+ * app sends back: `<child>/<q-N>`, `lead/<toolCallId>`, `launch-<n>`, `review-<n>`) stay as they are: Pi made them.
+ */
 export function redactSnapshot(snapshot: Snapshot): Snapshot {
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") return redactText(value);
-    if (Array.isArray(value)) return value.map(walk);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item)]));
+  const walk = (value: unknown, key?: string): unknown => {
+    if (typeof value === "string") return key === "ref" ? value : redactText(value);
+    if (Array.isArray(value)) return value.map((item) => walk(item));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item, name)]));
     return value;
   };
   return { ...(walk(snapshot) as Snapshot), sessionId: snapshot.sessionId };

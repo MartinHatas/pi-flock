@@ -1,6 +1,6 @@
 // TG-7: the Mini App relay (miniapp/relay): third-party initData verification, Pi's bearer, the API, limits and SSE.
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,29 +8,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { TELEGRAM_PUBLIC_KEY, TELEGRAM_PUBLIC_KEY_HEX, verifyInitData } from "../miniapp/relay/initdata.ts";
 import { createRelay, EXPIRE_MS, ONLINE_MS } from "../miniapp/relay/server.ts";
-import { FEED_MAX, type Snapshot } from "../miniapp/shared/snapshot.ts";
-
-const BOT_ID = "8123456789";
-const USER = 42;
-const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-const T0 = 1_800_000_000_000;
-
-/** initData as Telegram signs it for third parties: `<bot_id>:WebAppData`, then the fields but hash and signature, sorted by key. */
-function initData({ user = { id: USER, first_name: "Hat" } as object, authDate = T0 / 1000 - 60, key = privateKey, botId = BOT_ID, extra = {} as Record<string, string> } = {}) {
-  const fields: Record<string, string> = { query_id: "AAH", user: JSON.stringify(user), auth_date: String(authDate), ...extra };
-  const check = [`${botId}:WebAppData`, ...Object.keys(fields).sort().map((name) => `${name}=${fields[name]}`)].join("\n");
-  return new URLSearchParams({ ...fields, hash: "a".repeat(64), signature: sign(null, Buffer.from(check), key).toString("base64url") }).toString();
-}
-
-export function snapshot(sessionId: string, over: Partial<Snapshot> = {}): Snapshot {
-  return {
-    v: 1, sessionId, title: "ABC-1 · api", cwd: "api", updatedAt: T0, switches: { flock: true, autospawn: false, autoclose: true, review: "ask", telegram: "on" },
-    goal: { objective: "Ship v2", status: "active", checks: [{ text: "tests", accepted: true }] },
-    children: [{ name: "web", profile: "repo", state: "asking", label: "asking · question 2 → YOU", elapsedSec: 61, order: "wo-3", questions: [{ id: "q-2", text: "Ship v1 or v2?", toUser: true }], reviews: [] }],
-    feed: [{ at: T0 - 1000, child: "web", kind: "question", text: "web asks YOU: Ship v1 or v2?" }], unread: 1, needsYou: [{ kind: "question", child: "web", text: "Ship v1 or v2?" }],
-    ...over,
-  };
-}
+import { FEED_MAX } from "../miniapp/shared/snapshot.ts";
+import { BOT_ID, initData, publicKey, snapshot, T0, USER } from "./miniapp-fixtures.ts";
 
 describe("initData (third-party Ed25519 validation)", () => {
   const check = (data: string | undefined, now = T0) => verifyInitData(data, { botId: BOT_ID, allowedUserId: USER, publicKey, now });

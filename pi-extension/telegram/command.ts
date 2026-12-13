@@ -9,6 +9,7 @@ import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
 import { logLine } from "./files.ts";
 import { MiniAppPusher, newRelaySecret, urlHost, type ExecInput } from "./miniapp.ts";
+import { runAction } from "./miniapp-actions.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -52,7 +53,7 @@ export type TelegramDeps = {
    * TG-7: config.json `flock.telegram.miniApp.url` (no trailing slash) and, for tests, the relay secret, fetch and
    * timing; `relaySecretExec` stands in for the Keychain write of `relay-secret`.
    */
-  miniApp?: { url: string; secret?: () => Promise<string | undefined>; fetch?: typeof globalThis.fetch; everyMs?: number; keepaliveMs?: number };
+  miniApp?: { url: string; secret?: () => Promise<string | undefined>; fetch?: typeof globalThis.fetch; everyMs?: number; keepaliveMs?: number; actionsWaitSec?: number };
   relaySecretExec?: ExecInput;
 };
 
@@ -165,6 +166,11 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
     pusher: new MiniAppPusher({
       url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: () => host.snapshot!(), secret: app.secret, fetch: app.fetch,
       everyMs: app.everyMs, keepaliveMs: app.keepaliveMs, log: (line) => logLine(dir, redact(line, found.token)), redact: (body) => body.split(found.token).join("<token>"),
+      // M2: the app's actions, through the topic's own RemoteActions and fences (lead sessions with input only).
+      ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action) => runAction(action, {
+        remote: deps.remote!, pairedUserId: () => pairing.userId, live: () => session.publishing && binding.holds(),
+        choices: (ref) => host.choices?.(ref), settled: (ref) => host.settled?.(ref), answered: (ref, resolution) => session.edits?.done(ref, resolution),
+      }) } } : {}),
     }),
   } : undefined;
   const session: TopicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs, miniApp });

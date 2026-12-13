@@ -1,11 +1,19 @@
-import { CHILD_STATES, type ChildState, type FeedItem, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
  * app.ts renders it.
  */
 
-export type Route = { view: "sessions" } | { view: "session"; id: string; tab: "children" | "feed"; feedChild?: string } | { view: "child"; id: string; child: string };
+/** M2: the bottom tabs. */
+export type Tab = "needs" | "sessions" | "feed";
+export const TABS: readonly Tab[] = ["needs", "sessions", "feed"];
+/** A session screen's segments. */
+export type Segment = "children" | "goal" | "feed";
+export type Route =
+  | { view: "tabs"; tab: Tab; feedSession?: string }
+  | { view: "session"; id: string; seg: Segment; feedChild?: string }
+  | { view: "child"; id: string; child: string };
 
 /** `1:05`, `12:34`, `1:02:03`. */
 export function formatElapsed(sec: number): string {
@@ -80,14 +88,9 @@ export function childRow(child: SnapshotChild): ChildRow {
   };
 }
 
-/** rv-40: whose goal checks the user opened; a live refresh redraws the view and must not close them. */
-const openGoals = new Set<string>();
-export const goalOpen = (sessionId: string) => openGoals.has(sessionId);
-export const setGoalOpen = (sessionId: string, open: boolean) => void (open ? openGoals.add(sessionId) : openGoals.delete(sessionId));
-
 export type SessionView = {
   title: string; cwd: string; online: boolean; updated: string;
-  goal?: { objective: string; status: string; done: number; total: number; checks: Array<{ text: string; accepted: boolean }>; open: boolean };
+  goal?: { objective: string; status: string; done: number; total: number; checks: Array<{ text: string; accepted: boolean }> };
   switches: Array<{ name: string; on: boolean; value?: string }>;
   needsYou: Array<{ icon: string; child?: string; text: string }>;
   children: ChildRow[]; unread: number;
@@ -100,7 +103,7 @@ export function sessionView(snapshot: Snapshot, online: boolean, now: number): S
   const { switches } = snapshot;
   return {
     title: snapshot.title, cwd: snapshot.cwd, online, updated: ago(snapshot.updatedAt, now),
-    ...(goal ? { goal: { objective: goal.objective, status: goal.status, done: goal.checks.filter((check) => check.accepted).length, total: goal.checks.length, checks: goal.checks, open: goalOpen(snapshot.sessionId) } } : {}),
+    ...(goal ? { goal: { objective: goal.objective, status: goal.status, done: goal.checks.filter((check) => check.accepted).length, total: goal.checks.length, checks: goal.checks } } : {}),
     switches: [
       { name: "flock", on: switches.flock }, { name: "autospawn", on: switches.autospawn }, { name: "autoclose", on: switches.autoclose },
       { name: "review", on: switches.review !== "off", value: switches.review }, { name: "telegram", on: switches.telegram === "on" || switches.telegram === "error", value: switches.telegram },
@@ -139,15 +142,134 @@ export function feedRows(feed: FeedItem[], now: number, child?: string): FeedRow
 /** The children named in the feed, for its filter. */
 export const feedChildren = (feed: FeedItem[]) => [...new Set(feed.flatMap((item) => (item.child ? [item.child] : [])))];
 
-/** Haptics: something new waits on you (more than before, or a different set). */
-export function needsYouGrew(before: readonly { text: string }[] | undefined, after: readonly { text: string }[]): boolean {
-  if (!before) return false;
-  const known = new Set(before.map((item) => item.text));
-  return after.some((item) => !known.has(item.text));
+/** Haptics: a needs-you card you can act on that wasn't there at the last load (none on the first load). */
+export function needsGrew(before: ReadonlySet<string> | undefined, cards: readonly NeedsCard[]): { grew: boolean; keys: Set<string> } {
+  const keys = new Set(cards.filter((card) => card.online).map((card) => card.key));
+  return { grew: !!before && [...keys].some((key) => !before.has(key)), keys };
 }
 
-/** Where the app opens: `?session=<id>` (the card's button) or a `s_<id>` start param, over the session list. */
+/** Where the app opens: `?session=<id>` (the card's button) or a `s_<id>` start param, over the tabs. */
 export function startRoutes(search: string, startParam?: string): Route[] {
   const id = new URLSearchParams(search).get("session") ?? (startParam?.startsWith("s_") ? startParam.slice(2) : undefined);
-  return id ? [{ view: "sessions" }, { view: "session", id, tab: "children" }] : [{ view: "sessions" }];
+  return id ? [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children" }] : [{ view: "tabs", tab: "sessions" }];
+}
+
+// ── M2: tabs, needs-you cards, actions, compose ──
+
+/** What the app remembers between opens (CloudStorage): the last tab and session. */
+export type Remembered = { tab?: Tab; session?: string };
+
+/**
+ * The tab the app opens on: Needs you whenever something waits on you; else the remembered tab (never an empty
+ * Needs you); else Sessions.
+ */
+export function initialTab(needs: number, remembered: Remembered | undefined): Tab {
+  if (needs > 0) return "needs";
+  return remembered?.tab && remembered.tab !== "needs" && TABS.includes(remembered.tab) ? remembered.tab : "sessions";
+}
+
+/** The routes to open with: a deep link wins; else the tab, and the remembered session over it when it still exists. */
+export function openingRoutes(deepLink: Route[], needs: number, remembered: Remembered | undefined, sessions: readonly string[]): Route[] {
+  if (deepLink.length > 1) return deepLink;
+  const tab = initialTab(needs, remembered);
+  const session = tab !== "needs" && remembered?.session && sessions.includes(remembered.session) ? remembered.session : undefined;
+  return session ? [{ view: "tabs", tab }, { view: "session", id: session, seg: "children" }] : [{ view: "tabs", tab }];
+}
+
+const NEEDS_LABEL: Record<NeedsYou["kind"], { icon: string; label: string }> = {
+  question: { icon: "❓", label: "Question" }, approval: { icon: "🛂", label: "Launch approval" }, review: { icon: "🙋", label: "Review decision" }, lead: { icon: "👔", label: "The lead asks" },
+};
+
+/** One needs-you card: `key` is stable across refreshes (session and ref), `action` absent when only the laptop can settle it. */
+export type NeedsCard = {
+  key: string; sessionId: string; session: string; online: boolean; icon: string; label: string; child?: string; text: string;
+  waited?: string; since?: number; action?: NeedsYouAction; disabled?: string;
+};
+
+/** Why acting is off right now (both are explained on the card or the compose bar), or undefined. */
+export function actBlocked(online: boolean, network: boolean): string | undefined {
+  if (!network) return "No connection to the relay: actions are off until it's back.";
+  if (!online) return "Pi is offline: actions are off until the session is back.";
+  return undefined;
+}
+
+/** Every needs-you item of every session, oldest waiting first; offline sessions' items are listed but can't be acted on. */
+export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, now: number, network = true): NeedsCard[] {
+  const cards = sessions.flatMap(({ summary, snapshot }) => (snapshot?.needsYou ?? []).map((item, i) => {
+    const { icon, label } = NEEDS_LABEL[item.kind] ?? { icon: "🙋", label: "Needs you" };
+    const blocked = item.action ? actBlocked(summary.online, network) : undefined;
+    return {
+      key: `${summary.sessionId}:${item.action?.ref ?? `${item.kind}-${i}`}`, sessionId: summary.sessionId, session: summary.title, online: summary.online, icon, label,
+      // A dialog's text opens with its own emoji (`🛂 Launch …`); the card shows the kind's already.
+      ...(item.child ? { child: item.child } : {}), text: item.text.replace(/^\p{Extended_Pictographic}\s*/u, ""),
+      ...(item.since ? { since: item.since, waited: ago(item.since, now).replace(/ ago$/, "") } : {}),
+      ...(item.action ? { action: item.action } : {}), ...(blocked ? { disabled: blocked } : {}),
+    };
+  }));
+  return cards.sort((a, b) => Number(b.online) - Number(a.online) || (a.since ?? Infinity) - (b.since ?? Infinity));
+}
+
+/** The Needs you tab's badge: what you can act on now (online sessions only). */
+export const needsBadge = (cards: readonly NeedsCard[]) => cards.filter((card) => card.online).length;
+
+/**
+ * An action's state on its card or the compose bar: `sending` (the POST), then the relay's statuses, or `failed` when the
+ * POST itself failed (no connection, 4xx/5xx), which may be retried.
+ */
+export type Pending = { id: string; key: string; said: string; status: ActionStatus | "sending" | "failed"; message?: string; at: number };
+export type PendingView = { tone: "busy" | "ok" | "warn" | "error"; text: string; settled: boolean; retry: boolean };
+
+export function pendingView(pending: Pending): PendingView {
+  switch (pending.status) {
+    case "sending": return { tone: "busy", text: `Sending ${pending.said}…`, settled: false, retry: false };
+    case "queued": case "picked": return { tone: "busy", text: `Sent · waiting for Pi…`, settled: false, retry: false };
+    case "done": return { tone: "ok", text: pending.message || `✓ ${pending.said}`, settled: true, retry: false };
+    case "already": return { tone: "warn", text: pending.message || "Already answered", settled: true, retry: false };
+    case "rejected": return { tone: "warn", text: pending.message || "Not done", settled: true, retry: false };
+    case "expired": return { tone: "error", text: pending.message || "Pi didn't take it in time", settled: true, retry: true };
+    case "error": return { tone: "error", text: pending.message || "Pi couldn't do it", settled: true, retry: true };
+    case "failed": return { tone: "error", text: pending.message || "Couldn't send", settled: true, retry: true };
+  }
+}
+
+/** A newer state for a pending action; never back from a settled one (an SSE event may come after a poll did). */
+export function advance(pending: Pending, status: Pending["status"], message?: string): Pending {
+  const order: Record<Pending["status"], number> = { sending: 0, queued: 1, picked: 2, done: 3, already: 3, rejected: 3, error: 3, expired: 3, failed: 3 };
+  // A failed POST may be retried (the same id: the relay keeps it idempotent); anything else settled stays settled.
+  if (pending.status !== "failed" && (order[pending.status] === 3 || order[status] < order[pending.status])) return pending;
+  const { message: _old, ...rest } = pending;
+  return { ...rest, status, ...(message ? { message } : {}) };
+}
+
+/** Haptics for a pending action's change: success, an error, or none. */
+export function hapticFor(before: Pending["status"], after: Pending["status"]): "success" | "error" | "warning" | undefined {
+  if (before === after) return;
+  if (after === "done") return "success";
+  if (after === "already" || after === "rejected") return "warning";
+  if (after === "error" || after === "expired" || after === "failed") return "error";
+  return;
+}
+
+/** What a compose sheet sends: a steer for the lead, an order for a child, a free-text answer. */
+export type ComposeTarget = { kind: "steer" } | { kind: "order"; child: string } | { kind: "answer"; ref: string; prompt: string };
+export type ComposeView = { title: string; label: string; placeholder: string; canSend: boolean; reason?: string; count: string; over: boolean };
+
+/** The compose sheet: its title and button by target (steer vs new turn from `busy`), and whether it may send. */
+export function composeView(target: ComposeTarget, text: string, { busy, online, network }: { busy?: boolean; online: boolean; network: boolean }): ComposeView {
+  const trimmed = text.trim();
+  const over = text.length > ACTION_TEXT_MAX;
+  const reason = actBlocked(online, network) ?? (over ? `At most ${ACTION_TEXT_MAX} characters.` : undefined);
+  const base = { canSend: !reason && trimmed.length > 0, ...(reason ? { reason } : {}), count: `${text.length}/${ACTION_TEXT_MAX}`, over };
+  if (target.kind === "order") return { title: `Order ${target.child}`, label: "Send order", placeholder: `What should ${target.child} do next?`, ...base };
+  if (target.kind === "answer") return { title: "Your answer", label: "Send answer", placeholder: "Type your answer", ...base };
+  return busy
+    ? { title: "Steer the lead", label: "Steer", placeholder: "The lead is working: this goes into its current turn", ...base }
+    : { title: "Message the lead", label: "Start a turn", placeholder: "The lead is idle: this starts a new turn", ...base };
+}
+
+/** The Feed tab: every session's events, newest first, with the session they came from; `session` filters. */
+export function mergedFeed(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, now: number, session?: string): Array<FeedRow & { session: string; sessionId: string; ts: number }> {
+  return sessions.filter(({ summary }) => !session || summary.sessionId === session)
+    .flatMap(({ summary, snapshot }) => (snapshot?.feed ?? []).map((item) => ({ ...feedRows([item], now)[0], session: summary.title, sessionId: summary.sessionId, ts: item.at })))
+    .sort((a, b) => b.ts - a.ts).slice(0, 100);
 }

@@ -24,6 +24,14 @@ and listens on `:8080` over plain HTTP: Traefik terminates TLS. `GET /healthz` a
 
 A missing or malformed variable stops the relay at start with a message naming it (never its value).
 
+## Upgrading to M2 (actions)
+
+No new variables and no new storage: rebuild the image from the new tag and restart it. The new routes are
+`POST /api/v1/app/sessions/:id/actions`, `GET /api/v1/app/sessions/:id/actions/:actionId`,
+`GET /api/v1/pi/sessions/:id/actions?wait=<s>` (Pi's long poll, held up to 30 s: keep Traefik's response timeouts
+above that, the defaults are) and `POST /api/v1/pi/sessions/:id/actions/:actionId/result`. Until the relay is upgraded,
+a new pi keeps the app read-only (its action poll gets 404 and stops quietly).
+
 ## Compose and Traefik
 
 [`compose.example.yml`](compose.example.yml) runs it at `https://flock.hat.monster` behind Traefik with Let's Encrypt.
