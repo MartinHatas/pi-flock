@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
-import { appendPrivate, logLine, readJson, withFileLockSync, writePrivate } from "./files.ts";
-import { readPairing, TELEGRAM_DIR, type Update } from "./pairing.ts";
+import { appendPrivate, logLine, pidAlive, readJson, withFileLockSync, writePrivate } from "./files.ts";
+import { origin, readPairing, TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
  * TG-2: where the shared poller puts allowed updates. A route maps a topic (message_thread_id) to its lead session;
@@ -11,8 +11,12 @@ import { readPairing, TELEGRAM_DIR, type Update } from "./pairing.ts";
  * route (one shared file, read and rewritten, did). `topics.json` from before is still read; a route file wins over it.
  */
 
-/** `chatId`: the chat the topic is in (rv-35: thread ids are per chat); absent in routes from before. */
-export type Topic = { sessionId: string; cwd: string; title: string; state: "open" | "closed"; chatId?: number };
+/**
+ * `chatId`: the chat the topic is in (rv-35: thread ids are per chat); absent in routes from before. TG-2c:
+ * `publishing` (false after `off`; absent from before: unknown) and the session's `pid` (alive: it still runs), for a
+ * message written outside any topic.
+ */
+export type Topic = { sessionId: string; cwd: string; title: string; state: "open" | "closed"; chatId?: number; publishing?: boolean; pid?: number };
 export const UNROUTED = "_unrouted";
 const legacyTopicsFile = (dir: string) => join(dir, "topics.json");
 const routeFile = (dir: string, threadId: number) => join(dir, "topics", `${threadId}.json`);
@@ -60,6 +64,54 @@ export function closeTopic(dir: string, threadId: number, owner?: { chatId: numb
     if (!topic || (owner && (topic.chatId !== owner.chatId || topic.sessionId !== owner.sessionId))) return false;
     writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: "closed" }, null, 2)}\n`);
     return true;
+  });
+}
+
+/**
+ * TG-2c: the sessions publishing in `chatId` now: open routes of that chat whose session is publishing (not off) and
+ * still runs (its pid alive). A route from before (no `publishing`, no `pid`) counts: it can't tell.
+ */
+export function publishingTopics(topics: Record<string, Topic>, chatId: number): Array<Topic & { threadId: number }> {
+  return Object.entries(topics)
+    .filter(([, topic]) => topic.state === "open" && topic.chatId === chatId && topic.publishing !== false && (topic.pid === undefined || pidAlive(topic.pid)) && safeName(topic.sessionId))
+    .map(([thread, topic]) => ({ ...topic, threadId: Number(thread) }));
+}
+
+/** TG-2c: every update in `_unrouted.jsonl` (nobody reads it with a cursor), for status counts. */
+export function readUnrouted(dir: string): Update[] {
+  const text = readBytes(inboxFile(dir, UNROUTED)).toString("utf8");
+  return text.split("\n").slice(0, -1).flatMap((line) => {
+    try {
+      return [JSON.parse(line) as Update];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * TG-2c: takes this topic's updates out of `_unrouted.jsonl` (an older poller that didn't know its route filed them
+ * there), under the commit lock the poller appends with. The caller lists them; they are never run.
+ */
+export function takeUnrouted(dir: string, threadId: number, chatId: number): Update[] {
+  return withFileLockSync(routeLock(dir), () => {
+    const file = inboxFile(dir, UNROUTED);
+    const bytes = readBytes(file);
+    const complete = bytes.lastIndexOf(0x0a) + 1;
+    if (!complete) return [];
+    const keep: string[] = [];
+    const taken: Update[] = [];
+    for (const line of bytes.subarray(0, complete).toString("utf8").split("\n")) {
+      if (!line) continue;
+      let update: Update | undefined;
+      try {
+        update = JSON.parse(line) as Update;
+      } catch {}
+      if (update && threadOf(update) === threadId && origin(update).chat?.id === chatId) taken.push(update);
+      else keep.push(line);
+    }
+    if (taken.length) writePrivate(file, keep.map((line) => `${line}\n`).join("") + bytes.subarray(complete).toString("utf8"));
+    return taken;
   });
 }
 

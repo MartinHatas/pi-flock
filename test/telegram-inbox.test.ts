@@ -49,7 +49,7 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     assert.equal(readTopics(dir)[30].state, "closed");
   });
 
-  it("routes by thread: open session, unknown and closed threads and no thread to _unrouted; buttons by their message's thread", async () => {
+  it("routes by thread: open session, unknown and closed threads to _unrouted, no thread to the one session publishing (TG-2c); buttons by their message's thread", async () => {
     const button = { callback_query: { id: "cb1", from: { id: 42, is_bot: false, first_name: "Hat" }, data: "ok", message: { message_id: 7, chat: { id: 42, type: "private" }, message_thread_id: 11 } } };
     const reaction = { message_reaction: { chat: { id: 42, type: "private" }, message_id: 7, user: { id: 42 }, date: 1, old_reaction: [], new_reaction: [{ type: "emoji", emoji: "👍" }] } };
     api.push(topicMessage("to s1", 11));          // 1000 → s1
@@ -57,17 +57,19 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     api.push(topicMessage("closed 1", 12));       // 1002 → unrouted + reply
     api.push(topicMessage("closed 2", 12));       // 1003 → unrouted, no second reply
     api.push(button);                             // 1004 → s1
-    api.push(privateMessage("no thread"));        // 1005 → unrouted
+    api.push(privateMessage("no thread"));        // 1005 → s1, the one session publishing (TG-2c), and a reply in General
     api.push(reaction);                           // 1006 → unrouted (reactions carry no thread)
     run();
-    await until(() => lines(inbox(UNROUTED)).length === 5, 3_000, "unrouted");
-    assert.deepEqual(lines(inbox("s1")).map((update) => update.update_id), [1000, 1004]);
+    await until(() => lines(inbox(UNROUTED)).length === 4, 3_000, "unrouted");
+    assert.deepEqual(lines(inbox("s1")).map((update) => update.update_id), [1000, 1004, 1005]);
+    assert.equal(lines(inbox("s1"))[2].flock_thread, 11);
     assert.equal(lines(inbox("s1"))[1].callback_query.data, "ok");
-    assert.deepEqual(lines(inbox(UNROUTED)).map((update) => update.update_id), [1001, 1002, 1003, 1005, 1006]);
+    assert.deepEqual(lines(inbox(UNROUTED)).map((update) => update.update_id), [1001, 1002, 1003, 1006]);
     assert.equal(existsSync(inbox("s2")), false, "a closed session gets nothing");
     await until(() => api.requests.some((req) => req.method === "sendMessage"));
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.deepEqual(api.requests.filter((req) => req.method === "sendMessage").map((req) => req.params), [{ chat_id: 42, message_thread_id: 12, text: "session not running" }]);
+    await until(() => api.requests.filter((req) => req.method === "sendMessage").length === 2);
+    assert.deepEqual(api.requests.filter((req) => req.method === "sendMessage").map((req) => req.params), [{ chat_id: 42, message_thread_id: 12, text: "session not running" }, { chat_id: 42, text: "→ sent to ABC-1 · a" }]);
     for (const file of [inbox("s1"), inbox(UNROUTED), join(dir, "offset.json")]) assert.equal(mode(file), 0o600, file);
     assert.equal(mode(join(dir, "inbox")), 0o700);
   });

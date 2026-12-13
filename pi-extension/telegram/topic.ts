@@ -177,6 +177,11 @@ export class TopicSession {
     return this.state;
   }
 
+  /** TG-2c: unrouted updates since this session attached; undefined while it doesn't read its topic. */
+  get unrouted(): number | undefined {
+    return this.consumer?.unroutedSinceAttach();
+  }
+
   /** TG-3b: publishing from this process now (the `telegram` switch's green). */
   get publishing(): boolean {
     // A changed pairing stops it here too (the switch reads this), not only at the next call.
@@ -256,7 +261,7 @@ export class TopicSession {
   private enable(): void {
     const { host, dir } = this.o;
     const state = (this.state = { ...this.state!, enabled: true });
-    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId });
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId, publishing: true, pid: process.pid });
     this.save();
     this.active = true;
     // TG-6: renames belong to this run of publishing; off, quit and reload (`life++`) end them at once.
@@ -317,6 +322,8 @@ export class TopicSession {
     // the card written. The publisher stays (`edits`): the final card and owed settlement edits still go.
     this.state = { ...this.state, enabled: false };
     this.save();
+    // TG-2c: the route stays open (what comes in waits to be listed), marked not publishing.
+    registerTopic(this.o.dir, this.state.threadId, { sessionId: this.o.host.sessionId, cwd: this.o.host.cwd, title: this.state.title, state: "open", chatId: this.o.chatId, publishing: false, pid: process.pid });
     this.stopTimers();
     this.stopConsumer();
     this.o.miniApp?.pusher.stop();

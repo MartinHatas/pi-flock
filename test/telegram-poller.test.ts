@@ -11,8 +11,8 @@ import { mock, afterEach, beforeEach, describe, it } from "node:test";
 import { createBotClient, type BotClient } from "../pi-extension/telegram/client.ts";
 import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { savePairing, writePendingPair, newPairCode } from "../pi-extension/telegram/pairing.ts";
-import { ALLOWED_UPDATES, Poller, pollWanted, readLock, startPoller, stopPoller } from "../pi-extension/telegram/poller.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, topicMessage, until, type FakeBotApi } from "./telegram-fake.ts";
+import { ALLOWED_UPDATES, Poller, POLLER_PROTO, pollWanted, readLock, resetNewerNotice, startPoller, stopPoller } from "../pi-extension/telegram/poller.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, privateMessage, topicMessage, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 
@@ -88,7 +88,8 @@ describe("Telegram shared poller (TG-2)", () => {
   });
 
   it("three pollers in one process: one polls, never two getUpdates at once; the others take over in turn as owners stop", async () => {
-    const all = ["a", "b", "c"].map((id) => poller(id).start());
+    // Handover on stop (a released lock), never by staleness: a starved heartbeat under load would add a takeover.
+    const all = ["a", "b", "c"].map((id) => poller(id, { timing: { ...FAST, staleMs: 120_000 } }).start());
     await until(() => spans.length > 3);
     // The poller that polls is the one that owns the lock; the others only watch it.
     const polled = (name: string) => spans.some((span) => span.poller === name);
@@ -118,7 +119,8 @@ describe("Telegram shared poller (TG-2)", () => {
 
   it("takes over a lock whose owner stopped heartbeating, only once it is 20 s (here staleMs) old", async () => {
     const frozenAt = Date.now();
-    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: process.pid, sessionId: "frozen", heartbeatAt: frozenAt }), { mode: 0o600 });
+    // Same code version: TG-2c takes over a lower one's at once.
+    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: process.pid, sessionId: "frozen", heartbeatAt: frozenAt, proto: POLLER_PROTO }), { mode: 0o600 });
     const taker = poller("b", { timing: { ...FAST, staleMs: 1_000 } }).start();
     await until(() => taker.isOwner, 30_000, "takeover");
     // A lower bound: a slow machine only takes over later.
@@ -361,6 +363,97 @@ describe("Telegram shared poller (TG-2)", () => {
     assert.deepEqual(notes, []);
     assert.equal(calls, 1);
     assert.ok(!existsSync(join(dir, "telegram.log")) || !/409/.test(readFileSync(join(dir, "telegram.log"), "utf8")));
+  });
+
+  describe("TG-2c: the poller's code version (proto)", () => {
+    const NEWER_NOTICE = "Telegram: a newer pi-flock took over polling; /reload this session to update";
+    beforeEach(() => resetNewerNotice());
+    it("a newer lead takes over from an older lock holder at once, never two getUpdates at once; the old one stops with one notice", async () => {
+      const notes: string[] = [];
+      const old = poller("old", { proto: 4, notify: (text: string) => notes.push(text) }).start();
+      await until(() => spans.some((span) => span.poller === "old"));
+      assert.equal(readLock(dir)!.proto, 4);
+      const newer = poller("new", { proto: 5 }).start();
+      await until(() => spans.some((span) => span.poller === "new"), 60_000, "the newer one polls");
+      assert.ok(newer.isOwner);
+      assert.deepEqual(overlaps(spans), []);
+      const lock = readLock(dir)!;
+      assert.deepEqual([lock.sessionId, lock.proto, typeof lock.version], ["new", 5, "string"]);
+      await until(() => !old.running, 30_000, "the old one stops");
+      assert.deepEqual(notes, [NEWER_NOTICE]);
+      const before = spans.filter((span) => span.poller === "old").length;
+      await sleep(300);
+      assert.equal(spans.filter((span) => span.poller === "old").length, before, "and polls no more");
+    });
+
+    it("a lower proto never takes over a higher one's live lock: it stops with the notice", async () => {
+      const notes: string[] = [];
+      const newer = poller("new", { proto: 6 }).start();
+      await until(() => spans.some((span) => span.poller === "new"));
+      const older = poller("old", { proto: 5, notify: (text: string) => notes.push(text) }).start();
+      await until(() => !older.running, 30_000, "the older one gives up");
+      assert.deepEqual(notes, [NEWER_NOTICE]);
+      assert.equal(spans.filter((span) => span.poller === "old").length, 0);
+      assert.equal(readLock(dir)!.sessionId, "new");
+      assert.ok(newer.isOwner);
+    });
+
+    it("a legacy lock (no proto: 0) held by a live poller is taken at once, after its recorded poll deadline", async () => {
+      const deadline = Date.now() + 1_500;
+      const legacy = () => JSON.stringify({ pid: process.pid, sessionId: "kiwi", instance: "legacy", generation: 7, heartbeatAt: Date.now(), lastPollAt: Date.now() - 100, pollDeadline: deadline });
+      writeFileSync(join(dir, "poller.lock"), legacy(), { mode: 0o600 });
+      // The legacy holder keeps beating (it is alive) until the lock isn't its own.
+      const beating = setInterval(() => readLock(dir)?.instance === "legacy" && writeFileSync(join(dir, "poller.lock"), legacy(), { mode: 0o600 }), 50);
+      try {
+        const started = Date.now();
+        const newer = poller("new").start();
+        await until(() => newer.isOwner, 30_000, "taken while the legacy holder is live");
+        assert.ok(Date.now() - started < 10_000, `taken after ${Date.now() - started} ms`);
+      } finally {
+        clearInterval(beating);
+      }
+      assert.equal(readLock(dir)!.generation, 8);
+      await until(() => getUpdates().length > 0, 30_000, "polls");
+      assert.ok(getUpdates()[0].at! >= deadline, "not before the legacy poll's deadline");
+    });
+  });
+
+  describe("TG-2c: a message outside a topic", () => {
+    const general = (text: string) => privateMessage(text);
+    const replies = () => api.requests.filter((req) => req.method === "sendMessage" && req.params.message_thread_id === undefined).map((req) => req.params.text);
+    it("one session publishing: routed to it as live input (stamped with its topic), and General hears where it went", async () => {
+      poller("a").start();
+      api.push(general("hello from General"));
+      await until(() => replies().length === 1);
+      assert.deepEqual(replies(), ["→ sent to A"]);
+      const inbox = readFileSync(join(dir, "inbox", "s1.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(inbox.length, 1);
+      assert.equal(inbox[0].message.text, "hello from General");
+      assert.equal(inbox[0].flock_thread, 11);
+    });
+
+    it("several publishing: a list of their topics' links, routed nowhere; a session off, closed or dead isn't counted", async () => {
+      registerTopic(dir, 12, { sessionId: "s2", cwd: "/r/b", title: "B", state: "open", chatId: 42, publishing: true, pid: process.pid });
+      registerTopic(dir, 13, { sessionId: "s3", cwd: "/r/c", title: "C", state: "open", chatId: 42, publishing: false, pid: process.pid });
+      registerTopic(dir, 14, { sessionId: "s4", cwd: "/r/d", title: "D", state: "closed", chatId: 42 });
+      registerTopic(dir, 15, { sessionId: "s5", cwd: "/r/e", title: "E", state: "open", chatId: 42, publishing: true, pid: spawnSync(process.execPath, ["-e", ""]).pid });
+      poller("a").start();
+      api.push(general("which one?"));
+      await until(() => replies().length === 1);
+      assert.equal(replies()[0], "Several sessions publish; write in one of their topics:\nA: t.me/flock27_bot/11\nB: t.me/flock27_bot/12");
+      assert.equal(existsSync(join(dir, "inbox", "s1.jsonl")), false);
+      assert.equal(existsSync(join(dir, "inbox", "s2.jsonl")), false);
+      assert.deepEqual(ids(join(dir, "inbox", "_unrouted.jsonl")).length, 1);
+    });
+
+    it("none publishing: `no session is publishing`, routed nowhere", async () => {
+      registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open", chatId: 42, publishing: false });
+      poller("a").start();
+      api.push(general("anyone?"));
+      await until(() => replies().length === 1);
+      assert.deepEqual(replies(), ["no session is publishing"]);
+      assert.equal(existsSync(join(dir, "inbox", "s1.jsonl")), false);
+    });
   });
 
   it("rv-26: an instant empty reply is throttled to one poll per second; stop cuts the wait", async () => {

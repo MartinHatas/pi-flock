@@ -1,6 +1,6 @@
 import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, PairingBinding, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
-import { lockIsFree, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
+import { lockIsFree, PACKAGE_VERSION, POLLER_PROTO, pollWanted, POLLER_TIMING, protoOf, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
 import { getToken, tokenKnown, type Token } from "./token.ts";
 import { telegramChanged, telegramFailing } from "./health.ts";
 import type { TelegramSwitch } from "../subagents/palette.ts";
@@ -245,7 +245,11 @@ function pollerLine({ dir = TELEGRAM_DIR, timing, ...deps }: TelegramDeps): stri
   const lock = readLock(dir);
   if (!lock || lockIsFree(lock, timing?.staleMs ?? POLLER_TIMING.staleMs)) return "none";
   const owner = lock.pid === process.pid && lock.sessionId === sessionOf(deps) ? "this session" : `session ${lock.sessionId} (pid ${lock.pid})`;
-  return `${owner}${lock.lastPollAt ? ` · last poll ${Math.round((Date.now() - lock.lastPollAt) / 1000)} s ago` : ""}`;
+  // TG-2c: its code version; another than this session's routes by other rules.
+  const proto = protoOf(lock);
+  const version = `proto ${proto}${lock.version ? ` · v${lock.version}` : ""}`;
+  const differs = proto === POLLER_PROTO ? "" : `\n            ⚠ differs from this session's (proto ${POLLER_PROTO} · v${PACKAGE_VERSION}): ${proto < POLLER_PROTO ? "it is older; /reload it" : "/reload this session"}`;
+  return `${owner} · ${version}${lock.lastPollAt ? ` · last poll ${Math.round((Date.now() - lock.lastPollAt) / 1000)} s ago` : ""}${differs}`;
 }
 
 /** TG-7: `flock.hat.monster · last push 3 s ago`, or why nothing goes. */
@@ -270,7 +274,9 @@ async function relaySecretCommand(ui: TelegramUi, deps: TelegramDeps): Promise<v
 
 function topicLine(host: TopicHost): string {
   const topic = topicSession?.topic ?? host.saved();
-  return topic ? `${topic.title} (#${topic.threadId}) ${topic.enabled ? "on" : "off"}` : "none · /fl telegram on";
+  const unrouted = topicSession?.unrouted;
+  const lost = unrouted ? ` · ⚠ ${unrouted} unrouted since attach (telegram.log)` : "";
+  return topic ? `${topic.title} (#${topic.threadId}) ${topic.enabled ? "on" : "off"}${lost}` : "none · /fl telegram on";
 }
 
 async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
