@@ -3,7 +3,7 @@
 // long replies as files; one paced, bounded queue per topic; local resolution edits. Plus rv-28's two P2s.
 import "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -322,5 +322,196 @@ describe("rv-28 P2s", () => {
     await poller.stop();
     assert.equal(telegramFailing(), false, "stop clears it too");
     assert.ok(existsSync(join(dir, "poller.lock")));
+  });
+});
+
+describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's own questions ring", () => {
+  let api: FakeBotApi;
+  let dir: string;
+  let notes: string[];
+  const ui = { notify: (text: string) => void notes.push(text) };
+  const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
+  let topicHost: TopicHost;
+  const host = (sessionId = "lead-1"): TopicHost => {
+    const saves: TopicState[] = [];
+    return { sessionId, cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "🏁 bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+  };
+  const deps = (extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: topicHost, cardEveryMs: 60_000, publish: { gapMs: 20 }, ...extra });
+  const sent = () => api.requests.filter((req) => req.method === "sendMessage" && !/^<pre>/.test(req.params.text ?? "") && req.params.reply_markup);
+  const edits = () => api.requests.filter((req) => req.method === "editMessageText" && !/^<pre>/.test(req.params.text ?? ""));
+  const outbox = (): Record<string, any> => {
+    try {
+      return JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+  const question = { ref: "api/q-2", child: "api", question: "Ship v1 or v2?", options: ["v1", "v2"], freeText: true };
+  const on = async (extra: Partial<TelegramDeps> = {}) => {
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-12T00:00:00.000Z" });
+    await runTelegram("on", ui, deps(extra));
+  };
+  /** The next `n` keyboard messages fail (a network error the client doesn't retry). */
+  const failNext = (n: number) => {
+    let left = n;
+    api.on("sendMessage", (params) => {
+      if (params.reply_markup && left > 0) {
+        left--;
+        return { status: 502, text: "<html>connection reset</html>" };
+      }
+      const id = 8000 + api.requests.length;
+      api.messages.set(id, { chat_id: params.chat_id, message_thread_id: params.message_thread_id, text: params.text });
+      return { ok: true, result: { message_id: id, chat: { id: params.chat_id } } };
+    });
+  };
+
+  beforeEach(async () => {
+    api = await fakeBotApi();
+    dir = join(mkdtempSync(join(tmpdir(), "flock-tg4b-")), "telegram");
+    notes = [];
+    topicHost = host();
+    telegramOk("topic");
+  });
+  afterEach(async () => {
+    await stopTelegram("reload");
+    await stopPoller();
+    await api.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  it("P1: a failed send is not a sent one: the next reconcile sends the question again; only sent messages are in the outbox", async () => {
+    await on();
+    failNext(1);
+    telegramOut.questions([question], () => "");
+    await until(() => api.requests.filter((req) => req.method === "sendMessage" && req.params.reply_markup).length === 1);
+    await sleep(100);
+    assert.deepEqual(outbox(), {}, "nothing without a messageId");
+    telegramOut.questions([question], () => "");
+    await until(() => sent().length === 2);
+    await sleep(50);
+    const entries = Object.values(outbox());
+    assert.equal(entries.length, 1);
+    assert.equal(typeof entries[0].messageId, "number");
+  });
+
+  it("P1: dropped by off, or by a reload: sent again by the next reconcile (and a new publisher)", async () => {
+    await on({ publish: { gapMs: 500 } });
+    telegramOut.event("first");
+    telegramOut.questions([question], () => "");
+    await runTelegram("off", ui, deps());
+    await runTelegram("on", ui, deps({ publish: { gapMs: 20 } }));
+    telegramOut.questions([question], () => "");
+    await until(() => sent().length === 1, 3_000, "sent after off/on");
+    // A reload: the queue goes with the old publisher; the new one sends what isn't in the outbox.
+    const web = { ...question, ref: "web/q-1", child: "web" };
+    await stopTelegram("reload");
+    topicHost = { ...topicHost, saved: topicHost.saved };
+    await runTelegram("on", ui, deps({ publish: { gapMs: 20 } }));
+    telegramOut.questions([question, web], () => "");
+    await until(() => sent().length === 2, 3_000, "the new one");
+    assert.equal(sent().filter((req) => req.params.text === "❓ api: Ship v1 or v2?").length, 1, "not twice");
+  });
+
+  it("P1: an entry left without a messageId by an older version is dropped, and its question sent", async () => {
+    mkdirSync(join(dir, "outbox"), { recursive: true });
+    writeFileSync(join(dir, "outbox", "lead-1.json"), JSON.stringify({ "1": { kind: "question", ref: "api/q-2", text: "x", open: true } }));
+    await on();
+    telegramOut.questions([question], () => "");
+    await until(() => sent().length === 1);
+    assert.equal(outbox()["1"], undefined);
+  });
+
+  for (const kind of ["approval", "gate", "lead"] as const) {
+    it(`P1: ${kind}: a failed send leaves nothing to edit, and asking again sends it`, async () => {
+      await on();
+      failNext(1);
+      const ask = () => (kind === "lead" ? telegramOut.lead("lead/call-1", { question: "Go?", options: ["yes"] }) : telegramOut.ask(kind, `${kind}-1`, "Go?"));
+      ask();
+      await until(() => api.requests.filter((req) => req.method === "sendMessage" && req.params.reply_markup).length === 1);
+      await sleep(100);
+      telegramOut.done(kind === "lead" ? "lead/call-1" : `${kind}-1`, "✓ decided in TUI");
+      await sleep(100);
+      assert.equal(edits().length, 0, "no messageId: nothing to edit");
+      assert.deepEqual(outbox(), {});
+      ask();
+      await until(() => sent().length === 2);
+    });
+  }
+
+  it("P2: a question settled before its answer event is edited again with the real answer", async () => {
+    await on();
+    telegramOut.questions([question], () => "");
+    await until(() => Object.keys(outbox()).length === 1);
+    telegramOut.questions([], () => "✓ no longer open");
+    await until(() => edits().length === 1);
+    telegramOut.done("api/q-2", "✓ answered in TUI: v2");
+    await until(() => edits().length === 2);
+    assert.equal(edits()[1].params.text, "❓ api: Ship v1 or v2?\n\n✓ answered in TUI: v2");
+    assert.equal(Object.values(outbox())[0].resolution, "✓ answered in TUI: v2");
+    telegramOut.done("api/q-2", "✓ answered in TUI: something else");
+    await sleep(150);
+    assert.equal(edits().length, 2, "a real answer stays");
+  });
+
+  it("P2: an approval decided while publishing is off still loses its buttons; a vanished question too", async () => {
+    await on();
+    telegramOut.ask("approval", "launch-1", "🛂 Launch api?");
+    telegramOut.questions([question], () => "");
+    await until(() => Object.keys(outbox()).length === 2);
+    await runTelegram("off", ui, deps());
+    telegramOut.done("launch-1", "✓ approved in TUI");
+    telegramOut.questions([], () => "✓ answered in TUI");
+    await until(() => edits().length === 2, 3_000, "two edits while off");
+    assert.ok(edits().some((req) => /✓ approved in TUI$/.test(req.params.text)));
+    // Off rings nothing new.
+    telegramOut.questions([{ ...question, ref: "web/q-9", child: "web" }], () => "");
+    await sleep(150);
+    assert.equal(sent().length, 2);
+  });
+
+  it("P2: a send that lands after a reload doesn't overwrite the new publisher's outbox", async () => {
+    await on();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    api.on("sendMessage", async (params) => {
+      if (params.text === "slow") await gate;
+      const id = 9000 + api.requests.length;
+      api.messages.set(id, { chat_id: params.chat_id, text: params.text });
+      return { ok: true, result: { message_id: id, chat: { id: params.chat_id } } };
+    });
+    telegramOut.ask("gate", "review-1", "slow");
+    await until(() => api.requests.some((req) => req.params.text === "slow"));
+    await stopTelegram("reload");
+    await runTelegram("on", ui, deps());
+    telegramOut.ask("approval", "launch-2", "fast");
+    await until(() => Object.values(outbox()).some((entry) => entry.ref === "launch-2"));
+    release();
+    // The late send records itself by key (its message exists: its buttons stay mappable for TG-5), next to the new one's.
+    await until(() => typeof Object.values(outbox()).find((entry) => entry.ref === "review-1")?.messageId === "number", 3_000, "the late send recorded");
+    await sleep(100);
+    const refs = Object.values(outbox()).map((entry) => entry.ref).sort();
+    assert.deepEqual(refs, ["launch-2", "review-1"], "both: written by key, never the whole file over");
+  });
+
+  it("the lead's own question rings with u: buttons and ✍ reply; settled in the TUI it is edited and loses them", async () => {
+    await on();
+    telegramOut.lead("lead/call-7", { question: "Which DB?", details: "We need it for the cache layer.\n".repeat(80), options: ["Postgres (Recommended)", "SQLite"] });
+    await until(() => sent().length === 1);
+    const [message] = sent();
+    const key = Object.keys(outbox())[0];
+    assert.match(message.params.text, /^❓ lead: Which DB\?\nWe need it for the cache layer\./);
+    assert.ok(message.params.text.length < 1200, "details trimmed");
+    assert.equal(message.params.disable_notification, false);
+    assert.deepEqual(message.params.reply_markup.inline_keyboard, [
+      [{ text: "Postgres (Recommended)", callback_data: `u:${key}:0` }],
+      [{ text: "SQLite", callback_data: `u:${key}:1` }],
+      [{ text: "✍ reply", callback_data: `u:${key}:reply` }],
+    ]);
+    for (const row of message.params.reply_markup.inline_keyboard) assert.ok(Buffer.byteLength(row[0].callback_data) <= 64);
+    assert.equal(outbox()[key].kind, "lead");
+    telegramOut.done("lead/call-7", "✓ answered in TUI: SQLite");
+    await until(() => edits().length === 1);
+    assert.match(edits()[0].params.text, /\n\n✓ answered in TUI: SQLite$/);
+    assert.equal(edits()[0].params.reply_markup, undefined);
   });
 });

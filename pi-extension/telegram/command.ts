@@ -5,7 +5,7 @@ import { getToken, tokenKnown, type Token } from "./token.ts";
 import { telegramChanged, telegramFailing } from "./health.ts";
 import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
-import type { AskKind, OpenQuestion } from "./publisher.ts";
+import type { AskKind, LeadQuestion, OpenQuestion } from "./publisher.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -49,6 +49,8 @@ let topicStarting: Promise<TopicSession | string> | undefined;
 
 /** TG-4: this session's publisher while it publishes; never in a child pane. */
 const out = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.out);
+/** rv-29: its publisher publishing or off (not after a reload): settling a message is an edit, not news. */
+const edits = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.edits);
 /**
  * TG-4: flock → its Telegram topic. Every call is a no-op unless this lead session publishes (`/fl telegram on`); none
  * throws. `questions` reconciles the child questions to you (new ones ring, settled ones are edited); `ask`/`done`
@@ -56,9 +58,12 @@ const out = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.o
  * `event` a silent one-liner.
  */
 export const telegramOut = {
-  questions: (open: OpenQuestion[], settled: (ref: string) => string) => out()?.questions(open, settled),
+  // While off, settled questions are still edited; nothing new rings.
+  questions: (open: OpenQuestion[], settled: (ref: string) => string) => edits()?.questions(open, settled, !!out()),
   ask: (kind: AskKind, ref: string, text: string) => out()?.ask(kind, ref, text),
-  done: (ref: string, resolution: string) => out()?.done(ref, resolution),
+  /** rv-29: the lead's own question (ask_user_question). */
+  lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
+  done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
   reply: (markdown: string) => out()?.reply(markdown),
   event: (text: string) => out()?.event(text),
 };

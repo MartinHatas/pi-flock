@@ -3,7 +3,7 @@ import { oneLine } from "./display.ts";
 import { flockEvents, type FlockEvent } from "./events.ts";
 import { eventQuip } from "./flair.ts";
 import { runningSubagents, type RunningSubagent } from "./state.ts";
-import type { OpenQuestion } from "../telegram/publisher.ts";
+import { NOT_OPEN, type OpenQuestion } from "../telegram/publisher.ts";
 
 /**
  * TG-4: what flock tells its Telegram topic, in flock's terms (index.ts wires it to `telegramOut`): the child
@@ -26,7 +26,8 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
   const cut = ref.lastIndexOf("/");
   const [child, id] = [ref.slice(0, cut), ref.slice(cut + 1)];
   const answer = events.findLast((event) => event.kind === "answer" && event.child === child && event.re === id);
-  if (!answer) return "✓ no longer open";
+  // Its answer event may come after: the message is edited again then (index.ts, onEventRecorded).
+  if (!answer) return NOT_OPEN;
   if (/ in its pane$/.test(answer.text)) return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
   const text = oneLine(answer.detail ?? "").slice(0, 300);
   return `${/ ← lead: /.test(answer.text) ? "✓ answered by the lead" : "✓ answered in TUI"}${text ? `: ${text}` : ""}`;
@@ -41,4 +42,13 @@ export function eventMessage(event: FlockEvent, events: readonly FlockEvent[] = 
   if (toYou(event)) return;
   if (event.kind === "answer" && events.some((e) => toYou(e) && e.child === event.child && e.re === event.re)) return;
   return stripVTControlCharacters(`${event.text}${eventQuip(event, events)}`);
+}
+
+/** rv-29: how the lead's own question (ask_user_question) ended, from its tool result. */
+export function leadAnswerText(result: { details?: { status?: string; picked?: Array<{ label: string }>; typed?: string } } | undefined, isError = false): string {
+  const details = result?.details;
+  if (isError || !details?.status) return "✗ no longer waiting";
+  if (details.status !== "answered") return "✗ cancelled in TUI";
+  const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
+  return `✓ answered in TUI${answer ? `: ${answer}` : ""}`;
 }

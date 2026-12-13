@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { BotClient } from "./client.ts";
 import { logLine, readJson, writePrivate } from "./files.ts";
@@ -23,11 +23,22 @@ export const LABEL_MAX = 40;
 const OUTBOX_MAX = 500;
 
 export type OpenQuestion = { ref: string; child: string; question: string; options: string[]; freeText: boolean };
+/** rv-29: the lead's own `ask_user_question`. */
+export type LeadQuestion = { question: string; details?: string; options: string[] };
 export type AskKind = "approval" | "gate";
-/** `text`: the message as sent (HTML); `resolution`: what the TUI decided, once it did. */
-export type OutboxEntry = { kind: "question" | AskKind; ref: string; messageId?: number; text: string; open: boolean; resolution?: string };
+export type EntryKind = "question" | "lead" | AskKind;
+/**
+ * A message with buttons that was SENT (`messageId`): only sent ones are in the outbox. `text`: as sent (HTML);
+ * `resolution`: what the TUI decided, once it did; `at`: when it was sent.
+ */
+export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number };
+/** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
+type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string };
-type Item = { ring: boolean; key?: string; run: () => Promise<void> };
+type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<void> };
+
+/** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
+export const NOT_OPEN = "✓ no longer open";
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const cut = (text: string, max: number) => {
@@ -40,6 +51,11 @@ const button = (text: string, data: string): Button => {
   return { text: cut(text, LABEL_MAX), callback_data: data };
 };
 const firstLine = (text: string) => text.split("\n").map((line) => line.replace(/^#+\s*/, "").trim()).find(Boolean) ?? "reply";
+/** Choice buttons, one per row, then ✍ reply: `<prefix>:<key>:<i>` and `<prefix>:<key>:reply`. */
+const choiceRows = (prefix: string, key: string, options: string[], freeText: boolean): Button[][] => [
+  ...options.slice(0, MAX_OPTIONS).map((label, i) => [button(label, `${prefix}:${key}:${i}`)]),
+  ...(freeText ? [[button("✍ reply", `${prefix}:${key}:reply`)]] : []),
+];
 
 export type PublisherOptions = {
   client: BotClient;
@@ -59,7 +75,7 @@ export class Publisher {
   private readonly gapMs: number;
   private readonly max: number;
   private readonly file: string;
-  private outbox: Record<string, OutboxEntry>;
+  private readonly pending = new Map<string, Pending>();
   private queue: Item[] = [];
   private pumping = false;
   private stopped = false;
@@ -72,23 +88,27 @@ export class Publisher {
     this.max = options.max ?? QUEUE_MAX;
     const name = safeName(options.sessionId) ? options.sessionId : createHash("sha256").update(options.sessionId).digest("hex").slice(0, 32);
     this.file = join(options.dir, "outbox", `${name}.json`);
-    this.outbox = readJson<Record<string, OutboxEntry>>(this.file) ?? {};
-    // Dialogs live in one process: an approval or a gate left open by an earlier run waits for nothing now.
-    for (const [key, entry] of Object.entries(this.outbox)) if (entry.open && entry.kind !== "question") this.resolveKey(key, "✗ no longer waiting");
+    for (const [key, entry] of Object.entries(this.outbox())) {
+      // rv-29: an entry without a messageId (written before the send by an older version) was never sent.
+      if (typeof entry.messageId !== "number") this.write(key, undefined);
+      // Dialogs live in one process: an approval, a gate or a lead question an earlier run left open waits for nothing now.
+      else if (entry.open && entry.kind !== "question") this.resolveKey(key, "✗ no longer waiting");
+    }
   }
 
-  /** Reconcile the child questions to you: new ones ring, ones no longer open are resolved with `settled(ref)`. */
-  questions(open: OpenQuestion[], settled: (ref: string) => string): void {
+  /**
+   * Reconcile the child questions to you: new ones ring (only when `ring`: publishing), ones no longer open are edited
+   * with `settled(ref)`, publishing or not. One whose send failed or was dropped goes again.
+   */
+  questions(open: OpenQuestion[], settled: (ref: string) => string, ring = true): void {
     const live = new Set(open.map((question) => question.ref));
-    for (const question of open) {
+    if (ring) for (const question of open) {
       if (this.openKey(question.ref)) continue;
       const text = `❓ ${escapeHtml(question.child)}: ${escapeHtml(cut(question.question, 3500))}`;
-      this.ringWithButtons("question", question.ref, text, (key) => [
-        ...question.options.slice(0, MAX_OPTIONS).map((label, i) => [button(label, `q:${key}:${i}`)]),
-        ...(question.freeText ? [[button("✍ reply", `q:${key}:reply`)]] : []),
-      ]);
+      this.ringWithButtons("question", question.ref, text, (key) => choiceRows("q", key, question.options, question.freeText));
     }
-    for (const [key, entry] of Object.entries(this.outbox)) if (entry.kind === "question" && entry.open && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
+    for (const [key, entry] of Object.entries(this.outbox())) if (entry.kind === "question" && entry.open && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
+    for (const [key, entry] of this.pending) if (entry.kind === "question" && !entry.resolution && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
   }
 
   /** A launch approval or a review-gate decision waiting for you in the TUI. */
@@ -100,10 +120,27 @@ export class Publisher {
         : [[button("🦉 review", `g:${key}:review`), button("⏭ skip", `g:${key}:skip`), button("🙋 leave to me", `g:${key}:user`)]]);
   }
 
-  /** The TUI decided `ref`: its message says how and loses its keyboard; not sent yet, it never goes. */
+  /** rv-29: the lead's own question to you: its choices (several picks show as plain buttons for now) and ✍ reply. */
+  lead(ref: string, question: LeadQuestion): void {
+    if (this.openKey(ref)) return;
+    const details = question.details?.trim() ? `\n${cut(question.details.trim(), 800)}` : "";
+    this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => choiceRows("u", key, question.options, true));
+  }
+
+  /**
+   * The TUI decided `ref`: its message says how and loses its keyboard; not sent yet, it never goes. A question already
+   * edited with NOT_OPEN (its answer event came later) is edited again with the real answer.
+   */
   done(ref: string, resolution: string): void {
     const key = this.openKey(ref);
-    if (key) this.resolveKey(key, resolution);
+    if (key) return this.resolveKey(key, resolution);
+    if (resolution === NOT_OPEN) return;
+    for (const entry of this.pending.values()) if (entry.ref === ref && entry.resolution === NOT_OPEN) entry.resolution = resolution;
+    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && entry.resolution === NOT_OPEN).at(-1);
+    if (amend) {
+      this.write(amend[0], { ...amend[1], resolution });
+      this.pushEdit(amend[0]);
+    }
   }
 
   /** The lead's reply at the end of a turn: Telegram HTML, plain text if refused, a .md file when too long. */
@@ -117,15 +154,16 @@ export class Publisher {
     this.push({ ring: false, run: () => this.send({ text: cut(text, TEXT_MAX), disable_notification: true }) });
   }
 
-  /** Drops what is queued (publishing off); later items queue again. */
+  /** Drops what is queued (publishing off); later items queue again, and a dropped question goes again. */
   clear(): void {
     this.queue = [];
+    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
   }
 
-  /** For good (reload, switch): nothing more is sent. */
+  /** For good (reload, switch): nothing more is sent; a send already on its way still records itself. */
   stop(): void {
     this.stopped = true;
-    this.queue = [];
+    this.clear();
     this.wake?.();
   }
 
@@ -135,56 +173,99 @@ export class Publisher {
     while ((this.queue.length || this.pumping) && Date.now() < until && !this.stopped) await new Promise((resolve) => setTimeout(resolve, 20));
   }
 
+  /** The outbox on disk: every write is by key (rv-29), so it is read fresh, never cached. */
+  private outbox(): Record<string, OutboxEntry> {
+    return readJson<Record<string, OutboxEntry>>(this.file) ?? {};
+  }
+
+  /** Sets (or with undefined deletes) one key, keeping everything else on disk as it is; the oldest settled go past OUTBOX_MAX. */
+  private write(key: string, entry: OutboxEntry | undefined): void {
+    try {
+      const all = this.outbox();
+      if (entry) all[key] = entry;
+      else delete all[key];
+      const keys = Object.keys(all);
+      if (keys.length > OUTBOX_MAX) {
+        const settled = keys.filter((k) => !all[k].open).sort((a, b) => (all[a].at ?? 0) - (all[b].at ?? 0));
+        for (const old of settled.slice(0, keys.length - OUTBOX_MAX)) delete all[old];
+      }
+      writePrivate(this.file, `${JSON.stringify(all, null, 2)}\n`);
+    } catch (error) {
+      this.o.onError("outbox", error);
+    }
+  }
+
+  /** Open and unsettled: on its way, or sent and waiting. */
   private openKey(ref: string): string | undefined {
-    return Object.keys(this.outbox).find((key) => this.outbox[key].open && this.outbox[key].ref === ref);
+    for (const [key, entry] of this.pending) if (entry.ref === ref && !entry.resolution) return key;
+    const sent = this.outbox();
+    return Object.keys(sent).find((key) => sent[key].open && sent[key].ref === ref);
   }
 
-  /** The next key: base 36 after the highest one in this session's outbox. */
-  private nextKey(): string {
-    const top = Math.max(0, ...Object.keys(this.outbox).map((key) => parseInt(key, 36)).filter(Number.isFinite));
-    return (top + 1).toString(36);
+  /** A fresh key: 6 random base-36 characters (any process, any reload: no counter to race on). */
+  private newKey(): string {
+    const taken = this.outbox();
+    for (;;) {
+      const key = randomBytes(5).readUIntBE(0, 5).toString(36).padStart(6, "0").slice(-6);
+      if (!taken[key] && !this.pending.has(key)) return key;
+    }
   }
 
-  private ringWithButtons(kind: OutboxEntry["kind"], ref: string, text: string, keyboard: (key: string) => Button[][]): void {
-    const key = this.nextKey();
+  private ringWithButtons(kind: EntryKind, ref: string, text: string, keyboard: (key: string) => Button[][]): void {
+    if (this.stopped) return;
+    const key = this.newKey();
     let rows: Button[][];
     try {
       rows = keyboard(key);
     } catch (error) {
       return this.o.onError("keyboard", error);
     }
-    this.outbox[key] = { kind, ref, text, open: true };
-    this.save();
+    const entry: Pending = { kind, ref, text, inFlight: false };
+    this.pending.set(key, entry);
     this.push({ ring: true, key, run: async () => {
-      const sent = await this.send({ text, parse_mode: "HTML", disable_notification: false, reply_markup: { inline_keyboard: rows } });
-      const entry = this.outbox[key];
-      if (!entry) return;
-      entry.messageId = sent.message_id;
-      this.save();
-      // Decided in the TUI while it was on its way: say so at once.
-      if (!entry.open && entry.resolution) this.pushEdit(key);
+      entry.inFlight = true;
+      try {
+        const sent = await this.send({ text, parse_mode: "HTML", disable_notification: false, reply_markup: { inline_keyboard: rows } });
+        // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
+        // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
+        if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
+        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution } : {}), at: Date.now() });
+        // Decided in the TUI while it was on its way: say so at once.
+        if (entry.resolution && !this.stopped) this.pushEdit(key);
+      } finally {
+        // Failed or not, it is no longer on its way: a failed question goes again at the next reconcile.
+        this.pending.delete(key);
+      }
     } });
   }
 
   private resolveKey(key: string, resolution: string): void {
-    const entry = this.outbox[key];
-    if (!entry?.open) return;
-    entry.open = false;
-    entry.resolution = resolution;
-    this.save();
-    if (entry.messageId === undefined) {
-      this.queue = this.queue.filter((item) => item.key !== key);
+    const pending = this.pending.get(key);
+    if (pending) {
+      if (pending.inFlight) pending.resolution = resolution;
+      else {
+        this.pending.delete(key);
+        this.queue = this.queue.filter((item) => item.key !== key);
+      }
       return;
     }
+    const entry = this.outbox()[key];
+    if (!entry?.open) return;
+    this.write(key, { ...entry, open: false, resolution });
     this.pushEdit(key);
   }
 
   /** The message as sent plus its resolution, without reply_markup: Telegram removes the keyboard. */
   private pushEdit(key: string): void {
-    const entry = this.outbox[key];
-    // Never dropped: an edit is as important as the message it settles.
-    this.push({ ring: true, run: async () => {
-      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" });
+    // Never dropped: an edit is as important as the message it settles. Read when it runs (the latest resolution), so
+    // one queued edit per message is enough.
+    if (this.queue.some((item) => item.edit === key)) return;
+    this.push({ ring: true, edit: key, run: async () => {
+      const entry = this.outbox()[key];
+      if (!entry) return;
+      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
+        if (!/not modified/i.test((error as Error).message)) throw error;
+      });
     } });
   }
 
@@ -253,19 +334,6 @@ export class Publisher {
     } finally {
       this.pumping = false;
       this.wake = undefined;
-    }
-  }
-
-  private save(): void {
-    const keys = Object.keys(this.outbox);
-    if (keys.length > OUTBOX_MAX) {
-      const closed = keys.filter((key) => !this.outbox[key].open).sort((a, b) => parseInt(a, 36) - parseInt(b, 36));
-      for (const key of closed.slice(0, keys.length - OUTBOX_MAX)) delete this.outbox[key];
-    }
-    try {
-      writePrivate(this.file, `${JSON.stringify(this.outbox, null, 2)}\n`);
-    } catch (error) {
-      this.o.onError("outbox", error);
     }
   }
 }

@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { approvePane, askReview, setDialogTap } from "../pi-extension/subagents/approval.ts";
 import { onEventRecorded, recordEvent, type FlockEvent } from "../pi-extension/subagents/events.ts";
 import { restoreUserQuestions } from "../pi-extension/subagents/orders.ts";
-import { eventMessage, openUserQuestions, questionRef, settledText } from "../pi-extension/subagents/telegram-bridge.ts";
+import { eventMessage, leadAnswerText, openUserQuestions, questionRef, settledText } from "../pi-extension/subagents/telegram-bridge.ts";
+import { NOT_OPEN } from "../pi-extension/telegram/publisher.ts";
 import { setEmoji } from "../pi-extension/subagents/flair.ts";
 import { telegramOut } from "../pi-extension/telegram/command.ts";
 
@@ -120,5 +121,34 @@ describe("TG-4: flock → topic", () => {
       telegramOut.reply = original;
       pi.fire("session_shutdown", { reason: "reload" });
     }
+  });
+
+  it("rv-29: index.ts settles a question from its answer event, and rings the lead's own questions", async () => {
+    const pi = createMockExtensionApi();
+    const { default: extension } = await import("../pi-extension/subagents/index.ts");
+    const calls: string[] = [];
+    const saved = { done: telegramOut.done, lead: telegramOut.lead };
+    telegramOut.done = (ref: string, text: string) => void calls.push(`done ${ref}: ${text}`);
+    telegramOut.lead = (ref: string, question: any) => void calls.push(`lead ${ref}: ${JSON.stringify(question)}`);
+    try {
+      extension(pi.api);
+      recordEvent({ kind: "answer", level: "info", child: "api", re: "q-2", text: "api ← you: answer to question 2 · v2", detail: "v2" });
+      pi.fire("tool_execution_start", { toolName: "ask_user_question", toolCallId: "c1", args: { question: "Which DB?", details: "for the cache", options: [{ label: "Postgres" }, { label: " " }, { label: "SQLite" }] } });
+      pi.fire("tool_execution_end", { toolName: "ask_user_question", toolCallId: "c1", result: { details: { status: "answered", picked: [{ index: 2, label: "SQLite", value: "SQLite" }], typed: "but small" } } });
+      pi.fire("tool_execution_start", { toolName: "ask_user_question", toolCallId: "c2", args: { question: "Ok?" } });
+      pi.fire("tool_execution_end", { toolName: "ask_user_question", toolCallId: "c2", result: { details: { status: "cancelled" } } });
+    } finally {
+      Object.assign(telegramOut, saved);
+      pi.fire("session_shutdown", { reason: "reload" });
+    }
+    assert.deepEqual(calls, [
+      "done api/q-2: ✓ answered in TUI: v2",
+      `lead lead/c1: {"question":"Which DB?","details":"for the cache","options":["Postgres","SQLite"]}`,
+      "done lead/c1: ✓ answered in TUI: SQLite · but small",
+      `lead lead/c2: {"question":"Ok?","options":[]}`,
+      "done lead/c2: ✗ cancelled in TUI",
+    ]);
+    assert.equal(leadAnswerText(undefined, true), "✗ no longer waiting");
+    assert.equal(settledText("x/q-1", []), NOT_OPEN);
   });
 });

@@ -118,6 +118,11 @@ export class TopicSession {
     return this.publishing ? this.publisher : undefined;
   }
 
+  /** rv-29: this topic's publisher while it is attached, publishing or off: a decision in the TUI still edits its message. */
+  get edits(): Publisher | undefined {
+    return this.publisher;
+  }
+
   /**
    * Create or reuse this session's topic, then publish the card. Throws (redacted) when the topic can't be had.
    * `announce`: post `↩ resumed` in a reused topic; a reload re-attaches quietly (rv-27).
