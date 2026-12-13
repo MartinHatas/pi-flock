@@ -53,7 +53,8 @@ export function redact(text: string, token?: string): string {
 
 /** TG-4: a file to upload (sendDocument): multipart form data instead of JSON. */
 export type BotFile = { field: string; name: string; content: string };
-export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile };
+/** `retries`: 429 retries for this call (rv-38: a quit's restore takes none). */
+export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile; retries?: number };
 export type BotClient = {
   call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
 };
@@ -146,7 +147,7 @@ export function createBotClient(options: {
         if (reply.ok) return reply.result as T;
         const code = reply.error_code ?? status;
         const retryAfter = reply.parameters?.retry_after;
-        if (code === 429 && attempt < retries) {
+        if (code === 429 && attempt < (callOptions.retries ?? retries)) {
           await wait(Math.min(retryAfter ?? 1, MAX_RETRY_AFTER_S) * 1000, callOptions.signal).catch(() => {
             throw fail(method, "aborted");
           });

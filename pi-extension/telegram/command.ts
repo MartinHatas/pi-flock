@@ -6,7 +6,7 @@ import { telegramChanged, telegramFailing } from "./health.ts";
 import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
 import type { RemoteActions } from "./consumer.ts";
-import type { AskKind, LeadQuestion, OpenQuestion } from "./publisher.ts";
+import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -70,7 +70,9 @@ export const telegramOut = {
   lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
   reply: (markdown: string) => out()?.reply(markdown),
-  event: (text: string, child?: string) => out()?.event(text, child),
+  event: (text: string, child?: string, extras?: EventExtras) => out()?.event(text, child, extras),
+  /** TG-6: the session's state in its topic's name (publishing only; throttled there). */
+  topicState: (state: string) => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.setState(state)),
 };
 
 /** The running pair attempt: one at a time, a new pair or a revoke stops it. */

@@ -34,7 +34,17 @@ export type EntryKind = "question" | "lead" | AskKind | "event";
  * rv-35: `chat`, the chat it is in: message and thread ids are per chat, so an entry of another chat (a re-pair since)
  * is never edited, answered or taken for sent here.
  */
-export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[]; chat?: number };
+export type OutboxEntry = {
+  kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[]; chat?: number;
+  /** TG-6, an event line: its event's time (the details come from the event log), its report's sha, shown expanded now. */
+  event?: number; sha?: string; details?: boolean; expanded?: boolean;
+};
+/** TG-6: what an event line offers: its full text (`details`) and, for a report, its diff (`sha`). */
+export type EventExtras = { ts: number; details: boolean; sha?: string };
+/** TG-6: the glyphs of its buttons (scan-safe: not pictographs, or one Emoji_Presentation code point). */
+export const DETAILS_LABEL = "ⓘ details";
+export const LESS_LABEL = "▴ less";
+export const DIFF_LABEL = "🧾 diff";
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string };
@@ -59,6 +69,11 @@ const button = (text: string, data: string): Button => {
   return { text: cut(text, LABEL_MAX), callback_data: data };
 };
 const firstLine = (text: string) => text.split("\n").map((line) => line.replace(/^#+\s*/, "").trim()).find(Boolean) ?? "reply";
+/** TG-6: an event line's buttons: ⓘ details or ▴ less (`d:<key>[:less]`), and 🧾 diff (`f:<key>`) for a report. */
+const eventRows = (key: string, entry: { details?: boolean; sha?: string }, expanded: boolean): Button[][] => [[
+  ...(entry.details ? [button(expanded ? LESS_LABEL : DETAILS_LABEL, expanded ? `d:${key}:less` : `d:${key}`)] : []),
+  ...(entry.sha ? [button(DIFF_LABEL, `f:${key}`)] : []),
+]];
 /** Choice buttons, one per row, then ✍ reply: `<prefix>:<key>:<i>` and `<prefix>:<key>:reply`. */
 const choiceRows = (prefix: string, key: string, options: string[], freeText: boolean): Button[][] => [
   ...options.slice(0, MAX_OPTIONS).map((label, i) => [button(label, `${prefix}:${key}:${i}`)]),
@@ -179,10 +194,38 @@ export class Publisher {
    * One silent line (a flock event). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
    * to it can go to that child.
    */
-  event(text: string, child?: string): void {
+  event(text: string, child?: string, extras?: EventExtras): void {
+    const line = cut(text, TEXT_MAX);
+    // TG-6: ⓘ details (its full text, from the event log) and 🧾 diff (a report's `branch@sha`), through outbox keys.
+    const buttons = !!child && !!extras && (extras.details || !!extras.sha);
     this.push({ ring: false, run: async () => {
-      const sent = await this.send({ text: cut(text, TEXT_MAX), disable_notification: true });
-      if (child) this.write(this.newKey(), { kind: "event", ref: child, messageId: sent.message_id, text: "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId });
+      const key = this.newKey();
+      const entry = { details: !!extras?.details, ...(extras?.sha ? { sha: extras.sha } : {}) };
+      const sent = await this.send({ text: line, disable_notification: true, ...(buttons ? { reply_markup: { inline_keyboard: eventRows(key, entry, false) } } : {}) });
+      if (child) this.write(key, { kind: "event", ref: child, messageId: sent.message_id, text: buttons ? line : "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId, ...(buttons ? { event: extras!.ts, ...entry } : {}) });
+    } });
+  }
+
+  /** TG-6: an event line shown with its full text (`full`), or back to its one line; its buttons follow. */
+  showEvent(key: string, full: string | undefined): void {
+    this.push({ ring: true, run: async () => {
+      const entry = this.entry(key);
+      if (!entry || entry.kind !== "event") return;
+      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: cut(full ?? entry.text, TEXT_MAX), reply_markup: { inline_keyboard: eventRows(key, entry, full !== undefined) } }).catch((error) => {
+        if (!/not modified/i.test((error as Error).message)) throw error;
+      });
+      this.write(key, { ...entry, expanded: full !== undefined });
+    } });
+  }
+
+  /** TG-6: a silent file in the topic (details over 4096 characters, a diff), as a reply to `replyTo`. */
+  document(content: string, name: string, caption?: string, replyTo?: number): void {
+    this.push({ ring: false, run: async () => {
+      await this.o.client.call(
+        "sendDocument",
+        { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...(caption ? { caption: cut(caption, CAPTION_MAX) } : {}), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) },
+        { file: { field: "document", name, content }, timeoutMs: 60_000 },
+      );
     } });
   }
 
@@ -332,6 +375,9 @@ export class Publisher {
       } finally {
         this.editing.delete(key);
       }
+      // An amendment that came while this edit ran found it running and queued nothing: its edit goes now.
+      const after = this.outbox()[key];
+      if (after?.edited === false && after.resolution !== entry.resolution) this.pushEdit(key);
     } });
   }
 

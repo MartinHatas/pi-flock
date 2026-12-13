@@ -3,7 +3,7 @@ import type { BotClient } from "./client.ts";
 import { logLine, readJson } from "./files.ts";
 import { epochOf, readInbox, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
-import { PENDING_MARK, type OutboxEntry, type Publisher } from "./publisher.ts";
+import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -33,6 +33,10 @@ export type RemoteActions = {
   status(): string;
   children(): string;
   goal(): string;
+  /** TG-6: an event's full text from the event log (its child and time), if it is still there. */
+  detail(child: string, ts: number): string | undefined;
+  /** TG-6: a report's diff (`sha`) from the child's checkout. */
+  diff(child: string, sha: string, signal: AbortSignal): Promise<{ stat: string; diff?: string; note?: string } | { error: string }>;
 };
 
 export type ConsumerOptions = {
@@ -67,6 +71,8 @@ export class Consumer {
   private timer?: ReturnType<typeof setInterval>;
   private busy = false;
   private stopped = false;
+  /** rv-38: aborts work a press started (a diff's git) when this consumer stops. */
+  private readonly aborter = new AbortController();
   /**
    * rv-36: the attach cutoff. An update the poller had already fetched when this session attached (update_id below the
    * poller's offset then), or a message sent before it (`date`, in seconds), was meant for a session that wasn't
@@ -101,6 +107,7 @@ export class Consumer {
   /** For good: no tick starts, and no action of a tick under way runs from now on. */
   stop(): void {
     this.stopped = true;
+    this.aborter.abort();
     clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -196,6 +203,8 @@ export class Consumer {
     const query = update.callback_query as NonNullable<Update["callback_query"]> & { id: string; data?: string; message?: { message_id?: number; chat: { id: number } } };
     if (query.from.id !== userId) return;
     const answer = (text: string, alert = false) => this.o.client.call("answerCallbackQuery", { callback_query_id: query.id, text: text.slice(0, 200), show_alert: alert });
+    const extra = /^([df]):([0-9a-z]{1,16})(?::(less))?$/.exec(query.data ?? "");
+    if (extra) return this.eventButton(query.message, extra[1], extra[2], extra[3] === "less", answer);
     const match = /^([quag]):([0-9a-z]{1,16}):(\w+)$/.exec(query.data ?? "");
     const entry = match ? this.o.publisher.entry(match[2]) : undefined;
     // rv-36: the press must come from the very message the key was sent with, in this chat.
@@ -230,6 +239,43 @@ export class Consumer {
     if (result === "unknown") this.o.publisher.done(entry.ref, "✗ no longer waiting");
     const now = this.o.publisher.entry(match[2]);
     await answer(result === "already" ? `already answered${now?.resolution ? `: ${now.resolution}` : ""}` : "no longer waiting", true);
+  }
+
+  /**
+   * TG-6: an event line's ⓘ details / ▴ less (`d:`) and 🧾 diff (`f:`), with TG-5's checks: the key must be this
+   * message's, in this chat; otherwise, or once its event is gone, `no longer available`.
+   */
+  private async eventButton(message: { message_id?: number; chat: { id: number } } | undefined, prefix: string, key: string, less: boolean, answer: (text: string, alert?: boolean) => Promise<unknown>): Promise<void> {
+    // rv-38: the press's answer is best effort and never awaited: nothing waits between the last check and the send.
+    const ack = (text: string, alert = false) => void answer(text, alert).catch((error) => logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`));
+    const entry = this.o.publisher.entry(key);
+    const same = !!entry && entry.kind === "event" && message?.message_id === entry.messageId && message?.chat.id === this.o.chatId;
+    if (!entry || !same || entry.event === undefined || !this.live()) return ack("no longer available", true);
+    if (prefix === "d") {
+      if (!entry.details) return ack("no longer available", true);
+      if (less) {
+        this.o.publisher.showEvent(key, undefined);
+        return ack("less");
+      }
+      const detail = this.o.actions.detail(entry.ref, entry.event);
+      if (!detail) return ack("no longer available", true);
+      const full = `${entry.text}\n\n${detail}`;
+      if ([...full].length > TEXT_MAX) {
+        this.o.publisher.document(detail, `${entry.ref}-details.md`, entry.text, entry.messageId);
+        return ack("sent as a file");
+      }
+      this.o.publisher.showEvent(key, full);
+      return ack("details");
+    }
+    if (!entry.sha) return ack("no longer available", true);
+    // git is aborted when this consumer stops (off, reload, quit, a changed pairing).
+    const result = await this.o.actions.diff(entry.ref, entry.sha, this.aborter.signal);
+    if (!this.live()) return;
+    // The press is answered once, with the reason when there is no diff.
+    if ("error" in result) return ack(result.error, true);
+    ack("the diff is on its way");
+    if (result.diff === undefined) return this.o.publisher.say(`${result.stat}\n\n${result.note ?? ""}`.trim(), entry.messageId);
+    this.o.publisher.document(result.diff, `${entry.ref}-${entry.sha.slice(0, 7)}.diff`, result.stat, entry.messageId);
   }
 
   private async command(text: string, messageId: number): Promise<void> {

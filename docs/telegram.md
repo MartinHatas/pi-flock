@@ -114,7 +114,7 @@ Both stay live and the first answer wins. The other side updates itself (`answer
 ### 8. v1 extras
 
 - Reactions on your messages: 👀 received, 👍 delivered.
-- The topic name shows the state (🙋/🦆/🏁).
+- The topic name shows the state (🙋/🦆/🏁), see [Extras (TG-6)](#extras-tg-6).
 - A details button that expands and collapses a message.
 - Diffs and long reports as files.
 - Deferred to v2: a Mini App, which needs a relay next to the proxy. Dismissed: voice notes.
@@ -242,6 +242,8 @@ Every message with buttons gets a short key (6 random base-36 characters) and, o
 | the lead's choice / `✍ reply` | `u:<key>:<index>` / `u:<key>:reply` | `lead/<toolCallId>` (this process's `ask_user_question`) |
 | `✅ yes` / `❌ no` | `a:<key>:y` / `a:<key>:n` | `launch-<n>` (this process's launch dialog) |
 | `🦉 review` / `⏭ skip` / `👔 lead decides` | `g:<key>:review` / `g:<key>:skip` / `g:<key>:lead` (`g:<key>:user`, the TG-4 label's, still means lead) | `review-<n>` (this process's review dialog) |
+| `ⓘ details` / `▴ less` (TG-6) | `d:<key>` / `d:<key>:less` | `<child>`; the entry's `event` is the event's time in the log |
+| `🧾 diff` (TG-6) | `f:<key>` | `<child>`; the entry's `sha` is the report's commit |
 
 `open: false` means it was settled (`resolution` says how): a late press gets "already answered". Keys keep callback_data far under Telegram's 64 bytes whatever the child names and ids; anything longer is refused before it is sent. A new run marks approvals, gates and lead questions left open by an earlier one `✗ no longer waiting` (and drops any entry without a `messageId` an older version wrote). The newest 500 entries are kept.
 
@@ -282,6 +284,14 @@ While a session publishes, it reads its inbox (the poller files the paired user'
 - **Off, reload, revoke (rv-36).** Receipts (👀/👍) never hold an action up; once the session stops reading (off, reload, quit, a changed pairing), no action of an update already read runs, and an `on` still waiting for Telegram when it stops starts nothing. A failed inbox read is logged and retried.
 - **What the lead reads:** your message as you wrote it, no `[via Telegram]` prefix: the channel doesn't change what you mean, its reply reaches the phone anyway, and the transcript stays the same as a typed one.
 
+## Extras (TG-6)
+
+- **The topic's name shows the state.** `editForumTopic` names it `<state> <title>` (the title as before, `<ticket> · <cwd basename>`; at most 128 characters). Highest first: `🙋` something needs you (a child's question to you, a launch approval, a review decision, the lead's own question), `🦆` children working, `🏁` children ready to close or done and none working, and no emoji when idle. The state comes from the panel's (its refresh on changes and its slow tick; no polling of its own). A rename goes only while publishing, only on a change, and at most once per 30 s per topic; a change inside the wait lands at its end. A lead's own question and a launch or review dialog update it at once (a solo lead has no panel tick). A rename that succeeds or gets "not modified" (the name is right already) clears the topic's error colour; one that fails leaves the name unknown and is tried again at the next slot. `off` and a quit end renames at once, abort one under way, and put the plain title back in one try of at most 2 s with no 429 wait; a quit does it first, before the queue drains and the topic closes. A reload doesn't know what the name shows, so it writes its first state.
+- **ⓘ details** (`d:<key>`), on the one-liners of reports, review verdicts, failures and closes that have more than their line: pressed, the message is edited to the line plus its full text (the report's body, the verdict with its findings), taken from the event log, and its button becomes `▴ less` (`d:<key>:less`), which puts the line back. Over 4096 characters the full text goes as a silent `<child>-details.md` file replying to the line, which stays as it is.
+- **🧾 diff** (`f:<key>`), on report one-liners with `branch@sha`: pressed, `git diff --stat` goes as the caption of a silent `<child>-<sha>.diff` file with `git diff <default>...<sha>` (from the merge-base with the default branch: origin's HEAD, else `main`, else `master`). It runs in the child's checkout: the running child's, else the one recorded at its launch (its saved loadout in the session's registry), so a closed child's separate clone still serves its old reports; if that checkout is gone, the press gets the alert. Only a child with no record falls back to the lead's repo. git runs with `execFile`, no shell, a 15 s timeout, and only a hex sha (never an option or a range from a message); only committed changes: nothing untracked, nothing outside the repo. Nothing of the repo's or the machine's runs: `--no-textconv --no-ext-diff`, `-c core.fsmonitor=false`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_PAGER=cat` and no `GIT_EXTERNAL_DIFF`. Off, a reload, a quit or a changed pairing aborts the git still running for a press. Over 1 MB only the stat goes, with a note. An unknown sha, a missing checkout or a failing git answers the press with an alert that says why.
+- **Checks.** Both buttons use TG-5's: the key must be the very message's, in this chat; otherwise, an unknown key, or an event gone from the log, the press gets the alert `no longer available`. Files and edits go through the publisher's queue, silent. The press's answer is best effort and never waited for, so nothing waits between the last check that the session still reads (not off, the pairing holds) and the send.
+- **The glyphs** pass the QO-1 emoji scan: `ⓘ` and `▴` aren't pictographs, and `🧾` `🙋` `🦆` `🏁` are single Emoji_Presentation code points.
+
 ## Slices
 
 | Slice | Scope |
@@ -291,4 +301,4 @@ While a session publishes, it reads its inbox (the poller files the paired user'
 | TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end (built). |
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters (built). |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins (built). |
-| TG-6 | Extras: reactions, state in topic names, details button, diffs as files. |
+| TG-6 | Extras: reactions (in TG-5), state in topic names, details button, diffs as files (built). |

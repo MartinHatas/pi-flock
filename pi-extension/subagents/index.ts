@@ -103,6 +103,7 @@ import {
   FOCUS_KEYS,
   orderedChildRows,
   childWidgetState,
+  WIDGET_PHASE,
   dashboardView,
   panelStateAt,
   setAutoCloser,
@@ -121,7 +122,8 @@ import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
-import { eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
+import { childCheckout, eventExtras, eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText, topicStateFor } from "./telegram-bridge.ts";
+import { reportDiff } from "./report-diff.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
@@ -321,11 +323,23 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
+  /** TG-6: launch approvals, review decisions and the lead's own questions waiting for you now (their refs). */
+  const waitingOnYou = new Set<string>();
+  /**
+   * TG-6: the session's state in the topic's name, from the panel's sources (no polling of its own): with the panel's
+   * refresh, and (rv-38) at once when something starts or stops waiting on you, as a solo lead has no panel tick.
+   */
+  const pushTopicState = (childQuestions = openUserQuestions().length) => {
+    const now = Date.now();
+    telegramOut.topicState(topicStateFor({ needsYou: childQuestions > 0 || waitingOnYou.size > 0, phases: [...runningSubagents.values()].map((child) => WIDGET_PHASE[childWidgetState(child, now)]) }));
+  };
   /** TG-3b: the `telegram` switch, read with the panel state (once per slow tick and on changes), never per frame. */
   let telegramState: TelegramSwitch | undefined;
   const refreshTelegramSwitch = () => {
     // TG-4: with the panel's state, the child questions to you reach the topic (new ones ring, settled ones are edited).
-    telegramOut.questions(openUserQuestions(), (ref) => settledText(ref));
+    const questions = openUserQuestions();
+    telegramOut.questions(questions, (ref) => settledText(ref));
+    pushTopicState(questions.length);
     return (telegramState = telegramIndicator());
   };
   onTelegramChange(() => updateWidget());
@@ -334,14 +348,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_SESSION) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
-      if (text) telegramOut.event(text, event.child);
+      if (text) telegramOut.event(text, event.child, eventExtras(event));
       // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now.
       if (event.kind === "answer" && event.child && event.re) {
         const ref = questionRef(event.child, event.re);
         telegramOut.done(ref, settledText(ref));
       }
     });
-    setDialogTap({ open: (kind, ref, text) => telegramOut.ask(kind, ref, text), done: (ref, text) => telegramOut.done(ref, text) });
+    setDialogTap({
+      open: (kind, ref, text) => { waitingOnYou.add(ref); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
+      done: (ref, text) => { waitingOnYou.delete(ref); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
+    });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
     let reply: string | undefined;
     pi.on("agent_end", (event) => { reply = lastAssistantText((event as { messages?: any[] }).messages) || undefined; });
@@ -501,6 +518,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("tool_execution_start", (event) => {
     if (event.toolName !== "ask_user_question" || askingUser.has(event.toolCallId)) return;
     askingUser.add(event.toolCallId);
+    waitingOnYou.add(`lead/${event.toolCallId}`);
+    pushTopicState();
     setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
     // rv-29: it rings in the session's Telegram topic too.
     const args = event.args ?? {};
@@ -509,6 +528,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
   pi.on("tool_execution_end", (event) => {
     if (!askingUser.delete(event.toolCallId)) return;
+    waitingOnYou.delete(`lead/${event.toolCallId}`);
+    pushTopicState();
     setLeadAttention(false, "");
     telegramOut.done(`lead/${event.toolCallId}`, leadAnswerText(event.result, event.isError));
   });
@@ -1453,6 +1474,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const goal = readGoal(ctx);
       return goal ? [`${goal.status}: ${goal.objective}`, ...checkLines(goal)].join("\n") : "No goal.";
     },
+    // TG-6: an event line's full text, from the event log; a report's diff, from its child's checkout (else the repo's).
+    detail: (child, ts) => flockEvents().find((event) => event.child === child && event.ts === ts)?.detail?.trim() || undefined,
+    // rv-38: a closed child's checkout from its saved loadout; one that is gone gets the alert, never the lead's repo instead.
+    diff: (child, sha, signal) => reportDiff(childCheckout(child, getArtifactDir(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId())) ?? ctx.cwd, sha, { signal }),
   });
   if (!process.env.PI_SUBAGENT_SESSION) {
     for (const name of FLOCK_COMMANDS) pi.registerCommand(name, {

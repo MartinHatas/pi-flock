@@ -453,6 +453,24 @@ describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's o
     assert.equal(edits().length, 2, "a real answer stays");
   });
 
+  it("rv-38: an amended answer that comes while the provisional edit is still on its way is edited too, at once", async () => {
+    await on();
+    telegramOut.questions([question], () => "");
+    await until(() => Object.keys(outbox()).length === 1);
+    let slow = true;
+    api.on("editMessageText", async () => {
+      if (slow) await sleep(400);
+      return { ok: true, result: true };
+    });
+    telegramOut.questions([], () => "⏳ sent to its pane: v2");
+    await until(() => edits().length === 1);
+    slow = false;
+    telegramOut.done("api/q-2", "✓ answered in TUI");
+    await until(() => edits().length === 2, 30_000, "the amendment's edit");
+    assert.match(edits()[1].params.text, /✓ answered in TUI$/);
+    await until(() => Object.values(outbox())[0].edited === true);
+  });
+
   it("P2: an approval decided while publishing is off still loses its buttons; a vanished question too", async () => {
     await on();
     telegramOut.ask("approval", "launch-1", "🛂 Launch api?");
