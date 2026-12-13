@@ -64,3 +64,32 @@ export function logLine(dir: string, line: string): void {
     // The log must never stop the poller or a reader.
   }
 }
+
+export const pidAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+/**
+ * TG-5b: runs `fn` (synchronous) while holding `lock`, the same exclusive-create lock the poller's commits use
+ * (`{ pid, at }`, broken when its holder died or held it past `staleMs`); other processes wait in 2 ms steps.
+ */
+export function withFileLockSync<T>(lock: string, fn: () => T, staleMs = 5_000): T {
+  for (;;) {
+    if (createExclusive(lock, JSON.stringify({ pid: process.pid, at: Date.now() }))) {
+      try {
+        return fn();
+      } finally {
+        rmSync(lock, { force: true });
+      }
+    }
+    const held = readJson<{ pid: number; at: number }>(lock);
+    if (held && (Date.now() - held.at > staleMs || !pidAlive(held.pid))) rmSync(lock, { force: true });
+    else Atomics.wait(pause, 0, 0, 2);
+  }
+}

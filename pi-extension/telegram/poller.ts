@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { BotClient, TelegramError } from "./client.ts";
-import { createExclusive, logLine, privateDir, readJson, writePrivate } from "./files.ts";
+import { createExclusive, logLine, pidAlive, privateDir, readJson, writePrivate } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { appendToInbox, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
 import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Update } from "./pairing.ts";
@@ -66,14 +66,6 @@ export function readLock(dir = TELEGRAM_DIR): LockInfo | undefined {
   return typeof lock?.pid === "number" && typeof lock.sessionId === "string" && typeof lock.heartbeatAt === "number" ? lock : undefined;
 }
 
-const pidAlive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
 /** Free to take: released, no heartbeat for `staleMs`, or its pid is dead. */
 export const lockIsFree = (lock: LockInfo, staleMs = POLLER_TIMING.staleMs, now = Date.now()) =>
   !!lock.released || now - lock.heartbeatAt > staleMs || !pidAlive(lock.pid);
