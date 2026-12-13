@@ -1,9 +1,10 @@
 // TG-1: a local fake Telegram Bot API for the telegram tests. `/bot<TOKEN>/<method>` with a JSON body, like api.telegram.org.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { FAKE } from "./fake-secrets.ts";
 
 /** Not a real token: shaped like one, so redaction is tested on the real format. */
-export const FAKE_TOKEN = "123456789:AAF-fake_TOKEN-for-tests-only_xyz";
+export const FAKE_TOKEN = FAKE.telegramTest;
 
 export type FakeRequest = { token: string; method: string; params: any; contentType?: string; at?: number; closed?: number };
 /** A method's handler: the JSON reply body, or a raw `{ status, text, headers? }` reply, or never (`"hang"`). */

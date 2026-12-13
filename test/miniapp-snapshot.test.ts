@@ -8,8 +8,9 @@ import { setEmoji } from "../pi-extension/subagents/flair.ts";
 import { WIDGET_PHASE, widgetGlyph } from "../pi-extension/subagents/panel.ts";
 import { CHILD_STATES, FEED_MAX, snapshotKey, snapshotProblem, type ChildState } from "../miniapp/shared/snapshot.ts";
 import { at, flock, GOAL, NOW, PHASES } from "./quack-fixtures.ts";
+import { FAKE } from "./fake-secrets.ts";
 
-const TOKEN = "123456789:AAF-fake_TOKEN-for-tests-only_xyz12345";
+const TOKEN = `${FAKE.telegramTest}12345`;
 const RELAY = "f".repeat(64);
 const event = (i: number, text: string, child?: string) => ({ v: 1 as const, ts: NOW - 100_000 + i, kind: "report" as const, level: "info" as const, text, ...(child ? { child } : {}) });
 
