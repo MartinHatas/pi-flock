@@ -127,14 +127,18 @@ const orderSection = (line: string) => {
   return match && (match[1] || match[3]) ? { name: match[2].toLowerCase(), rest: match[4] } : undefined;
 };
 
-/** A work order's section `name` (`goal`, `acceptance`, …): the heading line's remainder and the lines up to the next section, at most `max` characters. */
-export function workOrderSection(text: string, name: string, max = 1500): string {
+/**
+ * A work order's section `name` (`goal`, `acceptance`, …): the heading line's remainder and the lines up to the next
+ * section (`anyHeading`: or any `#` heading, such as `## Findings`), at most `max` characters. Trimmed only after the
+ * cut, so a heading right after an empty section still ends it (rv-41).
+ */
+export function workOrderSection(text: string, name: string, max = 1500, anyHeading = false): string {
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((line) => orderSection(line)?.name === name);
   if (start < 0) return "";
   const body = [orderSection(lines[start])!.rest];
   for (const line of lines.slice(start + 1)) {
-    if (orderSection(line)) break;
+    if (orderSection(line) || (anyHeading && /^[ \t]*#{1,6}[ \t]/.test(line))) break;
     body.push(line);
   }
   return body.join("\n").trim().slice(0, max);

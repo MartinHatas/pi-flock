@@ -225,7 +225,7 @@ node --test test/integration/tmux-surface.test.ts  # real tmux panes, no model c
 npm run test:integration                           # also model-backed lifecycle tests (PI_TEST_MODEL)
 ```
 
-Run the tmux tests from a disposable tmux window: they create and focus real panes. The unit tests isolate your Pi config and environment (`test/hermetic-env.ts`).
+Run the tmux tests from a disposable tmux window: they create and focus real panes. The unit tests isolate your Pi config and environment (`test/hermetic-env.ts`). Token-shaped test fixtures are built from parts in `test/fake-secrets.ts`; the push-protection guard (`test/push-protection.test.ts`) fails on any complete provider-format secret in `test/`, `pi-extension/` or `miniapp/`, so GitHub push protection never blocks a push.
 
 ## Credits and license
 

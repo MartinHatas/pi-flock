@@ -8,27 +8,34 @@ import { MiniAppPusher } from "../pi-extension/telegram/miniapp.ts";
 import type { Snapshot } from "../miniapp/shared/snapshot.ts";
 import { until } from "./telegram-fake.ts";
 import { at, flock, NOW, PHASES } from "./quack-fixtures.ts";
+import { FAKE } from "./fake-secrets.ts";
 
 /** [text as it may show up, substrings that must not leave Pi]. Synthetic values only. */
 const CASES: Array<[string, string[]]> = [
-  ["OPENAI_API_KEY=sk-proj-AbCdEf0123456789xyzQ", ["sk-proj-AbCdEf0123456789xyzQ", "AbCdEf0123456789"]],
-  ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ["wJalrXUtnFEMI", "bPxRfiCYEXAMPLEKEY"]],
-  ["AWS_ACCESS_KEY_ID: AKIAIOSFODNN7EXAMPLE", ["AKIAIOSFODNN7EXAMPLE"]],
-  ["key id AKIAJ3XAMPLE4KEYID12 in the log", ["AKIAJ3XAMPLE4KEYID12"]],
+  [`OPENAI_API_KEY=${FAKE.openai}`, [FAKE.openai, "AbCdEf0123456789"]],
+  [`AWS_SECRET_ACCESS_KEY=${FAKE.awsSecret}`, ["wJalrXUtnFEMI", "bPxRfiCYEXAMPLEKEY"]],
+  [`AWS_ACCESS_KEY_ID: ${FAKE.awsKeyId}`, [FAKE.awsKeyId]],
+  [`key id ${FAKE.awsKeyId2} in the log`, [FAKE.awsKeyId2]],
   [`{"password": "hunter2-correct-horse"}`, ["hunter2-correct-horse"]],
   ["DB_PASSWD='p4ss w0rd!'", ["p4ss"]],
-  ["GITHUB_TOKEN=ghp_16C7e42F292c6912E7710c838347Ae178B4a", ["ghp_16C7e42F292c6912E7710c838347Ae178B4a", "16C7e42F292c"]],
-  ["pushed with github_pat_11ABCDEFG0123456789_abcdefghijklmnop", ["github_pat_11ABCDEFG", "abcdefghijklmnop"]],
-  ["oauth gho_16C7e42F292c6912E7710c838347Ae178B4b done", ["gho_16C7e42F292c6912E7710c838347Ae178B4b"]],
-  ["slack xoxb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx", ["xoxb-123456789012", "AbCdEfGhIjKlMnOp"]],
-  ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", ["eyJhbGciOiJIUzI1NiJ9", "dozjgNryP4J3jVmNHl0w5N"]],
-  ["-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\n-----END OPENSSH PRIVATE KEY-----", ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"]],
-  ["bot 7012345678:AAHfake_Bot-Token_value_0123456789ab", ["AAHfake_Bot-Token_value_0123456789ab", "AAHfake_Bot"]],
+  // rv-41: quoted values with escapes (`\"`, `\'`, `\\`): no part of the value survives, whatever follows an escape.
+  ['{"password": "hunt\\"er2-tail-SUFFIXA"}', ["hunt", "er2-tail", "SUFFIXA"]],
+  ['{"db_password":"a\\\\\\"b-SUFFIXB-c"}', ["b-SUFFIXB", "SUFFIXB"]],
+  ["PASSWORD='it\\'s-SUFFIXC-x'", ["s-SUFFIXC", "SUFFIXC"]],
+  ['api_key: "C:\\\\temp\\\\SUFFIXD\\"q-SUFFIXE"', ["temp", "SUFFIXD", "q-SUFFIXE", "SUFFIXE"]],
+  ["token = 'x\\\\y\\\\SUFFIXF' then more", ["y\\\\", "SUFFIXF"]],
+  [`GITHUB_TOKEN=${FAKE.github}`, [FAKE.github, "16C7e42F292c"]],
+  [`pushed with ${FAKE.githubPat}`, [FAKE.githubPat.slice(0, 20), "abcdefghijklmnop"]],
+  [`oauth ${FAKE.githubOauth} done`, [FAKE.githubOauth]],
+  [`slack ${FAKE.slack}`, [FAKE.slack.slice(0, 17), "AbCdEfGhIjKlMnOp"]],
+  [`jwt ${FAKE.jwt}`, ["eyJhbGciOiJIUzI1NiJ9", "dozjgNryP4J3jVmNHl0w5N"]],
+  [FAKE.privateKey, ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"]],
+  [`bot ${FAKE.telegram}`, [FAKE.telegram.split(":")[1], "AAHfake_Bot"]],
   ["Authorization: Bearer abc.def-ghi_jkl", ["abc.def-ghi_jkl"]],
   ["Authorization: Basic dXNlcjpwYXNzd29yZA==", ["dXNlcjpwYXNzd29yZA"]],
   ["db at https://admin:S3cretPass@db.example.com/x", ["S3cretPass", "admin:S3"]],
   ["SESSION_COOKIE=abc123sessval", ["abc123sessval"]],
-  ["export STRIPE_PRIVATE=rk_live_51Habcdefghij", ["rk_live_51Habcdefghij"]],
+  [`export STRIPE_PRIVATE=${FAKE.stripe}`, [FAKE.stripe]],
   ["ran with --token letmein88 --password=letmein99", ["letmein88", "letmein99"]],
   ["x-api-key: Zq8vY2abcdefGHIJ1234", ["Zq8vY2abcdefGHIJ1234"]],
   ["opened file:///Users/mahatas/secret-plans/plan.md", ["/Users/mahatas", "mahatas", "secret-plans"]],
@@ -38,7 +45,7 @@ const CASES: Array<[string, string[]]> = [
   ["see ~/Documents/taxes.pdf", ["~/Documents", "Documents/"]],
   ["win C:\\Users\\Bob\\secrets.txt", ["C:\\Users", "Bob"]],
   ["error:/Users/mahatas/x/y.ts failed", ["/Users/mahatas", "mahatas"]],
-  [`${"x".repeat(280)} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`, ["eyJhbGciOi"]],
+  [`${"x".repeat(280)} ${FAKE.jwt}`, ["eyJhbGciOi"]],
 ];
 
 const event = (i: number, text: string) => ({ v: 1 as const, ts: NOW - 1_000 + i, kind: "note" as const, level: "info" as const, text });

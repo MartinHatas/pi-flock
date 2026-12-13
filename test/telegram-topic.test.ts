@@ -189,6 +189,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     h.setCard(["after delete"]);
     await topic.refresh();
     await until(() => h.saves.at(-1)!.cardId !== first, 3_000, "a new card");
+    // The new card is saved unpinned before its pin (rv-35): wait for the pin, not only the save.
+    await until(() => api.messages.get(h.saves.at(-1)!.cardId!)?.pinned === true, 3_000, "the new card pinned");
     const card = api.messages.get(h.saves.at(-1)!.cardId!)!;
     assert.equal(card.text, "<pre>after delete</pre>");
     assert.equal(card.pinned, true);
