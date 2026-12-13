@@ -37,7 +37,8 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
   if (paneAnswers.has(ref) && !/ in its pane$/.test(answer.text)) return `${PENDING_MARK} sent to its pane: ${paneAnswers.get(ref)}`;
   if (/ in its pane$/.test(answer.text)) {
     // rv-36: the child says which side won its pane's dialog; Telegram's answer text is the lead's to remember.
-    if (/ from Telegram in its pane$/.test(answer.text)) return `✓ answered in Telegram${paneAnswers.has(ref) ? `: ${paneAnswers.get(ref)}` : ""}`;
+    const remote = / from (Telegram|the Mini App) in its pane$/.exec(answer.text)?.[1];
+    if (remote) return `✓ answered in ${remote}${paneAnswers.has(ref) ? `: ${paneAnswers.get(ref)}` : ""}`;
     return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
   }
   const text = oneLine(answer.detail ?? "").slice(0, 300);
@@ -61,7 +62,7 @@ export function leadAnswerText(result: { details?: { status?: string; picked?: A
   if (isError || !details?.status) return "✗ no longer waiting";
   if (details.status !== "answered") return "✗ cancelled in TUI";
   const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
-  return `✓ answered in ${details.via === "telegram" ? "Telegram" : "TUI"}${answer ? `: ${answer}` : ""}`;
+  return `✓ answered in ${details.via === "telegram" ? "Telegram" : details.via === "miniapp" ? "the Mini App" : "TUI"}${answer ? `: ${answer}` : ""}`;
 }
 
 /** TG-6: the session's state in its topic's name: 🙋 something needs you, 🦆 children working, 🏁 ready to close or done, else none. */

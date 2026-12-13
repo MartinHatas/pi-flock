@@ -5,10 +5,14 @@
  * sees "already answered". (Child questions are settled through their own lock: the lead's open-question map.)
  */
 
-export type RemoteValue =
+/** `via`: where it came from when not Telegram (TG-7 M2: the Mini App). */
+export type RemoteValue = (
   | { kind: "approval"; yes: boolean }
   | { kind: "gate"; action: "review" | "skip" | "lead" }
-  | { kind: "lead"; text: string; index?: number };
+  | { kind: "lead"; text: string; index?: number }
+) & { via?: "Mini App" };
+/** rv-43: how a remote answer's source reads: `the Mini App` or `Telegram`. */
+export const answeredFrom = (via: "Mini App" | undefined) => (via === "Mini App" ? "the Mini App" : "Telegram");
 export type RemoteResult = "done" | "already" | "unknown";
 
 /** `answer`: decides it now and returns true, or false when it was already decided (by the TUI or before). */

@@ -309,4 +309,4 @@ While a session publishes, it reads its inbox (the poller files the paired user'
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters (built). |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins (built). |
 | TG-6 | Extras: reactions (in TG-5), state in topic names, details button, diffs as files (built). |
-| TG-7 | The Mini App: M1 a read-only dashboard through a relay ([miniapp.md](miniapp.md)), M2 actions, M3 diff, timeline and report views. |
+| TG-7 | The Mini App ([miniapp.md](miniapp.md)): M1 a read-only dashboard through a relay, M2 actions through TG-5's RemoteActions and a new UI, M3 diff, timeline and report views. |

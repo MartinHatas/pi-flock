@@ -52,6 +52,10 @@ export type TopicHost = {
   save(state: TopicState): void;
   /** TG-7: the Mini App's snapshot of this session (index.ts); none in tests that don't push. */
   snapshot?(): Snapshot | undefined;
+  /** TG-7 M2: an open needs-you item's choice labels as asked, by its ref (miniapp-actions.ts). */
+  choices?(ref: string): string[] | undefined;
+  /** TG-7 M2: how a needs-you item ended, by its ref, once it is no longer open. */
+  settled?(ref: string): string | undefined;
 };
 
 /** `<ticket> · <cwd basename>`, or the basename; at most 128 characters. */

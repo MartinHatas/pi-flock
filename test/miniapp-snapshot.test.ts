@@ -82,6 +82,32 @@ describe("Mini App snapshot (TG-7)", () => {
     assert.ok(snapshot.children.length < 900 && snapshot.children.length > 100);
   });
 
+  it("M2: needs-you items carry their action (ref, kind, choices, free text) and since; children canOrder; the lead busy", () => {
+    const tool = "toolu_01A2b3C4d5E6f7G8h9I0jKlMnOpQ";
+    const agents = flock().slice(0, 2).map((agent: any, i: number) => (i === 1 ? { ...agent, questions: new Map([["q-2", { audience: "user", question: "Ship v1 or v2?", options: ["v1", "v2 in /Users/hat/x/y"] }]]) } : agent));
+    const asked = { v: 1 as const, ts: NOW - 5_000, kind: "question" as const, level: "warn" as const, child: "web", re: "q-2", text: "web asks YOU: Ship v1 or v2?" };
+    const input = {
+      agents, events: [asked], busy: true, actions: true,
+      waiting: [
+        { ref: "launch-3", kind: "approval" as const, text: "🛂 Launch api (repo)?\nmore", since: NOW - 60_000 },
+        { ref: "review-2", kind: "gate" as const, text: "🙋 Review web · order 3?", since: NOW - 30_000 },
+        { ref: `lead/${tool}`, kind: "lead" as const, text: "Which DB?", since: NOW - 10_000, options: ["Postgres", "SQLite"] },
+      ],
+    };
+    const snapshot = build(input);
+    assert.deepEqual(snapshot.needsYou, [
+      { kind: "question", child: "web", text: "Ship v1 or v2?", action: { ref: "web/q-2", kind: "answer", choices: ["v1", "v2 in …/y"], allowText: true }, since: NOW - 5_000 },
+      { kind: "approval", text: "🛂 Launch api (repo)?", action: { ref: "launch-3", kind: "approve", allowText: false }, since: NOW - 60_000 },
+      { kind: "review", text: "🙋 Review web · order 3?", action: { ref: "review-2", kind: "gate", allowText: false }, since: NOW - 30_000 },
+      { kind: "lead", text: "Which DB?", action: { ref: `lead/${tool}`, kind: "answer", choices: ["Postgres", "SQLite"], allowText: true }, since: NOW - 10_000 },
+    ], "refs stay whole (Pi's own ids), choices are redacted like any text");
+    assert.deepEqual(snapshot.lead, { busy: true });
+    assert.ok(snapshot.children.every((child) => child.canOrder === true));
+    assert.equal(snapshotProblem(snapshot, "lead-1"), undefined);
+    // Without Telegram input the app can't act: no descriptors.
+    assert.ok(build({ ...input, actions: false }).needsYou.every((item) => !item.action));
+  });
+
   it("its key ignores the clock: the same flock 15 s later is no change; a new event is", () => {
     const first = build();
     const later = build({ now: NOW + SNAPSHOT_CLOCK_MS });

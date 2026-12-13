@@ -45,8 +45,12 @@ export type SnapshotInput = {
   phases: Map<string, string>;
   events: readonly FlockEvent[];
   unread: number;
-  /** Launch approvals, review decisions and the lead's own question waiting in the TUI. */
-  waiting: Iterable<{ kind: "approval" | "gate" | "lead"; text: string }>;
+  /** Launch approvals, review decisions and the lead's own question waiting in the TUI, by their outbox ref. */
+  waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[] }>;
+  /** M2: the lead is in a turn (the app's message steers it) or idle (it starts one). */
+  busy?: boolean;
+  /** M2: the app may act (the session has Telegram input): needs-you items get their action descriptors. */
+  actions?: boolean;
   /** Known secrets (the bot token, the relay secret) to cut out wherever they show up. */
   secrets?: readonly string[];
 };
@@ -56,7 +60,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   const now = Math.floor(input.now / SNAPSHOT_CLOCK_MS) * SNAPSHOT_CLOCK_MS;
   const text = (value: string, max?: number) => scrub(value, input.secrets, max);
   const rows = sortWidgetRows(childRows(input.agents, input.phases, now), false);
-  const children: SnapshotChild[] = rows.map(({ agent, state, label, orders }) => {
+  const children: SnapshotChild[] = rows.map(({ agent, state, label, orders, reviewing }) => {
     // rv-40: redacted before it is parsed: a field cut out of its line (`user:pass@host` → branch `pass`) has lost its context.
     const report: { branch?: string; commit?: string } = agent.lastReport ? parseReportFields(redactText(agent.lastReport.text)) : {};
     const branch = report.branch ?? agent.branch;
@@ -74,12 +78,26 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       reviews: childReviews(agent.registryDir, agent.name).map((record) => ({
         id: text(record.id, 40), verdict: record.state === "done" ? record.verdict ?? "unknown" : record.state, p0: record.p0 ?? 0, p1: record.p1 ?? 0, model: text(record.model ?? "", 80),
       })),
+      // M2: orders go to running children; a gate reviewer takes none.
+      canOrder: !reviewing,
     };
   });
+  const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});
+  // M2: what settles each item from the app (its outbox ref; TG-4's refs), only where the app may act.
+  const act = (ref: string | undefined, kind: "answer" | "approve" | "gate", options?: readonly string[]) =>
+    input.actions && ref ? { action: { ref, kind, ...choices(kind === "answer" ? options : undefined), allowText: kind === "answer" } } : {};
+  const askedAt = (child: string, id: string) => input.events.findLast((event) => event.kind === "question" && event.child === child && event.re === id)?.ts;
   const needsYou: NeedsYou[] = [
-    ...children.flatMap((child) => child.questions.filter((question) => question.toUser).map((question) => ({ kind: "question" as const, child: child.name, text: question.text }))),
+    ...rows.flatMap(({ agent }) => [...(agent.questions ?? [])].filter(([, question]) => question.audience === "user").map(([id, question]) => {
+      const since = askedAt(agent.name, id);
+      return { kind: "question" as const, child: text(agent.name, 80), text: text(question.question ?? id), ...act(`${agent.name}/${id}`, "answer", question.options), ...(since ? { since } : {}) };
+    })),
+    // Its own launch approval waits in its pane: the app can't settle that one.
     ...children.filter((child) => child.state === "approval").map((child) => ({ kind: "approval" as const, child: child.name, text: `${child.name} waits for a launch approval in its pane` })),
-    ...[...input.waiting].map(({ kind, text: what }) => ({ kind: kind === "gate" ? "review" as const : kind, text: text(what.split("\n")[0]) })),
+    ...[...input.waiting].map(({ ref, kind, text: what, since, options }) => ({
+      kind: kind === "gate" ? "review" as const : kind, text: text(what.split("\n")[0]),
+      ...act(ref, kind === "approval" ? "approve" : kind === "gate" ? "gate" : "answer", options), ...(since ? { since } : {}),
+    })),
   ].slice(0, NEEDS_MAX);
   const goal = input.panel.goal;
   let snapshot: Snapshot = {
@@ -94,6 +112,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     feed: input.events.slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
     unread: input.unread,
     needsYou,
+    ...(input.busy !== undefined ? { lead: { busy: input.busy } } : {}),
   };
   // rv-40: every string again, whatever field it came from.
   snapshot = redactSnapshot(snapshot);

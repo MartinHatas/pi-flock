@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { snapshotKey, type Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { ACTION_EXPIRE_MS, snapshotKey, type ActionResultStatus, type QueuedAction, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { baseUrlProblem, debugLogsRequests, redact } from "./client.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
-import { redactSnapshot } from "./snapshot-redact.ts";
+import { redactForRelay } from "./snapshot-redact.ts";
 import type { ExecFile } from "./token.ts";
 
 /**
@@ -12,6 +12,10 @@ import type { ExecFile } from "./token.ts";
  * per `everyMs` (2 s) and only on change, with a trailing push for a change inside the wait, plus a keepalive of the
  * same body every `keepaliveMs` (30 s) so the relay keeps it online (90 s); `DELETE` at quit. Errors are logged
  * (redacted), set the `telegram` switch's error colour, and never throw.
+ *
+ * M2: with `actions`, the pusher also long-polls the relay for the app's actions (`GET …/actions?wait=25`) while it
+ * runs, runs each (miniapp-actions.ts), posts its result and pushes the snapshot at once. Off, a reload, a quit or a
+ * lost pairing stop it (`stop()`), aborting the poll under way.
  */
 
 export const RELAY_SECRET_SERVICE = "pi-flock-relay";
@@ -22,6 +26,11 @@ const KEEPALIVE_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** A quit's DELETE: one try, inside the quit's 8 s. */
 const DELETE_TIMEOUT_MS = 2_000;
+/** M2: the relay holds Pi's action poll this long (s); the request gives it 10 s more. */
+const ACTIONS_WAIT_SEC = 25;
+const ACTIONS_BACKOFF_MAX_MS = 30_000;
+/** rv-43: an action runs only while this much of its 2 min is left (the relay expires it at 2 min). */
+const ACTION_RUN_MARGIN_MS = 5_000;
 
 const execFileText: ExecFile = (file, args) =>
   new Promise((resolve, reject) => execFile(file, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
@@ -95,10 +104,12 @@ export type PusherOptions = {
   fetch?: typeof globalThis.fetch;
   /** telegram.log, redacted already. */
   log?: (line: string) => void;
-  /** Cuts known secrets (the bot token) out of a body before it goes; the relay secret is cut out always. */
-  redact?: (body: string) => string;
+  /** Known secrets (the bot token) cut out of every body by value, at the door with everything else (redactForRelay). */
+  secrets?: () => readonly (string | undefined)[];
   everyMs?: number;
   keepaliveMs?: number;
+  /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
+  actions?: { run(action: QueuedAction): { status: ActionResultStatus; message: string }; waitSec?: number };
 };
 
 export class MiniAppPusher {
@@ -116,6 +127,8 @@ export class MiniAppPusher {
   /** The last failure, redacted; cleared by a success. */
   lastError?: string;
   private pushedOnce = false;
+  /** M2: aborts the action poll under way; set while it runs. */
+  private polling?: AbortController;
 
   constructor(options: PusherOptions) {
     this.o = options;
@@ -132,13 +145,62 @@ export class MiniAppPusher {
     this.keepalive = setInterval(() => void this.flush(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
     this.keepalive.unref?.();
     this.changed();
+    if (this.o.actions && !this.polling) void this.pollActions((this.polling = new AbortController()));
   }
 
-  /** Off, a reload, a changed pairing: no more pushes (the relay shows it offline after 90 s). */
+  /** Off, a reload, a changed pairing: no more pushes (the relay shows it offline after 90 s), no more actions. */
   stop(): void {
     clearInterval(this.keepalive);
     clearTimeout(this.trailing);
     this.keepalive = this.trailing = undefined;
+    this.polling?.abort();
+    this.polling = undefined;
+  }
+
+  /** M2: after an action, the snapshot goes now (the app shows the outcome), past the throttle's wait. */
+  pushNow(): void {
+    clearTimeout(this.trailing);
+    this.trailing = undefined;
+    this.lastAt = 0;
+    this.changed();
+  }
+
+  /**
+   * M2: the app's actions, one long poll at a time, while this poller isn't stopped and the session publishes. Each is
+   * run and its result posted; one taken after publishing stopped is refused, never run. Failures back off to 30 s.
+   */
+  private async pollActions(abort: AbortController): Promise<void> {
+    const { signal } = abort;
+    const wait = this.o.actions!.waitSec ?? ACTIONS_WAIT_SEC;
+    let backoff = 1_000;
+    while (!signal.aborted && this.o.active()) {
+      try {
+        const reply = await this.request("GET", `/actions?wait=${wait}`, undefined, (wait + 10) * 1000, signal);
+        backoff = 1_000;
+        const receivedAt = Date.now();
+        const actions = ((reply ? JSON.parse(reply) : {}) as { actions?: QueuedAction[] }).actions ?? [];
+        for (const action of actions) {
+          // rv-43: its deadline on this clock (the relay's age at hand-out, never its clock), checked before each one.
+          const late = Date.now() > receivedAt + ACTION_EXPIRE_MS - (action.ageMs ?? 0) - ACTION_RUN_MARGIN_MS;
+          const outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
+            : signal.aborted || !this.o.active() ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : this.o.actions!.run(action);
+          await this.request("POST", `/actions/${encodeURIComponent(action.id)}/result`, JSON.stringify(outcome), REQUEST_TIMEOUT_MS)
+            .catch((error) => this.fail(`action result failed: ${(error as Error).message}`));
+          if (outcome.status === "done" && !signal.aborted) this.pushNow();
+        }
+      } catch (error) {
+        if (signal.aborted) break;
+        // An M1 relay has no actions: the app stays read-only, and that is no failure.
+        if (/answered HTTP 404\b/.test((error as Error).message)) {
+          this.o.log?.("miniapp the relay takes no actions (an M1 relay): read-only");
+          break;
+        }
+        this.fail(`action poll failed: ${(error as Error).message}`);
+        await new Promise((resolve) => setTimeout(resolve, backoff).unref?.());
+        backoff = Math.min(backoff * 2, ACTIONS_BACKOFF_MAX_MS);
+      }
+    }
+    if (this.polling === abort) this.polling = undefined;
   }
 
   /** Something may have changed: push now, or at the end of the wait. */
@@ -172,8 +234,8 @@ export class MiniAppPusher {
         if (!keepalive || !this.lastBody) return;
         body = this.lastBody;
       } else {
-        // rv-40: every string redacted as it is serialized, whatever built it.
-        body = (this.o.redact ?? ((text: string) => text))(JSON.stringify(redactSnapshot(snapshot)));
+        // Redacted at the door (request), with every other body.
+        body = JSON.stringify(snapshot);
       }
     } catch (error) {
       return this.fail(`snapshot failed: ${(error as Error).message}`);
@@ -181,7 +243,7 @@ export class MiniAppPusher {
     this.pushing = true;
     this.lastAt = Date.now();
     try {
-      await this.request("PUT", body, REQUEST_TIMEOUT_MS);
+      await this.request("PUT", "", body, REQUEST_TIMEOUT_MS);
       this.lastKey = key;
       this.lastBody = body;
       this.lastPushAt = Date.now();
@@ -199,13 +261,14 @@ export class MiniAppPusher {
     this.stop();
     if (!this.pushedOnce) return;
     try {
-      await this.request("DELETE", undefined, DELETE_TIMEOUT_MS);
+      await this.request("DELETE", "", undefined, DELETE_TIMEOUT_MS);
     } catch (error) {
       this.fail(`delete failed: ${(error as Error).message}`);
     }
   }
 
-  private async request(method: "PUT" | "DELETE", body: string | undefined, timeoutMs: number): Promise<void> {
+  /** One call to `<url>/api/v1/pi/sessions/<id><path>`: the reply's text on 200, "" on 204, else it throws (redacted). */
+  private async request(method: "PUT" | "DELETE" | "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<string> {
     const { url, sessionId, fetch = globalThis.fetch } = this.o;
     const problem = baseUrlProblem(url);
     if (problem) throw new Error(`flock.telegram.miniApp.url ${problem}`);
@@ -213,23 +276,27 @@ export class MiniAppPusher {
     if (debugLogsRequests()) throw new Error("refused while NODE_DEBUG logs undici/fetch requests");
     const secret = await (this.o.secret ?? relaySecret)();
     if (!secret) throw new Error(RELAY_SECRET_HELP);
-    if (body && secret.length >= 8) body = body.split(secret).join("<secret>");
+    // rv-43: nothing reaches the relay unredacted: snapshots, results, whatever comes next.
+    if (body) body = redactForRelay(body, [secret, ...(this.o.secrets?.() ?? [])]);
     let status: number;
+    let text = "";
     try {
-      const response = await fetch(`${url}/api/v1/pi/sessions/${encodeURIComponent(sessionId)}`, {
+      const response = await fetch(`${url}/api/v1/pi/sessions/${encodeURIComponent(sessionId)}${path}`, {
         method,
         headers: { authorization: `Bearer ${secret}`, ...(body ? { "content-type": "application/json" } : {}) },
         ...(body ? { body } : {}),
         // The bearer never follows a redirect elsewhere.
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
       });
       status = response.status;
-      await response.body?.cancel();
+      if (status === 200) text = await response.text();
+      else await response.body?.cancel();
     } catch (error) {
       throw new Error(redact(`${urlHost(url)} unreachable: ${(error as Error).message}`, secret));
     }
-    if (status !== 204) throw new Error(`${urlHost(url)} answered HTTP ${status}${status === 401 ? " (does FLOCK_RELAY_SECRET_SHA256 match the secret? /fl telegram relay-secret)" : ""}`);
+    if (status === 200 || status === 204) return text;
+    throw new Error(`${urlHost(url)} answered HTTP ${status}${status === 401 ? " (does FLOCK_RELAY_SECRET_SHA256 match the secret? /fl telegram relay-secret)" : ""}`);
   }
 
   private ok(): void {

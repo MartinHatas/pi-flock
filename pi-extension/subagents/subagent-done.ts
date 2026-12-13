@@ -98,8 +98,8 @@ export default function (pi: ExtensionAPI) {
   // The model error that failed the last turn (`model error: …`), for the failed card.
   let failedText: string | undefined;
   let dialogsOpen = 0;
-  /** TG-5: the in-pane questions open now, by id: each closes its dialog with an answer the lead sent (from Telegram). */
-  const paneQuestions = new Map<string, (text: string) => void>();
+  /** TG-5: the in-pane questions open now, by id: each closes its dialog with an answer the lead sent (from Telegram, or TG-7's Mini App). */
+  const paneQuestions = new Map<string, (text: string, from?: "miniapp") => void>();
   let phaseBeforeDialog: ChildPhase = "working";
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
@@ -374,7 +374,7 @@ export default function (pi: ExtensionAPI) {
     for (const answer of [...answers]) {
       const close = answer.re ? paneQuestions.get(answer.re) : undefined;
       if (!close && !answer.pane) continue;
-      close?.(answer.text);
+      close?.(answer.text, answer.from);
       answers.splice(answers.indexOf(answer), 1);
     }
     // One user message per tick: several sends in one tick race each other.
@@ -655,7 +655,7 @@ export default function (pi: ExtensionAPI) {
    */
   async function askUserInPane(ui: any, sessionFile: string, question: QueuedQuestion, signal?: AbortSignal) {
     const { id, re } = question;
-    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled"; options?: string[]; via?: "lead" }) => {
+    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled"; options?: string[]; via?: "lead"; from?: "miniapp" }) => {
       try {
         const full = { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote;
         queueReport(sessionFile, { ...full, report: userQuestionLine(full) });
@@ -673,10 +673,12 @@ export default function (pi: ExtensionAPI) {
     // TG-5: an answer from the lead for this question (sent from its Telegram topic) closes the dialog and is the answer.
     const fromLead = new AbortController();
     let leadAnswer: string | undefined;
-    paneQuestions.set(id, (text) => {
+    let fromApp = false;
+    paneQuestions.set(id, (text, from) => {
       leadAnswer = text;
+      fromApp = from === "miniapp";
       fromLead.abort();
-      ui.notify?.(`${id}: answered in Telegram`, "info");
+      ui.notify?.(`${id}: answered in ${fromApp ? "the Mini App" : "Telegram"}`, "info");
     });
     try {
       answer = await askInPane(ui, question, signal ? AbortSignal.any([signal, fromLead.signal]) : fromLead.signal);
@@ -691,7 +693,7 @@ export default function (pi: ExtensionAPI) {
       refreshProgress();
       // Status only: the answer stays in this child's tool result (A2-2).
       // rv-36: `via: "lead"` when the lead's answer (from Telegram) closed it: the lead learns which side won.
-      note({ state: "user-answered", id, question: question.question, status: answer !== undefined ? "answered" : "cancelled", ...(viaLead ? { via: "lead" as const } : {}) });
+      note({ state: "user-answered", id, question: question.question, status: answer !== undefined ? "answered" : "cancelled", ...(viaLead ? { via: "lead" as const, ...(fromApp ? { from: "miniapp" as const } : {}) } : {}) });
     }
     return {
       content: [{ type: "text" as const, text: answer !== undefined ? `User answered: ${answer}` : "User cancelled the question." }],

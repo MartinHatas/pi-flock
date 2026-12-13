@@ -81,10 +81,10 @@ describe("Mini App push (TG-7)", () => {
     it("cuts the relay secret and the bot token out of a body before it goes", async () => {
       const sent: string[] = [];
       const fetch = async (_url: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? "")), new Response(null, { status: 204 }));
-      const { pusher: p } = pusher({ fetch: fetch as typeof globalThis.fetch, build: () => ({ ...snapshot(), title: `${SECRET} BOT-TOKEN-123` }), redact: (body) => body.split("BOT-TOKEN-123").join("<token>") });
+      const { pusher: p } = pusher({ fetch: fetch as typeof globalThis.fetch, build: () => ({ ...snapshot(), title: `${SECRET} BOT-TOKEN-123` }), secrets: () => ["BOT-TOKEN-123"] });
       p.changed();
       await until(() => sent.length === 1, 3_000, "push");
-      assert.equal(JSON.parse(sent[0]).title, "<secret> <token>");
+      assert.equal(JSON.parse(sent[0]).title, "‹redacted› ‹redacted›");
     });
 
     it("rv-40: after a failed PUT, a keepalive sends the current snapshot, never the stale one, and only its success clears the error", async () => {

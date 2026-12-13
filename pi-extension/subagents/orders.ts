@@ -137,12 +137,12 @@ export function resolveRunningByName(name: string):
 export function steerSubagent(
   running: RunningSubagent,
   message: string,
-  envelope: { id: string; kind: MessageKind; re?: string; pane?: true } = { id: "", kind: "order" },
+  envelope: { id: string; kind: MessageKind; re?: string; pane?: true; from?: "miniapp" } = { id: "", kind: "order" },
 ): { ok: true } | { error: string } {
   const text = message.trim();
   try {
-    const { id, kind, re, pane } = envelope;
-    queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text, ...(pane ? { pane } : {}) });
+    const { id, kind, re, pane, from } = envelope;
+    queueInboxMessage(running.sessionFile, { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text, ...(pane ? { pane, ...(from ? { from } : {}) } : {}) });
     return { ok: true };
   } catch (error: any) {
     return {
@@ -171,7 +171,8 @@ function queuedMessageText(name: string, id: string, kind: MessageKind, re?: str
   }
 }
 
-export function handleSubagentSteer(params: { name?: string; message?: string; kind?: string; re?: string; pane?: true }) {
+/** `from`: a pane answer's source when not Telegram (TG-7 M2: the Mini App), for the child's wording. */
+export function handleSubagentSteer(params: { name?: string; message?: string; kind?: string; re?: string; pane?: true; from?: "miniapp" }) {
   const message = params.message?.trim() ?? "";
   const kind = (params.kind ?? "order") as MessageKind;
   const re = params.re?.trim() || undefined;
@@ -198,7 +199,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
     const text = `Message not sent to "${running.name}": could not save its id in ${running.registryDir} (${error?.code ?? error?.message ?? error}). Retry.`;
     return { content: [{ type: "text" as const, text }], details: { error: text, id: running.id, name: running.name } };
   }
-  const steer = steerSubagent(running, message, { id: messageId, kind, re, ...(params.pane && kind === "answer" ? { pane: params.pane } : {}) });
+  const steer = steerSubagent(running, message, { id: messageId, kind, re, ...(params.pane && kind === "answer" ? { pane: params.pane, ...(params.from ? { from: params.from } : {}) } : {}) });
   if ("error" in steer) {
     return {
       content: [{ type: "text" as const, text: steer.error }],
@@ -231,7 +232,7 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
  * path (ids, envelope, orders.json, inbox, question tracking), then a display-only
  * note so the lead's model sees it on its next turn.
  */
-export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true }) {
+export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true; from?: "miniapp" }) {
   const result = handleSubagentSteer(params);
   const details = result.details as { error?: string; name?: string; messageId?: string; seq?: number };
   if (details.error) return result;
@@ -675,7 +676,7 @@ function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestion
       customType: "subagent_user_question",
       content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
       display: true,
-      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}), ...(payload.state === "asked-user" && labels(payload.options) ? { options: labels(payload.options) } : {}), ...(payload.state === "user-answered" && payload.via === "lead" ? { via: "lead" } : {}) },
+      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}), ...(payload.state === "asked-user" && labels(payload.options) ? { options: labels(payload.options) } : {}), ...(payload.state === "user-answered" && payload.via === "lead" ? { via: "lead", ...(payload.from === "miniapp" ? { from: "miniapp" } : {}) } : {}) },
     },
     options: { triggerTurn: false },
   };

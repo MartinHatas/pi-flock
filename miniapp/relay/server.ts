@@ -3,12 +3,17 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem, type SessionEvent, type SessionSummary, type Snapshot } from "../shared/snapshot.ts";
-import { verifyInitData } from "./initdata.ts";
+import {
+  ACTION_EXPIRE_MS, ACTION_ID, actionOf, actionProblem, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
+  type ActionEvent, type ActionStatus, type QueuedAction, type SessionEvent, type SessionSummary, type Snapshot,
+} from "../shared/snapshot.ts";
+import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
 
 /**
  * TG-7: the relay between Pi (behind a filter that only lets it call out) and the Mini App on the phone. Pi PUTs
  * snapshots with a bearer secret; the app reads them with its Telegram initData. In memory only. docs/miniapp.md.
+ * M2: the app POSTs actions (fresh initData only), Pi long-polls them and posts each result, which reaches the app over
+ * SSE (`event: action`) or `GET …/actions/:id`.
  */
 
 export const ONLINE_MS = 90_000;
@@ -21,6 +26,14 @@ const STREAM_MAX_MS = 30 * 60_000;
 const STREAMS_PER_USER = 4;
 const PUT_PER_SEC = 2;
 const GET_PER_SEC = 10;
+/** M2: an action Pi hasn't taken (or answered) by then expires (shared/snapshot.ts). */
+export { ACTION_EXPIRE_MS };
+/** A settled action stays this long for `GET …/actions/:id` and for its id's idempotency. */
+const ACTION_KEEP_MS = 10 * 60_000;
+const ACTIONS_PER_MIN = 30;
+/** Pi's long poll: `wait` seconds at most. */
+const WAIT_MAX_SEC = 30;
+const ACTION_BODY_MAX = 16 * 1024;
 
 /** Only self, plus Telegram's script; Telegram Web embeds the app in a frame. */
 export const SECURITY_HEADERS = {
@@ -47,24 +60,25 @@ export type RelayOptions = {
 };
 
 type Stored = { raw: string; snapshot: Snapshot; receivedAt: number; online: boolean };
+type Action = { action: QueuedAction; status: ActionStatus; message?: string; at: number };
 type Static = { type: string; body: Buffer; etag: string };
 
 const DEFAULT_WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "web");
 const sha256 = (text: string) => createHash("sha256").update(text).digest();
 
-/** At most `max` hits per key in any second. */
-function rateLimit(max: number) {
+/** At most `max` hits per key in any `windowMs`. */
+function rateLimit(max: number, windowMs = 1_000) {
   const hits = new Map<string, number[]>();
   return {
     allow(key: string, now: number): boolean {
-      const recent = (hits.get(key) ?? []).filter((at) => now - at < 1_000);
+      const recent = (hits.get(key) ?? []).filter((at) => now - at < windowMs);
       const ok = recent.length < max;
       if (ok) recent.push(now);
       hits.set(key, recent);
       return ok;
     },
     prune(now: number) {
-      for (const [key, list] of hits) if (list.every((at) => now - at >= 1_000)) hits.delete(key);
+      for (const [key, list] of hits) if (list.every((at) => now - at >= windowMs)) hits.delete(key);
     },
   };
 }
@@ -93,19 +107,65 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const streams = new Set<{ res: ServerResponse; user: number }>();
   const putLimit = rateLimit(PUT_PER_SEC);
   const getLimit = rateLimit(GET_PER_SEC);
+  const actLimit = rateLimit(ACTIONS_PER_MIN, 60_000);
+  /** M2: per session, its actions by id (insertion order is queue order), and Pi's waiting long poll. */
+  const actions = new Map<string, Map<string, Action>>();
+  const waiters = new Map<string, Set<(taken: QueuedAction[]) => void>>();
 
   /** Constant time: both sides are sha256 digests, whatever the header held. */
   const piAllowed = (req: IncomingMessage) => {
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
     return timingSafeEqual(sha256(token), expected);
   };
-  const appUser = (req: IncomingMessage) => {
+  const appUser = (req: IncomingMessage, maxAgeSec?: number) => {
     const header = req.headers["x-telegram-init-data"];
-    return verifyInitData(typeof header === "string" ? header : undefined, { botId, allowedUserId, ...(publicKey ? { publicKey } : {}), now: now() });
+    return verifyInitData(typeof header === "string" ? header : undefined, { botId, allowedUserId, ...(publicKey ? { publicKey } : {}), now: now(), ...(maxAgeSec ? { maxAgeSec } : {}) });
   };
   const emit = (event: SessionEvent) => {
     const line = `data: ${JSON.stringify(event)}\n\n`;
     for (const { res } of streams) res.write(line);
+  };
+  /** M2: an action's state, to every stream (a named event: an M1 app reads it as a refresh of that session). */
+  const actionEvent = (sessionId: string, entry: Action): ActionEvent => ({ sessionId, id: entry.action.id, status: entry.status, ...(entry.message ? { message: entry.message } : {}) });
+  const emitAction = (sessionId: string, entry: Action) => {
+    const line = `event: action\ndata: ${JSON.stringify(actionEvent(sessionId, entry))}\n\n`;
+    for (const { res } of streams) res.write(line);
+  };
+  /** rv-43: an action past its 2 min expires now, whenever it is looked at, not only at the next sweep. */
+  const expireIfDue = (sessionId: string, entry: Action, at = now()) => {
+    if ((entry.status !== "queued" && entry.status !== "picked") || at - entry.at <= ACTION_EXPIRE_MS) return;
+    entry.message = entry.status === "queued" ? "Pi didn't take it within 2 min" : "Pi didn't answer within 2 min";
+    entry.status = "expired";
+    emitAction(sessionId, entry);
+  };
+  /** Every queued action of `sessionId` still in time, now picked, with its age (rv-43: an expired one never goes). */
+  const take = (sessionId: string): QueuedAction[] => {
+    const taken: QueuedAction[] = [];
+    const at = now();
+    for (const entry of actions.get(sessionId)?.values() ?? []) {
+      expireIfDue(sessionId, entry, at);
+      if (entry.status !== "queued") continue;
+      entry.status = "picked";
+      taken.push({ ...entry.action, ageMs: at - entry.at });
+    }
+    return taken;
+  };
+  /** A waiting long poll takes what was just queued. */
+  const wake = (sessionId: string) => {
+    const waiting = waiters.get(sessionId);
+    const first = waiting?.values().next().value;
+    if (!first) return;
+    const taken = take(sessionId);
+    if (taken.length) first(taken);
+  };
+  const dropActions = (sessionId: string) => {
+    for (const entry of actions.get(sessionId)?.values() ?? []) {
+      if (entry.status !== "queued" && entry.status !== "picked") continue;
+      entry.status = "expired";
+      entry.message = "the session ended";
+      emitAction(sessionId, entry);
+    }
+    actions.delete(sessionId);
   };
   const summary = (id: string, stored: Stored, at: number): SessionSummary => ({
     sessionId: id, title: stored.snapshot.title, updatedAt: stored.snapshot.updatedAt, online: at - stored.receivedAt <= ONLINE_MS,
@@ -117,27 +177,35 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     for (const [id, stored] of sessions) {
       if (at - stored.receivedAt > EXPIRE_MS) {
         sessions.delete(id);
+        dropActions(id);
         emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
       } else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
         stored.online = false;
         emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, online: false });
       }
     }
+    for (const [sessionId, list] of actions) {
+      for (const [id, entry] of list) {
+        expireIfDue(sessionId, entry, at);
+        if (at - entry.at > ACTION_KEEP_MS) list.delete(id);
+      }
+    }
     putLimit.prune(at);
     getLimit.prune(at);
+    actLimit.prune(at);
   };
 
   const json = (res: ServerResponse, status: number, body: unknown) =>
     void res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
   const empty = (res: ServerResponse, status: number, headers: Record<string, string> = {}) => void res.writeHead(status, { "cache-control": "no-store", ...headers }).end();
 
-  async function readBody(req: IncomingMessage): Promise<string | undefined> {
-    if (Number(req.headers["content-length"] ?? 0) > SNAPSHOT_MAX_BYTES) return undefined;
+  async function readBody(req: IncomingMessage, max = SNAPSHOT_MAX_BYTES): Promise<string | undefined> {
+    if (Number(req.headers["content-length"] ?? 0) > max) return undefined;
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
       size += (chunk as Buffer).length;
-      if (size > SNAPSHOT_MAX_BYTES) return undefined;
+      if (size > max) return undefined;
       chunks.push(chunk as Buffer);
     }
     return Buffer.concat(chunks).toString("utf8");
@@ -148,6 +216,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (req.method === "DELETE") {
       const stored = sessions.get(id);
       if (sessions.delete(id)) emit({ sessionId: id, updatedAt: stored!.snapshot.updatedAt, removed: true });
+      dropActions(id);
       return empty(res, 204);
     }
     if (req.method !== "PUT") return empty(res, 405, { allow: "PUT, DELETE" });
@@ -185,6 +254,89 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     });
   }
 
+  const parse = (body: string): unknown => {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** M2, Pi: `GET …/actions?wait=<s>` (its long poll) and `POST …/actions/:id/result`. */
+  async function piActions(req: IncomingMessage, res: ServerResponse, sessionId: string, actionId?: string) {
+    if (!piAllowed(req)) return empty(res, 401);
+    if (actionId === undefined) {
+      if (req.method !== "GET") return empty(res, 405, { allow: "GET" });
+      const wait = Math.min(WAIT_MAX_SEC, Math.max(0, Number(new URL(req.url ?? "/", "http://relay").searchParams.get("wait") ?? 0) || 0));
+      const taken = take(sessionId);
+      if (taken.length || wait === 0) return json(res, 200, { actions: taken });
+      let list = waiters.get(sessionId);
+      if (!list) waiters.set(sessionId, (list = new Set()));
+      const done = (found: QueuedAction[]) => {
+        clearTimeout(timer);
+        list!.delete(done);
+        if (!res.writableEnded) json(res, 200, { actions: found });
+      };
+      const timer = setTimeout(() => done([]), wait * 1000);
+      list.add(done);
+      res.on("close", () => {
+        clearTimeout(timer);
+        list!.delete(done);
+      });
+      return;
+    }
+    if (req.method !== "POST") return empty(res, 405, { allow: "POST" });
+    const entry = actions.get(sessionId)?.get(actionId);
+    if (!entry) return json(res, 404, { error: "not found" });
+    expireIfDue(sessionId, entry);
+    const body = parse((await readBody(req, ACTION_BODY_MAX)) ?? "");
+    const status = (body as { status?: unknown } | undefined)?.status;
+    const message = (body as { message?: unknown } | undefined)?.message;
+    if (!RESULT_STATUSES.includes(status as never) || (message !== undefined && typeof message !== "string")) return json(res, 400, { error: "status must be done, already, rejected or error; message a string" });
+    // The first result counts (a retry of the same result is fine).
+    if (entry.status === "queued" || entry.status === "picked") {
+      entry.status = status as ActionStatus;
+      if (typeof message === "string" && message) entry.message = message.slice(0, 500);
+      else delete entry.message;
+      emitAction(sessionId, entry);
+    }
+    empty(res, 204);
+  }
+
+  /** M2, app: `POST …/sessions/:id/actions` (fresh initData) and `GET …/actions/:id`. */
+  async function appActions(req: IncomingMessage, res: ServerResponse, sessionId: string, actionId?: string) {
+    if (actionId !== undefined) {
+      const user = appUser(req);
+      if (user === undefined) return empty(res, 401);
+      if (req.method !== "GET") return empty(res, 405, { allow: "GET" });
+      if (!getLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "1" });
+      const entry = actions.get(sessionId)?.get(actionId);
+      if (entry) expireIfDue(sessionId, entry);
+      return entry ? json(res, 200, actionEvent(sessionId, entry)) : json(res, 404, { error: "not found" });
+    }
+    const user = appUser(req, ACTION_MAX_AGE_SEC);
+    if (user === undefined) return empty(res, 401);
+    if (req.method !== "POST") return empty(res, 405, { allow: "POST" });
+    if (!actLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "10" });
+    const stored = sessions.get(sessionId);
+    if (!stored) return json(res, 404, { error: "not found" });
+    if (now() - stored.receivedAt > ONLINE_MS) return json(res, 409, { error: "the session is offline" });
+    const raw = await readBody(req, ACTION_BODY_MAX);
+    if (raw === undefined) return empty(res, 413, { connection: "close" });
+    const body = parse(raw);
+    const problem = actionProblem(body);
+    if (problem) return json(res, 400, { error: problem });
+    const request = actionOf(body as Record<string, unknown>);
+    let list = actions.get(sessionId);
+    if (!list) actions.set(sessionId, (list = new Map()));
+    const known = list.get(request.id);
+    if (known) expireIfDue(sessionId, known);
+    if (known) return json(res, 202, { id: request.id, status: known.status });
+    list.set(request.id, { action: { ...request, userId: user, queuedAt: now() }, status: "queued", at: now() });
+    wake(sessionId);
+    json(res, 202, { id: request.id, status: "queued" });
+  }
+
   async function app(req: IncomingMessage, res: ServerResponse, rest: string) {
     const user = appUser(req);
     if (user === undefined) return empty(res, 401);
@@ -213,6 +365,18 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   /** The path's template for the log: never the session id, a query, a header or a body. */
   function route(path: string): { template: string; run: (req: IncomingMessage, res: ServerResponse) => unknown } {
     if (path === "/healthz") return { template: "/healthz", run: (_req, res) => void res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" }).end("ok\n") };
+    const piAct = /^\/api\/v1\/pi\/sessions\/([^/]+)\/actions(?:\/([^/]+)\/result)?$/.exec(path);
+    if (piAct) {
+      const [id, actionId] = [decodeURIComponent(piAct[1]), piAct[2] === undefined ? undefined : decodeURIComponent(piAct[2])];
+      const valid = SESSION_ID.test(id) && (actionId === undefined || ACTION_ID.test(actionId));
+      return { template: `/api/v1/pi/sessions/:sessionId/actions${actionId === undefined ? "" : "/:actionId/result"}`, run: (req, res) => (valid ? piActions(req, res, id, actionId) : json(res, 404, { error: "not found" })) };
+    }
+    const appAct = /^\/api\/v1\/app\/sessions\/([^/]+)\/actions(?:\/([^/]+))?$/.exec(path);
+    if (appAct) {
+      const [id, actionId] = [decodeURIComponent(appAct[1]), appAct[2] === undefined ? undefined : decodeURIComponent(appAct[2])];
+      const valid = SESSION_ID.test(id) && (actionId === undefined || ACTION_ID.test(actionId));
+      return { template: `/api/v1/app/sessions/:sessionId/actions${actionId === undefined ? "" : "/:actionId"}`, run: (req, res) => (valid ? appActions(req, res, id, actionId) : json(res, 404, { error: "not found" })) };
+    }
     const pi = /^\/api\/v1\/pi\/sessions\/([^/]+)$/.exec(path);
     if (pi) {
       const id = decodeURIComponent(pi[1]);
@@ -253,6 +417,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     close: () => new Promise<void>((resolve) => {
       clearInterval(timer);
       for (const { res } of streams) res.end();
+      for (const list of waiters.values()) for (const done of [...list]) done([]);
       server.close(() => resolve());
       server.closeAllConnections?.();
     }),

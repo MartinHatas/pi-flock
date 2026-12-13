@@ -1,0 +1,123 @@
+import type { ActionEvent, ActionRequest } from "../shared/snapshot.ts";
+import { advance, type NeedsCard, type Pending } from "./model.ts";
+
+/**
+ * TG-7 M2 (rv-43): the app's actions, without a DOM (test/miniapp-web-actions.test.ts). Each is kept with its id and
+ * body under the key of the card or bar it belongs to: a POST whose answer was lost is retried with the same id and
+ * body (the relay queues an id once), events and status reads apply by id, and `reconcile()` asks the relay about every
+ * outstanding one (after a reconnect: a result may have come while the stream was down), marking an id it no longer
+ * has `unknown`, never sending it again.
+ */
+
+/** An action's body without its id. */
+export type ActionBody = ActionRequest extends infer A ? (A extends unknown ? Omit<A, "id"> : never) : never;
+export type Tracked = Pending & { sessionId: string; body: ActionBody; card?: NeedsCard };
+export type ActionClientOptions = {
+  /** The relay's origin; "" (same origin) in the app. */
+  base?: string;
+  headers: () => Record<string, string>;
+  fetch?: typeof globalThis.fetch;
+  uuid: () => string;
+  /** `before`: the status it had (undefined: new). */
+  onChange: (key: string, before: Pending["status"] | undefined, now: Tracked) => void;
+  onNetwork?: (ok: boolean) => void;
+};
+
+const WHY: Record<number, string> = {
+  401: "Your Telegram sign-in is over an hour old: close and reopen the app to act.",
+  409: "Pi is offline: not sent.",
+  429: "Too many actions in a minute: wait a moment.",
+};
+
+export class ActionClient {
+  readonly tracked = new Map<string, Tracked>();
+  private readonly o: ActionClientOptions;
+
+  constructor(options: ActionClientOptions) {
+    this.o = options;
+  }
+
+  private url(path: string): string {
+    return `${this.o.base ?? ""}/api/v1/app/${path}`;
+  }
+
+  /** A new action for `key`: a new id. */
+  send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard): Promise<void> {
+    return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}) });
+  }
+
+  /** The failed one again, the same id and body: if the relay took it the first time, it still runs once. */
+  retry(key: string): Promise<void> {
+    const tracked = this.tracked.get(key);
+    if (tracked?.status !== "failed") return Promise.resolve();
+    const { message: _message, ...rest } = tracked;
+    return this.post({ ...rest, status: "sending", at: Date.now() });
+  }
+
+  drop(key: string): void {
+    this.tracked.delete(key);
+  }
+
+  /** An `event: action` from the stream, or a status read. */
+  apply(event: ActionEvent): void {
+    for (const [key, tracked] of this.tracked) if (tracked.id === event.id) this.update(key, tracked.id, event.status, event.message);
+  }
+
+  /**
+   * Asks the relay about every action still on its way (and every failed POST: it may have landed): its status applies;
+   * an outstanding id the relay doesn't know is `unknown`. `olderThanMs`: only those sent that long ago.
+   */
+  async reconcile(olderThanMs = 0): Promise<void> {
+    const now = Date.now();
+    await Promise.all([...this.tracked].filter(([, tracked]) => ["queued", "picked", "failed"].includes(tracked.status) && now - tracked.at >= olderThanMs).map(async ([key, tracked]) => {
+      let response: Response;
+      try {
+        response = await (this.o.fetch ?? fetch)(this.url(`sessions/${encodeURIComponent(tracked.sessionId)}/actions/${encodeURIComponent(tracked.id)}`), { headers: this.o.headers(), cache: "no-store" });
+      } catch {
+        return this.o.onNetwork?.(false);
+      }
+      this.o.onNetwork?.(true);
+      if (response.status === 404) {
+        // A failed POST the relay never got stays failed (Retry may send it); one it took and forgot is unknown.
+        if (tracked.status !== "failed") this.update(key, tracked.id, "unknown");
+        return;
+      }
+      if (!response.ok) return;
+      const event = (await response.json().catch(() => undefined)) as ActionEvent | undefined;
+      if (event?.status) this.update(key, tracked.id, event.status, event.message);
+    }));
+  }
+
+  private async post(tracked: Tracked): Promise<void> {
+    const before = this.tracked.get(tracked.key)?.status;
+    this.tracked.set(tracked.key, tracked);
+    this.o.onChange(tracked.key, before, tracked);
+    let response: Response;
+    try {
+      response = await (this.o.fetch ?? fetch)(this.url(`sessions/${encodeURIComponent(tracked.sessionId)}/actions`), {
+        method: "POST", headers: { ...this.o.headers(), "content-type": "application/json" }, body: JSON.stringify({ id: tracked.id, ...tracked.body }), cache: "no-store",
+      });
+    } catch {
+      this.o.onNetwork?.(false);
+      // Ambiguous: the relay may have it. Retry sends this very id again.
+      return this.update(tracked.key, tracked.id, "failed", "No answer from the relay: it may not have gone. Retry sends the same one, never twice.");
+    }
+    this.o.onNetwork?.(true);
+    if (response.status === 202) {
+      const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"] };
+      return this.update(tracked.key, tracked.id, reply.status ?? "queued");
+    }
+    const error = ((await response.json().catch(() => ({}))) as { error?: string }).error;
+    this.update(tracked.key, tracked.id, "failed", WHY[response.status] ?? (error ? `Not sent: ${error}` : `Not sent (HTTP ${response.status})`));
+  }
+
+  private update(key: string, id: string, status: Pending["status"], message?: string): void {
+    const tracked = this.tracked.get(key);
+    if (!tracked || tracked.id !== id) return;
+    const next = advance(tracked, status, message);
+    if (next === tracked) return;
+    const now: Tracked = { ...next, sessionId: tracked.sessionId, body: tracked.body, ...(tracked.card ? { card: tracked.card } : {}) };
+    this.tracked.set(key, now);
+    this.o.onChange(key, tracked.status, now);
+  }
+}

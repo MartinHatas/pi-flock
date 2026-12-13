@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
 import { setLeadAttention } from "./tmux.ts";
-import { once, registerRemote, unregisterRemote } from "./remote.ts";
+import { answeredFrom, once, registerRemote, unregisterRemote } from "./remote.ts";
 
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 /** `pi.events`: a child's subagent-done.ts hears APPROVAL_DIALOG and shows its own attention. */
@@ -208,19 +208,20 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
   const dialogSignal = signal ? AbortSignal.any([signal, remote.signal]) : remote.signal;
   const decision = once();
   return new Promise((resolve, reject) => {
-    const settle = (result: string | undefined, via: "TUI" | "Telegram" = "TUI") => {
+    // `via`: the remote side that answered (Telegram, or the Mini App); none: the TUI.
+    const settle = (result: string | undefined, via?: string) => {
       if (!decision.take()) return false;
       unregisterRemote(ref);
-      tell(() => tap?.done(ref, via === "Telegram" ? `✓ answered in Telegram: ${result !== undefined ? "yes" : "no"}` : result !== undefined ? "✓ approved in TUI" : signal?.aborted ? "✗ no longer waiting" : "✗ declined in TUI"));
+      tell(() => tap?.done(ref, via ? `✓ answered in ${via}: ${result !== undefined ? "yes" : "no"}` : result !== undefined ? "✓ approved in TUI" : signal?.aborted ? "✗ no longer waiting" : "✗ declined in TUI"));
       resolve(result);
       return true;
     };
     // rv-36: the caller gave up (its tool call was aborted): settled and unregistered at once, dialog open or not.
     signal?.addEventListener("abort", () => void settle(undefined), { once: true });
     registerRemote(ref, { answer: (value) => {
-      if (value.kind !== "approval" || signal?.aborted || !settle(value.yes && task.trim() ? task : undefined, "Telegram")) return false;
+      if (value.kind !== "approval" || signal?.aborted || !settle(value.yes && task.trim() ? task : undefined, answeredFrom(value.via))) return false;
       remote.abort();
-      tell(() => ctx.ui.notify(`${displayText(title)}: answered in Telegram (${value.yes ? "yes" : "no"})`, "info"));
+      tell(() => ctx.ui.notify(`${displayText(title)}: answered in ${answeredFrom(value.via)} (${value.yes ? "yes" : "no"})`, "info"));
       return true;
     } });
     pending ??= { ctx, events, requests: [] };
@@ -361,19 +362,19 @@ export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Eve
   const dialogSignal = signal ? AbortSignal.any([signal, remote.signal]) : remote.signal;
   const decision = once();
   return new Promise((resolveChoice, reject) => {
-    const settle = (choice: ReviewChoice, via: "TUI" | "Telegram" = "TUI") => {
+    const settle = (choice: ReviewChoice, via?: string) => {
       if (!decision.take()) return false;
       unregisterRemote(ref);
-      tell(() => tap?.done(ref, via === "Telegram" ? `✓ answered in Telegram: ${GATE_WORD[choice.action]}` : choice.aborted ? "✗ no longer waiting" : GATE_DONE[choice.action]));
+      tell(() => tap?.done(ref, via ? `✓ answered in ${via}: ${GATE_WORD[choice.action]}` : choice.aborted ? "✗ no longer waiting" : GATE_DONE[choice.action]));
       resolveChoice(choice);
       return true;
     };
     const resolve = (choice: ReviewChoice) => void settle(choice);
     signal?.addEventListener("abort", () => void settle(ABORTED), { once: true });
     registerRemote(ref, { answer: (value) => {
-      if (value.kind !== "gate" || signal?.aborted || !settle({ action: value.action }, "Telegram")) return false;
+      if (value.kind !== "gate" || signal?.aborted || !settle({ action: value.action }, answeredFrom(value.via))) return false;
       remote.abort();
-      tell(() => ctx.ui.notify(`Review ${displayText(request.title)}: answered in Telegram (${GATE_WORD[value.action]})`, "info"));
+      tell(() => ctx.ui.notify(`Review ${displayText(request.title)}: answered in ${answeredFrom(value.via)} (${GATE_WORD[value.action]})`, "info"));
       return true;
     } });
     const entry: ReviewRequest = { ...request, signal: dialogSignal, resolve, reject };
