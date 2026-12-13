@@ -77,7 +77,8 @@ export function topicStateFor({ needsYou, phases }: { needsYou: boolean; phases:
 export function eventExtras(event: FlockEvent): { ts: number; details: boolean; sha?: string } | undefined {
   if (!event.child || !["report", "review", "close", "error", "result"].includes(event.kind)) return;
   const details = !!event.detail?.trim() && event.detail.trim() !== event.text;
-  const sha = event.kind === "report" ? /@([0-9a-f]{7,40})\b/.exec(event.text)?.[1] : undefined;
+  // TG-6b: the report's parsed commit, whole; a sha in the line may be part of a branch name, or shortened.
+  const sha = event.kind === "report" && event.commit && /^[0-9a-f]{4,40}$/i.test(event.commit) ? event.commit : undefined;
   if (!details && !sha) return;
   return { ts: event.ts, details, ...(sha ? { sha } : {}) };
 }

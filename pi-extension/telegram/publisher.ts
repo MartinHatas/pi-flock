@@ -219,19 +219,29 @@ export class Publisher {
   }
 
   /** TG-6: a silent file in the topic (details over 4096 characters, a diff), as a reply to `replyTo`. */
-  document(content: string, name: string, caption?: string, replyTo?: number): void {
+  document(content: string, name: string, caption?: string, replyTo?: number, signal?: AbortSignal): void {
+    // TG-6b: `signal` is the press's (its consumer's): aborted, the upload doesn't start, and one under way (a 429 wait
+    // included) stops; an aborted upload is no failure.
     this.push({ ring: false, run: async () => {
+      if (signal?.aborted) return;
       await this.o.client.call(
         "sendDocument",
         { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...(caption ? { caption: cut(caption, CAPTION_MAX) } : {}), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) },
-        { file: { field: "document", name, content }, timeoutMs: 60_000 },
-      );
+        { file: { field: "document", name, content }, timeoutMs: 60_000, ...(signal ? { signal } : {}) },
+      ).catch((error) => {
+        if (!signal?.aborted) throw error;
+      });
     } });
   }
 
-  /** TG-5: a silent answer in the topic (a command's), as a reply to `replyTo`; never dropped from the queue. */
-  say(text: string, replyTo?: number): void {
-    this.push({ ring: true, run: () => this.send({ text: cut(text, TEXT_MAX), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) }) });
+  /** TG-5: a silent answer in the topic (a command's), as a reply to `replyTo`; never dropped from the queue. TG-6b: `signal` as for `document`. */
+  say(text: string, replyTo?: number, signal?: AbortSignal): void {
+    this.push({ ring: true, run: async () => {
+      if (signal?.aborted) return;
+      await this.send({ text: cut(text, TEXT_MAX), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) }, signal).catch((error) => {
+        if (!signal?.aborted) throw error;
+      });
+    } });
   }
 
   /** TG-5: the sent entry with this key in this topic, if any (a button press names its key). */
@@ -401,8 +411,8 @@ export class Publisher {
     );
   }
 
-  private send(params: Record<string, unknown>): Promise<{ message_id: number }> {
-    return this.o.client.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params });
+  private send(params: Record<string, unknown>, signal?: AbortSignal): Promise<{ message_id: number }> {
+    return this.o.client.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params }, signal ? { signal } : undefined);
   }
 
   private push(item: Item): void {
