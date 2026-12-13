@@ -277,6 +277,25 @@ describe("user questions in the child's own pane (U-8)", () => {
       }
     });
 
+    it("TG-5: an answer from the lead for an open in-pane question (sent from Telegram) closes its dialog and is its answer", async () => {
+      const child = await bootUiChild();
+      try {
+        const pending = child.ask({ question: "Ship v1 or v2?", audience: "user", options: [{ label: "v1" }, { label: "v2" }] });
+        await settle();
+        assert.equal(child.dialogs.length, 1, "dialog open in the pane");
+        const { queueInboxMessage } = await import("../pi-extension/subagents/child-inbox.ts");
+        queueInboxMessage(process.env.PI_SUBAGENT_SESSION!, { v: 2, id: "m-9", kind: "answer", re: "q-1", text: "v2 please" });
+        // The child's inbox timer is unref'd: keep the loop alive while it runs.
+        const alive = setInterval(() => {}, 50);
+        const out = await pending.finally(() => clearInterval(alive));
+        assert.equal(out.content[0].text, "User answered: v2 please");
+        assert.equal(out.details.answer, "v2 please");
+        assert.deepEqual(child.reports().map(({ state, status }: any) => [state, status]), [["accepted", undefined], ["asked-user", undefined], ["user-answered", "answered"]]);
+      } finally {
+        child.cleanup();
+      }
+    });
+
     it("A2-2: the answer reaches the child's tool result only, never the sidecar for the lead", async () => {
       const child = await bootUiChild();
       try {

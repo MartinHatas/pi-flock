@@ -1,0 +1,352 @@
+// TG-5: Telegram input (pi-extension/telegram/consumer.ts): free text to the lead, a reply to a child, buttons through
+// the TUI's own once-only paths, commands; first answer wins; nothing from before the attach, another topic or a
+// revoked pairing is acted on. Against the local fake Bot API; the flock side (index.ts, approval.ts, lead-question.ts).
+import { createMockExtensionApi } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { createBotClient } from "../pi-extension/telegram/client.ts";
+import { openTopicSession, type TelegramDeps } from "../pi-extension/telegram/command.ts";
+import type { RemoteActions, RemoteAnswer } from "../pi-extension/telegram/consumer.ts";
+import { appendToInbox } from "../pi-extension/telegram/inbox.ts";
+import { clearPairing, savePairing } from "../pi-extension/telegram/pairing.ts";
+import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegram/topic.ts";
+import { approvePane, askReview } from "../pi-extension/subagents/approval.ts";
+import { askUserQuestionTool } from "../pi-extension/subagents/lead-question.ts";
+import { answerRemote } from "../pi-extension/subagents/remote.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("TG-5: the topic's input", () => {
+  let api: FakeBotApi;
+  let dir: string;
+  let notes: string[];
+  let calls: string[];
+  let result: "done" | "already" | "unknown";
+  let session: TopicSession;
+  let thread: number;
+  let nextId: number;
+  const ui = { notify: (text: string) => void notes.push(text) };
+  const actions: RemoteActions = {
+    steer: (text) => void calls.push(`steer ${text}`),
+    order: (child, text) => (calls.push(`order ${child}: ${text}`), child === "gone" ? "gone isn't running: nothing sent." : undefined),
+    answer: (ref: string, value: RemoteAnswer) => (calls.push(`answer ${ref} ${JSON.stringify(value)}`), result),
+    stop: () => (calls.push("stop"), "⏹ Stopped the lead's turn."),
+    status: () => "🦆 flock on · 1 open",
+    children: () => "◆5 api · active",
+    goal: () => "active: Ship v2",
+  };
+  const host = (): TopicHost => {
+    const saves: TopicState[] = [];
+    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+  };
+  const deps = (topic: TopicHost): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: async () => ({ source: "keychain" as const, token: FAKE_TOKEN }), sessionId: "lead-1", timing: FAST, topic, cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: actions, inboxEveryMs: 30 });
+  const outbox = (): Record<string, any> => {
+    try {
+      return JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+  const keyOf = (ref: string) => Object.keys(outbox()).find((key) => outbox()[key].ref === ref)!;
+  const message = (text: string, extra: object = {}) => {
+    const id = nextId++;
+    return { update_id: id, message: { message_id: id, date: Math.floor(Date.now() / 1000), text, from: { id: 42, is_bot: false, first_name: "Hat" }, chat: { id: 42, type: "private" }, message_thread_id: thread, ...extra } };
+  };
+  const press = (data: string, from = 42) => {
+    const id = nextId++;
+    return { update_id: id, callback_query: { id: `cb-${id}`, from: { id: from }, data, message: { message_id: 1, chat: { id: 42, type: "private" }, message_thread_id: thread } } };
+  };
+  const deliver = (...updates: object[]) => appendToInbox(dir, "lead-1", updates as any);
+  const reactions = (messageId: number) => api.requests.filter((req) => req.method === "setMessageReaction" && req.params.message_id === messageId).map((req) => req.params.reaction[0].emoji);
+  const callbackAnswers = () => api.requests.filter((req) => req.method === "answerCallbackQuery").map((req) => `${req.params.show_alert ? "alert " : ""}${req.params.text}`);
+  const replies = () => api.requests.filter((req) => req.method === "sendMessage" && req.params.reply_parameters).map((req) => req.params.text);
+  const attach = async (before: object[] = []) => {
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+    const topic = host();
+    const made = await openTopicSession(deps(topic), ui);
+    assert.ok(typeof made !== "string");
+    session = made as TopicSession;
+    // Updates already in the inbox when it attaches: written before `on`.
+    if (before.length) {
+      thread = 100;
+      deliver(...before);
+    }
+    await session.on();
+    thread = topic.saved()!.threadId;
+  };
+
+  beforeEach(async () => {
+    api = await fakeBotApi();
+    dir = join(mkdtempSync(join(tmpdir(), "flock-tg5-")), "telegram");
+    notes = [];
+    calls = [];
+    result = "done";
+    nextId = 7000;
+  });
+  afterEach(async () => {
+    session?.stop();
+    await api.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  it("free text goes to the lead, read 👀 then delivered 👍", async () => {
+    await attach();
+    const update = message("please also run the e2e suite");
+    deliver(update);
+    await until(() => calls.length === 1);
+    assert.deepEqual(calls, ["steer please also run the e2e suite"]);
+    await until(() => reactions(update.message.message_id).length === 2);
+    assert.deepEqual(reactions(update.message.message_id), ["👀", "👍"]);
+  });
+
+  it("a reply to a message about a child is an order to it (an event line, a settled question); a reply to an open question answers it", async () => {
+    await attach();
+    session.out!.event("api ✓ reported done on order 3", "api");
+    session.out!.questions([{ ref: "web/q-2", child: "web", question: "Ship v1 or v2?", options: ["v1", "v2"], freeText: true }], () => "");
+    session.out!.questions([{ ref: "web/q-2", child: "web", question: "Ship v1 or v2?", options: ["v1", "v2"], freeText: true }, { ref: "db/q-1", child: "db", question: "Drop it?", options: [], freeText: true }], () => "");
+    await until(() => Object.keys(outbox()).length === 3);
+    const event = Object.values(outbox()).find((entry: any) => entry.kind === "event") as any;
+    deliver(message("rebase on main first", { reply_to_message: { message_id: event.messageId } }));
+    await until(() => calls.length === 1);
+    assert.deepEqual(calls, ["order api: rebase on main first"]);
+    const web = outbox()[keyOf("web/q-2")];
+    deliver(message("v2, with the flag", { reply_to_message: { message_id: web.messageId } }));
+    await until(() => calls.length === 2);
+    assert.equal(calls[1], `answer web/q-2 {"kind":"question","text":"v2, with the flag"}`);
+    await until(() => api.requests.some((req) => req.method === "editMessageText" && /✓ answered in Telegram: v2, with the flag$/.test(req.params.text)));
+    // Settled now: a reply to it is an order for its child.
+    deliver(message("and thanks", { reply_to_message: { message_id: web.messageId } }));
+    await until(() => calls.length === 3);
+    assert.equal(calls[2], "order web: and thanks");
+    // A child that isn't running: said in the topic, as a reply.
+    session.out!.event("gone ○ closed by you", "gone");
+    await until(() => Object.values(outbox()).filter((entry: any) => entry.kind === "event").length === 2);
+    const gone = Object.values(outbox()).find((entry: any) => entry.ref === "gone") as any;
+    deliver(message("come back", { reply_to_message: { message_id: gone.messageId } }));
+    await until(() => replies().includes("gone isn't running: nothing sent."));
+  });
+
+  it("buttons: a choice, ✍ reply, yes/no, review/skip/lead decides (and the TG-4 alias)", async () => {
+    await attach();
+    const out = session.out!;
+    out.questions([{ ref: "api/q-2", child: "api", question: "Ship?", options: ["v1", "v2"], freeText: true }], () => "");
+    out.lead("lead/call-1", { question: "Which DB?", options: ["Postgres", "SQLite"] });
+    out.ask("approval", "launch-1", "🛂 Launch api?");
+    out.ask("gate", "review-1", "🙋 Review api?");
+    out.ask("gate", "review-2", "🙋 Review web?");
+    await until(() => Object.keys(outbox()).length === 5);
+    deliver(press(`q:${keyOf("api/q-2")}:reply`));
+    await until(() => callbackAnswers().length === 1);
+    assert.deepEqual(callbackAnswers(), ["reply to this message with your answer"]);
+    assert.equal(calls.length, 0, "a reply is still to come");
+    deliver(press(`q:${keyOf("api/q-2")}:1`), press(`u:${keyOf("lead/call-1")}:0`), press(`a:${keyOf("launch-1")}:y`), press(`g:${keyOf("review-1")}:lead`), press(`g:${keyOf("review-2")}:user`));
+    await until(() => calls.length === 5);
+    assert.deepEqual(calls, [
+      `answer api/q-2 {"kind":"question","text":"v2"}`,
+      `answer lead/call-1 {"kind":"lead","text":"Postgres","index":0}`,
+      `answer launch-1 {"kind":"approval","yes":true}`,
+      `answer review-1 {"kind":"gate","action":"lead"}`,
+      `answer review-2 {"kind":"gate","action":"lead"}`,
+    ]);
+    await until(() => callbackAnswers().length === 6);
+    assert.deepEqual(callbackAnswers().slice(1), ["✓ v2", "✓ Postgres", "✓ yes", "✓ lead decides", "✓ lead decides"]);
+    await until(() => outbox()[keyOf("api/q-2")].open === false);
+    assert.equal(outbox()[keyOf("api/q-2")].resolution, "✓ answered in Telegram: v2");
+  });
+
+  it("a press on something already settled, gone or unknown: an alert, nothing done", async () => {
+    await attach();
+    session.out!.ask("approval", "launch-1", "🛂 Launch api?");
+    session.out!.ask("approval", "launch-2", "🛂 Launch web?");
+    await until(() => Object.keys(outbox()).length === 2);
+    session.out!.done("launch-1", "✓ approved in TUI");
+    await until(() => outbox()[keyOf("launch-1")].open === false);
+    deliver(press(`a:${keyOf("launch-1")}:n`), press("a:zzzzzz:y"));
+    await until(() => callbackAnswers().length === 2);
+    assert.deepEqual(callbackAnswers(), ["alert already answered: ✓ approved in TUI", "alert no longer waiting"]);
+    assert.equal(calls.length, 0);
+    // Open in the outbox, but its dialog is gone (an earlier run): no longer waiting, and its buttons go.
+    result = "unknown";
+    deliver(press(`a:${keyOf("launch-2")}:y`));
+    await until(() => callbackAnswers().length === 3);
+    assert.equal(callbackAnswers()[2], "alert no longer waiting");
+    await until(() => outbox()[keyOf("launch-2")].resolution === "✗ no longer waiting");
+    // The TUI answered first (the dialog's own lock): already answered.
+    session.out!.ask("approval", "launch-3", "🛂 Launch db?");
+    await until(() => !!keyOf("launch-3"));
+    result = "already";
+    deliver(press(`a:${keyOf("launch-3")}:y`));
+    await until(() => callbackAnswers().length === 4);
+    assert.match(callbackAnswers()[3], /^alert already answered/);
+  });
+
+  it("commands: /status refreshes the card and answers, /stop, /children, /goal, /x gets help", async () => {
+    await attach();
+    deliver(message("/status"), message("/stop@flock27_bot"), message("/children"), message("/goal"), message("/frobnicate"));
+    await until(() => replies().length === 5);
+    assert.deepEqual(replies().slice(0, 4), ["🦆 flock on · 1 open", "⏹ Stopped the lead's turn.", "◆5 api · active", "active: Ship v2"]);
+    assert.match(replies()[4], /^Commands: \/status · \/stop · \/children · \/goal/);
+    assert.deepEqual(calls, ["stop"]);
+  });
+
+  it("what waited in the inbox when it attached is listed, not acted on", async () => {
+    nextId = 6000;
+    await attach([message("old one"), message("/stop"), press("a:abcdef:y")]);
+    assert.ok(notes.some((note) => /^Telegram: 3 messages arrived while this session was closed \(not acted on\):\n  old one\n  \/stop/.test(note)), notes.join("\n"));
+    await sleep(200);
+    assert.deepEqual(calls, []);
+    assert.equal(callbackAnswers().length, 0);
+    deliver(message("new one"));
+    await until(() => calls.length === 1);
+    assert.deepEqual(calls, ["steer new one"]);
+  });
+
+  it("an update of another topic, or from another user, is never acted on", async () => {
+    await attach();
+    const other = message("from the other topic");
+    other.message.message_thread_id = thread + 1;
+    deliver(other, press("a:abcdef:y", 66), message("stranger", { from: { id: 66 } }));
+    await sleep(300);
+    assert.deepEqual(calls, []);
+    assert.equal(callbackAnswers().length, 0);
+    assert.match(readFileSync(join(dir, "telegram.log"), "utf8"), /not this session's topic/);
+  });
+
+  it("a revoked pairing: nothing is read or acted on, nothing is sent", async () => {
+    await attach();
+    clearPairing(dir);
+    const before = api.requests.length;
+    deliver(message("after revoke"), press("a:abcdef:y"));
+    await sleep(300);
+    assert.deepEqual(calls, []);
+    assert.equal(api.requests.length, before);
+    assert.equal(session.publishing, false);
+  });
+});
+
+describe("TG-5: first answer wins (the TUI's own dialogs)", () => {
+  /** A dialog that stays open until it is answered (`answer`) or its signal aborts. */
+  const pendingUi = () => {
+    let answer: ((value: unknown) => void) | undefined;
+    let aborted = false;
+    const notes: string[] = [];
+    const ui = {
+      notify: (text: string) => void notes.push(text),
+      custom: (factory: Function) => new Promise((resolve) => {
+        answer = resolve;
+        factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, resolve);
+      }),
+    };
+    return { ui, notes, answer: (value: unknown) => answer?.(value), get aborted() { return aborted; }, set aborted(v) { aborted = v; } };
+  };
+  const alive = () => setInterval(() => {}, 50);
+
+  it("a launch: Telegram first closes the dialog and wins; the TUI first, Telegram hears it's gone", async () => {
+    const keep = alive();
+    const { setDialogTap } = await import("../pi-extension/subagents/approval.ts");
+    const refs: string[] = [];
+    setDialogTap({ open: (_kind, ref) => void refs.push(ref), done: () => {} });
+    try {
+      const tg = pendingUi();
+      const launched = approvePane({ hasUI: true, ui: tg.ui } as any, undefined, "api (repo)", [], "Goal: x");
+      await sleep(250);
+      assert.equal(answerRemote(refs[0], { kind: "approval", yes: true }), "done");
+      assert.equal(answerRemote(refs[0], { kind: "approval", yes: false }), "unknown", "decided: no longer registered");
+      assert.equal(await launched, "Goal: x");
+      assert.ok(tg.notes.some((note) => /answered in Telegram \(yes\)/.test(note)));
+      const tui = pendingUi();
+      const second = approvePane({ hasUI: true, ui: tui.ui } as any, undefined, "web (repo)", [], "Goal: y");
+      await sleep(250);
+      tui.answer("approve");
+      assert.equal(await second, "Goal: y");
+      assert.equal(answerRemote(refs[1], { kind: "approval", yes: false }), "unknown", "the TUI decided: Telegram is too late");
+    } finally {
+      setDialogTap(undefined);
+      clearInterval(keep);
+    }
+  });
+
+  it("a review decision: Telegram's lead decides wins and closes the dialog; a second answer is 'already'", async () => {
+    const keep = alive();
+    const { setDialogTap } = await import("../pi-extension/subagents/approval.ts");
+    const refs: string[] = [];
+    const done: string[] = [];
+    setDialogTap({ open: (_kind, ref) => void refs.push(ref), done: (_ref, text) => void done.push(text) });
+    try {
+      const tg = pendingUi();
+      const decided = askReview({ hasUI: true, ui: tg.ui } as any, { title: "api · order 3", lines: [] });
+      assert.equal(answerRemote(refs[0], { kind: "gate", action: "lead" }), "done");
+      assert.equal(answerRemote(refs[0], { kind: "gate", action: "review" }), "unknown");
+      assert.deepEqual(await decided, { action: "lead" });
+      assert.deepEqual(done, ["✓ answered in Telegram: lead decides"]);
+    } finally {
+      setDialogTap(undefined);
+      clearInterval(keep);
+    }
+  });
+
+  it("the lead's own question: Telegram's answer closes the dialog and is the tool's result; the TUI first, Telegram is too late", async () => {
+    const tg = pendingUi();
+    const run = askUserQuestionTool.execute("call-9", { question: "Which DB?", options: [{ label: "Postgres" }, { label: "SQLite" }] } as any, undefined, undefined, { hasUI: true, mode: "tui", ui: tg.ui });
+    await sleep(50);
+    assert.equal(answerRemote("lead/call-9", { kind: "lead", text: "SQLite", index: 1 }), "done");
+    assert.equal(answerRemote("lead/call-9", { kind: "lead", text: "Postgres", index: 0 }), "already", "the second answer loses");
+    const out = await run;
+    assert.equal(out.content[0].text, "User selected: 2. SQLite");
+    assert.equal(out.details.via, "telegram");
+    const tui = pendingUi();
+    const second = askUserQuestionTool.execute("call-10", { question: "Free?" } as any, undefined, undefined, { hasUI: true, mode: "tui", ui: tui.ui });
+    await sleep(50);
+    tui.answer({ picked: [], typed: "my own words", text: "my own words" });
+    await sleep(0);
+    assert.notEqual(answerRemote("lead/call-10", { kind: "lead", text: "late" }), "done", "the TUI answered first");
+    const result = await second;
+    assert.equal(result.details.via, undefined);
+  });
+
+  it("index.ts: free text is a turn when the lead is idle and a steer while it works; a child's question is answered once", async () => {
+    const pi = createMockExtensionApi();
+    const sent: Array<[string, unknown]> = [];
+    pi.api.sendUserMessage = (text: string, options?: unknown) => void sent.push([text, options]);
+    const index = await import("../pi-extension/subagents/index.ts");
+    index.default(pi.api);
+    const remote = index.__test__.telegramRemote()!;
+    let idle = true;
+    const notes: string[] = [];
+    const ctx: any = { isIdle: () => idle, abort: () => notes.push("abort"), ui: { notify: (text: string) => notes.push(text) }, sessionManager: pi.lead.ctx.sessionManager, cwd: process.cwd() };
+    const actions = remote(ctx);
+    actions.steer("first");
+    idle = false;
+    actions.steer("second");
+    assert.deepEqual(sent, [["first", undefined], ["second", { deliverAs: "steer" }]]);
+    assert.equal(actions.stop(), "🛑 Stopped the lead's turn.");
+    assert.deepEqual(notes, ["abort"]);
+    assert.equal(actions.answer("ghost/q-1", { kind: "question", text: "x" }), "unknown");
+    assert.match(actions.order("ghost", "do it")!, /isn't running/);
+    pi.fire("session_shutdown", { reason: "reload" });
+  });
+});
+
+describe("TG-5: a proxy's 5xx", () => {
+  it("says the proxy or Telegram failed, not to check baseUrl; the hint stays for api.telegram.org and a filter's 403", async () => {
+    const api = await fakeBotApi();
+    try {
+      api.on("getMe", () => ({ status: 502, text: "<html>bad gateway</html>" }));
+      const host = new URL(api.baseUrl).host;
+      const error = await createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("getMe").then(() => assert.fail("no throw"), (e) => e as Error);
+      assert.equal(error.message, `Telegram getMe: ${host} answered HTTP 502: the proxy or Telegram failed (details in telegram.log)`);
+      api.on("getMe", () => ({ status: 403, text: "<html>Blocked</html>" }));
+      const blocked = await createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("getMe").then(() => assert.fail("no throw"), (e) => e as Error);
+      assert.match(blocked.message, /answered HTTP 403 \(not a Bot API reply\): is flock\.telegram\.baseUrl set to your proxy\? \(config\.json\)$/);
+      api.on("getMe", () => ({ status: 404, text: "not found" }));
+      const plain = await createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("getMe").then(() => assert.fail("no throw"), (e) => e as Error);
+      assert.equal(plain.message, `Telegram getMe: ${host} answered HTTP 404 (not a Bot API reply)`);
+    } finally {
+      await api.close();
+    }
+  });
+});

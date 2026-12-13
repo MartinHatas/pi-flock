@@ -128,8 +128,13 @@ export function createBotClient(options: {
     try {
       return { reply: JSON.parse(text) as BotReply, status: response.status };
     } catch {
-      // TG-3b: a filter or a wrong host answers with a page of its own: say which host, and where it is set.
-      throw fail(method, `${new URL(base).host} answered HTTP ${response.status} (not a Bot API reply): is flock.telegram.baseUrl set to your proxy? (config.json)`, response.status);
+      // TG-3b: a filter or a wrong host answers with a page of its own: say which host, and where it is set. TG-5: a 5xx
+      // is the proxy or Telegram failing, not a wrong setting; the hint is for api.telegram.org (unproxied) or a filter's 403.
+      const host = new URL(base).host;
+      const status = response.status;
+      if (status >= 500) throw fail(method, `${host} answered HTTP ${status}: the proxy or Telegram failed (details in telegram.log)`, status);
+      const hint = host === "api.telegram.org" || (status === 403 && /<html|<!doctype/i.test(text));
+      throw fail(method, `${host} answered HTTP ${status} (not a Bot API reply)${hint ? ": is flock.telegram.baseUrl set to your proxy? (config.json)" : ""}`, status);
     }
   }
 

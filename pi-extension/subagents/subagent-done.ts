@@ -98,6 +98,8 @@ export default function (pi: ExtensionAPI) {
   // The model error that failed the last turn (`model error: …`), for the failed card.
   let failedText: string | undefined;
   let dialogsOpen = 0;
+  /** TG-5: the in-pane questions open now, by id: each closes its dialog with an answer the lead sent (from Telegram). */
+  const paneQuestions = new Map<string, (text: string) => void>();
   let phaseBeforeDialog: ChildPhase = "working";
   let scopedGoal = process.env.PI_SUBAGENT_GOAL ?? "";
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
@@ -364,6 +366,13 @@ export default function (pi: ExtensionAPI) {
       pi.sendMessage({ customType: "orchestrator_info", content: formatInboxMessage(info), display: true }, { deliverAs: "nextTurn" });
     }
     const answers = messages.filter((message) => message.kind === "answer");
+    // TG-5: an answer for a question open in this pane's dialog answers that dialog, not the model.
+    for (const answer of [...answers]) {
+      const close = answer.re ? paneQuestions.get(answer.re) : undefined;
+      if (!close) continue;
+      close(answer.text);
+      answers.splice(answers.indexOf(answer), 1);
+    }
     // One user message per tick: several sends in one tick race each other.
     if (answers.length) {
       pi.sendUserMessage(answers.map(formatInboxMessage).join("\n\n"), { deliverAs: idle ? "followUp" : "steer" });
@@ -653,9 +662,19 @@ export default function (pi: ExtensionAPI) {
     // TG-4: the choices' labels go along, so the lead's Telegram topic can offer them as buttons.
     note({ state: "asked-user", id, question: question.question, ...(question.options?.length ? { options: question.options.map((option) => option.label) } : {}) });
     let answer: string | undefined;
+    // TG-5: an answer from the lead for this question (sent from its Telegram topic) closes the dialog and is the answer.
+    const fromLead = new AbortController();
+    let leadAnswer: string | undefined;
+    paneQuestions.set(id, (text) => {
+      leadAnswer = text;
+      fromLead.abort();
+      ui.notify?.(`${id}: answered in Telegram`, "info");
+    });
     try {
-      answer = await askInPane(ui, question, signal);
+      answer = await askInPane(ui, question, signal ? AbortSignal.any([signal, fromLead.signal]) : fromLead.signal);
+      if (answer === undefined && leadAnswer !== undefined) answer = leadAnswer;
     } finally {
+      paneQuestions.delete(id);
       if (!--dialogsOpen) goalState = phaseBeforeDialog;
       publishPhase();
       refreshProgress();

@@ -114,7 +114,7 @@ describe("TG-4: what the topic gets", () => {
     assert.equal(edits()[0].params.text, "🛂 Launch api (repo)?\n\n✓ approved in TUI");
   });
 
-  it("a review-gate decision rings with review / skip / leave to me", async () => {
+  it("a review-gate decision rings with review / skip / lead decides (wo-12: 👔, g:<key>:lead)", async () => {
     await on();
     telegramOut.ask("gate", "review-3", "🙋 Review api · wo-2?");
     await until(() => sent().length === 1);
@@ -122,7 +122,7 @@ describe("TG-4: what the topic gets", () => {
     assert.deepEqual(sent()[0].params.reply_markup.inline_keyboard, [[
       { text: "🦉 review", callback_data: `g:${key}:review` },
       { text: "⏭ skip", callback_data: `g:${key}:skip` },
-      { text: "🙋 leave to me", callback_data: `g:${key}:user` },
+      { text: "👔 lead decides", callback_data: `g:${key}:lead` },
     ]]);
     assert.equal(outbox()[key].kind, "gate");
   });

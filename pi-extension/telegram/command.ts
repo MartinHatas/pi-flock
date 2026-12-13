@@ -5,6 +5,7 @@ import { getToken, tokenKnown, type Token } from "./token.ts";
 import { telegramChanged, telegramFailing } from "./health.ts";
 import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
+import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, LeadQuestion, OpenQuestion } from "./publisher.ts";
 
 /**
@@ -40,6 +41,10 @@ export type TelegramDeps = {
   cardEveryMs?: number;
   /** TG-4: the send queue's spacing and bound (tests). */
   publish?: { gapMs?: number; max?: number };
+  /** TG-5: what the topic's input does (index.ts, lead only). */
+  remote?: RemoteActions;
+  /** TG-5: how often the inbox is read while publishing (tests). */
+  inboxEveryMs?: number;
 };
 
 /** This lead session's topic, once on or saved. */
@@ -65,7 +70,7 @@ export const telegramOut = {
   lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
   reply: (markdown: string) => out()?.reply(markdown),
-  event: (text: string) => out()?.event(text),
+  event: (text: string, child?: string) => out()?.event(text, child),
 };
 
 /** The running pair attempt: one at a time, a new pair or a revoke stops it. */
@@ -138,7 +143,7 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   if (found.source === "none") return `No Telegram bot token. ${found.help}`;
   const binding = new PairingBinding(dir, pairing);
   const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
-  const session = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding });
+  const session = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs });
   binding.onLost(() => {
     // Gone for good: a later `on` makes a new session under the new pairing (another chat gets another topic).
     if (topicSession === session) topicSession = undefined;

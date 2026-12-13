@@ -1,6 +1,6 @@
 # Telegram
 
-Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card) and TG-4 (events out) are built; the rest is the spec.
+Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card), TG-4 (events out) and TG-5 (messages in) are built; the rest is the spec.
 
 - [Setup](#setup)
 - [Commands](#commands)
@@ -214,7 +214,7 @@ While a session publishes (`/fl telegram on`), flock sends its topic:
 | A child's question to you (in its pane, or routed through the lead) | rings | `❓ api: Ship v1 or v2?` | one per choice (at most 8, labels cut to 40 characters), then `✍ reply` |
 | The lead's own question (`ask_user_question`) | rings | `❓ lead: Which DB?` and its details (cut to 800 characters) | one per choice, then `✍ reply` (several picks show as plain buttons for now) |
 | A launch approval waiting in the TUI | rings | `🛂 Launch api (repo)?`, its details, `Work order: <first line>` | `✅ yes` `❌ no` |
-| A review-gate decision waiting in the TUI (`ask`) | rings | `🙋 Review api · order 3?` and the summary lines | `🦉 review` `⏭ skip` `🙋 leave to me` |
+| A review-gate decision waiting in the TUI (`ask`) | rings | `🙋 Review api · order 3?` and the summary lines | `🦉 review` `⏭ skip` `👔 lead decides` |
 | The lead's reply at the end of a run (once it has settled: a retry's earlier text doesn't go) | rings | the Markdown as Telegram HTML (bold, italic, code, pre, http(s) links, headings as bold; the rest escaped); plain text if Telegram refuses it | none |
 | Every other flock event (reports, verdicts, closes, failures, goal and gate notes…) | silent | the Feed's line and quip, plain: `api ✓ reported done on order 3 · feat/x@abc1234` | none |
 
@@ -237,13 +237,39 @@ Every message with buttons gets a short key (6 random base-36 characters) and, o
 | a choice / `✍ reply` | `q:<key>:<index>` / `q:<key>:reply` | `<child>/<q-N>` |
 | the lead's choice / `✍ reply` | `u:<key>:<index>` / `u:<key>:reply` | `lead/<toolCallId>` (this process's `ask_user_question`) |
 | `✅ yes` / `❌ no` | `a:<key>:y` / `a:<key>:n` | `launch-<n>` (this process's launch dialog) |
-| `🦉 review` / `⏭ skip` / `🙋 leave to me` | `g:<key>:review` / `g:<key>:skip` / `g:<key>:user` | `review-<n>` (this process's review dialog) |
+| `🦉 review` / `⏭ skip` / `👔 lead decides` | `g:<key>:review` / `g:<key>:skip` / `g:<key>:lead` (`g:<key>:user`, the TG-4 label's, still means lead) | `review-<n>` (this process's review dialog) |
 
 `open: false` means it was settled (`resolution` says how): a late press gets "already answered". Keys keep callback_data far under Telegram's 64 bytes whatever the child names and ids; anything longer is refused before it is sent. A new run marks approvals, gates and lead questions left open by an earlier one `✗ no longer waiting` (and drops any entry without a `messageId` an older version wrote). The newest 500 entries are kept.
 
+- `options`: a question's choice labels (`q:`/`u:` presses name them by index).
+- `kind: "event"`: a silent line about a child (`ref` the child, closed): a reply to it goes to that child.
 - `thread`: the topic the message went to. When the topic is replaced (deleted in Telegram, a new one made), its open entries are closed `✗ topic replaced` without an edit, and an open child question is sent again to the new topic.
 - `edited`: `false` while a settlement edit is owed. Owed edits survive `off` (the queue keeps them), a reload and a failure: the next reconcile or the next run sends them. A saved topic that is off still has its publisher, so settlements while off still edit.
 - A child question to you routed through the lead (not asked in its pane) comes back after a reload from the lead's session, choices included, unless an answer or another send settled it; so the first reconcile neither closes its message nor misses sending it.
+
+## Messages in (TG-5)
+
+While a session publishes, it reads its inbox (the poller files the paired user's updates there by topic) every 0.5 s and acts on each update as the TUI would:
+
+| In the topic | What happens |
+| --- | --- |
+| Text | Goes to the lead as your message: a new turn when it is idle, a steer while it works (Enter while it works in the TUI). Reactions: 👀 when read, 👍 when delivered. |
+| A reply to a message about a child (an event line naming it, or a question of it already settled) | An order to that child through the `subagent_message` path; the TUI shows `↪ from Telegram → api: …`. A child that isn't running: the topic says so. |
+| A reply to an open question (a child's, or the lead's own) | Its answer. |
+| A choice button (`q:`, `u:`) | Its answer; `✍ reply` answers `reply to this message with your answer` and waits for that reply. |
+| `✅ yes` / `❌ no` (`a:`) | Approves or declines the launch, as the dialog would. |
+| `🦉 review` / `⏭ skip` / `👔 lead decides` (`g:`) | The review decision, as the REVIEW? dialog's Enter, `s` and `l`. |
+| `/status` | Refreshes the card and answers with a summary. |
+| `/stop` | Stops the lead's turn, like Esc. |
+| `/children` | The children with their states. |
+| `/goal` | The objective and its checks. |
+| any other `/command` | A short help. |
+
+- **First answer wins.** Each launch approval, review decision and lead question takes one decision, by the TUI dialog or by Telegram, whichever is first; the dialog still open closes itself and the TUI notes `answered in Telegram`. A child's question is answered once: its open entry in the lead is the lock, whatever answers it (the dashboard, the lead, Telegram). The loser sees `already answered: <how>` (a button press gets it as an alert). A question asked in a child's pane is answered there: the lead sends the answer, the child closes the dialog with it.
+- **Settled from Telegram**, a message is edited to `✓ answered in Telegram: <answer>` without its keyboard; the press gets a short toast (`✓ v2`).
+- **Settled already, or gone** (an earlier run's dialog, an unknown key): an alert `already answered: …` or `no longer waiting`, nothing done, and its buttons go.
+- **Not acted on:** what waited in the inbox when the session attached (a resume, a reload, `on` after `off`) is listed in the TUI as `n messages arrived while this session was closed (not acted on)`; an update from another topic, another user or another chat; anything once the session's pairing no longer holds (rv-33): then it stops reading.
+- **What the lead reads:** your message as you wrote it, no `[via Telegram]` prefix: the channel doesn't change what you mean, its reply reaches the phone anyway, and the transcript stays the same as a typed one.
 
 ## Slices
 
@@ -253,5 +279,5 @@ Every message with buttons gets a short key (6 random base-36 characters) and, o
 | TG-2 | Shared poller: lock with heartbeat, takeover, routing by `message_thread_id` to session inboxes, dropped-update log, pairing on the poller. |
 | TG-3 | Lifecycle and pinned card: `/fl telegram on\|off`, topic per session, resume, summary and close at the end (built). |
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters (built). |
-| TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins. |
+| TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins (built). |
 | TG-6 | Extras: reactions, state in topic names, details button, diffs as files. |

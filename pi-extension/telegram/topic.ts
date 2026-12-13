@@ -5,6 +5,7 @@ import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { Publisher } from "./publisher.ts";
+import { Consumer, type RemoteActions } from "./consumer.ts";
 import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
 
@@ -85,6 +86,10 @@ export type TopicOptions = {
    * holds (a revoke or a re-pair in any lead), this session stops publishing for good.
    */
   binding?: PairingBinding;
+  /** TG-5: what the topic's input does (index.ts); without it the topic only publishes. */
+  remote?: RemoteActions;
+  /** How often the inbox is read while publishing (TG-5; at most 1 s). */
+  inboxEveryMs?: number;
 };
 
 export class TopicSession {
@@ -101,6 +106,8 @@ export class TopicSession {
   private trailing?: ReturnType<typeof setTimeout>;
   /** TG-4: this topic's send queue; kept across off and on in this process. */
   private publisher?: Publisher;
+  /** TG-5: reads the topic's input while publishing. */
+  private consumer?: Consumer;
   /** The `on()` in flight: a second caller (a re-attach racing a typed `on`) gets the same one (rv-27). */
   private starting?: Promise<string>;
 
@@ -196,6 +203,20 @@ export class TopicSession {
     this.save();
     this.active = true;
     this.ensurePublisher();
+    // TG-5: while publishing, its input is read too; what waited in the inbox is listed, not acted on.
+    if (this.o.remote && !this.consumer) {
+      this.consumer = new Consumer({
+        client: this.o.client, dir, sessionId: host.sessionId, chatId: this.o.chatId, thread: () => this.state!.threadId, publisher: this.publisher!,
+        actions: this.o.remote, holds: () => this.o.binding?.holds() !== false, refreshCard: () => this.refresh(), notify: this.o.notify, everyMs: this.o.inboxEveryMs,
+      });
+      this.consumer.start();
+    }
+  }
+
+  /** TG-5: stop reading the topic's input (off, a reload, a quit, a changed pairing). */
+  private stopConsumer(): void {
+    this.consumer?.stop();
+    this.consumer = undefined;
   }
 
   /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
@@ -219,6 +240,7 @@ export class TopicSession {
   async off(): Promise<string> {
     if (!this.state?.enabled) return "Telegram: publishing is already off.";
     this.stopTimers();
+    this.stopConsumer();
     this.publisher?.clear();
     this.state = { ...this.state, enabled: false };
     this.save();
@@ -234,6 +256,7 @@ export class TopicSession {
   /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
   async close(): Promise<void> {
     this.stopTimers();
+    this.stopConsumer();
     const state = this.state;
     if (!state) return;
     const { client, chatId, host, dir } = this.o;
@@ -259,6 +282,7 @@ export class TopicSession {
   /** A reload or a session switch: stop here, keep the topic open; what is queued is dropped. */
   stop(): void {
     this.stopTimers();
+    this.stopConsumer();
     this.publisher?.stop();
     this.active = false;
   }

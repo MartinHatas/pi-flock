@@ -45,10 +45,10 @@ export function eventMessage(event: FlockEvent, events: readonly FlockEvent[] = 
 }
 
 /** rv-29: how the lead's own question (ask_user_question) ended, from its tool result. */
-export function leadAnswerText(result: { details?: { status?: string; picked?: Array<{ label: string }>; typed?: string } } | undefined, isError = false): string {
+export function leadAnswerText(result: { details?: { status?: string; picked?: Array<{ label: string }>; typed?: string; via?: string } } | undefined, isError = false): string {
   const details = result?.details;
   if (isError || !details?.status) return "✗ no longer waiting";
   if (details.status !== "answered") return "✗ cancelled in TUI";
   const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
-  return `✓ answered in TUI${answer ? `: ${answer}` : ""}`;
+  return `✓ answered in ${details.via === "telegram" ? "Telegram" : "TUI"}${answer ? `: ${answer}` : ""}`;
 }
