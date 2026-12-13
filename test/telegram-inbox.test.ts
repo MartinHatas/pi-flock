@@ -22,8 +22,8 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     api = await fakeBotApi();
     dir = join(mkdtempSync(join(tmpdir(), "flock-tg2-")), "telegram");
     savePairing(dir, { userId: 42, chatId: 42, username: "hat", pairedAt: new Date().toISOString() });
-    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a" });
-    registerTopic(dir, 12, { sessionId: "s2", cwd: "/r/b", title: "ABC-2 · b" });
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a", chatId: 42 });
+    registerTopic(dir, 12, { sessionId: "s2", cwd: "/r/b", title: "ABC-2 · b", chatId: 42 });
     closeTopic(dir, 12);
   });
   afterEach(async () => {
@@ -37,8 +37,8 @@ describe("Telegram routing and inboxes (TG-2)", () => {
 
   it("routes: registerTopic opens, closeTopic closes, one 0600 file each (rv-35); an older topics.json still reads, a route file wins", () => {
     assert.deepEqual(readTopics(dir), {
-      11: { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a", state: "open" },
-      12: { sessionId: "s2", cwd: "/r/b", title: "ABC-2 · b", state: "closed" },
+      11: { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a", state: "open", chatId: 42 },
+      12: { sessionId: "s2", cwd: "/r/b", title: "ABC-2 · b", state: "closed", chatId: 42 },
     });
     assert.equal(mode(join(dir, "topics", "11.json")), 0o600);
     assert.equal(mode(join(dir, "topics")), 0o700);
@@ -143,8 +143,19 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     assert.ok(!log.includes("secret"));
   });
 
+  it("rv-36: a route of another chat, or one without its chat (from before), routes nothing", async () => {
+    registerTopic(dir, 21, { sessionId: "other-chat", cwd: "/r/o", title: "o", chatId: 99 });
+    writeFileSync(join(dir, "topics.json"), JSON.stringify({ 22: { sessionId: "legacy", cwd: "/r/l", title: "l", state: "open" } }));
+    api.push(topicMessage("into 21", 21));
+    api.push(topicMessage("into 22", 22));
+    run();
+    await until(() => lines(inbox(UNROUTED)).length === 2);
+    assert.equal(existsSync(inbox("other-chat")), false);
+    assert.equal(existsSync(inbox("legacy")), false);
+  });
+
   it("a session id that isn't a safe file name is never a path", async () => {
-    registerTopic(dir, 13, { sessionId: "../../evil", cwd: "/r/c", title: "c" });
+    registerTopic(dir, 13, { sessionId: "../../evil", cwd: "/r/c", title: "c", chatId: 42 });
     api.push(topicMessage("x", 13));
     run();
     await until(() => lines(inbox(UNROUTED)).length === 1);

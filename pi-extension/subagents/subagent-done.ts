@@ -244,6 +244,8 @@ export default function (pi: ExtensionAPI) {
   let awaitingAnswer = false;
   // Ids (`q-N`) of the questions still waiting for an answer.
   let pendingQuestions = new Set<string>();
+  /** rv-36: per answer message sent to the model (oldest first), the `re` of each answer in it. */
+  const sentAnswers: Array<Array<string | undefined>> = [];
   // Persistent (non-auto-exit) children report each orchestrator-initiated turn
   // back via a `${sessionFile}.reports/` queue and stay open. The first turn is
   // the orchestrator's task; later turns count only when submitted from the
@@ -366,15 +368,19 @@ export default function (pi: ExtensionAPI) {
       pi.sendMessage({ customType: "orchestrator_info", content: formatInboxMessage(info), display: true }, { deliverAs: "nextTurn" });
     }
     const answers = messages.filter((message) => message.kind === "answer");
-    // TG-5: an answer for a question open in this pane's dialog answers that dialog, not the model.
+    // TG-5: an answer for a question open in this pane's dialog answers that dialog, not the model. rv-36: one marked
+    // for the pane (sent from Telegram) never reaches the model: its dialog was settled here first (the user answered in
+    // the pane), so it is dropped; the dialog's own `user-answered` note already told the lead who won.
     for (const answer of [...answers]) {
       const close = answer.re ? paneQuestions.get(answer.re) : undefined;
-      if (!close) continue;
-      close(answer.text);
+      if (!close && !answer.pane) continue;
+      close?.(answer.text);
       answers.splice(answers.indexOf(answer), 1);
     }
     // One user message per tick: several sends in one tick race each other.
     if (answers.length) {
+      // rv-36: the `re` of what this message answers, for the input handler (never read back from its text).
+      sentAnswers.push(answers.map((answer) => answer.re));
       pi.sendUserMessage(answers.map(formatInboxMessage).join("\n\n"), { deliverAs: idle ? "followUp" : "steer" });
       if (idle) inboxStartingAt = Date.now();
       return orders;
@@ -448,7 +454,8 @@ export default function (pi: ExtensionAPI) {
     // though the answer already arrived and was consumed. (The `input` event
     // fires for mid-run steers because prompt() emits it before queueing.)
     // With several questions pending, answers tagged `re q-N` clear only theirs.
-    pendingQuestions = remainingQuestions(text, fromOrchestrator, pendingQuestions);
+    const answered = fromOrchestrator && text.startsWith("[orchestrator answer") ? sentAnswers.shift() : undefined;
+    pendingQuestions = remainingQuestions(answered, fromOrchestrator, pendingQuestions);
     awaitingAnswer = pendingQuestions.size > 0;
   });
 
@@ -648,7 +655,7 @@ export default function (pi: ExtensionAPI) {
    */
   async function askUserInPane(ui: any, sessionFile: string, question: QueuedQuestion, signal?: AbortSignal) {
     const { id, re } = question;
-    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled"; options?: string[] }) => {
+    const note = (payload: Pick<UserQuestionNote, "state" | "id" | "question"> & { status?: "answered" | "cancelled"; options?: string[]; via?: "lead" }) => {
       try {
         const full = { v: 2, ...(re ? { re } : {}), ...payload } as UserQuestionNote;
         queueReport(sessionFile, { ...full, report: userQuestionLine(full) });
@@ -662,6 +669,7 @@ export default function (pi: ExtensionAPI) {
     // TG-4: the choices' labels go along, so the lead's Telegram topic can offer them as buttons.
     note({ state: "asked-user", id, question: question.question, ...(question.options?.length ? { options: question.options.map((option) => option.label) } : {}) });
     let answer: string | undefined;
+    let viaLead = false;
     // TG-5: an answer from the lead for this question (sent from its Telegram topic) closes the dialog and is the answer.
     const fromLead = new AbortController();
     let leadAnswer: string | undefined;
@@ -672,14 +680,18 @@ export default function (pi: ExtensionAPI) {
     });
     try {
       answer = await askInPane(ui, question, signal ? AbortSignal.any([signal, fromLead.signal]) : fromLead.signal);
-      if (answer === undefined && leadAnswer !== undefined) answer = leadAnswer;
+      if (answer === undefined && leadAnswer !== undefined) {
+        answer = leadAnswer;
+        viaLead = true;
+      }
     } finally {
       paneQuestions.delete(id);
       if (!--dialogsOpen) goalState = phaseBeforeDialog;
       publishPhase();
       refreshProgress();
       // Status only: the answer stays in this child's tool result (A2-2).
-      note({ state: "user-answered", id, question: question.question, status: answer !== undefined ? "answered" : "cancelled" });
+      // rv-36: `via: "lead"` when the lead's answer (from Telegram) closed it: the lead learns which side won.
+      note({ state: "user-answered", id, question: question.question, status: answer !== undefined ? "answered" : "cancelled", ...(viaLead ? { via: "lead" as const } : {}) });
     }
     return {
       content: [{ type: "text" as const, text: answer !== undefined ? `User answered: ${answer}` : "User cancelled the question." }],

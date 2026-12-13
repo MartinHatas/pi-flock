@@ -206,7 +206,7 @@ describe("user questions in the child's own pane (U-8)", () => {
           }),
         },
       };
-      const { tools, fire: fireAll, api } = await loadChildExtension();
+      const { tools, fire: fireAll, api, sentUserMessages } = await loadChildExtension();
       const fire = (event: string, payload: any = {}) => { fireAll(event, payload, ctx); };
       fire("session_start");
       fire("agent_start");
@@ -220,6 +220,8 @@ describe("user questions in the child's own pane (U-8)", () => {
         tmuxLog: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
         reports: () => { const out: any[] = []; deliverReports(process.env.PI_SUBAGENT_SESSION!, (p) => out.push(p)); return out; },
         askDir: () => join(dir, "child.jsonl.ask.d"),
+        /** What went to the child's model as a user message. */
+        sent: () => [...sentUserMessages],
         cleanup: () => {
           // A test that failed with a dialog open would hold the module's one-at-a-time dialog and approval queues.
           for (const { resolve } of dialogs) resolve(undefined);
@@ -292,6 +294,31 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.equal(out.details.answer, "v2 please");
         assert.deepEqual(child.reports().map(({ state, status }: any) => [state, status]), [["accepted", undefined], ["asked-user", undefined], ["user-answered", "answered"]]);
       } finally {
+        child.cleanup();
+      }
+    });
+
+    it("rv-36: answered in the pane first, a later pane answer from Telegram is dropped, never the model's", async () => {
+      const child = await bootUiChild();
+      const alive = setInterval(() => {}, 50);
+      try {
+        const pending = child.ask({ question: "Ship v1 or v2?", audience: "user", options: [{ label: "v1" }, { label: "v2" }] });
+        await settle();
+        child.dialogs[0].component.handleInput("\r");
+        const out = await pending;
+        assert.equal(out.content[0].text, "User answered: v1");
+        const { queueInboxMessage, inboxDir } = await import("../pi-extension/subagents/child-inbox.ts");
+        queueInboxMessage(process.env.PI_SUBAGENT_SESSION!, { v: 2, id: "m-9", kind: "answer", re: "q-1", text: "v2 from the phone", pane: true });
+        const { readdirSync } = await import("node:fs");
+        for (const started = Date.now(); readdirSync(inboxDir(process.env.PI_SUBAGENT_SESSION!)).some((name) => name.endsWith(".json")); await new Promise((resolve) => setTimeout(resolve, 20))) {
+          if (Date.now() - started > 30_000) assert.fail("never taken");
+        }
+        await settle();
+        assert.deepEqual(child.sent(), [], "not a message for the model");
+        const answered = child.reports().find((report: any) => report.state === "user-answered");
+        assert.equal(answered?.via, undefined, "the pane won: its note says so (no via)");
+      } finally {
+        clearInterval(alive);
         child.cleanup();
       }
     });

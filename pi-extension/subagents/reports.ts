@@ -25,7 +25,8 @@ export const MESSAGE_KINDS = ["order", "answer", "info", "cancel"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /** One inbox line (v2 only). */
-export type InboxMessage = { v?: 2; id?: string; kind: MessageKind; re?: string; text: string };
+/** `pane` (TG-5 rv-36): an answer for a question asked in the child's pane (from Telegram): it answers that dialog, or is dropped once the dialog was settled; never a model message. */
+export type InboxMessage = { v?: 2; id?: string; kind: MessageKind; re?: string; text: string; pane?: true };
 
 /** Child → parent payloads in `.reports/`: an ack, a terminal report, or a takeover notice. */
 export type OrderAck = { v: 2; re: string; state: "accepted" };
@@ -66,7 +67,7 @@ export type OrderTakeover = { v: 2; re: string; state: "takeover"; report: strin
  */
 export type UserQuestionNote =
   | { v: 2; re?: string; state: "asked-user"; id: string; question: string; report: string; options?: string[] }
-  | { v: 2; re?: string; state: "user-answered"; id: string; question: string; status: "answered" | "cancelled"; report: string };
+  | { v: 2; re?: string; state: "user-answered"; id: string; question: string; status: "answered" | "cancelled"; report: string; via?: "lead" };
 
 /** The note line, from the id, order, question and status only: any other field a child sends is ignored. */
 export function userQuestionLine(note: UserQuestionNote): string {
@@ -108,7 +109,7 @@ export function parseInboxLine(line: string): InboxMessage | null {
   const id = str(raw.id);
   const re = str(raw.re);
   if (kind === "cancel" ? !re : !raw.text.trim()) return null;
-  return { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text: raw.text };
+  return { v: 2, ...(id ? { id } : {}), kind, ...(re ? { re } : {}), text: raw.text, ...(kind === "answer" && re && raw.pane === true ? { pane: true as const } : {}) };
 }
 
 /** Messages from raw inbox JSONL; a malformed line is skipped, not the whole batch. */

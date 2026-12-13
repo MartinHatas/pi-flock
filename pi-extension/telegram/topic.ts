@@ -109,6 +109,8 @@ export class TopicSession {
   private lastText?: string;
   private lastEditAt = 0;
   private lastPinAt = 0;
+  /** rv-36: bumped by stop, off and close; a start under way that sees it change ends there. */
+  private life = 0;
   private editing = false;
   private lastNoticeAt = -Infinity;
   private timer?: ReturnType<typeof setInterval>;
@@ -173,21 +175,29 @@ export class TopicSession {
   private async start(announce: boolean): Promise<string> {
     const { host } = this.o;
     if (this.active && this.state?.enabled) return `Telegram: already on, topic ${this.state.title} (#${this.state.threadId}).`;
+    // rv-36: a stop, off or quit while this start awaits Telegram ends it: nothing is enabled, read or timed after it.
+    const life = this.life;
+    const ended = () => life !== this.life;
+    const stopped = "Telegram: stopped before publishing started.";
     let resumed = false;
     if (this.state) resumed = await this.reuse(this.state, announce);
+    if (ended()) return stopped;
     if (!resumed) await this.create();
+    if (ended()) return stopped;
     this.enable();
     try {
       await this.writeCard(cardHtml(host.card()));
     } catch (error) {
       // A quiet re-attach doesn't probe the topic: the card finds out it's gone, and a new topic takes its place.
-      if (resumed && gone(error)) {
+      if (resumed && gone(error) && !ended()) {
         resumed = false;
         await this.create();
+        if (ended()) return stopped;
         this.enable();
         await this.writeCard(cardHtml(host.card())).catch((again) => this.problem("card", again));
       } else this.problem("card", error);
     }
+    if (ended()) return stopped;
     clearInterval(this.timer);
     this.timer = setInterval(() => void this.refresh(), this.everyMs);
     this.timer.unref?.();
@@ -249,6 +259,8 @@ export class TopicSession {
 
   /** Stop publishing; topic and mapping stay. The card says so, once. */
   async off(): Promise<string> {
+    // A start under way ends too, even before it enabled anything.
+    this.life++;
     if (!this.state?.enabled) return "Telegram: publishing is already off.";
     this.stopTimers();
     this.stopConsumer();
@@ -266,6 +278,7 @@ export class TopicSession {
 
   /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
   async close(): Promise<void> {
+    this.life++;
     this.stopTimers();
     this.stopConsumer();
     const state = this.state;
@@ -292,6 +305,7 @@ export class TopicSession {
 
   /** A reload or a session switch: stop here, keep the topic open; what is queued is dropped. */
   stop(): void {
+    this.life++;
     this.stopTimers();
     this.stopConsumer();
     this.publisher?.stop();

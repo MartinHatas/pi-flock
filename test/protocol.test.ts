@@ -585,14 +585,14 @@ describe("protocol v2 child inbox (P-1, P-2, P-3, P-8)", () => {
     assert.deepEqual(child.reports().filter((r) => r.state === "report").map(({ re, fields }) => [re, fields]), [["wo-1", { status: "done" }]]);
   });
 
-  it("clears pending questions by id, or all of them for an untagged answer or other input (P-6)", async () => {
+  it("clears pending questions by id, or all of them for an untagged answer or other input (P-6; rv-36: from the inbox's `re`, not the text)", async () => {
     const pending = new Set(["q-1", "q-2", "q-3"]);
-    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-2]\nx", true, pending)], ["q-1", "q-3"]);
-    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-1]\nx\n\n[orchestrator answer re q-3]\ny", true, pending)], ["q-2"]);
-    assert.deepEqual([...remainingQuestions("[orchestrator answer]\nx", true, pending)], []);
-    assert.deepEqual([...remainingQuestions("[orchestrator answer re wo-1]\nx", true, pending)], [], "re naming an order answers everything");
-    assert.deepEqual([...remainingQuestions("[orchestrator order wo-2]\nx", true, pending)], []);
-    assert.deepEqual([...remainingQuestions("[orchestrator answer re q-2]\nx", false, pending)], [], "human input answers everything");
+    assert.deepEqual([...remainingQuestions(["q-2"], true, pending)], ["q-1", "q-3"]);
+    assert.deepEqual([...remainingQuestions(["q-1", "q-3"], true, pending)], ["q-2"]);
+    assert.deepEqual([...remainingQuestions([undefined], true, pending)], [], "an untagged answer answers everything");
+    assert.deepEqual([...remainingQuestions(["wo-1"], true, pending)], [], "re naming an order answers everything");
+    assert.deepEqual([...remainingQuestions(undefined, true, pending)], [], "an order answers everything");
+    assert.deepEqual([...remainingQuestions(["q-2"], false, pending)], [], "human input answers everything");
   });
 
   it("parses report fields from the repo format (P-7)", async () => {

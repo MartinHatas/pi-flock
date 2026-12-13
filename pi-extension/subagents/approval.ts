@@ -215,8 +215,10 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
       resolve(result);
       return true;
     };
+    // rv-36: the caller gave up (its tool call was aborted): settled and unregistered at once, dialog open or not.
+    signal?.addEventListener("abort", () => void settle(undefined), { once: true });
     registerRemote(ref, { answer: (value) => {
-      if (value.kind !== "approval" || !settle(value.yes && task.trim() ? task : undefined, "Telegram")) return false;
+      if (value.kind !== "approval" || signal?.aborted || !settle(value.yes && task.trim() ? task : undefined, "Telegram")) return false;
       remote.abort();
       tell(() => ctx.ui.notify(`${displayText(title)}: answered in Telegram (${value.yes ? "yes" : "no"})`, "info"));
       return true;
@@ -367,8 +369,9 @@ export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Eve
       return true;
     };
     const resolve = (choice: ReviewChoice) => void settle(choice);
+    signal?.addEventListener("abort", () => void settle(ABORTED), { once: true });
     registerRemote(ref, { answer: (value) => {
-      if (value.kind !== "gate" || !settle({ action: value.action }, "Telegram")) return false;
+      if (value.kind !== "gate" || signal?.aborted || !settle({ action: value.action }, "Telegram")) return false;
       remote.abort();
       tell(() => ctx.ui.notify(`Review ${displayText(request.title)}: answered in Telegram (${GATE_WORD[value.action]})`, "info"));
       return true;

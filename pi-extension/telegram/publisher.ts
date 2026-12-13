@@ -42,6 +42,9 @@ type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<voi
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
+/** rv-36: a resolution starting with this is provisional too (an answer sent to a child's pane, not yet taken there). */
+export const PENDING_MARK = "⏳";
+const provisional = (resolution: string | undefined) => resolution === NOT_OPEN || !!resolution?.startsWith(PENDING_MARK);
 /** rv-33: an open entry whose topic was replaced: closed, never edited (its topic is gone). */
 export const TOPIC_REPLACED = "✗ topic replaced";
 
@@ -155,9 +158,9 @@ export class Publisher {
   done(ref: string, resolution: string): void {
     const key = this.openKey(ref);
     if (key) return this.resolveKey(key, resolution);
-    if (resolution === NOT_OPEN) return;
-    for (const entry of this.pending.values()) if (entry.ref === ref && entry.resolution === NOT_OPEN) entry.resolution = resolution;
-    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && entry.resolution === NOT_OPEN && this.current(entry)).at(-1);
+    if (provisional(resolution)) return;
+    for (const entry of this.pending.values()) if (entry.ref === ref && provisional(entry.resolution)) entry.resolution = resolution;
+    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && provisional(entry.resolution) && this.current(entry)).at(-1);
     if (amend) {
       this.write(amend[0], { ...amend[1], resolution, edited: false });
       this.pushEdit(amend[0]);

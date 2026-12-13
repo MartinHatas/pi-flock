@@ -17,15 +17,15 @@ export function nextQuestionId(sessionFile: string): string {
 }
 
 /**
- * Questions still pending after a submitted message. Answers tagged `re q-N` clear only
- * those questions; an answer without `re` (or `re` naming no pending question), any other
- * orchestrator message, and any human input clear all of them.
+ * Questions still pending after a submitted message. rv-36: what it answers comes from the inbox messages behind it
+ * (their structured `re`), never from its text: a quoted `[orchestrator answer re q-1]` in an answer's body (Telegram,
+ * the user, anyone) changes nothing. `answers`: the `re` of each answer in the submitted message (undefined: not
+ * answers). Answers tagged with pending questions clear only those; an answer without `re` (or naming no pending
+ * question), any other orchestrator message, and any human input clear all of them.
  */
-export function remainingQuestions(text: string, fromOrchestrator: boolean, pending: ReadonlySet<string>): Set<string> {
-  if (!fromOrchestrator) return new Set();
-  const answered = [...text.matchAll(/\[orchestrator answer(?: re ([^\]\s]+))?\]/g)].map((match) => match[1]);
-  if (!answered.length || answered.some((re) => !re || !pending.has(re))) return new Set();
-  return new Set([...pending].filter((id) => !answered.includes(id)));
+export function remainingQuestions(answers: ReadonlyArray<string | undefined> | undefined, fromOrchestrator: boolean, pending: ReadonlySet<string>): Set<string> {
+  if (!fromOrchestrator || !answers?.length || answers.some((re) => !re || !pending.has(re))) return new Set();
+  return new Set([...pending].filter((id) => !answers.includes(id)));
 }
 
 /** Everything about the ask_question tool except `execute`, which needs the child's state. */

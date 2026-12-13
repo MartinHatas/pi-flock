@@ -59,7 +59,7 @@ describe("Telegram shared poller (TG-2)", () => {
     pollers = [];
     spans = [];
     savePairing(dir, { userId: 42, chatId: 42, username: "hat", pairedAt: new Date().toISOString() });
-    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open" });
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open", chatId: 42 });
   });
   afterEach(async () => {
     await Promise.all(pollers.map((item) => item.stop()));

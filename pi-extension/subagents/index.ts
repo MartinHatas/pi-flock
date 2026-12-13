@@ -121,7 +121,7 @@ import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
-import { eventMessage, leadAnswerText, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
+import { eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
@@ -1417,10 +1417,23 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const cut = ref.lastIndexOf("/");
       const child = [...runningSubagents.values()].find((item) => item.name === ref.slice(0, cut));
       if (!child) return "unknown";
-      if (!child.questions?.has(ref.slice(cut + 1))) return "already";
-      flockHost.message(ctx, child.name, "answer", value.text, ref.slice(cut + 1));
-      ctx.ui.notify(`↪ from Telegram → ${child.name}: answered ${humanIds(ref.slice(cut + 1))}`, "info");
-      return "done";
+      const id = ref.slice(cut + 1);
+      const question = child.questions?.get(id);
+      if (!question) return "already";
+      ctx.ui.notify(`↪ from Telegram → ${child.name}: answered ${humanIds(id)}`, "info");
+      if (!question.inPane) {
+        flockHost.message(ctx, child.name, "answer", value.text, id);
+        return "done";
+      }
+      // rv-36: asked in its pane: the child decides there (its dialog may have been answered first) and its note says
+      // who won; marked `pane`, the answer never reaches its model.
+      notePaneAnswer(ref, value.text);
+      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true });
+      if ("error" in result.details) {
+        ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
+        return "unknown";
+      }
+      return "sent";
     },
     stop: () => {
       if (ctx.isIdle()) return "The lead is idle: nothing to stop.";
