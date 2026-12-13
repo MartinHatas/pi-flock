@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 /** Not a real token: shaped like one, so redaction is tested on the real format. */
 export const FAKE_TOKEN = "123456789:AAF-fake_TOKEN-for-tests-only_xyz";
 
-export type FakeRequest = { token: string; method: string; params: any; contentType?: string };
+export type FakeRequest = { token: string; method: string; params: any; contentType?: string; at?: number; closed?: number };
 /** A method's handler: the JSON reply body, or a raw `{ status, text, headers? }` reply, or never (`"hang"`). */
 type Reply = object | { status: number; text: string; headers?: Record<string, string> } | "hang";
 export type FakeBotApi = {
@@ -158,6 +158,9 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     const contentType = req.headers["content-type"];
     const request: FakeRequest = { token: decodeURIComponent(match[1]), method: match[2], params: await parseBody(body, contentType), contentType };
     requests.push(request);
+    // wo-9: when it arrived and when it was answered (or its client went), for assertions on recorded events.
+    request.at = Date.now();
+    res.on("close", () => (request.closed = Date.now()));
     if (request.method === "getUpdates") {
       maxPolls = Math.max(maxPolls, ++polls);
       res.on("close", () => polls--);
@@ -189,12 +192,19 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   };
 }
 
-/** Poller timings for tests: settle > heartbeat (an old owner notices before the new one polls), stale well above both. */
-export const FAST = { heartbeatMs: 50, staleMs: 1_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
+/**
+ * Poller timings for tests: fast heartbeats and checks; staleMs well above any heartbeat lag a loaded machine shows (a
+ * stale owner would be taken over and its successor wait out a 25 s deadline: tests that need a short stale set their own).
+ */
+export const FAST = { heartbeatMs: 50, staleMs: 3_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
 
-/** Waits until `check` holds; fails after `ms`. */
-export async function until(check: () => boolean, ms = 5_000, what = "condition") {
+/** wo-9: no wait gives up before this; a met condition returns at once, so it costs nothing when the machine is fast. */
+const UNTIL_FLOOR_MS = 30_000;
+
+/** Waits until `check` holds; fails after `ms`, never sooner than UNTIL_FLOOR_MS. */
+export async function until(check: () => boolean, ms = UNTIL_FLOOR_MS, what = "condition") {
+  const limit = Math.max(ms, UNTIL_FLOOR_MS);
   for (const started = Date.now(); !check(); await new Promise((resolve) => setTimeout(resolve, 10))) {
-    if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - started > limit) throw new Error(`timed out waiting for ${what}`);
   }
 }

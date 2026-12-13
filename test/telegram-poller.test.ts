@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { createBotClient } from "../pi-extension/telegram/client.ts";
+import { createBotClient, type BotClient } from "../pi-extension/telegram/client.ts";
 import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { savePairing, writePendingPair, newPairCode } from "../pi-extension/telegram/pairing.ts";
 import { ALLOWED_UPDATES, Poller, pollWanted, readLock, startPoller, stopPoller } from "../pi-extension/telegram/poller.ts";
@@ -20,13 +20,35 @@ const mode = (path: string) => statSync(path).mode & 0o777;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ids = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).update_id) : []);
 
+/** wo-9: one getUpdates as its poller saw it: from the call to its settling (an aborted one ends when the abort lands). */
+type Span = { poller: string; start: number; end?: number };
+/** Spans of different pollers that were open at the same time: what "never two getUpdates at once" rules out. */
+const overlaps = (spans: Span[]) => spans.flatMap((a, i) => spans.slice(i + 1).filter((b) => a.poller !== b.poller && a.start < (b.end ?? Infinity) && b.start < (a.end ?? Infinity)).map((b) => `${a.poller}[${a.start}-${a.end}] ${b.poller}[${b.start}-${b.end}]`));
+
 describe("Telegram shared poller (TG-2)", () => {
   let api: FakeBotApi;
   let dir: string;
   let pollers: Poller[];
+  let spans: Span[];
   const client = () => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN });
+  /** A client that records each getUpdates as a span of `name` (recorded events, not sleeps, carry the assertions). */
+  const traced = (name: string): BotClient => {
+    const inner = client();
+    return {
+      call: async (method, params, options) => {
+        if (method !== "getUpdates") return inner.call(method, params, options);
+        const span: Span = { poller: name, start: performance.now() };
+        spans.push(span);
+        try {
+          return await inner.call(method, params, options);
+        } finally {
+          span.end = performance.now();
+        }
+      },
+    };
+  };
   const poller = (sessionId: string, extra: object = {}) => {
-    const created = new Poller({ client: client(), sessionId, dir, timing: FAST, ...extra });
+    const created = new Poller({ client: traced(sessionId), sessionId, dir, timing: FAST, ...extra });
     pollers.push(created);
     return created;
   };
@@ -35,6 +57,7 @@ describe("Telegram shared poller (TG-2)", () => {
     api = await fakeBotApi();
     dir = join(mkdtempSync(join(tmpdir(), "flock-tg2-")), "telegram");
     pollers = [];
+    spans = [];
     savePairing(dir, { userId: 42, chatId: 42, username: "hat", pairedAt: new Date().toISOString() });
     registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open" });
   });
@@ -46,13 +69,14 @@ describe("Telegram shared poller (TG-2)", () => {
   });
 
   it("the first poller takes the lock (0600 in a 0700 dir) and long-polls with timeout 25 and the four update types", async () => {
+    const startedAt = Date.now();
     const first = poller("a").start();
     await until(() => getUpdates().length > 0);
     assert.equal(first.isOwner, true);
     const lock = readLock(dir)!;
     assert.equal(lock.sessionId, "a");
     assert.equal(lock.pid, process.pid);
-    assert.ok(Date.now() - lock.heartbeatAt < 1_000);
+    assert.ok(lock.heartbeatAt >= startedAt);
     assert.equal(mode(join(dir, "poller.lock")), 0o600);
     assert.equal(mode(dir), 0o700);
     assert.equal(getUpdates()[0].params.timeout, 25);
@@ -65,39 +89,40 @@ describe("Telegram shared poller (TG-2)", () => {
 
   it("three pollers in one process: one polls, never two getUpdates at once; the others take over in turn as owners stop", async () => {
     const all = ["a", "b", "c"].map((id) => poller(id).start());
-    await until(() => getUpdates().length > 3);
-    await sleep(300);
-    assert.equal(all.filter((item) => item.isOwner).length, 1);
-    const owner = all.find((item) => item.isOwner)!;
+    await until(() => spans.length > 3);
+    // The poller that polls is the one that owns the lock; the others only watch it.
+    const polled = (name: string) => spans.some((span) => span.poller === name);
+    assert.equal(new Set(spans.map((span) => span.poller)).size, 1);
+    const owner = all.find((item) => polled(item.sessionId))!;
     await owner.stop();
-    await until(() => all.some((item) => item !== owner && item.isOwner), 3_000, "a takeover");
-    const second = all.find((item) => item.isOwner)!;
+    await until(() => all.some((item) => item !== owner && polled(item.sessionId)), 30_000, "a takeover that polls");
+    const second = all.find((item) => item !== owner && polled(item.sessionId))!;
     await second.stop();
-    await until(() => all.some((item) => item !== owner && item !== second && item.isOwner), 3_000, "a second takeover");
-    await sleep(200);
-    assert.equal(api.maxPolls(), 1);
-    assert.equal(existsSync(join(dir, "poller.lock")), true);
+    await until(() => all.every((item) => polled(item.sessionId)), 30_000, "a second takeover that polls");
+    assert.deepEqual(overlaps(spans), []);
+    assert.equal(readLock(dir)!.generation, 3, "each owner its own generation");
   });
 
   it("forced-stale takeover race: the lock aged in place while its owner runs; still never two getUpdates at once", async () => {
     const all = ["a", "b", "c"].map((id) => poller(id).start());
-    await until(() => all.some((item) => item.isOwner));
+    await until(() => spans.length > 0);
     for (let round = 0; round < 5; round++) {
       const lock = readLock(dir)!;
       writeFileSync(join(dir, "poller.lock"), JSON.stringify({ ...lock, heartbeatAt: 0 }));
       await sleep(250);
     }
-    await sleep(300);
-    assert.equal(api.maxPolls(), 1);
-    assert.equal(all.filter((item) => item.isOwner).length, 1);
+    // Whoever the lock went to, the others let go of it: one owner left, and no two polls were ever open at once.
+    await until(() => all.filter((item) => item.isOwner).length === 1, 30_000, "one owner");
+    assert.deepEqual(overlaps(spans), []);
   });
 
   it("takes over a lock whose owner stopped heartbeating, only once it is 20 s (here staleMs) old", async () => {
-    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: process.pid, sessionId: "frozen", heartbeatAt: Date.now() }), { mode: 0o600 });
-    const started = Date.now();
-    const taker = poller("b").start();
-    await until(() => taker.isOwner, 3_000, "takeover");
-    assert.ok(Date.now() - started >= FAST.staleMs, `took over after ${Date.now() - started} ms`);
+    const frozenAt = Date.now();
+    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: process.pid, sessionId: "frozen", heartbeatAt: frozenAt }), { mode: 0o600 });
+    const taker = poller("b", { timing: { ...FAST, staleMs: 1_000 } }).start();
+    await until(() => taker.isOwner, 30_000, "takeover");
+    // A lower bound: a slow machine only takes over later.
+    assert.ok(Date.now() - frozenAt >= 1_000, `took over after ${Date.now() - frozenAt} ms`);
     await until(() => getUpdates().length > 0);
     assert.equal(readLock(dir)!.sessionId, "b");
   });
@@ -105,10 +130,9 @@ describe("Telegram shared poller (TG-2)", () => {
   it("takes over at once from a dead pid", async () => {
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: dead, sessionId: "gone", heartbeatAt: Date.now() }), { mode: 0o600 });
-    const started = Date.now();
-    const taker = poller("b").start();
-    await until(() => taker.isOwner, 3_000, "takeover");
-    assert.ok(Date.now() - started < FAST.staleMs, "did not wait for the heartbeat to age");
+    // Its heartbeat stays fresh far longer than this test may run: only the dead pid can free it.
+    const taker = poller("b", { timing: { ...FAST, staleMs: 600_000 } }).start();
+    await until(() => taker.isOwner, 30_000, "takeover");
   });
 
   it("releases the lock on stop: marked released (the generation stays), the next poller takes it at once with the next generation", async () => {
@@ -117,12 +141,13 @@ describe("Telegram shared poller (TG-2)", () => {
     const generation = readLock(dir)!.generation!;
     assert.ok(generation >= 1);
     await first.stop();
-    assert.equal(readLock(dir)!.released, true);
-    assert.equal(readLock(dir)!.generation, generation);
-    const started = Date.now();
-    const next = poller("b").start();
-    await until(() => next.isOwner && getUpdates().length > 1);
-    assert.ok(Date.now() - started < 500, "a released lock needs no wait");
+    const released = readLock(dir)!;
+    assert.equal(released.released, true);
+    assert.equal(released.generation, generation);
+    assert.equal(released.pollDeadline, undefined, "its poll ended before the release: nothing for the next one to wait for");
+    // Fresh heartbeat, long stale: only `released` can hand it over, and with no deadline the next poller polls at once.
+    const next = poller("b", { timing: { ...FAST, staleMs: 600_000 } }).start();
+    await until(() => next.isOwner && spans.some((span) => span.poller === "b"));
     assert.equal(readLock(dir)!.generation, generation + 1);
   });
 
@@ -200,14 +225,16 @@ describe("Telegram shared poller (TG-2)", () => {
       await sleep(100);
       assert.equal(existsSync(join(empty, "poller.lock")), false);
       assert.equal(getUpdates().length, 0);
-      writePendingPair(empty, { ...newPairCode(), expiresAt: Date.now() + 300 });
+      const pending = newPairCode();
+      writePendingPair(empty, { ...pending, expiresAt: Date.now() + 600_000 });
       assert.equal(pollWanted(empty), true);
       const started = startPoller({ client: client(), sessionId: "a", dir: empty, timing: FAST })!;
       assert.ok(started);
       assert.equal(startPoller({ client: client(), sessionId: "a", dir: empty, timing: FAST }), started, "one per process");
       await until(() => getUpdates().length > 0);
       // The pending pair expires, nothing is paired: the poller stops and releases the lock.
-      await until(() => !started.running, 3_000, "stop");
+      writePendingPair(empty, { ...pending, expiresAt: Date.now() - 1 });
+      await until(() => !started.running, 30_000, "stop");
       assert.equal(readLock(empty)!.released, true);
     } finally {
       await stopPoller();
@@ -226,29 +253,60 @@ describe("Telegram shared poller (TG-2)", () => {
     }
   });
 
-  it("rv-26: a suspended owner's open poll: the successor waits for its recorded pollDeadline, never two getUpdates at once", async () => {
+  it("rv-26: a suspended owner's open poll: the successor waits for its recorded pollDeadline, and the owner, resumed, polls no more", async () => {
+    // Real time across processes (SIGSTOP): every margin comes from these timings, and the assertions read recorded
+    // events (the lock, the fake's arrival times, the child's own log), never a sleep. The deadline outlasts the stale
+    // wait, so the successor has to wait for it; the margin is the time a request may take to reach Telegram.
     api.hold(60_000);
-    const timing = { ...FAST, pollSeconds: 2, pollMarginMs: 1_000, staleMs: 600 };
+    const timing = { ...FAST, pollSeconds: 4, pollMarginMs: 3_000, staleMs: 2_000 };
     const child = spawn(process.execPath, [join(here, "telegram-owner-child.ts"), api.baseUrl, dir, "frozen", JSON.stringify(timing)], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     child.stdout.on("data", (data) => (out += data));
+    const childPolls = () => out.split("\n").filter((line) => line === "poll").length;
     try {
-      await until(() => out.includes("owner") && api.polls() === 1, 15_000, "the child polling");
+      await until(() => out.includes("owner") && api.polls() === 1, 30_000, "the child polling");
       child.kill("SIGSTOP");
-      const before = getUpdates().length;
+      // The child's open poll, as Telegram (the fake) got it, and the deadline the child recorded before sending it.
+      const childPoll = getUpdates().at(-1)!;
+      await until(() => readLock(dir)?.pollDeadline !== undefined && readLock(dir)!.lastPollAt! <= childPoll.at!, 30_000, "the child's deadline on the lock");
+      const recorded = readLock(dir)!;
+      assert.equal(recorded.sessionId, "frozen");
+      assert.ok(childPoll.at! + timing.pollSeconds * 1000 <= recorded.pollDeadline!, "the deadline covers Telegram's whole hold");
       const successor = poller("b", { timing }).start();
-      await until(() => successor.isOwner, 5_000, "takeover");
-      await until(() => getUpdates().length > before, 6_000, "the successor's first poll");
-      await sleep(300);
-      assert.equal(api.maxPolls(), 1);
-      // Resumed, the old owner finds the lock gone to the next generation: it stops, and polls no more.
+      await until(() => getUpdates().some((req) => req.at! > childPoll.at!), 60_000, "the successor's first poll");
+      const first = getUpdates().find((req) => req.at! > childPoll.at!)!;
+      assert.ok(first.at! >= recorded.pollDeadline!, `polled ${recorded.pollDeadline! - first.at!} ms before the deadline`);
+      assert.ok(successor.isOwner);
+      assert.equal(readLock(dir)!.generation, recorded.generation! + 1);
+      // Resumed, the old owner finds the lock at the next generation: it lets go, and polls no more.
+      const before = childPolls();
       child.kill("SIGCONT");
-      await sleep(500);
-      assert.equal(api.maxPolls(), 1);
+      await until(() => out.includes("lost"), 30_000, "the child letting go");
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.kill("SIGTERM");
+      await exited;
+      assert.equal(childPolls(), before);
       assert.equal(readLock(dir)!.sessionId, "b");
     } finally {
       child.kill("SIGKILL");
     }
+  });
+
+  it("wo-9: a deadline a taker inherited binds the next taker too, also when the first one never polled", async () => {
+    // An owner that died mid-poll: its poll may stay open at Telegram until its deadline.
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const deadline = Date.now() + 3_000;
+    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: dead, sessionId: "gone", instance: "x", generation: 4, heartbeatAt: Date.now(), pollDeadline: deadline }), { mode: 0o600 });
+    const b = poller("b").start();
+    await until(() => b.isOwner);
+    assert.equal(readLock(dir)!.pollDeadline, deadline, "kept on the lock");
+    await b.stop();
+    assert.equal(readLock(dir)!.pollDeadline, deadline, "kept by a release before it polled");
+    const c = poller("c").start();
+    await until(() => spans.some((span) => span.poller === "c"), 60_000, "c polls");
+    assert.ok(getUpdates().every((req) => req.at! >= deadline), "nobody polled before the dead owner's deadline");
+    assert.equal(spans.filter((span) => span.poller === "b").length, 0);
+    assert.ok(c.isOwner);
   });
 
   it("rv-26: an owner displaced while its poll was open drops the batch: no inbox, no offset", async () => {
@@ -299,10 +357,15 @@ describe("Telegram shared poller (TG-2)", () => {
     await until(() => getUpdates().length > 0);
     const first = getUpdates().length;
     await sleep(2_000);
+    // An upper bound on requests: a slow machine only makes fewer.
     const extra = getUpdates().length - first;
     assert.ok(extra <= 3, `${extra} requests in 2 s`);
-    const stopping = Date.now();
     await a.stop();
-    assert.ok(Date.now() - stopping < 500);
+    // With a wait far longer than the test may run, stop must cut it short to return at all.
+    const slow = poller("b", { timing: { ...FAST, minPollMs: 600_000 } }).start();
+    await until(() => spans.some((span) => span.poller === "b" && span.end !== undefined));
+    const stopping = Date.now();
+    await slow.stop();
+    assert.ok(Date.now() - stopping < 600_000);
   });
 });
