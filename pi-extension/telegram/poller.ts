@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BotClient, TelegramError } from "./client.ts";
 import { createExclusive, logLine, pidAlive, privateDir, readJson, writePrivate } from "./files.ts";
@@ -30,6 +30,11 @@ export const POLLER_TIMING = {
   backoffMs: 1_000,
   maxBackoffMs: 60_000,
   pollSeconds: 25,
+  /**
+   * TG-2b: after this long without an update the offset is dropped and a new epoch begins. Telegram may restart
+   * update ids lower (randomly) after a week without updates; 6 days keeps a margin under that.
+   */
+  offsetTtlMs: 6 * 24 * 3_600_000,
   /** Added to a poll's timeout for its deadline. */
   pollMarginMs: 5_000,
   /** At least this long between polls that came back empty at once (a proxy not long-polling). */
@@ -59,6 +64,21 @@ export type LockInfo = {
 const lockFile = (dir: string) => join(dir, "poller.lock");
 const commitFile = (dir: string) => join(dir, "commit.lock");
 const offsetFile = (dir: string) => join(dir, "offset.json");
+/** offset.json: `{ offset?, epoch?, lastUpdateAt? }`; from before TG-2b, the file's mtime stands in for lastUpdateAt. */
+type OffsetState = { offset?: number; epoch: number; lastUpdateAt: number };
+export function readOffset(dir: string): OffsetState {
+  const saved = readJson<{ offset?: number; epoch?: number; lastUpdateAt?: number }>(offsetFile(dir));
+  let lastUpdateAt = saved?.lastUpdateAt;
+  if (typeof lastUpdateAt !== "number") {
+    try {
+      lastUpdateAt = statSync(offsetFile(dir)).mtimeMs;
+    } catch {
+      lastUpdateAt = Date.now();
+    }
+  }
+  return { ...(typeof saved?.offset === "number" ? { offset: saved.offset } : {}), epoch: typeof saved?.epoch === "number" ? saved.epoch : 0, lastUpdateAt };
+}
+const writeOffset = (dir: string, state: Partial<OffsetState>) => writePrivate(offsetFile(dir), `${JSON.stringify(state)}\n`);
 const writeLock = (dir: string, lock: LockInfo) => writePrivate(lockFile(dir), JSON.stringify(lock));
 
 export function readLock(dir = TELEGRAM_DIR): LockInfo | undefined {
@@ -132,6 +152,9 @@ export class Poller {
   private notBefore = 0;
   private lastPollAt?: number;
   private offset?: number;
+  /** TG-2b: the update_id sequence now (offset.json), and when the last update came. */
+  private epoch = 0;
+  private lastUpdateAt = 0;
   private backoff = 0;
   private conflict = false;
   private conflictNoticed = false;
@@ -221,7 +244,10 @@ export class Poller {
     this.notBefore = taken.notBefore;
     this.owner = true;
     this.backoff = 0;
-    this.offset = readJson<{ offset?: number }>(offsetFile(this.dir))?.offset;
+    const saved = readOffset(this.dir);
+    this.offset = saved.offset;
+    this.epoch = saved.epoch;
+    this.lastUpdateAt = saved.lastUpdateAt;
     this.heartbeat = setInterval(() => void this.beat(), this.t.heartbeatMs);
     this.heartbeat.unref?.();
     return true;
@@ -281,6 +307,14 @@ export class Poller {
       const lock = readLock(this.dir);
       if (!this.isMine(lock)) return false;
       writeLock(this.dir, { ...lock, heartbeatAt: Date.now(), lastPollAt: started, pollDeadline: deadline });
+      // TG-2b: a week without updates and Telegram may count anew, lower: the old offset would swallow the new ids.
+      // Poll without one and take what comes as a new epoch; saved first, so a takeover continues in it.
+      if (this.offset !== undefined && started - this.lastUpdateAt >= this.t.offsetTtlMs) {
+        this.offset = undefined;
+        this.epoch++;
+        writeOffset(this.dir, { epoch: this.epoch, lastUpdateAt: this.lastUpdateAt });
+        this.log(`offset expired after ${Math.round((started - this.lastUpdateAt) / 86_400_000)} days without updates: epoch ${this.epoch}`);
+      }
       return true;
     });
     if (!fenced) return this.lose();
@@ -316,7 +350,8 @@ export class Poller {
       if (!this.isMine(readLock(this.dir))) return undefined;
       const out = this.apply(updates);
       this.offset = updates[updates.length - 1].update_id + 1;
-      writePrivate(offsetFile(this.dir), `${JSON.stringify({ offset: this.offset })}\n`);
+      this.lastUpdateAt = Date.now();
+      writeOffset(this.dir, { offset: this.offset, epoch: this.epoch, lastUpdateAt: this.lastUpdateAt });
       return out;
     });
     if (!replies) return this.lose();
@@ -373,7 +408,7 @@ export class Poller {
       routed.set(target, [...(routed.get(target) ?? []), update]);
       if (topic?.state === "closed" && this.closedReplyDue(thread!)) replies.push({ chat_id: origin(update).chat!.id, message_thread_id: thread, text: CLOSED_REPLY });
     }
-    for (const [name, list] of routed) appendToInbox(this.dir, name, list);
+    for (const [name, list] of routed) appendToInbox(this.dir, name, list, this.epoch);
     return replies;
   }
 

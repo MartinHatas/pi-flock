@@ -156,6 +156,8 @@ describe("TG-4 rv-33", () => {
       telegramOut.done("launch-1", "✓ approved in TUI");
       await runTelegram("off", ui, deps(leadA));
       await until(() => edits().length === 1, 30_000, "the edit");
+      // The fake has the request before the publisher has the reply: `edited` is written once Telegram answered.
+      await until(() => Object.values(outbox("lead-a"))[0]?.edited === true, 30_000, "marked edited");
       const entry = Object.values(outbox("lead-a"))[0];
       assert.deepEqual([entry.open, entry.edited], [false, true]);
     });
@@ -355,5 +357,112 @@ describe("TG-5b", () => {
     assert.equal(readTopics(dir)[thread].state, "open");
     assert.equal(closeTopic(dir, thread, { chatId: 99, sessionId: "lead-new" }), true);
     assert.equal(readTopics(dir)[thread].state, "closed");
+  });
+});
+
+describe("TG-2b (rv-37)", () => {
+  let api: FakeBotApi;
+  let dir: string;
+  let notes: string[];
+  const ui = { notify: (text: string) => void notes.push(text) };
+  const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
+  const host = (sessionId: string): TopicHost & { saves: TopicState[] } => {
+    const saves: TopicState[] = [];
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+  };
+  const WEEK = 7 * 24 * 3_600_000;
+  beforeEach(async () => {
+    api = await fakeBotApi();
+    dir = join(mkdtempSync(join(tmpdir(), "flock-tg2b-")), "telegram");
+    notes = [];
+    telegramOk("topic");
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+  });
+  afterEach(async () => {
+    await stopTelegram("reload");
+    await stopPoller();
+    await api.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+  const message = (thread: number, text: string, updateId: number) => ({ update_id: updateId, message: { message_id: updateId, date: Math.floor(Date.now() / 1000), text, from: { id: 42, is_bot: false, first_name: "Hat" }, chat: { id: 42, type: "private" }, message_thread_id: thread } });
+
+  it("1: after a week without updates Telegram may start lower: that update is delivered once and acted on once", async () => {
+    const { Poller } = await import("../pi-extension/telegram/poller.ts");
+    const { createBotClient } = await import("../pi-extension/telegram/client.ts");
+    const steered: string[] = [];
+    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => "", status: () => "", children: () => "", goal: () => "" };
+    const lead = host("lead-1");
+    const deps: TelegramDeps = { baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: lead, cardEveryMs: 60_000, publish: { gapMs: 20 }, remote, inboxEveryMs: 30 };
+    // A week ago the poller had read up to 4999; the session saw it then.
+    const session = await openTopicSession(deps, ui);
+    await (session as TopicSession).on();
+    const thread = lead.saves.at(-1)!.threadId;
+    const { appendToInbox } = await import("../pi-extension/telegram/inbox.ts");
+    appendToInbox(dir, "lead-1", [message(thread, "a week ago", 4999)] as any);
+    await sleep(200);
+    writeFileSync(join(dir, "offset.json"), JSON.stringify({ offset: 5000, lastUpdateAt: Date.now() - WEEK }));
+    steered.length = 0;
+    // The new sequence starts lower; the old offset would never see it (the fake drops what is below it, as Telegram may).
+    api.push(message(thread, "after the week", 10));
+    const poller = new Poller({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), sessionId: "p", dir, timing: FAST }).start();
+    try {
+      await until(() => steered.length === 1, 30_000, "acted on");
+      await sleep(400);
+      assert.deepEqual(steered, ["after the week"], "once");
+      const lines = readFileSync(join(dir, "inbox", "lead-1.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).update_id);
+      assert.deepEqual(lines.filter((id) => id === 10), [10], "in the inbox once");
+    } finally {
+      await poller.stop();
+      (session as TopicSession).stop();
+    }
+  });
+
+  it("1: no duplicate when a takeover reads the batch again across the reset", async () => {
+    const { Poller } = await import("../pi-extension/telegram/poller.ts");
+    const { createBotClient } = await import("../pi-extension/telegram/client.ts");
+    const { registerTopic, appendToInbox } = await import("../pi-extension/telegram/inbox.ts");
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r", title: "t", chatId: 42 });
+    appendToInbox(dir, "s1", [message(11, "old", 4999)] as any);
+    writeFileSync(join(dir, "offset.json"), JSON.stringify({ offset: 5000, lastUpdateAt: Date.now() - WEEK }));
+    api.push(message(11, "new 1", 10));
+    api.push(message(11, "new 2", 11));
+    const client = () => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN });
+    const a = new Poller({ client: client(), sessionId: "a", dir, timing: FAST }).start();
+    const inbox = () => readFileSync(join(dir, "inbox", "s1.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).update_id);
+    await until(() => inbox().includes(11), 30_000, "routed after the reset");
+    await a.stop();
+    // A crash after the inbox write and before offset.json: the next owner polls the new sequence from its start again.
+    const saved = JSON.parse(readFileSync(join(dir, "offset.json"), "utf8"));
+    writeFileSync(join(dir, "offset.json"), JSON.stringify({ ...saved, offset: undefined }));
+    const b = new Poller({ client: client(), sessionId: "b", dir, timing: FAST }).start();
+    try {
+      await until(() => api.requests.filter((req) => req.method === "getUpdates").some((req) => req.params.offset === undefined && b.isOwner), 30_000);
+      await sleep(400);
+      assert.deepEqual(inbox(), [4999, 10, 11]);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  it("2: a stale lead's `on` that resumes after a re-pair doesn't overwrite the new chat's route", async () => {
+    const { readTopics, registerTopic } = await import("../pi-extension/telegram/inbox.ts");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    api.on("createForumTopic", async (params) => {
+      await gate;
+      api.topics.set(777, { name: params.name, closed: false });
+      return { ok: true, result: { message_thread_id: 777, name: params.name } };
+    });
+    const old = host("lead-old");
+    const session = await openTopicSession({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-old", timing: FAST, topic: old, cardEveryMs: 60_000 }, ui);
+    const starting = (session as TopicSession).on().catch(() => "failed");
+    await until(() => api.requests.some((req) => req.method === "createForumTopic"));
+    // Re-paired meanwhile; the new chat's lead has thread 777 too.
+    savePairing(dir, { userId: 42, chatId: 99, pairedAt: new Date().toISOString() });
+    registerTopic(dir, 777, { sessionId: "lead-new", cwd: "/r/new", title: "new", chatId: 99 });
+    release();
+    await starting;
+    assert.deepEqual([readTopics(dir)[777].sessionId, readTopics(dir)[777].chatId, readTopics(dir)[777].state], ["lead-new", 99, "open"]);
+    (session as TopicSession).stop();
   });
 });

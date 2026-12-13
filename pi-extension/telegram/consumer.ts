@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { BotClient } from "./client.ts";
 import { logLine, readJson } from "./files.ts";
-import { readInbox, threadOf } from "./inbox.ts";
+import { epochOf, readInbox, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, type OutboxEntry, type Publisher } from "./publisher.ts";
 
@@ -74,6 +74,8 @@ export class Consumer {
    */
   private cutoffId = 0;
   private cutoffSec = 0;
+  /** TG-2b: the update_id sequence the cutoff's id belongs to; a later epoch (Telegram restarted ids) is all after it. */
+  private cutoffEpoch = 0;
 
   constructor(options: ConsumerOptions) {
     this.o = options;
@@ -84,7 +86,9 @@ export class Consumer {
     if (this.timer || this.stopped) return;
     this.cutoffSec = Math.floor(Date.now() / 1000);
     try {
-      this.cutoffId = readJson<{ offset?: number }>(join(this.o.dir, "offset.json"))?.offset ?? 0;
+      const saved = readJson<{ offset?: number; epoch?: number }>(join(this.o.dir, "offset.json"));
+      this.cutoffId = saved?.offset ?? 0;
+      this.cutoffEpoch = saved?.epoch ?? 0;
       this.listMissed(readInbox(this.o.sessionId, this.o.dir));
     } catch (error) {
       // Left unread: the first tick lists it (it is before the cutoff).
@@ -113,10 +117,16 @@ export class Consumer {
     this.o.notify([`Telegram: ${texts.length} message${texts.length === 1 ? "" : "s"} arrived while this session was closed (not acted on):`, ...lines, ...(texts.length > 5 ? [`  +${texts.length - 5} more`] : [])].join("\n"), "info");
   }
 
-  /** Before the attach cutoff: see `cutoffId`. A button press has no date of its own: its update_id decides. */
+  /**
+   * Before the attach cutoff: see `cutoffId`. A message's `date` decides when it is older; ids are compared within an
+   * epoch only (TG-2b: after Telegram restarts its ids lower, a new epoch is wholly after the cutoff, never old). A
+   * button press has no date of its own: its (epoch, update_id) decides.
+   */
   private missed(update: Update): boolean {
     const date = (update.message as { date?: number } | undefined)?.date;
-    return update.update_id < this.cutoffId || (typeof date === "number" && date < this.cutoffSec);
+    const epoch = epochOf(update);
+    const before = epoch < this.cutoffEpoch || (epoch === this.cutoffEpoch && update.update_id < this.cutoffId);
+    return before || (typeof date === "number" && date < this.cutoffSec);
   }
 
   /** One read of the inbox; never two at once, and never a rejection (rv-36: a failed read is logged and retried). */

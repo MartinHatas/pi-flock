@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { appendPrivate, logLine, readJson, withFileLockSync, writePrivate } from "./files.ts";
-import { TELEGRAM_DIR, type Update } from "./pairing.ts";
+import { readPairing, TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
  * TG-2: where the shared poller puts allowed updates. A route maps a topic (message_thread_id) to its lead session;
@@ -36,9 +36,17 @@ export function readTopics(dir = TELEGRAM_DIR): Record<string, Topic> {
   return topics;
 }
 
-/** TG-3 writes these when it creates and closes a session's topic: its own file, nobody else's route touched. */
-export function registerTopic(dir: string, threadId: number, topic: Omit<Topic, "state"> & { state?: Topic["state"] }): void {
-  withFileLockSync(routeLock(dir), () => writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: topic.state ?? "open" }, null, 2)}\n`));
+/**
+ * TG-3 writes these when it creates and closes a session's topic: its own file, nobody else's route touched. TG-2b: a
+ * route naming its chat is written only while that chat is still the paired one, checked under the lock (a stale
+ * lead's `on` resuming after a re-pair must not take over the new chat's route with the same thread id). True when written.
+ */
+export function registerTopic(dir: string, threadId: number, topic: Omit<Topic, "state"> & { state?: Topic["state"] }): boolean {
+  return withFileLockSync(routeLock(dir), () => {
+    if (topic.chatId !== undefined && readPairing(dir)?.chatId !== topic.chatId) return false;
+    writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: topic.state ?? "open" }, null, 2)}\n`);
+    return true;
+  });
 }
 
 /**
@@ -70,32 +78,39 @@ function readBytes(file: string): Buffer {
 }
 
 /** The update_id of the last readable complete line, or -1. */
-function lastId(complete: string): number {
+function lastId(complete: string): { id: number; epoch: number } {
   const lines = complete.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
-      const id = (JSON.parse(lines[i]) as Update).update_id;
-      if (typeof id === "number") return id;
+      const update = JSON.parse(lines[i]) as Update;
+      if (typeof update.update_id === "number") return { id: update.update_id, epoch: epochOf(update) };
     } catch {}
   }
-  return -1;
+  return { id: -1, epoch: 0 };
 }
 
 /**
- * Appends updates to `inbox/<name>.jsonl`, skipping update_ids at or below the last one written: delivery is at least
- * once (a takeover may read a batch again), update_ids only grow. An unfinished last line (an append cut short) is cut
+ * TG-2b: the update_id sequence an update belongs to. Telegram may restart update ids lower after a week without
+ * updates; the poller then starts a new epoch (offset.json) and stamps each update it files with it (`flock_epoch`,
+ * absent: 0), so ordering and de-duplication compare (epoch, update_id), never update_id alone.
+ */
+export const epochOf = (update: Update) => (update as { flock_epoch?: number }).flock_epoch ?? 0;
+
+/**
+ * Appends updates to `inbox/<name>.jsonl`, skipping update_ids at or below the last one written in the same epoch:
+ * delivery is at least once (a takeover may read a batch again), update_ids only grow within an epoch (TG-2b). An unfinished last line (an append cut short) is cut
  * off first, so the replay starts on a line of its own. The poller calls it under its commit lock. Returns how many
  * were written.
  */
-export function appendToInbox(dir: string, name: string, updates: Update[]): number {
+export function appendToInbox(dir: string, name: string, updates: Update[], epoch = 0): number {
   const file = inboxFile(dir, name);
   // shortcut: reads the whole inbox each batch; keep a tail read or an index once inboxes reach megabytes.
   const bytes = readBytes(file);
   const complete = bytes.lastIndexOf(0x0a) + 1;
   if (complete < bytes.length) truncateSync(file, complete);
-  const after = lastId(bytes.subarray(0, complete).toString("utf8"));
-  const fresh = updates.filter((update) => update.update_id > after);
-  if (fresh.length) appendPrivate(file, fresh.map((update) => `${JSON.stringify(update)}\n`).join(""));
+  const last = lastId(bytes.subarray(0, complete).toString("utf8"));
+  const fresh = updates.filter((update) => epoch > last.epoch || (epoch === last.epoch && update.update_id > last.id));
+  if (fresh.length) appendPrivate(file, fresh.map((update) => `${JSON.stringify(epoch ? { ...update, flock_epoch: epoch } : update)}\n`).join(""));
   return fresh.length;
 }
 
