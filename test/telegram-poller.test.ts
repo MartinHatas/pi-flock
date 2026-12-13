@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { mock, afterEach, beforeEach, describe, it } from "node:test";
 import { createBotClient, type BotClient } from "../pi-extension/telegram/client.ts";
 import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { savePairing, writePendingPair, newPairCode } from "../pi-extension/telegram/pairing.ts";
@@ -293,20 +293,32 @@ describe("Telegram shared poller (TG-2)", () => {
   });
 
   it("wo-9: a deadline a taker inherited binds the next taker too, also when the first one never polled", async () => {
-    // An owner that died mid-poll: its poll may stay open at Telegram until its deadline.
-    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-    const deadline = Date.now() + 3_000;
-    writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: dead, sessionId: "gone", instance: "x", generation: 4, heartbeatAt: Date.now(), pollDeadline: deadline }), { mode: 0o600 });
-    const b = poller("b").start();
-    await until(() => b.isOwner);
-    assert.equal(readLock(dir)!.pollDeadline, deadline, "kept on the lock");
-    await b.stop();
-    assert.equal(readLock(dir)!.pollDeadline, deadline, "kept by a release before it polled");
-    const c = poller("c").start();
-    await until(() => spans.some((span) => span.poller === "c"), 60_000, "c polls");
-    assert.ok(getUpdates().every((req) => req.at! >= deadline), "nobody polled before the dead owner's deadline");
-    assert.equal(spans.filter((span) => span.poller === "b").length, 0);
-    assert.ok(c.isOwner);
+    // TG-6b: the clock is held (Date only; timers stay real), so no load can push a takeover or a release past the
+    // deadline: it moves only when the test says so, after the second taker has inherited it.
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    try {
+      // An owner that died mid-poll: its poll may stay open at Telegram until its deadline.
+      const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+      const deadline = Date.now() + 3_000;
+      writeFileSync(join(dir, "poller.lock"), JSON.stringify({ pid: dead, sessionId: "gone", instance: "x", generation: 4, heartbeatAt: Date.now(), pollDeadline: deadline }), { mode: 0o600 });
+      const b = poller("b").start();
+      await until(() => b.isOwner);
+      assert.equal(readLock(dir)!.pollDeadline, deadline, "kept on the lock");
+      await b.stop();
+      assert.equal(readLock(dir)!.pollDeadline, deadline, "kept by a release before it polled");
+      const c = poller("c").start();
+      await until(() => c.isOwner);
+      assert.equal(readLock(dir)!.pollDeadline, deadline, "inherited again");
+      await sleep(200);
+      assert.equal(spans.length, 0, "nobody polls before the dead owner's deadline");
+      mock.timers.tick(3_000);
+      await until(() => spans.some((span) => span.poller === "c"), 60_000, "c polls");
+      assert.ok(getUpdates().every((req) => req.at! >= deadline), "nobody polled before the dead owner's deadline");
+      assert.equal(spans.filter((span) => span.poller === "b").length, 0);
+      assert.ok(c.isOwner);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it("rv-26: an owner displaced while its poll was open drops the batch: no inbox, no offset", async () => {

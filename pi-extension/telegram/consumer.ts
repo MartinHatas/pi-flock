@@ -202,7 +202,7 @@ export class Consumer {
   private async button(update: Update, userId: number): Promise<void> {
     const query = update.callback_query as NonNullable<Update["callback_query"]> & { id: string; data?: string; message?: { message_id?: number; chat: { id: number } } };
     if (query.from.id !== userId) return;
-    const answer = (text: string, alert = false) => this.o.client.call("answerCallbackQuery", { callback_query_id: query.id, text: text.slice(0, 200), show_alert: alert });
+    const answer = (text: string, alert = false, signal?: AbortSignal) => this.o.client.call("answerCallbackQuery", { callback_query_id: query.id, text: text.slice(0, 200), show_alert: alert }, signal ? { signal } : undefined);
     const extra = /^([df]):([0-9a-z]{1,16})(?::(less))?$/.exec(query.data ?? "");
     if (extra) return this.eventButton(query.message, extra[1], extra[2], extra[3] === "less", answer);
     const match = /^([quag]):([0-9a-z]{1,16}):(\w+)$/.exec(query.data ?? "");
@@ -245,9 +245,24 @@ export class Consumer {
    * TG-6: an event line's ⓘ details / ▴ less (`d:`) and 🧾 diff (`f:`), with TG-5's checks: the key must be this
    * message's, in this chat; otherwise, or once its event is gone, `no longer available`.
    */
-  private async eventButton(message: { message_id?: number; chat: { id: number } } | undefined, prefix: string, key: string, less: boolean, answer: (text: string, alert?: boolean) => Promise<unknown>): Promise<void> {
-    // rv-38: the press's answer is best effort and never awaited: nothing waits between the last check and the send.
+  private async eventButton(message: { message_id?: number; chat: { id: number } } | undefined, prefix: string, key: string, less: boolean, answer: (text: string, alert?: boolean, signal?: AbortSignal) => Promise<unknown>): Promise<void> {
+    const signal = this.aborter.signal;
+    // An answer that only answers (an alert, an edit's): best effort, never waited for.
     const ack = (text: string, alert = false) => void answer(text, alert).catch((error) => logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`));
+    /**
+     * TG-6b: a file (or the stat) goes only once the press is answered, with this consumer's signal: off, reload, quit
+     * or a changed pairing aborts the answer and the upload, a 429 wait included. A failed answer while still live is
+     * logged and the file goes anyway (Telegram may find a slow press's query too old).
+     */
+    const upload = async (text: string, send: () => void) => {
+      try {
+        await answer(text, false, signal);
+      } catch (error) {
+        if (!this.live()) return;
+        logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`);
+      }
+      if (this.live()) send();
+    };
     const entry = this.o.publisher.entry(key);
     const same = !!entry && entry.kind === "event" && message?.message_id === entry.messageId && message?.chat.id === this.o.chatId;
     if (!entry || !same || entry.event === undefined || !this.live()) return ack("no longer available", true);
@@ -260,22 +275,19 @@ export class Consumer {
       const detail = this.o.actions.detail(entry.ref, entry.event);
       if (!detail) return ack("no longer available", true);
       const full = `${entry.text}\n\n${detail}`;
-      if ([...full].length > TEXT_MAX) {
-        this.o.publisher.document(detail, `${entry.ref}-details.md`, entry.text, entry.messageId);
-        return ack("sent as a file");
-      }
+      if ([...full].length > TEXT_MAX) return upload("sent as a file", () => this.o.publisher.document(detail, `${entry.ref}-details.md`, entry.text, entry.messageId, signal));
       this.o.publisher.showEvent(key, full);
       return ack("details");
     }
     if (!entry.sha) return ack("no longer available", true);
     // git is aborted when this consumer stops (off, reload, quit, a changed pairing).
-    const result = await this.o.actions.diff(entry.ref, entry.sha, this.aborter.signal);
+    const result = await this.o.actions.diff(entry.ref, entry.sha, signal);
     if (!this.live()) return;
     // The press is answered once, with the reason when there is no diff.
     if ("error" in result) return ack(result.error, true);
-    ack("the diff is on its way");
-    if (result.diff === undefined) return this.o.publisher.say(`${result.stat}\n\n${result.note ?? ""}`.trim(), entry.messageId);
-    this.o.publisher.document(result.diff, `${entry.ref}-${entry.sha.slice(0, 7)}.diff`, result.stat, entry.messageId);
+    if (result.diff === undefined) return upload("the diff is over the cap: the stat only", () => this.o.publisher.say(`${result.stat}\n\n${result.note ?? ""}`.trim(), entry.messageId, signal));
+    const diff = result.diff;
+    return upload("the diff is on its way", () => this.o.publisher.document(diff, `${entry.ref}-${entry.sha!.slice(0, 7)}.diff`, result.stat, entry.messageId, signal));
   }
 
   private async command(text: string, messageId: number): Promise<void> {

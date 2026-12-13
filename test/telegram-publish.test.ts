@@ -34,7 +34,7 @@ describe("TG-4: what the topic gets", () => {
   /** What reached the topic after `on` (the card and its pin aside). */
   const sent = () => api.requests.filter((req) => (req.method === "sendMessage" || req.method === "sendDocument") && !/^<pre>/.test(req.params.text ?? ""));
   const edits = () => api.requests.filter((req) => req.method === "editMessageText" && !/^<pre>/.test(req.params.text ?? ""));
-  const outbox = () => JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8"));
+  const outbox = () => (existsSync(join(dir, "outbox", "lead-1.json")) ? JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8")) : {});
   const on = async (extra: Partial<TelegramDeps> = {}) => {
     savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-12T00:00:00.000Z" });
     await runTelegram("on", ui, deps(extra));
@@ -62,7 +62,7 @@ describe("TG-4: what the topic gets", () => {
     await on();
     const question = { ref: "api/q-2", child: "api", question: "Ship v1 or v2?", options: ["v1", "v2"], freeText: true };
     telegramOut.questions([question], () => "unused");
-    await until(() => sent().length === 1);
+    await until(() => sent().length === 1 && Object.keys(outbox()).length === 1);
     const [message] = sent();
     const key = Object.keys(outbox())[0];
     assert.equal(message.params.text, "❓ api: Ship v1 or v2?");
@@ -105,7 +105,7 @@ describe("TG-4: what the topic gets", () => {
   it("a launch approval rings with ✅ yes / ❌ no; approved in the TUI edits it", async () => {
     await on();
     telegramOut.ask("approval", "launch-1", "🛂 Launch api (repo)?");
-    await until(() => sent().length === 1);
+    await until(() => sent().length === 1 && Object.keys(outbox()).length === 1);
     const key = Object.keys(outbox())[0];
     assert.equal(sent()[0].params.disable_notification, false);
     assert.deepEqual(sent()[0].params.reply_markup, { inline_keyboard: [[{ text: "✅ yes", callback_data: `a:${key}:y` }, { text: "❌ no", callback_data: `a:${key}:n` }]] });
@@ -117,7 +117,7 @@ describe("TG-4: what the topic gets", () => {
   it("a review-gate decision rings with review / skip / lead decides (wo-12: 👔, g:<key>:lead)", async () => {
     await on();
     telegramOut.ask("gate", "review-3", "🙋 Review api · wo-2?");
-    await until(() => sent().length === 1);
+    await until(() => sent().length === 1 && Object.keys(outbox()).length === 1);
     const key = Object.keys(outbox())[0];
     assert.deepEqual(sent()[0].params.reply_markup.inline_keyboard, [[
       { text: "🦉 review", callback_data: `g:${key}:review` },
@@ -339,6 +339,7 @@ describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's o
   const deps = (extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: topicHost, cardEveryMs: 60_000, publish: { gapMs: 20 }, ...extra });
   const sent = () => api.requests.filter((req) => req.method === "sendMessage" && !/^<pre>/.test(req.params.text ?? "") && req.params.reply_markup);
   const edits = () => api.requests.filter((req) => req.method === "editMessageText" && !/^<pre>/.test(req.params.text ?? ""));
+  // Sends are awaited on the outbox, not only the fake: the fake has a request before the publisher has its reply.
   const outbox = (): Record<string, any> => {
     try {
       return JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8"));
@@ -387,7 +388,7 @@ describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's o
     await sleep(100);
     assert.deepEqual(outbox(), {}, "nothing without a messageId");
     telegramOut.questions([question], () => "");
-    await until(() => sent().length === 2);
+    await until(() => sent().length === 2 && Object.keys(outbox()).length === 1);
     await sleep(50);
     const entries = Object.values(outbox());
     assert.equal(entries.length, 1);
@@ -514,7 +515,7 @@ describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's o
   it("the lead's own question rings with u: buttons and ✍ reply; settled in the TUI it is edited and loses them", async () => {
     await on();
     telegramOut.lead("lead/call-7", { question: "Which DB?", details: "We need it for the cache layer.\n".repeat(80), options: ["Postgres (Recommended)", "SQLite"] });
-    await until(() => sent().length === 1);
+    await until(() => sent().length === 1 && Object.keys(outbox()).length === 1);
     const [message] = sent();
     const key = Object.keys(outbox())[0];
     assert.match(message.params.text, /^❓ lead: Which DB\?\nWe need it for the cache layer\./);

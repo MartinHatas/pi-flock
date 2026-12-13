@@ -283,12 +283,14 @@ export class TopicSession {
     // A start under way ends too, even before it enabled anything.
     this.life++;
     if (!this.state?.enabled) return "Telegram: publishing is already off.";
+    // TG-6b: not publishing from here on, before the first wait: nothing new goes out while the title is restored or
+    // the card written. The publisher stays (`edits`): the final card and owed settlement edits still go.
+    this.state = { ...this.state, enabled: false };
+    this.save();
     this.stopTimers();
     this.stopConsumer();
     this.publisher?.clear();
     await this.plainName();
-    this.state = { ...this.state, enabled: false };
-    this.save();
     try {
       await this.writeCard(cardHtml([...this.o.host.card(), "⏸ publishing off"]));
     } catch (error) {

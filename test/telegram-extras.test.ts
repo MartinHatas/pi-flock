@@ -16,6 +16,7 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
 import { DETAILS_LABEL, DIFF_LABEL, LESS_LABEL } from "../pi-extension/telegram/publisher.ts";
 import { reportDiff } from "../pi-extension/subagents/report-diff.ts";
+import { messageEvent } from "../pi-extension/subagents/events.ts";
 import { childCheckout, eventExtras, topicStateFor } from "../pi-extension/subagents/telegram-bridge.ts";
 import { registerNameOrThrow, writeSubagentLoadout } from "../pi-extension/subagents/session.ts";
 import { telegramFailing, telegramOk } from "../pi-extension/telegram/health.ts";
@@ -126,6 +127,18 @@ describe("TG-6: the topic's name shows the state", () => {
     topic.setState("🦆");
     await sleep(500);
     assert.equal(edits, 2, "shown now: no retry");
+  });
+
+  it("TG-6b: off stops publishing before its first wait: an event during the title's restore isn't sent", async () => {
+    await topic.on();
+    topic.setState("🦆");
+    await until(() => renames().length === 1);
+    api.on("editForumTopic", async () => (await sleep(800), { ok: true, result: true }));
+    const off = topic.off();
+    assert.equal(topic.publishing, false, "off at once");
+    assert.equal(topic.out, undefined);
+    await off;
+    assert.ok(api.requests.some((req) => req.method === "editMessageText" && /publishing off/.test(req.params.text ?? "")), "the final card still goes");
   });
 
   it("which state: needs you, then children working, then ready to close or done, else none", () => {
@@ -245,10 +258,9 @@ describe("TG-6: details and diff buttons", () => {
     deliver(press(`f:${key}`));
     await until(() => api.requests.some((req) => req.method === "answerCallbackQuery"));
     const documents = () => api.requests.filter((req) => req.method === "sendDocument").length;
-    const before = documents();
     await session.off();
     await sleep(1_000);
-    assert.equal(documents(), before, "nothing sent after off (the press's answer is never waited for)");
+    assert.equal(documents(), 0, "TG-6b: no upload for a press cancelled while its answer was pending");
     await session.on();
     diffDelayMs = 5_000;
     deliver(press(`f:${key}`));
@@ -256,6 +268,21 @@ describe("TG-6: details and diff buttons", () => {
     assert.equal(signals[1].aborted, false);
     await session.off();
     assert.equal(signals[1].aborted, true, "git aborted");
+  });
+
+  it("TG-6b: the upload waits for the press's answer; a 429 retry is aborted by off", async () => {
+    const key = await sendReport();
+    let answered = 0;
+    api.on("answerCallbackQuery", async () => (await sleep(400), (answered = Date.now()), { ok: true, result: true }));
+    let uploads = 0;
+    api.on("sendDocument", () => (++uploads === 1 ? { ok: false, error_code: 429, description: "Too Many Requests: retry after 2", parameters: { retry_after: 2 } } : { ok: true, result: { message_id: 7777 } }));
+    deliver(press(`f:${key}`));
+    await until(() => uploads === 1, 30_000, "the first upload");
+    const upload = api.requests.find((req) => req.method === "sendDocument")!;
+    assert.ok(answered > 0 && upload.at! >= answered, "uploaded after the answer completed");
+    await session.off();
+    await sleep(2_500);
+    assert.equal(uploads, 1, "no retry after off");
   });
 
   it("🧾 diff sends the stat as caption and the diff as a .diff file; a stat-only note over the cap; a reason when it can't", async () => {
@@ -279,7 +306,16 @@ describe("TG-6: details and diff buttons", () => {
 describe("TG-6: which event lines get buttons", () => {
   it("reports, verdicts, failures and closes with more than their line; a report's diff only with its sha", () => {
     const base = { v: 1 as const, ts: 7, level: "info" as const, child: "api" };
-    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done on order 3 · feat/x@abc1234", detail: "Status: done" }), { ts: 7, details: true, sha: "abc1234" });
+    const full = "abc1234def5678abc1234def5678abc1234def56";
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done on order 3 · feat/x@abc1234", detail: "Status: done", commit: full }), { ts: 7, details: true, sha: full });
+    // TG-6b: never a sha scraped from the line: a branch can hold `@<hex>`, and the line shortens the commit.
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123", detail: "Status: done" }), { ts: 7, details: true });
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123x@cafe1234", detail: "Status: done", commit: "cafe1234" }), { ts: 7, details: true, sha: "cafe1234" });
+    assert.equal(eventExtras({ ...base, kind: "report", text: "x", detail: "Status: done", commit: "--output=/tmp/x" })?.sha, undefined, "a commit that isn't hex");
+    // The report event carries the parsed commit, whole.
+    const event = messageEvent({ customType: "subagent_report", content: `Sub-agent "api": reported:\n\nStatus: done`, details: { name: "api", fields: { status: "done", branch: "fix/v@beef123", commit: full } } } as any);
+    assert.equal(event?.commit, full);
+    assert.match(event!.text, /@abc1234$/);
     assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done", detail: "Status: done" }), { ts: 7, details: true });
     assert.deepEqual(eventExtras({ ...base, kind: "review", text: "api 🦉 changes requested", detail: "P1: x" }), { ts: 7, details: true });
     assert.equal(eventExtras({ ...base, kind: "close", text: "api ○ closed by you", detail: "api ○ closed by you" }), undefined, "nothing more than its line");
