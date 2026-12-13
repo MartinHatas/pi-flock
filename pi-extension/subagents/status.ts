@@ -31,6 +31,8 @@ export interface StatusConfig {
   branchPattern?: RegExp;
   /** TG-1: `flock.telegram.baseUrl`, the Bot API's base (a proxy may stand in for it); no trailing slash. */
   telegramBaseUrl: string;
+  /** TG-7: `flock.telegram.miniApp.url`, the Mini App relay (it serves the app too); no trailing slash. Unset: no Mini App. */
+  telegramMiniAppUrl?: string;
   /** CH-1: `flock.defaults.childBashTimeoutSec`: the timeout (s) a child's shell call without one gets; 0 is off. */
   childBashTimeoutSec: number;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
@@ -182,6 +184,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   const flockDefaults = { ...FLOCK_DEFAULTS };
   let childBashTimeoutSec = CHILD_BASH_TIMEOUT_SEC;
   let telegramBaseUrl = DEFAULT_BASE_URL;
+  let telegramMiniAppUrl: string | undefined;
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
@@ -211,8 +214,14 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     }
     // TG-1: no token here, ever: it lives in the Keychain or the environment.
     const telegram = requireObject(flock.telegram ?? {}, source, "flock.telegram");
-    rejectUnsupportedKeys(telegram, ["baseUrl"], source, "flock.telegram");
+    rejectUnsupportedKeys(telegram, ["baseUrl", "miniApp"], source, "flock.telegram");
     if (telegram.baseUrl !== undefined) telegramBaseUrl = parseBaseUrl(telegram.baseUrl, source);
+    // TG-7: the relay's URL only; its secret lives in the Keychain or the environment.
+    if (telegram.miniApp !== undefined) {
+      const miniApp = requireObject(telegram.miniApp, source, "flock.telegram.miniApp");
+      rejectUnsupportedKeys(miniApp, ["url"], source, "flock.telegram.miniApp");
+      if (miniApp.url !== undefined) telegramMiniAppUrl = parseHttpsUrl(miniApp.url, source, "flock.telegram.miniApp.url", "the relay secret goes with every push");
+    }
   }
 
   let branchPattern: RegExp | undefined;
@@ -236,6 +245,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds,
     flockDefaults,
     telegramBaseUrl,
+    ...(telegramMiniAppUrl ? { telegramMiniAppUrl } : {}),
     childBashTimeoutSec,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),
@@ -243,8 +253,13 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
 }
 
 function parseBaseUrl(value: unknown, source: string): string {
+  return parseHttpsUrl(value, source, "flock.telegram.baseUrl", "the bot token is part of every request path");
+}
+
+/** An https URL (http only on loopback), trailing slash stripped; `why` says what it would carry. */
+function parseHttpsUrl(value: unknown, source: string, key: string, why: string): string {
   const problem = typeof value === "string" ? baseUrlProblem(value) : "must be an https URL (http only for localhost)";
-  if (problem) invalidStatusConfig(source, `flock.telegram.baseUrl ${problem}: the bot token is part of every request path`);
+  if (problem) invalidStatusConfig(source, `${key} ${problem}: ${why}`);
   return (value as string).replace(/\/+$/, "");
 }
 

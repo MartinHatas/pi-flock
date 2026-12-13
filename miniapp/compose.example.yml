@@ -1,0 +1,28 @@
+# TG-7: the flock Mini App relay behind Traefik (Let's Encrypt) at flock.hat.monster. An example for the ops step:
+# adjust the network, entrypoint and certresolver names to the homelab's Traefik. docs/miniapp.md has the setup.
+services:
+  flock-relay:
+    build: ./miniapp            # or image: <registry>/flock-relay:<tag>, built with --platform linux/arm64
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # sha256 (hex) of the relay secret: `/fl telegram relay-secret` prints it. Not the secret itself.
+      FLOCK_RELAY_SECRET_SHA256: ${FLOCK_RELAY_SECRET_SHA256:?set it}
+      # The bot's numeric id: the part of its token before the colon (@flock27_bot).
+      FLOCK_BOT_ID: ${FLOCK_BOT_ID:?set it}
+      # The paired Telegram user id: `/fl telegram status` shows it (paired yes · user <id>).
+      FLOCK_ALLOWED_USER_ID: ${FLOCK_ALLOWED_USER_ID:?set it}
+    networks: [traefik]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik
+      - traefik.http.routers.flock.rule=Host(`flock.hat.monster`)
+      - traefik.http.routers.flock.entrypoints=websecure
+      - traefik.http.routers.flock.tls.certresolver=letsencrypt
+      - traefik.http.services.flock.loadbalancer.server.port=8080
+
+networks:
+  traefik:
+    external: true

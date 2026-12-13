@@ -8,6 +8,8 @@ import { Publisher } from "./publisher.ts";
 import { Consumer, type RemoteActions } from "./consumer.ts";
 import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
+import { cardKeyboard, menuButton, type MiniAppPusher } from "./miniapp.ts";
+import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 
 /**
  * TG-3: a lead session's own topic in the paired private chat. Opt-in (`/fl telegram on`), saved in the session
@@ -48,6 +50,8 @@ export type TopicHost = {
   /** This session's saved topic, if any. */
   saved(): TopicState | undefined;
   save(state: TopicState): void;
+  /** TG-7: the Mini App's snapshot of this session (index.ts); none in tests that don't push. */
+  snapshot?(): Snapshot | undefined;
 };
 
 /** `<ticket> · <cwd basename>`, or the basename; at most 128 characters. */
@@ -105,6 +109,11 @@ export type TopicOptions = {
   inboxEveryMs?: number;
   /** TG-6: at most one rename per this many ms (30 s). */
   nameEveryMs?: number;
+  /**
+   * TG-7: `flock.telegram.miniApp.url` and this session's relay pusher: the chat's menu button and the card's
+   * `📊 dashboard` button open the app; the pusher runs while this topic publishes, and a quit removes the session.
+   */
+  miniApp?: { url: string; pusher: MiniAppPusher };
 };
 
 export class TopicSession {
@@ -138,6 +147,8 @@ export class TopicSession {
   private consumer?: Consumer;
   /** The `on()` in flight: a second caller (a re-attach racing a typed `on`) gets the same one (rv-27). */
   private starting?: Promise<string>;
+  /** TG-7: the chat's menu button was set by this process. */
+  private menuSet = false;
 
   constructor(options: TopicOptions) {
     this.o = options;
@@ -172,6 +183,11 @@ export class TopicSession {
     return this.active && !!this.state?.enabled && this.o.binding?.holds() !== false;
   }
 
+  /** TG-7: the relay pusher, when the Mini App is configured. */
+  get miniApp(): MiniAppPusher | undefined {
+    return this.o.miniApp?.pusher;
+  }
+
   /** TG-4: where events go while publishing; undefined otherwise. */
   get out(): Publisher | undefined {
     return this.publishing ? this.publisher : undefined;
@@ -204,6 +220,7 @@ export class TopicSession {
     if (!resumed) await this.create();
     if (ended()) return stopped;
     this.enable();
+    await this.setMenu();
     try {
       await this.writeCard(cardHtml(host.card()));
     } catch (error) {
@@ -253,6 +270,19 @@ export class TopicSession {
       });
       this.consumer.start();
     }
+    this.o.miniApp?.pusher.start();
+  }
+
+  /** TG-7: the paired chat's menu button opens the Mini App; once per process, again after a failure. */
+  private async setMenu(): Promise<void> {
+    const app = this.o.miniApp;
+    if (!app || this.menuSet) return;
+    try {
+      await this.o.client.call("setChatMenuButton", { chat_id: this.o.chatId, menu_button: menuButton(app.url) });
+      this.menuSet = true;
+    } catch (error) {
+      this.problem("setChatMenuButton", error);
+    }
   }
 
   /** TG-5: stop reading the topic's input (off, a reload, a quit, a changed pairing). */
@@ -289,6 +319,7 @@ export class TopicSession {
     this.save();
     this.stopTimers();
     this.stopConsumer();
+    this.o.miniApp?.pusher.stop();
     this.publisher?.clear();
     await this.plainName();
     try {
@@ -372,8 +403,10 @@ export class TopicSession {
     this.life++;
     this.stopTimers();
     this.stopConsumer();
+    // TG-7: the relay forgets this session, alongside the Telegram calls below (its own 2 s bound).
+    const removed = this.o.miniApp?.pusher.remove();
     const state = this.state;
-    if (!state) return;
+    if (!state) return void (await removed);
     const { client, chatId, host, dir } = this.o;
     // Both now, while the session's state is still there (shutdown clears it right after).
     const summary = host.summary();
@@ -394,6 +427,7 @@ export class TopicSession {
     await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }).catch((error) => {
       if (!notModified(error)) this.problem("closeForumTopic", error);
     });
+    await removed;
     this.active = false;
   }
 
@@ -402,6 +436,7 @@ export class TopicSession {
     this.life++;
     this.stopTimers();
     this.stopConsumer();
+    this.o.miniApp?.pusher.stop();
     this.publisher?.stop();
     this.active = false;
   }
@@ -448,9 +483,11 @@ export class TopicSession {
     const { client, chatId } = this.o;
     const state = this.state!;
     this.lastEditAt = Date.now();
+    // TG-7: every edit carries the keyboard, or Telegram drops it.
+    const markup = this.o.miniApp ? { reply_markup: cardKeyboard(this.o.miniApp.url, this.o.host.sessionId) } : {};
     if (state.cardId !== undefined) {
       try {
-        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML" });
+        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML", ...markup });
         this.lastText = text;
         telegramOk("topic");
         return;
@@ -463,7 +500,7 @@ export class TopicSession {
         if (!cardGone(error)) throw error;
       }
     }
-    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true });
+    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true, ...markup });
     // rv-35: saved unpinned first, so a failed pin is retried by a later refresh, never by sending the card again.
     this.state = { ...this.state!, cardId: sent.message_id, pinned: false };
     this.lastText = text;

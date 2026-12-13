@@ -79,6 +79,17 @@ describe("status.ts", () => {
     assert.throws(() => parse({ token: "x" }), /flock\.telegram has unsupported key\(s\): token/, "never a token in config");
   });
 
+  it("reads flock.telegram.miniApp.url: https (http only for localhost), trailing slash stripped; unset by default; no secret in config (TG-7)", () => {
+    const parse = (miniApp: unknown) => parseStatusConfig({ status: { enabled: true }, flock: { telegram: { miniApp } } });
+    assert.equal(parseStatusConfig({ status: { enabled: true } }).telegramMiniAppUrl, undefined);
+    assert.equal(parse({}).telegramMiniAppUrl, undefined);
+    assert.equal(parse({ url: "https://flock.hat.monster/" }).telegramMiniAppUrl, "https://flock.hat.monster");
+    assert.equal(parse({ url: "http://127.0.0.1:8080" }).telegramMiniAppUrl, "http://127.0.0.1:8080");
+    for (const bad of ["", "flock.hat.monster", "http://flock.hat.monster", 3]) assert.throws(() => parse({ url: bad }), /flock\.telegram\.miniApp\.url must be an https URL \(http only for localhost\): the relay secret goes with every push/, String(bad));
+    assert.throws(() => parse({ url: "https://x", secret: "s" }), /flock\.telegram\.miniApp has unsupported key\(s\): secret/, "never a secret in config");
+    assert.throws(() => parse("https://x"), /flock\.telegram\.miniApp must be an object/);
+  });
+
   it("reads worktrees.branchPattern: a regex a named worktree branch must match; none by default (JB-1)", () => {
     const parse = (worktrees: unknown) => parseStatusConfig({ status: { enabled: true }, worktrees });
     assert.equal(parseStatusConfig({ status: { enabled: true } }).branchPattern, undefined);

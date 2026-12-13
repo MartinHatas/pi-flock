@@ -1,0 +1,241 @@
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { snapshotKey, type Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { baseUrlProblem, debugLogsRequests, redact } from "./client.ts";
+import { telegramFailed, telegramOk } from "./health.ts";
+import type { ExecFile } from "./token.ts";
+
+/**
+ * TG-7: the Pi side of the Mini App (docs/miniapp.md). While a lead publishes to its topic and `flock.telegram.miniApp.url`
+ * is set, its Snapshot goes to the relay: `PUT /api/v1/pi/sessions/:id` with the relay secret as bearer, at most one
+ * per `everyMs` (2 s) and only on change, with a trailing push for a change inside the wait, plus a keepalive of the
+ * same body every `keepaliveMs` (30 s) so the relay keeps it online (90 s); `DELETE` at quit. Errors are logged
+ * (redacted), set the `telegram` switch's error colour, and never throw.
+ */
+
+export const RELAY_SECRET_SERVICE = "pi-flock-relay";
+export const RELAY_SECRET_ENV = "PI_FLOCK_RELAY_SECRET";
+export const RELAY_SECRET_HELP = `No relay secret: /fl telegram relay-secret makes one (Keychain service ${RELAY_SECRET_SERVICE}), or set ${RELAY_SECRET_ENV}.`;
+const PUSH_EVERY_MS = 2_000;
+const KEEPALIVE_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+/** A quit's DELETE: one try, inside the quit's 8 s. */
+const DELETE_TIMEOUT_MS = 2_000;
+
+const execFileText: ExecFile = (file, args) =>
+  new Promise((resolve, reject) => execFile(file, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
+
+/** Runs a program without a shell, `input` on its stdin (a secret never goes on the command line). */
+export type ExecInput = (file: string, args: string[], input: string) => Promise<string>;
+const execInput: ExecInput = (file, args, input) =>
+  new Promise((resolve, reject) => {
+    const child = execFile(file, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    child.stdin?.end(input);
+  });
+
+export type SecretDeps = { exec?: ExecFile; env?: NodeJS.ProcessEnv };
+let cachedSecret: string | undefined;
+/** The relay secret: Keychain first, then the env var; never from config. Cached once found. */
+export async function relaySecret({ exec = execFileText, env = process.env }: SecretDeps = {}): Promise<string | undefined> {
+  if (cachedSecret) return cachedSecret;
+  try {
+    cachedSecret = (await exec("security", ["find-generic-password", "-s", RELAY_SECRET_SERVICE, "-w"])).trim() || undefined;
+  } catch {
+    // Not stored, not macOS, or the Keychain said no: the env var is next.
+  }
+  cachedSecret ??= env[RELAY_SECRET_ENV]?.trim() || undefined;
+  return cachedSecret;
+}
+export const forgetRelaySecret = () => void (cachedSecret = undefined);
+
+/** The hash the relay checks the bearer against: sha256 (hex) of the secret's UTF-8. */
+export const secretHash = (secret: string) => createHash("sha256").update(secret).digest("hex");
+
+/**
+ * `/fl telegram relay-secret`: 32 random bytes (hex) into the Keychain, replacing any earlier one; returns what to show,
+ * which is only the hash. `security -i` reads its command from stdin, so the secret is never in a process's arguments.
+ */
+export async function newRelaySecret({ exec = execInput, user = process.env.USER ?? "pi-flock" }: { exec?: ExecInput; user?: string } = {}): Promise<string> {
+  const secret = randomBytes(32).toString("hex");
+  if (!/^[\w.@-]+$/.test(user)) user = "pi-flock";
+  await exec("security", ["-i"], `add-generic-password -a ${user} -s ${RELAY_SECRET_SERVICE} -U -w ${secret}\n`);
+  cachedSecret = secret;
+  return [
+    `Relay secret stored in the Keychain (${RELAY_SECRET_SERVICE}); any earlier one is replaced.`,
+    "Set this on the relay (a hash, not the secret), then restart it:",
+    `  FLOCK_RELAY_SECRET_SHA256=${secretHash(secret)}`,
+  ].join("\n");
+}
+
+/** The pushed URL's host for status lines. */
+export const urlHost = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/** Where the card's `📊 dashboard` button opens: the app at this session. */
+export const sessionAppUrl = (url: string, sessionId: string) => `${url}/?session=${encodeURIComponent(sessionId)}`;
+/** The paired chat's menu button: the app's session list. */
+export const menuButton = (url: string) => ({ type: "web_app", text: "Flock", web_app: { url: `${url}/` } });
+/** The pinned card's keyboard: one web_app button (private chats allow them). */
+export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboard: [[{ text: "📊 dashboard", web_app: { url: sessionAppUrl(url, sessionId) } }]] });
+
+export type PusherOptions = {
+  /** `flock.telegram.miniApp.url`, no trailing slash. */
+  url: string;
+  sessionId: string;
+  /** Publishing now (TG-3 `on`): nothing goes otherwise. */
+  active: () => boolean;
+  build: () => Snapshot | undefined;
+  secret?: () => Promise<string | undefined>;
+  fetch?: typeof globalThis.fetch;
+  /** telegram.log, redacted already. */
+  log?: (line: string) => void;
+  /** Cuts known secrets (the bot token) out of a body before it goes; the relay secret is cut out always. */
+  redact?: (body: string) => string;
+  everyMs?: number;
+  keepaliveMs?: number;
+};
+
+export class MiniAppPusher {
+  private readonly o: PusherOptions;
+  private readonly everyMs: number;
+  private lastKey?: string;
+  private lastBody?: string;
+  private lastAt = 0;
+  private pushing = false;
+  private trailing?: ReturnType<typeof setTimeout>;
+  private keepalive?: ReturnType<typeof setInterval>;
+  private failedWith?: string;
+  /** When the relay last took a push (ms), for `/fl telegram status`. */
+  lastPushAt?: number;
+  /** The last failure, redacted; cleared by a success. */
+  lastError?: string;
+  private pushedOnce = false;
+
+  constructor(options: PusherOptions) {
+    this.o = options;
+    this.everyMs = options.everyMs ?? PUSH_EVERY_MS;
+  }
+
+  get host(): string {
+    return urlHost(this.o.url);
+  }
+
+  /** Publishing started: push now, then keep it online. */
+  start(): void {
+    clearInterval(this.keepalive);
+    this.keepalive = setInterval(() => void this.flush(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
+    this.keepalive.unref?.();
+    this.changed();
+  }
+
+  /** Off, a reload, a changed pairing: no more pushes (the relay shows it offline after 90 s). */
+  stop(): void {
+    clearInterval(this.keepalive);
+    clearTimeout(this.trailing);
+    this.keepalive = this.trailing = undefined;
+  }
+
+  /** Something may have changed: push now, or at the end of the wait. */
+  changed(): void {
+    if (!this.o.active() || this.trailing) return;
+    const wait = this.lastAt + this.everyMs - Date.now();
+    if (wait > 0 || this.pushing) {
+      this.trailing = setTimeout(() => {
+        this.trailing = undefined;
+        this.changed();
+      }, Math.max(wait, 50));
+      this.trailing.unref?.();
+      return;
+    }
+    void this.flush(false);
+  }
+
+  /** Builds and pushes when it changed (`keepalive`: the last body again, or a fresh one if none went yet). */
+  private async flush(keepalive: boolean): Promise<void> {
+    if (!this.o.active() || this.pushing) return;
+    let body: string;
+    let key: string | undefined;
+    try {
+      if (keepalive && this.lastBody) body = this.lastBody;
+      else {
+        const snapshot = this.o.build();
+        if (!snapshot) return;
+        key = snapshotKey(snapshot);
+        if (key === this.lastKey) return;
+        body = (this.o.redact ?? ((text: string) => text))(JSON.stringify(snapshot));
+      }
+    } catch (error) {
+      return this.fail(`snapshot failed: ${(error as Error).message}`);
+    }
+    this.pushing = true;
+    this.lastAt = Date.now();
+    try {
+      await this.request("PUT", body, REQUEST_TIMEOUT_MS);
+      if (key !== undefined) this.lastKey = key;
+      this.lastBody = body;
+      this.lastPushAt = Date.now();
+      this.pushedOnce = true;
+      this.ok();
+    } catch (error) {
+      this.fail(`push failed: ${(error as Error).message}`);
+    } finally {
+      this.pushing = false;
+    }
+  }
+
+  /** A real quit: stop, then DELETE this session from the relay (one try, at most 2 s) if it was ever pushed. */
+  async remove(): Promise<void> {
+    this.stop();
+    if (!this.pushedOnce) return;
+    try {
+      await this.request("DELETE", undefined, DELETE_TIMEOUT_MS);
+    } catch (error) {
+      this.fail(`delete failed: ${(error as Error).message}`);
+    }
+  }
+
+  private async request(method: "PUT" | "DELETE", body: string | undefined, timeoutMs: number): Promise<void> {
+    const { url, sessionId, fetch = globalThis.fetch } = this.o;
+    const problem = baseUrlProblem(url);
+    if (problem) throw new Error(`flock.telegram.miniApp.url ${problem}`);
+    // Node would log the request, the bearer included.
+    if (debugLogsRequests()) throw new Error("refused while NODE_DEBUG logs undici/fetch requests");
+    const secret = await (this.o.secret ?? relaySecret)();
+    if (!secret) throw new Error(RELAY_SECRET_HELP);
+    if (body && secret.length >= 8) body = body.split(secret).join("<secret>");
+    let status: number;
+    try {
+      const response = await fetch(`${url}/api/v1/pi/sessions/${encodeURIComponent(sessionId)}`, {
+        method,
+        headers: { authorization: `Bearer ${secret}`, ...(body ? { "content-type": "application/json" } : {}) },
+        ...(body ? { body } : {}),
+        // The bearer never follows a redirect elsewhere.
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      status = response.status;
+      await response.body?.cancel();
+    } catch (error) {
+      throw new Error(redact(`${urlHost(url)} unreachable: ${(error as Error).message}`, secret));
+    }
+    if (status !== 204) throw new Error(`${urlHost(url)} answered HTTP ${status}${status === 401 ? " (does FLOCK_RELAY_SECRET_SHA256 match the secret? /fl telegram relay-secret)" : ""}`);
+  }
+
+  private ok(): void {
+    this.lastError = this.failedWith = undefined;
+    telegramOk("miniapp");
+  }
+
+  private fail(message: string): void {
+    this.lastError = message;
+    telegramFailed("miniapp");
+    // Logged once per distinct failure, not on every retry.
+    if (message !== this.failedWith) this.o.log?.(`miniapp ${message}`);
+    this.failedWith = message;
+  }
+}

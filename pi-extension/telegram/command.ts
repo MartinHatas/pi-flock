@@ -7,6 +7,8 @@ import type { TelegramSwitch } from "../subagents/palette.ts";
 import { TopicSession, type TopicHost } from "./topic.ts";
 import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
+import { logLine } from "./files.ts";
+import { MiniAppPusher, newRelaySecret, urlHost, type ExecInput } from "./miniapp.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -20,6 +22,7 @@ export const TELEGRAM_SUBCOMMANDS = [
   { name: "revoke", description: "Forget the paired Telegram user" },
   { name: "on", description: "Publish this session to its own topic, with a pinned status card" },
   { name: "off", description: "Stop publishing; the topic stays" },
+  { name: "relay-secret", description: "Make the Mini App relay's secret (Keychain) and show its hash for the relay" },
 ] as const;
 
 export type TelegramUi = { notify(message: string, type?: "info" | "warning" | "error"): void };
@@ -45,6 +48,12 @@ export type TelegramDeps = {
   remote?: RemoteActions;
   /** TG-5: how often the inbox is read while publishing (tests). */
   inboxEveryMs?: number;
+  /**
+   * TG-7: config.json `flock.telegram.miniApp.url` (no trailing slash) and, for tests, the relay secret, fetch and
+   * timing; `relaySecretExec` stands in for the Keychain write of `relay-secret`.
+   */
+  miniApp?: { url: string; secret?: () => Promise<string | undefined>; fetch?: typeof globalThis.fetch; everyMs?: number; keepaliveMs?: number };
+  relaySecretExec?: ExecInput;
 };
 
 /** This lead session's topic, once on or saved. */
@@ -73,6 +82,8 @@ export const telegramOut = {
   event: (text: string, child?: string, extras?: EventExtras) => out()?.event(text, child, extras),
   /** TG-6: the session's state in its topic's name (publishing only; throttled there). */
   topicState: (state: string) => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.setState(state)),
+  /** TG-7: the flock may have changed: the Mini App's snapshot goes to the relay (publishing and configured only; throttled there). */
+  snapshot: () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.miniApp?.changed()),
 };
 
 /** The running pair attempt: one at a time, a new pair or a revoke stops it. */
@@ -116,7 +127,8 @@ export async function runTelegram(args: string, ui: TelegramUi, deps: TelegramDe
   if (sub === "revoke") return revoke(ui, deps);
   if (sub === "on") return topicOn(ui, deps);
   if (sub === "off") return topicOff(ui);
-  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off.`, "warning");
+  if (sub === "relay-secret") return relaySecretCommand(ui, deps);
+  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off|relay-secret.`, "warning");
 }
 
 /** This session's TopicSession in the paired chat, or why there is none. */
@@ -145,7 +157,17 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   if (found.source === "none") return `No Telegram bot token. ${found.help}`;
   const binding = new PairingBinding(dir, pairing);
   const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
-  const session = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs });
+  const host = deps.topic;
+  const app = deps.miniApp;
+  // TG-7: the relay pusher runs while this session publishes; the bot token is cut out of what it sends and logs.
+  const miniApp = app && host.snapshot ? {
+    url: app.url,
+    pusher: new MiniAppPusher({
+      url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: () => host.snapshot!(), secret: app.secret, fetch: app.fetch,
+      everyMs: app.everyMs, keepaliveMs: app.keepaliveMs, log: (line) => logLine(dir, redact(line, found.token)), redact: (body) => body.split(found.token).join("<token>"),
+    }),
+  } : undefined;
+  const session: TopicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs, miniApp });
   sessionTokens.set(session, found);
   binding.onLost(() => {
     // Gone for good: a later `on` makes a new session under the new pairing (another chat gets another topic).
@@ -226,6 +248,26 @@ function pollerLine({ dir = TELEGRAM_DIR, timing, ...deps }: TelegramDeps): stri
   return `${owner}${lock.lastPollAt ? ` · last poll ${Math.round((Date.now() - lock.lastPollAt) / 1000)} s ago` : ""}`;
 }
 
+/** TG-7: `flock.hat.monster · last push 3 s ago`, or why nothing goes. */
+function miniAppLine(deps: TelegramDeps): string {
+  if (!deps.miniApp) return "off · set flock.telegram.miniApp.url in config.json";
+  const pusher = topicSession?.miniApp;
+  const host = urlHost(deps.miniApp.url);
+  if (!pusher || !topicSession?.publishing) return `${host} · not pushing (this session doesn't publish: /fl telegram on)`;
+  if (pusher.lastError) return `${host} · ✗ ${pusher.lastError}`;
+  return `${host} · ${pusher.lastPushAt ? `last push ${Math.round((Date.now() - pusher.lastPushAt) / 1000)} s ago` : "no push yet"}`;
+}
+
+/** TG-7: `/fl telegram relay-secret`: a new secret in the Keychain; only its hash is shown. */
+async function relaySecretCommand(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
+  try {
+    ui.notify(await newRelaySecret(deps.relaySecretExec ? { exec: deps.relaySecretExec } : {}), "info");
+  } catch {
+    // The error could quote the command, secret included: never shown.
+    ui.notify("Telegram relay-secret: the Keychain refused it (macOS `security`). Set PI_FLOCK_RELAY_SECRET yourself instead (`openssl rand -hex 32`); the relay's FLOCK_RELAY_SECRET_SHA256 is its sha256: `printf %s \"$PI_FLOCK_RELAY_SECRET\" | shasum -a 256`.", "error");
+  }
+}
+
 function topicLine(host: TopicHost): string {
   const topic = topicSession?.topic ?? host.saved();
   return topic ? `${topic.title} (#${topic.threadId}) ${topic.enabled ? "on" : "off"}` : "none · /fl telegram on";
@@ -250,7 +292,7 @@ async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
     `  bot       ${bot}`,
     `  paired    ${pairing ? `yes · ${who(pairing)}` : "no · /fl telegram pair"}`,
     `  poller    ${pollerLine(deps)}`,
-    ...(deps.topic ? [`  topic     ${topicLine(deps.topic)}`] : []),
+    ...(deps.topic ? [`  topic     ${topicLine(deps.topic)}`, `  mini app  ${miniAppLine(deps)}`] : []),
     ...(found.help ? ["", found.help] : []),
   ].join("\n"), found.source === "none" || bot.startsWith("✗") ? "warning" : "info");
 }

@@ -1,6 +1,6 @@
 # Telegram
 
-Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card), TG-4 (events out) and TG-5 (messages in) are built; the rest is the spec.
+Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card), TG-4 (events out) and TG-5 (messages in) are built; the rest is the spec. The read-only dashboard Mini App (TG-7) has its own page: [miniapp.md](miniapp.md).
 
 - [Setup](#setup)
 - [Commands](#commands)
@@ -56,6 +56,7 @@ It must be an `https` URL, since the token is part of every request path; plain 
 | `/fl telegram on` | Lead sessions, once paired: publish this session to its own topic (`<goal ticket> · <cwd basename>`, or the basename), created on first use, reused (reopened if closed, with a silent `↩ resumed`) after that, with a pinned status card. Saved in the session, so a resume or `/reload` re-attaches. Again while on: nothing. |
 | `/fl telegram off` | Stop publishing; the topic and its mapping stay, the card says `⏸ publishing off` once. Saved too. |
 | `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`), stop a running pair and this session's poller; the others stop on their next round. |
+| `/fl telegram relay-secret` | TG-7: a new [Mini App](miniapp.md#setup) relay secret in the Keychain (`pi-flock-relay`); shows only its sha256 for the relay's `FLOCK_RELAY_SECRET_SHA256`. `status` then also shows `mini app  <host> · last push <n> s ago` once `flock.telegram.miniApp.url` is set. |
 
 Until you pair, nothing Telegram runs: no poller, no Keychain read. Once paired, every lead session started afterwards joins the [shared poller](#polling-implementation-tg-2); a session publishes to Telegram only after `/fl telegram on`.
 
@@ -117,7 +118,7 @@ Both stay live and the first answer wins. The other side updates itself (`answer
 - The topic name shows the state (🙋/🦆/🏁), see [Extras (TG-6)](#extras-tg-6).
 - A details button that expands and collapses a message.
 - Diffs and long reports as files.
-- Deferred to v2: a Mini App, which needs a relay next to the proxy. Dismissed: voice notes.
+- A Mini App with a relay next to the proxy: [miniapp.md](miniapp.md) (TG-7). Dismissed: voice notes.
 
 ### 9. Packaging
 
@@ -302,3 +303,4 @@ While a session publishes, it reads its inbox (the poller files the paired user'
 | TG-4 | Events out: questions, approvals, review gate, end-of-turn replies, silent one-liners, files over 4096 characters (built). |
 | TG-5 | Messages in: steer or follow-up, replies to children, buttons, `/status` `/stop` `/children` `/goal`, first answer wins (built). |
 | TG-6 | Extras: reactions (in TG-5), state in topic names, details button, diffs as files (built). |
+| TG-7 | The Mini App: M1 a read-only dashboard through a relay ([miniapp.md](miniapp.md)), M2 actions, M3 diff, timeline and report views. |

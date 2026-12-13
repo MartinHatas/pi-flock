@@ -1,9 +1,10 @@
 /**
- * TG-3b: did the last Telegram call fail? One flag per source (the topic's card and topic calls, the poller); the
- * `telegram` switch shows the error colour while publishing and any is set. Each clears on that source's next success.
+ * TG-3b: did the last Telegram call fail? One flag per source (the topic's card and topic calls, the poller, TG-7's
+ * Mini App relay push); the `telegram` switch shows the error colour while publishing and any is set. Each clears on
+ * that source's next success.
  */
 
-export type HealthSource = "topic" | "poller";
+export type HealthSource = "topic" | "poller" | "miniapp";
 const failing = new Set<HealthSource>();
 let listener: (() => void) | undefined;
 

@@ -126,7 +126,9 @@ import { childCheckout, eventExtras, eventMessage, leadAnswerText, notePaneAnswe
 import { reportDiff } from "./report-diff.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
-import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
+import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
+import { buildSnapshot } from "./miniapp-snapshot.ts";
+import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
@@ -258,9 +260,13 @@ const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
   baseUrl: statusConfig.telegramBaseUrl,
   sessionId: ctx.sessionManager.getSessionId?.(),
   ...(process.env.PI_SUBAGENT_SESSION ? {} : { topic: topicHost(ctx), ...(telegramRemote ? { remote: telegramRemote(ctx) } : {}) }),
+  // TG-7: the Mini App relay, when configured.
+  ...(statusConfig.telegramMiniAppUrl ? { miniApp: { url: statusConfig.telegramMiniAppUrl } } : {}),
 });
 /** TG-5: set by the extension (it needs its dashboard host): what the topic's input may do. */
 let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
+/** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
+let miniAppSnapshot: ((ctx: ExtensionContext) => Snapshot) | undefined;
 
 /** TG-3: a lead session's side of its Telegram topic: name, card, end summary, and its state in `flock-telegram` entries. */
 function topicHost(ctx: ExtensionContext): TopicHost {
@@ -277,6 +283,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     },
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
+    snapshot: () => miniAppSnapshot?.(ctx),
   };
 }
 
@@ -323,8 +330,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
-  /** TG-6: launch approvals, review decisions and the lead's own questions waiting for you now (their refs). */
-  const waitingOnYou = new Set<string>();
+  /** TG-6: launch approvals, review decisions and the lead's own questions waiting for you now, by ref (TG-7: and what they ask). */
+  const waitingOnYou = new Map<string, { kind: "approval" | "gate" | "lead"; text: string }>();
   /**
    * TG-6: the session's state in the topic's name, from the panel's sources (no polling of its own): with the panel's
    * refresh, and (rv-38) at once when something starts or stops waiting on you, as a solo lead has no panel tick.
@@ -332,6 +339,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const pushTopicState = (childQuestions = openUserQuestions().length) => {
     const now = Date.now();
     telegramOut.topicState(topicStateFor({ needsYou: childQuestions > 0 || waitingOnYou.size > 0, phases: [...runningSubagents.values()].map((child) => WIDGET_PHASE[childWidgetState(child, now)]) }));
+    // TG-7: from the same sources, the Mini App's snapshot (pushed only on change, throttled).
+    telegramOut.snapshot();
   };
   /** TG-3b: the `telegram` switch, read with the panel state (once per slow tick and on changes), never per frame. */
   let telegramState: TelegramSwitch | undefined;
@@ -349,6 +358,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
       if (text) telegramOut.event(text, event.child, eventExtras(event));
+      telegramOut.snapshot();
       // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now.
       if (event.kind === "answer" && event.child && event.re) {
         const ref = questionRef(event.child, event.re);
@@ -356,7 +366,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     });
     setDialogTap({
-      open: (kind, ref, text) => { waitingOnYou.add(ref); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
+      open: (kind, ref, text) => { waitingOnYou.set(ref, { kind, text }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
       done: (ref, text) => { waitingOnYou.delete(ref); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
@@ -369,6 +379,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   }
   registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
+  // TG-7: the Mini App's view of this lead, from the panel's own sources (never through the panel reader, which pushes).
+  miniAppSnapshot = (ctx) => {
+    const cwd = ctx.cwd ?? process.cwd();
+    const goal = readGoal(ctx);
+    return buildSnapshot({
+      sessionId: ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`, title: topicTitle(goal?.ticket, cwd), cwd, now: Date.now(),
+      panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal },
+      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length, waiting: waitingOnYou.values(),
+      secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
+    });
+  };
   setPanelStateReader(() => {
     const ctx = live.ctx;
     return {
@@ -518,7 +539,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("tool_execution_start", (event) => {
     if (event.toolName !== "ask_user_question" || askingUser.has(event.toolCallId)) return;
     askingUser.add(event.toolCallId);
-    waitingOnYou.add(`lead/${event.toolCallId}`);
+    waitingOnYou.set(`lead/${event.toolCallId}`, { kind: "lead", text: String(event.args?.question ?? "question").split("\n")[0] });
     pushTopicState();
     setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
     // rv-29: it rings in the session's Telegram topic too.

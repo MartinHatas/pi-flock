@@ -17,6 +17,7 @@
       "baseUrl": "https://api.telegram.org"
     }
   },
+  "//miniApp": "Optional (TG-7, docs/miniapp.md): the Mini App relay, \"telegram\": { \"miniApp\": { \"url\": \"https://flock.example.net\" } }. Its secret lives in the Keychain or PI_FLOCK_RELAY_SECRET, never here.",
   "//childBashTimeoutSec": "Seconds a child's bash/safe_bash call without its own timeout may run (default 7200 = 2 h); 0 turns the default off. The lead is never affected.",
   "//": "Optional: a branch passed to a worktree launch must match worktrees.branchPattern. Example (<type>/<JIRA-KEY>): \"worktrees\": { \"branchPattern\": \"^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$\" }"
 }
