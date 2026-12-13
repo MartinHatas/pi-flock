@@ -243,6 +243,21 @@ describe("timeline (timeline.ts)", () => {
   });
 });
 
+describe("RB-2: a report's `↻ fixes` from its order's saved link", () => {
+  const fixesOf = (src: TimelineSource, re: string) => buildTimeline(src).orders.find((order) => order.id === re)!.events.find((event) => event.kind === "report")! as { fixes?: { review: string } };
+  it("an order saved as fixing nothing gets no `↻ fixes`, even as the first report after a review", () => {
+    const src = source();
+    src.orders = new Map([...src.orders!, ["wo-2", { state: "reported" as const, fixes: null }]]);
+    assert.equal(fixesOf(src, "wo-2").fixes, undefined);
+  });
+  it("an order saved as fixing rv-1 gets `↻ fixes rv-1`; one without the key (older) keeps the send-time rule", () => {
+    const src = source();
+    src.orders = new Map([...src.orders!, ["wo-2", { state: "reported" as const, fixes: "rv-1" }]]);
+    assert.equal(fixesOf(src, "wo-2").fixes?.review, "rv-1");
+    assert.equal(fixesOf(source(), "wo-2").fixes?.review, "rv-1");
+  });
+});
+
 describe("detail pane (flock-dashboard.ts)", () => {
   const PGDN = "\x1b[6~";
   const PGUP = "\x1b[5~";

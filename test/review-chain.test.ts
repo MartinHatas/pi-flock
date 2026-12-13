@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { childOrders, deliverPendingReport, handleSubagentSteer, setOrderState } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
-import { reviewRecord } from "../pi-extension/subagents/review.ts";
+import { reviewGate, reviewRecord } from "../pi-extension/subagents/review.ts";
 
 const OK = "- Merge verdict: OK";
 
@@ -90,6 +90,49 @@ describe("RB-2 review rounds per fix chain", () => {
     await until(() => t.contents().length === 4, "round 3's report");
     assert.ok(t.contents()[3].endsWith(CAP(2, 2)), t.contents()[3]);
     assert.equal(t.launches.length, 3);
+  });
+
+  it("rv-39 1: an outside verdict for a failed gate review's commit, recorded after unrelated work, keeps its order and round", async () => {
+    const t = setup("always", 2);
+    await t.reviewed(); // wo-1, rv-1
+    t.verdict(BLOCK);
+    const launch = reviewGate.launch;
+    reviewGate.launch = () => Promise.reject(new Error("model out of quota"));
+    const fix = order(t, "Goal: fix rv-1's findings");
+    const sha = fix.report();
+    await until(() => t.contents().length === 2 && reviewRecord(registryDir(), "rv-2")?.state === "failed", "rv-2 failed");
+    reviewGate.launch = launch;
+    order(t, UNRELATED).report();
+    await until(() => t.launches.length === 2, "the unrelated report reviewed");
+    const tool = t.registeredTools.find((item: any) => item.name === "subagent_review");
+    const recorded = await tool.execute("call", { name: "api", record: { sha, verdict: "BLOCK", text: BLOCK } });
+    assert.match(recorded.content[0].text, new RegExp(`^Recorded review rv-4 of "api" ${fix.re} @\\w{7}: BLOCK · 0 P0 · 1 P1 \\(round 2\\)`));
+    order(t, "Goal: fix rv-4's findings").report();
+    await until(() => t.contents().length === 4, "round 3's report");
+    assert.ok(t.contents()[3].endsWith(CAP(2, 2)), t.contents()[3]);
+    assert.equal(t.launches.length, 2);
+  });
+
+  it("rv-39 2: the Goal ends at any heading: a review named only under `## Findings` links nothing", async () => {
+    const t = setup("always");
+    await t.reviewed();
+    t.verdict(BLOCK);
+    const b = order(t, "## Goal\nTG-5: act on Telegram input.\n\n## Findings\n1. rv-1 P1 cache");
+    assert.equal(childOrders(t.api).get(b.re)?.fixes, null);
+  });
+
+  it("rv-39 3: record is refused with the gate off, even while a report handed over with `l` keeps the tool; that decision still works", async () => {
+    const t = setup("ask");
+    const tool = t.registeredTools.find((item: any) => item.name === "subagent_review");
+    const sha = order(t, "## Goal\nTG-6 extras.").report();
+    await until(() => t.dialogs.length === 1, "the dialog");
+    t.keys.push("l");
+    await until(() => t.contents().length === 1, "handed to the lead");
+    reviewGate.mode = "off";
+    const refused = await tool.execute("call", { name: "api", record: { sha, verdict: "OK" } });
+    assert.match(refused.content[0].text, /^Recording a review needs the review gate on; it is off\.$/);
+    assert.equal(reviewRecord(registryDir(), "rv-1"), undefined);
+    assert.match((await tool.execute("call", { name: "api" })).content[0].text, /^Review rv-1 of "api" wo-2 @\w{7} started/);
   });
 
   it("orders from before RB-2 (no fixes recorded) keep the per-child loop", async () => {

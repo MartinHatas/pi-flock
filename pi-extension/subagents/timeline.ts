@@ -201,12 +201,15 @@ export function buildTimeline(src: TimelineSource): Timeline {
   // A verdict in the lead session whose record reviews.json no longer has.
   for (const [id, verdict] of verdicts) events.push({ kind: "review", at: verdict.at, id, text: verdict.text, doneAt: verdict.at });
 
-  // Changes after a review: the first report after a finished review, on another commit, fixes it.
+  // Changes after a review: a report of an order saved as fixing it (RB-2 `fixes`; `null`: none), else (orders from
+  // before RB-2) the first report after a finished review, on another commit.
   const used = new Set<string>();
   for (const report of reports) {
     const commit = report.fields?.commit;
     if (!commit || report.late || report.at === undefined) continue;
-    const reviewed = reviews.filter((review) => review.state === "done" && (review.doneAt ?? review.at ?? Infinity) < report.at!).at(-1);
+    const link = report.re ? src.orders?.get(report.re)?.fixes : undefined;
+    const reviewed = link !== undefined ? reviews.find((review) => review.id === link)
+      : reviews.filter((review) => review.state === "done" && (review.doneAt ?? review.at ?? Infinity) < report.at!).at(-1);
     if (!reviewed || used.has(reviewed.id) || sameSha(reviewed.sha, commit)) continue;
     used.add(reviewed.id);
     report.fixes = { review: reviewed.id, from: reviewed.sha, to: commit };

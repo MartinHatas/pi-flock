@@ -212,13 +212,17 @@ const REVIEW_TEXT_MAX = 12_000;
 const blocking = (record: ReviewRecord) => record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
 
 /**
- * RB-2: the review an order fixes, from its text as sent: the highest-numbered `rv-N` its Goal section names (the whole
- * text when it has no Goal section) that is a finished blocking review of this child, i.e. one whose findings it can
- * carry. Undefined when it names none.
+ * RB-2: the review an order fixes, from its text as sent: the highest-numbered `rv-N` its Goal section names (up to the
+ * next section or any `#` heading; the whole text when it has no Goal section) that is a finished blocking review of
+ * this child, i.e. one whose findings it can carry. Undefined when it names none.
  */
 export function fixedReview(registryDir: string | undefined, child: string, text: string): string | undefined {
   const reviews = store(registryDir).reviews;
-  const named = [...(workOrderSection(text, "goal") || text).matchAll(/\brv-(\d+)\b/g)].map((match) => `rv-${Number(match[1])}`);
+  // The Goal ends at any heading too (`## Findings`, `### Notes`), not only at the work-order sections.
+  const goal = workOrderSection(text, "goal", Infinity).split(/\r?\n(?=[ \t]*#{1,6}[ \t])/)[0];
+  // An empty Goal names nothing; only an order with no Goal heading or `Goal:` line is read whole.
+  const scope = goal || (/^[ \t]*(?:#{1,6}[ \t]+(?:\*\*)?goal\b|(?:\*\*)?goal(?:\*\*)?[ \t]*:)/im.test(text) ? "" : text);
+  const named = [...scope.matchAll(/\brv-(\d+)\b/g)].map((match) => `rv-${Number(match[1])}`);
   return named.filter((id) => reviews[id]?.child === child && reviews[id].state === "done" && blocking(reviews[id]))
     .sort((a, b) => reviewNumber(b) - reviewNumber(a))[0];
 }
@@ -475,7 +479,8 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   }
   if (prior) {
     // A pending lead decision is shared by commit, but each report keeps its own order and contract changes.
-    const decision = prior.lead === "pending" ? { ...leadDecision(found, !!prior.delegated), at: prior.at } : prior;
+    const { re: _re, ...shared } = prior;
+    const decision = prior.lead === "pending" ? { ...leadDecision(found, !!prior.delegated), at: prior.at } : { ...shared, ...(found.re ? { re: found.re } : {}) };
     reviews.decisions[envelope] = decision;
     save(child.registryDir);
     return gated(child.registryDir, decision);
@@ -543,7 +548,8 @@ const REVIEW_DIFF_LINES = 5000;
  * the report goes on unreviewed, saying so.
  */
 async function decide(found: ReviewTarget, envelope: string, file: string, signal: AbortSignal): Promise<void> {
-  const base = { child: found.child, sha: found.sha };
+  // RB-2: the report's order, so a review recorded later for this commit finds it.
+  const base = { child: found.child, sha: found.sha, ...(found.re ? { re: found.re } : {}) };
   let decision: Decision;
   try {
     const always = reviewGate.mode === "always";
@@ -584,10 +590,12 @@ function settle(leader: string, decision: Decision): void {
   // A copy each: whether the lead has seen a report (`delivered`) is per report.
   for (const [file, entry] of released) {
     const copy: Decision = { ...decision };
-    // A lead decision (`l`) is per commit, but each report keeps its own order and contract changes.
+    // A decision is per commit, but each report keeps its own order (and a lead decision (`l`) its contract changes).
+    delete copy.re;
+    if (entry.re) copy.re = entry.re;
     if (decision.lead === "pending") {
-      delete copy.re; delete copy.branch; delete copy.contractChanges; delete copy.verification;
-      Object.assign(copy, entry.re ? { re: entry.re } : {}, entry.branch ? { branch: entry.branch } : {}, entry.contractChanges ? { contractChanges: entry.contractChanges } : {}, entry.verification ? { verification: entry.verification } : {});
+      delete copy.branch; delete copy.contractChanges; delete copy.verification;
+      Object.assign(copy, entry.branch ? { branch: entry.branch } : {}, entry.contractChanges ? { contractChanges: entry.contractChanges } : {}, entry.verification ? { verification: entry.verification } : {});
     }
     store(entry.registryDir).decisions[entry.envelope] = copy;
     held.delete(file);
@@ -766,7 +774,7 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
   const anyway = `To review it anyway, ask the user to run /flock review ${child.name}.`;
   const refuse = (text: string, override = true) => ({ ok: false, text: override ? `${text} ${anyway}` : text, details: { name: child.name, error: text } });
   if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`, false);
-  if (params.record) return recordReview(child, params.record);
+  if (params.record) return reviewGate.mode === "off" ? refuse("Recording a review needs the review gate on; it is off.", false) : recordReview(child, params.record);
   // A report already in the lead's session counts as received, even if its handoff wasn't confirmed yet.
   confirmHandoffs();
   const pending = leadPending(child.registryDir, child.name);
@@ -844,7 +852,9 @@ function recordReview(child: RunningSubagent, given: LeadRecord): LeadReviewResu
   if (typeof found === "string") return refuse(`Cannot record a review of ${child.name}: ${found}.`);
   const sameCommit = (sha?: string) => !!sha && (sha.startsWith(found.sha) || found.sha.startsWith(sha));
   const reported = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
+  // Decisions from before RB-2 have no order: then the gate's own review of the commit (a failed one too) has it.
   const re = childDecisions(child.registryDir, child.name).filter((decision) => decision.sha === found.sha && decision.re).at(-1)?.re
+    ?? childReviews(child.registryDir, child.name).filter((record) => record.sha === found.sha && record.re).at(-1)?.re
     ?? (sameCommit(reported) ? child.lastReport?.re : undefined);
   const parsed = parseReview(given.text ?? "");
   const count = (value: number | undefined, fallback: number) => (Number.isInteger(value) && value! >= 0 ? value! : fallback);
@@ -1024,11 +1034,12 @@ function fixingState(record: ReviewRecord): ReviewState {
 
 /**
  * Where a child's review stands: a decision the user must make (`review?`), the lead deciding (auto), a reviewer
- * running, else the latest outcome: its last review's verdict, or a later skip. A blocking verdict reads `fixing` once an
- * order or answer reached the child after it finished (RX-1 `reply`, which the child's next report clears). Undefined
- * when its work never met the gate.
+ * running, else the latest outcome: its last review's verdict, or a later skip. A blocking verdict reads `fixing` while an
+ * open order saved as fixing it (RB-2 `fixes`) waits or runs. Without such a link (no open order with `fixes` saved: an
+ * answer, or orders from before RB-2) it reads `fixing` once an order or answer reached the child after it finished
+ * (RX-1 `reply`, which the child's next report clears). Undefined when its work never met the gate.
  */
-export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir"> & Partial<Pick<RunningSubagent, "lastReport" | "reply">>): ReviewState | undefined {
+export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" | "registryDir"> & Partial<Pick<RunningSubagent, "lastReport" | "reply" | "orders">>): ReviewState | undefined {
   if ([...held.values()].some((entry) => entry.sessionFile === child.sessionFile)) return { phase: "decision", text: REVIEW_PALETTE.decision.word };
   if (leadPending(child.registryDir, child.name).length) return { phase: "lead", text: REVIEW_PALETTE.lead.word };
   const reviews = childReviews(child.registryDir, child.name);
@@ -1043,8 +1054,13 @@ export function reviewState(child: Pick<RunningSubagent, "name" | "sessionFile" 
   const commit = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
   if (outcome && commit && !(outcome.sha.startsWith(commit) || commit.startsWith(outcome.sha))) return;
   const record = outcome?.state?.record;
-  const reply = child.reply;
-  if (record && outcome.state!.phase === "block" && reply?.kind === "turn" && record.doneAt && (reply.at ?? 0) > record.doneAt) return fixingState(record);
+  if (record && outcome.state!.phase === "block") {
+    const open = [...childOrders(child).values()].filter((order) => order.state === "queued" || order.state === "accepted");
+    if (open.some((order) => order.fixes === record.id)) return fixingState(record);
+    const reply = child.reply;
+    const linked = open.some((order) => order.fixes !== undefined);
+    if (!linked && reply?.kind === "turn" && record.doneAt && (reply.at ?? 0) > record.doneAt) return fixingState(record);
+  }
   return outcome?.state;
 }
 

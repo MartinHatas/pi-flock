@@ -131,7 +131,7 @@ The one gap is a dialog that never takes the keyboard (Pi's dialogs all do): the
 
 - each order (`━━ order 2 · <first line of its Goal>`) with who sent it, when, its full Goal and Acceptance;
 - each report with its status chip, time, `<branch>@<sha>` and full text (`Contract changes` in magenta, `Open questions` in amber, `follow-up typed in its pane` marked);
-- each review with round, verdict, P0/P1 counts, reviewer, its model in full (`github-copilot/gpt-6.2-sol:high`, or `model not recorded`), duration and full output (or `verdict (not recorded)`); the next report on another commit shows `↻ fixes rv-1 · abc1234..def5678` with `git log --oneline` and `git diff --stat` of that range (`(checkout removed)` without the checkout);
+- each review with round, verdict, P0/P1 counts, reviewer, its model in full (`github-copilot/gpt-6.2-sol:high`, or `model not recorded`), duration and full output (or `verdict (not recorded)`); a report of an order saved as fixing a review (RB-2; orders from before it: the next report on another commit) shows `↻ fixes rv-1 · abc1234..def5678` with `git log --oneline` and `git diff --stat` of that range (`(checkout removed)` without the checkout);
 - the gate's decisions (`◇ gate · held for you · you skipped the review`, `the lead skipped the review: docs only`, `– review cap (1/1): passed on unreviewed, merge on green tests`, `you started rv-2 by hand`);
 - questions with who answered and the answer; infos (`◌ parked by lead: …`); cancels; close notes.
 
