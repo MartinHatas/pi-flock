@@ -117,10 +117,15 @@ export function pollWanted(dir = TELEGRAM_DIR): boolean {
 }
 
 let newerNoticed = false;
+/** rv-42: older holders this process took over from and said so (once each). */
+const olderNoticed = new Set<string>();
 /** In a reply built under the commit lock, the bot's username (getMe) goes here when it is sent. */
 const BOT_PLACEHOLDER = "\u0000bot\u0000";
 /** Tests: the notice may show again. */
-export const resetNewerNotice = () => void (newerNoticed = false);
+export const resetNewerNotice = () => {
+  newerNoticed = false;
+  olderNoticed.clear();
+};
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -274,8 +279,15 @@ export class Poller {
       const inherited = current?.pollDeadline && current.pollDeadline > Date.now() ? current.pollDeadline : undefined;
       if (live) this.log(`took over polling from session ${current!.sessionId} (proto ${protoOf(current!)}, this is ${this.proto})`);
       writeLock(this.dir, { pid: this.pid, sessionId: this.sessionId, instance: this.instance, generation, heartbeatAt: Date.now(), proto: this.proto, version: PACKAGE_VERSION, ...(inherited ? { pollDeadline: inherited } : {}) });
-      return { generation, notBefore: inherited ?? 0 };
+      return { generation, notBefore: inherited ?? 0, ...(live ? { from: current! } : {}) };
     });
+    // rv-42: an older holder can't say it was displaced (before TG-2c it has no notice), and once this poller exits it
+    // may poll again with its old routing: say so here, once per holder session, naming its session and cwd.
+    if (taken && taken !== "newer" && taken.from && !olderNoticed.has(taken.from.sessionId)) {
+      olderNoticed.add(taken.from.sessionId);
+      const cwd = Object.values(readTopics(this.dir)).find((topic) => topic.sessionId === taken.from!.sessionId)?.cwd;
+      this.notify?.(`Telegram: took over polling from an older pi-flock (session ${taken.from.sessionId}${cwd ? `, ${cwd}` : ""}); /reload that session, or it may poll with old routing again after this one exits`, "warning");
+    }
     if (taken === "newer") return this.supersede(), false;
     if (!taken) return false;
     this.generation = taken.generation;
@@ -457,6 +469,12 @@ export class Poller {
       if (thread === undefined && update.message && origin(update).chat?.type === "private") {
         const chatId = origin(update).chat!.id;
         const open = publishingTopics(topics, chatId);
+        // rv-42: only a route that takes General's messages (its consumer reads `flock_thread`); an older pi-flock drops them.
+        if (open.length === 1 && !open[0].generalInput) {
+          replies.push({ chat_id: chatId, text: `${open[0].title} runs an older pi-flock that can't take messages from here; write in its topic: t.me/${BOT_PLACEHOLDER}/${open[0].threadId}` });
+          routed.set(UNROUTED, [...(routed.get(UNROUTED) ?? []), update]);
+          continue;
+        }
         if (open.length === 1) {
           const [only] = open;
           routed.set(only.sessionId, [...(routed.get(only.sessionId) ?? []), { ...update, flock_thread: only.threadId } as Update]);

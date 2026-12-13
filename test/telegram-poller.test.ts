@@ -416,12 +416,28 @@ describe("Telegram shared poller (TG-2)", () => {
       await until(() => getUpdates().length > 0, 30_000, "polls");
       assert.ok(getUpdates()[0].at! >= deadline, "not before the legacy poll's deadline");
     });
+
+    it("rv-42: taking over from a legacy holder warns once in the TUI, naming its session and cwd: it can't, and may poll again later", async () => {
+      registerTopic(dir, 21, { sessionId: "kiwi", cwd: "/Users/hat/workspace/kiwi", title: "K", state: "open", chatId: 42 });
+      const legacy = () => JSON.stringify({ pid: process.pid, sessionId: "kiwi", instance: "legacy", generation: 7, heartbeatAt: Date.now() });
+      writeFileSync(join(dir, "poller.lock"), legacy(), { mode: 0o600 });
+      const beating = setInterval(() => readLock(dir)?.instance === "legacy" && writeFileSync(join(dir, "poller.lock"), legacy(), { mode: 0o600 }), 50);
+      const notes: string[] = [];
+      try {
+        const newer = poller("new", { notify: (text: string) => notes.push(text) }).start();
+        await until(() => newer.isOwner, 30_000, "taken");
+      } finally {
+        clearInterval(beating);
+      }
+      assert.deepEqual(notes, ["Telegram: took over polling from an older pi-flock (session kiwi, /Users/hat/workspace/kiwi); /reload that session, or it may poll with old routing again after this one exits"]);
+    });
   });
 
   describe("TG-2c: a message outside a topic", () => {
     const general = (text: string) => privateMessage(text);
     const replies = () => api.requests.filter((req) => req.method === "sendMessage" && req.params.message_thread_id === undefined).map((req) => req.params.text);
     it("one session publishing: routed to it as live input (stamped with its topic), and General hears where it went", async () => {
+      registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open", chatId: 42, publishing: true, pid: process.pid, generalInput: true });
       poller("a").start();
       api.push(general("hello from General"));
       await until(() => replies().length === 1);
@@ -444,6 +460,16 @@ describe("Telegram shared poller (TG-2)", () => {
       assert.equal(existsSync(join(dir, "inbox", "s1.jsonl")), false);
       assert.equal(existsSync(join(dir, "inbox", "s2.jsonl")), false);
       assert.deepEqual(ids(join(dir, "inbox", "_unrouted.jsonl")).length, 1);
+    });
+
+    it("rv-42: the one publishing session is an older pi-flock (no General-input support): no `sent`, its topic's link instead", async () => {
+      // The beforeEach route: written by an older version (no publishing, pid or generalInput); its consumer would drop the stamp.
+      poller("a").start();
+      api.push(general("hello?"));
+      await until(() => replies().length === 1);
+      assert.deepEqual(replies(), ["A runs an older pi-flock that can't take messages from here; write in its topic: t.me/flock27_bot/11"]);
+      assert.equal(existsSync(join(dir, "inbox", "s1.jsonl")), false);
+      assert.equal(ids(join(dir, "inbox", "_unrouted.jsonl")).length, 1);
     });
 
     it("none publishing: `no session is publishing`, routed nowhere", async () => {

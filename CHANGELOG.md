@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed (TG-2c review): a session switch or reload left its Telegram topic counted as publishing, so a message from General could be "sent" to a topic nobody read; detaching now marks its own route not publishing (the saved setting stays for the next attach). A message from General is sent only to a session whose pi-flock takes it; a sole older one gets its topic's link instead of a false "sent". Taking over polling from an older pi-flock now says so in the TUI, naming its session and cwd, since that one may poll with old routing again later.
+
 - Fixed: a lead started before a pi-flock update kept polling Telegram with old routing (only `topics.json`), so button presses and replies in newer sessions' topics went nowhere. The poller lock now records a code version (`proto`, and the package version); a newer lead takes over from an older one at once (without overlapping polls), and the older one stops with a notice to `/reload`. On attach a session lists (never runs) what an older poller filed as unrouted for its topic. A message written outside any topic now goes to the one publishing session (General says where), or gets the list of open topics, or "no session is publishing", instead of vanishing. `/fl telegram status` shows the poller's proto and version, warns when they differ, and counts unrouted updates since attach.
 
 ## [0.8.0] - 2026-12-13

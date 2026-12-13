@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BotClient } from "./client.ts";
@@ -7,7 +7,7 @@ import { telegramFailed, telegramOk } from "./health.ts";
 import { Publisher } from "./publisher.ts";
 import { Consumer, type RemoteActions } from "./consumer.ts";
 import { UnboundError, type PairingBinding } from "./pairing.ts";
-import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
+import { closeTopic, detachTopic, readTopics, registerTopic } from "./inbox.ts";
 import { cardKeyboard, menuButton, type MiniAppPusher } from "./miniapp.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 
@@ -130,6 +130,8 @@ export class TopicSession {
   private wantedState = "";
   private lastRenameAt = 0;
   private renaming = false;
+  /** rv-42: the id this attachment's route carries. */
+  private attachment?: string;
   private renamed?: Promise<void>;
   private renameAbort?: AbortController;
   /** The `life` renames run in: set when publishing starts. */
@@ -261,7 +263,9 @@ export class TopicSession {
   private enable(): void {
     const { host, dir } = this.o;
     const state = (this.state = { ...this.state!, enabled: true });
-    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId, publishing: true, pid: process.pid });
+    // rv-42: this attachment's route, taking messages from General too; a detach clears only its own.
+    this.attachment = randomUUID();
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId, publishing: true, pid: process.pid, generalInput: true, attachment: this.attachment });
     this.save();
     this.active = true;
     // TG-6: renames belong to this run of publishing; off, quit and reload (`life++`) end them at once.
@@ -323,7 +327,7 @@ export class TopicSession {
     this.state = { ...this.state, enabled: false };
     this.save();
     // TG-2c: the route stays open (what comes in waits to be listed), marked not publishing.
-    registerTopic(this.o.dir, this.state.threadId, { sessionId: this.o.host.sessionId, cwd: this.o.host.cwd, title: this.state.title, state: "open", chatId: this.o.chatId, publishing: false, pid: process.pid });
+    registerTopic(this.o.dir, this.state.threadId, { sessionId: this.o.host.sessionId, cwd: this.o.host.cwd, title: this.state.title, state: "open", chatId: this.o.chatId, publishing: false, pid: process.pid, generalInput: true, ...(this.attachment ? { attachment: this.attachment } : {}) });
     this.stopTimers();
     this.stopConsumer();
     this.o.miniApp?.pusher.stop();
@@ -443,6 +447,15 @@ export class TopicSession {
     this.life++;
     this.stopTimers();
     this.stopConsumer();
+    // rv-42: nobody reads the topic from here: its route says so (General stops counting it); the saved setting stays,
+    // so the next attach publishes again.
+    if (this.attachment && this.state) {
+      try {
+        detachTopic(this.o.dir, this.state.threadId, { chatId: this.o.chatId, sessionId: this.o.host.sessionId, attachment: this.attachment });
+      } catch (error) {
+        this.problem("route", error);
+      }
+    }
     this.o.miniApp?.pusher.stop();
     this.publisher?.stop();
     this.active = false;

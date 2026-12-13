@@ -58,6 +58,7 @@ describe("Telegram routing and inboxes (TG-2)", () => {
     api.push(topicMessage("closed 2", 12));       // 1003 → unrouted, no second reply
     api.push(button);                             // 1004 → s1
     api.push(privateMessage("no thread"));        // 1005 → s1, the one session publishing (TG-2c), and a reply in General
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a", chatId: 42, publishing: true, pid: process.pid, generalInput: true });
     api.push(reaction);                           // 1006 → unrouted (reactions carry no thread)
     run();
     await until(() => lines(inbox(UNROUTED)).length === 4, 3_000, "unrouted");

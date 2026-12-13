@@ -87,7 +87,9 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     const [create] = calls("createForumTopic");
     assert.deepEqual(create.params, { chat_id: 42, name: "ABC-1 · api", icon_color: iconColor("/r/api") });
     const threadId = [...api.topics.keys()][0];
-    assert.deepEqual(readTopics(dir)[threadId], { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open", chatId: 42, publishing: true, pid: process.pid });
+    const { attachment, ...route } = readTopics(dir)[threadId];
+    assert.deepEqual(route, { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open", chatId: 42, publishing: true, pid: process.pid, generalInput: true });
+    assert.match(String(attachment), /^[0-9a-f-]{36}$/);
     const saved = h.saves.at(-1)!;
     assert.equal(saved.threadId, threadId);
     assert.equal(saved.enabled, true);

@@ -16,7 +16,13 @@ import { origin, readPairing, TELEGRAM_DIR, type Update } from "./pairing.ts";
  * `publishing` (false after `off`; absent from before: unknown) and the session's `pid` (alive: it still runs), for a
  * message written outside any topic.
  */
-export type Topic = { sessionId: string; cwd: string; title: string; state: "open" | "closed"; chatId?: number; publishing?: boolean; pid?: number };
+export type Topic = {
+  sessionId: string; cwd: string; title: string; state: "open" | "closed"; chatId?: number; publishing?: boolean; pid?: number;
+  /** rv-42: its consumer takes a message from General (`flock_thread`); absent: an older pi-flock that drops it. */
+  generalInput?: boolean;
+  /** rv-42: which attachment of the session wrote it: a detach only clears its own. */
+  attachment?: string;
+};
 export const UNROUTED = "_unrouted";
 const legacyTopicsFile = (dir: string) => join(dir, "topics.json");
 const routeFile = (dir: string, threadId: number) => join(dir, "topics", `${threadId}.json`);
@@ -75,6 +81,20 @@ export function publishingTopics(topics: Record<string, Topic>, chatId: number):
   return Object.entries(topics)
     .filter(([, topic]) => topic.state === "open" && topic.chatId === chatId && topic.publishing !== false && (topic.pid === undefined || pidAlive(topic.pid)) && safeName(topic.sessionId))
     .map(([thread, topic]) => ({ ...topic, threadId: Number(thread) }));
+}
+
+/**
+ * rv-42: a session stops reading its topic (a session switch, a reload): its route stays open but not publishing,
+ * written only while it is still that attachment's (a newer one, a reload in the same process, keeps its own). Under
+ * the commit lock, like registration. True when it wrote.
+ */
+export function detachTopic(dir: string, threadId: number, owner: { chatId: number; sessionId: string; attachment: string }): boolean {
+  return withFileLockSync(routeLock(dir), () => {
+    const topic = readTopics(dir)[threadId];
+    if (!topic || topic.attachment !== owner.attachment || topic.chatId !== owner.chatId || topic.sessionId !== owner.sessionId || topic.publishing === false) return false;
+    writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, publishing: false }, null, 2)}\n`);
+    return true;
+  });
 }
 
 /** TG-2c: every update in `_unrouted.jsonl` (nobody reads it with a cursor), for status counts. */
