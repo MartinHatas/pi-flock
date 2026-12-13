@@ -24,7 +24,12 @@ export const ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 1647
 const CARD_EVERY_MS = 3_000;
 const NOTICE_EVERY_MS = 60_000;
 
-export type TopicState = { threadId: number; enabled: boolean; cardId?: number; title: string };
+/**
+ * `chatId` (rv-35): the chat the topic and its card are in; Telegram's thread and message ids mean nothing in another
+ * chat, so a topic saved for another chat (or without one, from before) is never reused. `pinned: false`: the card's pin
+ * failed and is retried on a later refresh (absent: pinned, or from before).
+ */
+export type TopicState = { threadId: number; enabled: boolean; cardId?: number; title: string; chatId?: number; pinned?: boolean };
 /** What the topic needs from its lead session (index.ts builds it). */
 export type TopicHost = {
   sessionId: string;
@@ -62,7 +67,10 @@ export function savedTopic(branch: readonly any[], sessionId: string | undefined
   for (const entry of branch) {
     const data = entry?.type === "custom" && entry.customType === TOPIC_ENTRY ? entry.data : undefined;
     if (data?.v !== 1 || !sessionId || data.session !== sessionId || !Number.isSafeInteger(data.threadId)) continue;
-    saved = { threadId: data.threadId, enabled: !!data.enabled, ...(Number.isSafeInteger(data.cardId) ? { cardId: data.cardId } : {}), title: String(data.title ?? "") };
+    saved = {
+      threadId: data.threadId, enabled: !!data.enabled, ...(Number.isSafeInteger(data.cardId) ? { cardId: data.cardId } : {}), title: String(data.title ?? ""),
+      ...(Number.isSafeInteger(data.chatId) ? { chatId: data.chatId } : {}), ...(typeof data.pinned === "boolean" ? { pinned: data.pinned } : {}),
+    };
   }
   return saved;
 }
@@ -100,6 +108,7 @@ export class TopicSession {
   private active = false;
   private lastText?: string;
   private lastEditAt = 0;
+  private lastPinAt = 0;
   private editing = false;
   private lastNoticeAt = -Infinity;
   private timer?: ReturnType<typeof setInterval>;
@@ -114,7 +123,9 @@ export class TopicSession {
   constructor(options: TopicOptions) {
     this.o = options;
     this.everyMs = options.everyMs ?? CARD_EVERY_MS;
-    this.state = options.host.saved();
+    // rv-35: a topic saved in another chat (a re-pair since) is not this chat's: a new one is made on `on`.
+    const saved = options.host.saved();
+    this.state = saved?.chatId === options.chatId ? saved : undefined;
     options.binding?.onLost(() => this.stop());
     // rv-33: a saved topic, on or off, has its publisher from the start: settlement edits are owed either way.
     if (this.state) this.ensurePublisher();
@@ -192,14 +203,14 @@ export class TopicSession {
     const title = topicTitle(host.ticket(), host.cwd);
     const topic = await client.call<{ message_thread_id: number }>("createForumTopic", { chat_id: chatId, name: title, icon_color: iconColor(host.cwd) });
     if (this.state) closeTopic(dir, this.state.threadId);
-    this.state = { threadId: topic.message_thread_id, enabled: true, title };
+    this.state = { threadId: topic.message_thread_id, enabled: true, title, chatId: this.o.chatId };
     this.lastText = undefined;
   }
 
   private enable(): void {
     const { host, dir } = this.o;
     const state = (this.state = { ...this.state!, enabled: true });
-    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId });
     this.save();
     this.active = true;
     this.ensurePublisher();
@@ -290,6 +301,17 @@ export class TopicSession {
   /** Edit the card when its text changed: at most once per `everyMs`; a change inside the wait lands at its end. */
   async refresh(): Promise<void> {
     if (!this.active || !this.state?.enabled) return;
+    // rv-35: a card whose pin failed is pinned again, at most once per interval, without being sent again.
+    if (this.state.pinned === false && this.state.cardId !== undefined && !this.editing && Date.now() - this.lastPinAt >= this.everyMs) {
+      this.editing = true;
+      try {
+        await this.pin();
+      } catch (error) {
+        this.problem("pinChatMessage", error);
+      } finally {
+        this.editing = false;
+      }
+    }
     const text = cardHtml(this.o.host.card());
     if (text === this.lastText) return;
     const wait = this.lastEditAt + this.everyMs - Date.now();
@@ -334,10 +356,22 @@ export class TopicSession {
       }
     }
     const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true });
-    this.state = { ...this.state!, cardId: sent.message_id };
+    // rv-35: saved unpinned first, so a failed pin is retried by a later refresh, never by sending the card again.
+    this.state = { ...this.state!, cardId: sent.message_id, pinned: false };
     this.lastText = text;
     this.save();
-    await client.call("pinChatMessage", { chat_id: chatId, message_id: sent.message_id, disable_notification: true });
+    await this.pin();
+  }
+
+  /** Pins the card and records it; a failure leaves `pinned: false` for the next refresh to try again. */
+  private async pin(): Promise<void> {
+    const state = this.state!;
+    this.lastPinAt = Date.now();
+    await this.o.client.call("pinChatMessage", { chat_id: this.o.chatId, message_id: state.cardId, disable_notification: true });
+    if (this.state?.cardId === state.cardId) {
+      this.state = { ...this.state, pinned: true };
+      this.save();
+    }
     telegramOk("topic");
   }
 

@@ -1,7 +1,7 @@
 // TG-2: routing allowed updates into session inboxes (pi-extension/telegram/inbox.ts, poller.ts), the drop log and readInbox.
 import "./helpers.ts";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -35,12 +35,18 @@ describe("Telegram routing and inboxes (TG-2)", () => {
   const run = () => (poller = new Poller({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), sessionId: "lead", dir, timing: FAST }).start());
   const inbox = (name: string) => join(dir, "inbox", `${name}.jsonl`);
 
-  it("topics.json: registerTopic opens, closeTopic closes; 0600", () => {
+  it("routes: registerTopic opens, closeTopic closes, one 0600 file each (rv-35); an older topics.json still reads, a route file wins", () => {
     assert.deepEqual(readTopics(dir), {
       11: { sessionId: "s1", cwd: "/r/a", title: "ABC-1 · a", state: "open" },
       12: { sessionId: "s2", cwd: "/r/b", title: "ABC-2 · b", state: "closed" },
     });
-    assert.equal(mode(join(dir, "topics.json")), 0o600);
+    assert.equal(mode(join(dir, "topics", "11.json")), 0o600);
+    assert.equal(mode(join(dir, "topics")), 0o700);
+    writeFileSync(join(dir, "topics.json"), JSON.stringify({ 12: { sessionId: "old", cwd: "/r/o", title: "o", state: "open" }, 30: { sessionId: "legacy", cwd: "/r/l", title: "l", state: "open" } }));
+    assert.equal(readTopics(dir)[12].state, "closed", "the route file wins");
+    assert.equal(readTopics(dir)[30].sessionId, "legacy");
+    closeTopic(dir, 30);
+    assert.equal(readTopics(dir)[30].state, "closed");
   });
 
   it("routes by thread: open session, unknown and closed threads and no thread to _unrouted; buttons by their message's thread", async () => {

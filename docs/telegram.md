@@ -130,7 +130,7 @@ A module `pi-extension/telegram/` inside pi-flock, behind a narrow interface to 
 | `pairing.ts` | Pair codes, `waitForPair`, `pairing.json`, `isAllowed`. |
 | `command.ts` | `/fl telegram status\|pair\|revoke`; `startTelegram`/`stopTelegram` for the session hooks. |
 | `poller.ts` | The shared poller: lock, heartbeat, takeover, `getUpdates`, routing, pairing, 409 and network backoff. |
-| `inbox.ts` | `topics.json` (`registerTopic`, `closeTopic`), the session inboxes and `readInbox`. |
+| `inbox.ts` | The topic routes (`registerTopic`, `closeTopic`, `readTopics`), the session inboxes and `readInbox`. |
 | `files.ts` | 0600 files in 0700 directories, written through a temp file and a rename. |
 
 ## Polling implementation (TG-2)
@@ -144,7 +144,7 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 | `poller.lock` | `{ pid, sessionId, heartbeatAt, generation, instance, lastPollAt?, pollDeadline?, released? }`: who polls, at which generation, until when its open poll may run. |
 | `commit.lock` | Held for a few milliseconds around every change to `poller.lock`, every poll start and every batch commit. |
 | `offset.json` | `{ offset }`: the next update_id to ask for. |
-| `topics.json` | `{ "<threadId>": { sessionId, cwd, title, state: "open" \| "closed" } }`; TG-3 writes it (`registerTopic`, `closeTopic`). |
+| `topics/<threadId>.json` | One route each: `{ sessionId, cwd, title, state: "open" \| "closed", chatId }`; TG-3 writes them (`registerTopic`, `closeTopic`), each whole in one rename, so two leads starting together never lose a route (rv-35). A route of another chat is no route; an older `topics.json` is still read, a route file wins over it. |
 | `inbox/<sessionId>.jsonl` | One update per line for that session; `inbox/_unrouted.jsonl` for the rest. |
 | `inbox/<sessionId>.cursor` | How far `readInbox(sessionId)` has read (bytes). |
 | `telegram.log` | Errors, the one 409 line, pairs and dropped updates (kind, `from.id`, chat type; never text). |
@@ -181,6 +181,8 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 - **Session end.** Pi's `session_shutdown` says why: only `quit` (Ctrl+C, Ctrl+D, `/quit`, SIGTERM, SIGHUP) closes the topic: a silent summary (`🏁 session ended · N children closed · N open · N unread · goal …`, while publishing), the card's final state (`■ session ended`), `closeForumTopic`. `topics.json` is marked closed first, before any Telegram call, so a quit that runs out of time still gets later messages in that topic the "session not running" reply. `reload`, `new`, `resume` and `fork` leave it open. A quit waits at most 8 s for this.
 - **Card.** One message per topic, sent with `disable_notification` and pinned with `disable_notification`; its `message_id` is in the entry. Text: the flock panel at 40 columns, plain (emoji glyphs when they're on), then `goal <status> · n/m checks · N unread` (or `no goal · …`), each line cut to 40 columns, HTML-escaped inside `<pre>` (`parse_mode: HTML`). The card is still: no spinner or pulse, and its clock is cut to the minute, so a working flock changes it at most once a minute plus real changes (states, snippets, goal), not on every tick. Checked every 3 s and edited only when the text changed, at most once per 3 s; a change inside the wait lands at its end. `message is not modified` is ignored; a deleted card is sent and pinned again.
 - **Errors.** Bot API errors never reach the session: each is logged (redacted) in `telegram.log` and shown at most once a minute. A failed `on` says why.
+- **Per chat (rv-35).** Telegram's thread and message ids are per chat: the saved topic records its `chatId`, and one saved for another chat (a re-pair since), or without one (from before), is never reopened, written to or edited; `on` makes a new topic in the current chat. Outbox entries record their `chat` likewise, and an entry of another chat is never edited, answered or taken for sent.
+- **Pin.** The card is saved `pinned: false` before it is pinned; a pin that failed is tried again by a later refresh (at most once per 3 s), without sending the card again.
 - **Revoke** stops publishing; the saved topic stays for the next pairing.
 - **Bound to its pairing (rv-33).** A topic session is made under the pairing of that moment (`userId`, `chatId`), and its client checks `pairing.json` before every Bot API call, a 429 retry included (a stat per call, the file re-read only when it changed). Revoked or re-paired from any lead's pane, every other lead's topic stops at its next call (or when its switch is next drawn): the call is dropped, its queue goes, its switch turns off (hidden without a pairing), and it says `Telegram pairing changed: publishing stopped` once. It never resumes in the old chat; `/fl telegram on` after a new pairing starts over. The poller reads `pairing.json` afresh for every batch, so `isAllowed` always uses the current pairing.
 

@@ -31,8 +31,10 @@ export type EntryKind = "question" | "lead" | AskKind | "event";
  * A message with buttons that was SENT (`messageId`): only sent ones are in the outbox. `text`: as sent (HTML);
  * `resolution`: what the TUI decided, once it did; `at`: when it was sent. rv-33: `thread`, the topic it went to (a
  * replaced topic's entries don't count as sent); `edited: false` while its settlement edit hasn't reached Telegram.
+ * rv-35: `chat`, the chat it is in: message and thread ids are per chat, so an entry of another chat (a re-pair since)
+ * is never edited, answered or taken for sent here.
  */
-export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[] };
+export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[]; chat?: number };
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string };
@@ -97,15 +99,15 @@ export class Publisher {
       // rv-29: an entry without a messageId (written before the send by an older version) was never sent.
       if (typeof entry.messageId !== "number") this.write(key, undefined);
       // Dialogs live in one process: an approval, a gate or a lead question an earlier run left open waits for nothing now.
-      else if (entry.open && entry.kind !== "question") this.resolveKey(key, "✗ no longer waiting");
+      else if (entry.open && entry.kind !== "question" && this.current(entry)) this.resolveKey(key, "✗ no longer waiting");
     }
     this.retire();
     this.resumeEdits();
   }
 
-  /** Sent to this topic: an entry from a topic that was replaced since doesn't count (legacy entries have no thread). */
+  /** Sent to this topic of this chat: an entry of a replaced topic or of another chat doesn't count (rv-35: one without a chat, from before, is no chat's). */
   private current(entry: OutboxEntry): boolean {
-    return entry.thread === undefined || entry.thread === this.o.thread();
+    return entry.chat === this.o.chatId && (entry.thread === undefined || entry.thread === this.o.thread());
   }
 
   /** rv-33: open entries of a replaced topic are closed without an edit: their topic is gone, their question goes again. */
@@ -177,7 +179,7 @@ export class Publisher {
   event(text: string, child?: string): void {
     this.push({ ring: false, run: async () => {
       const sent = await this.send({ text: cut(text, TEXT_MAX), disable_notification: true });
-      if (child) this.write(this.newKey(), { kind: "event", ref: child, messageId: sent.message_id, text: "", open: false, edited: true, at: Date.now(), thread: this.o.thread() });
+      if (child) this.write(this.newKey(), { kind: "event", ref: child, messageId: sent.message_id, text: "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId });
     } });
   }
 
@@ -281,7 +283,7 @@ export class Publisher {
         // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
         // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
         if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
-        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution, edited: false } : {}), at: Date.now(), thread: this.o.thread(), ...(options?.length ? { options } : {}) });
+        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution, edited: false } : {}), at: Date.now(), thread: this.o.thread(), chat: this.o.chatId, ...(options?.length ? { options } : {}) });
         // Decided in the TUI while it was on its way: say so at once.
         if (entry.resolution && !this.stopped) this.pushEdit(key);
       } finally {
@@ -314,7 +316,8 @@ export class Publisher {
     if (this.editing.has(key) || this.queue.some((item) => item.edit === key)) return;
     this.push({ ring: true, edit: key, run: async () => {
       const entry = this.outbox()[key];
-      if (!entry || entry.edited !== false) return;
+      // Never into another chat or a replaced topic (rv-35): the same message id there is some other message.
+      if (!entry || entry.edited !== false || !this.current(entry)) return;
       this.editing.add(key);
       try {
         await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
