@@ -5,14 +5,14 @@ import { randomUUID } from "node:crypto";
 import { formatInboxMessage, inboxPending, queueInboxMessage, scanInbox } from "./child-inbox.ts";
 import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import type { ReportedStep } from "./palette.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isShellTimeout, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { canWrite, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
-import { humanIds, oneLine } from "./display.ts";
+import { humanIds, oneLine, wholeDuration } from "./display.ts";
 import { markSeen, recordEvent, recordMessage } from "./events.ts";
 import {
   live,
@@ -755,6 +755,10 @@ export function deliverPendingReport(running: RunningSubagent): void {
     if (isOrderAck(payload)) {
       setOrderState(running, payload.re, "accepted");
       updateWidget();
+      return true;
+    }
+    if (isShellTimeout(payload)) {
+      recordEvent({ kind: "note", level: "warn", child: running.name, text: `${running.name} shell command timed out after ${wholeDuration(payload.seconds)}` });
       return true;
     }
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));

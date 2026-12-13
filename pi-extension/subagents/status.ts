@@ -31,6 +31,8 @@ export interface StatusConfig {
   branchPattern?: RegExp;
   /** TG-1: `flock.telegram.baseUrl`, the Bot API's base (a proxy may stand in for it); no trailing slash. */
   telegramBaseUrl: string;
+  /** CH-1: `flock.defaults.childBashTimeoutSec`: the timeout (s) a child's shell call without one gets; 0 is off. */
+  childBashTimeoutSec: number;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
   branchPatternError?: string;
 }
@@ -44,6 +46,8 @@ const EMOJI_MODE_NAMES = ["on", "off"] as const;
 export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: boolean; review: (typeof REVIEW_MODE_NAMES)[number]; transcript: (typeof TRANSCRIPT_MODE_NAMES)[number]; emoji: (typeof EMOJI_MODE_NAMES)[number] };
 /** Built-in defaults: delegate on, autospawn and autoclose off, review ask (in effect while delegate is on), compact transcript, emoji on. */
 export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact", emoji: "on" };
+/** CH-1: 2 h, so a child stuck in a shell command (an endless loop) frees itself within the working day. */
+export const CHILD_BASH_TIMEOUT_SEC = 7200;
 
 export type StatusObservation =
   | {
@@ -176,12 +180,13 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds = parseRounds(review.maxRounds, "review.maxRounds") ?? reviewMaxRounds;
   }
   const flockDefaults = { ...FLOCK_DEFAULTS };
+  let childBashTimeoutSec = CHILD_BASH_TIMEOUT_SEC;
   let telegramBaseUrl = DEFAULT_BASE_URL;
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
-    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji"], source, "flock.defaults");
+    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji", "childBashTimeoutSec"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
       if (defaults[key] !== undefined) flockDefaults[key] = requireBoolean(defaults[key], source, `flock.defaults.${key}`);
     }
@@ -198,6 +203,12 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
       flockDefaults.emoji = defaults.emoji as FlockDefaults["emoji"];
     }
     reviewMaxRounds = parseRounds(defaults.rounds, "flock.defaults.rounds") ?? reviewMaxRounds;
+    if (defaults.childBashTimeoutSec !== undefined) {
+      const sec = defaults.childBashTimeoutSec;
+      // Pi's bash refuses a timeout above 2^31-1 ms: every child shell call would fail.
+      if (typeof sec !== "number" || !Number.isInteger(sec) || sec < 0 || sec > 2_147_483) invalidStatusConfig(source, "flock.defaults.childBashTimeoutSec must be a positive integer (seconds, at most 2147483) or 0 (off)");
+      childBashTimeoutSec = sec;
+    }
     // TG-1: no token here, ever: it lives in the Keychain or the environment.
     const telegram = requireObject(flock.telegram ?? {}, source, "flock.telegram");
     rejectUnsupportedKeys(telegram, ["baseUrl"], source, "flock.telegram");
@@ -225,6 +236,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     reviewMaxRounds,
     flockDefaults,
     telegramBaseUrl,
+    childBashTimeoutSec,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),
   };

@@ -442,6 +442,7 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 | Chip / Feed, the fix order after it | `api ← lead: order 4 · Fix rv-2 findings` | `… · 🩹 patching` (also the `→ api order 4 queued` row) |
 | Chip / Feed, report past the review cap | `api ✓ reported done on order 5` | `… · 🧢 cap reached: no more ducks were harmed` |
 | Chip / Feed, failed report or error | `api ✗ reported failed on order 1` | `… · 🍳 scrambled`; DNS (`ENOTFOUND`): `· 📡 DNS said no`; a timeout: `· ⌛ the model went for coffee` |
+| Feed, a child's shell timeout (CH-1) | `api shell command timed out after 2h` | `⌛ api shell command timed out after 2h` |
 | Chip / Feed, review failed | `api ◆ review rv-2 failed` | `… · 🍳 scrambled` |
 | Chip / Feed, auto-exit child done | `worker ✓ finished: …` | `… · exit 0 🫡` |
 | Chip / Feed, closed | `api ○ closed by you` | `… · 🪶 left the flock` |

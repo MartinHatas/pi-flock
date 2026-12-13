@@ -4,7 +4,7 @@ import type { FlockEvent } from "./events.ts";
 import { ACCENT, PALETTE, RESET } from "./palette.ts";
 import { clock } from "./timeline.ts";
 import { textMatch } from "./display.ts";
-import { eventQuip, fit, flair, prefixed, QUACK, QUIPS } from "./flair.ts";
+import { eventGlyph, eventQuip, fit, flair, prefixed, QUACK, QUIPS } from "./flair.ts";
 
 /**
  * DX-2: the dashboard's Feed, every flock event of every child, oldest first and newest at the bottom, selected on
@@ -56,7 +56,11 @@ const dateTime = (at: number) => {
  */
 export function eventLine(source: Pick<FeedSource, "seen" | "now"> & Partial<Pick<FeedSource, "events">>, event: FlockEvent, width = Infinity): string {
   const unseen = !!event.child && event.ts > (source.seen(event.child) ?? 0);
-  const line = `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}${stripVTControlCharacters(event.text)}`;
+  const head = `${dim(clock(event.ts, source.now?.()))} ${unseen ? BOLD : ""}${LEVEL_COLOUR[event.level]}`;
+  const text = stripVTControlCharacters(event.text);
+  // Its glyph (CH-1 `⌛ `) is flair too: only while the line fits `width` with it.
+  const glyph = eventGlyph(event);
+  const line = `${head}${glyph && visibleWidth(head + glyph + text) <= width ? glyph : ""}${text}`;
   // Flair drops first: the quip only while the whole line fits `width` with it.
   const quip = eventQuip(event, source.events?.());
   return `${line}${quip && visibleWidth(line) + visibleWidth(quip) <= width ? quip : ""}${RESET}`;
