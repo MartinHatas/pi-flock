@@ -182,6 +182,7 @@ Every file lives in `~/.pi/flock/telegram/` (beside Pi's agent directory, so it 
 - **Card.** One message per topic, sent with `disable_notification` and pinned with `disable_notification`; its `message_id` is in the entry. Text: the flock panel at 40 columns, plain (emoji glyphs when they're on), then `goal <status> · n/m checks · N unread` (or `no goal · …`), each line cut to 40 columns, HTML-escaped inside `<pre>` (`parse_mode: HTML`). The card is still: no spinner or pulse, and its clock is cut to the minute, so a working flock changes it at most once a minute plus real changes (states, snippets, goal), not on every tick. Checked every 3 s and edited only when the text changed, at most once per 3 s; a change inside the wait lands at its end. `message is not modified` is ignored; a deleted card is sent and pinned again.
 - **Errors.** Bot API errors never reach the session: each is logged (redacted) in `telegram.log` and shown at most once a minute. A failed `on` says why.
 - **Revoke** stops publishing; the saved topic stays for the next pairing.
+- **Bound to its pairing (rv-33).** A topic session is made under the pairing of that moment (`userId`, `chatId`), and its client checks `pairing.json` before every Bot API call, a 429 retry included (a stat per call, the file re-read only when it changed). Revoked or re-paired from any lead's pane, every other lead's topic stops at its next call (or when its switch is next drawn): the call is dropped, its queue goes, its switch turns off (hidden without a pairing), and it says `Telegram pairing changed: publishing stopped` once. It never resumes in the old chat; `/fl telegram on` after a new pairing starts over. The poller reads `pairing.json` afresh for every batch, so `isAllowed` always uses the current pairing.
 
 ## The telegram switch (TG-3b)
 
@@ -227,8 +228,8 @@ While a session publishes (`/fl telegram on`), flock sends its topic:
 Every message with buttons gets a short key (6 random base-36 characters) and, once Telegram has accepted it, an entry in `outbox/<sessionId>.json` (0600). Only sent messages are there: one whose send failed, or that `off` or a reload dropped, has none, and a child question goes again at the next reconcile. Entries are written one key at a time, never the whole file over, so a send that lands after a reload still records itself next to the new run's.
 
 ```json
-{ "k3f9a0": { "kind": "question", "ref": "api/q-2", "messageId": 5012, "text": "❓ api: Ship v1 or v2?", "open": true, "at": 1797036768012 },
-  "0x7b2c": { "kind": "approval", "ref": "launch-3", "messageId": 5013, "text": "…", "open": false, "resolution": "✓ approved in TUI", "at": 1797036769000 } }
+{ "k3f9a0": { "kind": "question", "ref": "api/q-2", "messageId": 5012, "text": "❓ api: Ship v1 or v2?", "open": true, "at": 1797036768012, "thread": 101 },
+  "0x7b2c": { "kind": "approval", "ref": "launch-3", "messageId": 5013, "text": "…", "open": false, "resolution": "✓ approved in TUI", "edited": true, "at": 1797036769000, "thread": 101 } }
 ```
 
 | Button | callback_data | `ref` |
@@ -239,6 +240,10 @@ Every message with buttons gets a short key (6 random base-36 characters) and, o
 | `🦉 review` / `⏭ skip` / `🙋 leave to me` | `g:<key>:review` / `g:<key>:skip` / `g:<key>:user` | `review-<n>` (this process's review dialog) |
 
 `open: false` means it was settled (`resolution` says how): a late press gets "already answered". Keys keep callback_data far under Telegram's 64 bytes whatever the child names and ids; anything longer is refused before it is sent. A new run marks approvals, gates and lead questions left open by an earlier one `✗ no longer waiting` (and drops any entry without a `messageId` an older version wrote). The newest 500 entries are kept.
+
+- `thread`: the topic the message went to. When the topic is replaced (deleted in Telegram, a new one made), its open entries are closed `✗ topic replaced` without an edit, and an open child question is sent again to the new topic.
+- `edited`: `false` while a settlement edit is owed. Owed edits survive `off` (the queue keeps them), a reload and a failure: the next reconcile or the next run sends them. A saved topic that is off still has its publisher, so settlements while off still edit.
+- A child question to you routed through the lead (not asked in its pane) comes back after a reload from the lead's session, choices included, unless an answer or another send settled it; so the first reconcile neither closes its message nor misses sending it.
 
 ## Slices
 

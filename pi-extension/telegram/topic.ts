@@ -5,6 +5,7 @@ import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { Publisher } from "./publisher.ts";
+import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, readTopics, registerTopic } from "./inbox.ts";
 
 /**
@@ -79,6 +80,11 @@ export type TopicOptions = {
   everyMs?: number;
   /** TG-4: the send queue's spacing and bound (tests). */
   publish?: { gapMs?: number; max?: number };
+  /**
+   * rv-33: the pairing this topic was made under; `client` checks it before every call (its guard). Once it no longer
+   * holds (a revoke or a re-pair in any lead), this session stops publishing for good.
+   */
+  binding?: PairingBinding;
 };
 
 export class TopicSession {
@@ -102,6 +108,19 @@ export class TopicSession {
     this.o = options;
     this.everyMs = options.everyMs ?? CARD_EVERY_MS;
     this.state = options.host.saved();
+    options.binding?.onLost(() => this.stop());
+    // rv-33: a saved topic, on or off, has its publisher from the start: settlement edits are owed either way.
+    if (this.state) this.ensurePublisher();
+  }
+
+  private ensurePublisher(): void {
+    if (this.publisher || !this.state) return;
+    const { host, dir } = this.o;
+    this.publisher = new Publisher({
+      client: this.o.client, dir, chatId: this.o.chatId, thread: () => this.state!.threadId, sessionId: host.sessionId, ...this.o.publish,
+      onError: (what, error) => this.problem(what, error),
+      onOk: () => telegramOk("topic"),
+    });
   }
 
   get topic(): TopicState | undefined {
@@ -110,7 +129,8 @@ export class TopicSession {
 
   /** TG-3b: publishing from this process now (the `telegram` switch's green). */
   get publishing(): boolean {
-    return this.active && !!this.state?.enabled;
+    // A changed pairing stops it here too (the switch reads this), not only at the next call.
+    return this.active && !!this.state?.enabled && this.o.binding?.holds() !== false;
   }
 
   /** TG-4: where events go while publishing; undefined otherwise. */
@@ -120,7 +140,7 @@ export class TopicSession {
 
   /** rv-29: this topic's publisher while it is attached, publishing or off: a decision in the TUI still edits its message. */
   get edits(): Publisher | undefined {
-    return this.publisher;
+    return this.o.binding?.holds() === false ? undefined : this.publisher;
   }
 
   /**
@@ -175,11 +195,7 @@ export class TopicSession {
     registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open" });
     this.save();
     this.active = true;
-    this.publisher ??= new Publisher({
-      client: this.o.client, dir, chatId: this.o.chatId, thread: () => this.state!.threadId, sessionId: host.sessionId, ...this.o.publish,
-      onError: (what, error) => this.problem(what, error),
-      onOk: () => telegramOk("topic"),
-    });
+    this.ensurePublisher();
   }
 
   /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
@@ -313,6 +329,8 @@ export class TopicSession {
 
   /** Logged every time (redacted by the client and the log), shown at most once a minute. */
   private problem(what: string, error: unknown) {
+    // A changed pairing is no failure: the binding stopped this session and said so once.
+    if (error instanceof UnboundError) return;
     const message = (error as Error).message;
     logLine(this.o.dir, `topic ${what} failed: ${message}`);
     telegramFailed("topic");

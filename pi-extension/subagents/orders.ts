@@ -605,14 +605,24 @@ function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { 
 /**
  * UX2-06: a reconnected child's in-pane questions, from the lead's own notes (its session branch): an
  * `asked-user` note with no later `user-answered` note is still open. A later close message for the
- * child settles all of them (a reopened child with the same name asks anew).
+ * child settles all of them (a reopened child with the same name asks anew). rv-33: likewise its questions to the user
+ * routed through the lead (`subagent_question`, choices included), settled the way a live send settles them: an answer
+ * `re` that question, any other send but an info all of them (the lead's subagent_message results, your dashboard sends).
  */
 export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "questions">, branch: readonly unknown[]): void {
-  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any }>) {
-    const details = entry?.type === "custom_message" ? entry.details : undefined;
+  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any }>) {
+    const message = entry?.type === "message" && entry.message?.role === "toolResult" && entry.message.toolName === "subagent_message" ? entry.message : undefined;
+    const details = entry?.type === "custom_message" ? entry.details : message?.details;
     if (details?.name !== running.name) continue;
     if (entry.customType === "subagent_result" || entry.customType === "subagent_review" || entry.customType === "subagent_undelivered") running.questions?.clear();
     else if (entry.customType === "subagent_user_question" && typeof details.id === "string") trackUserQuestion(running, details);
+    else if (entry.customType === "subagent_question" && details.audience === "user" && !details.settled && typeof details.id === "string") {
+      const options = labels(details.options);
+      (running.questions ??= new Map()).set(details.id, { ...(details.re ? { re: details.re } : {}), audience: "user", question: details.question, ...(options ? { options } : {}) });
+    } else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string" && !details.error && details.kind !== "info") {
+      if (details.kind === "answer" && details.re && running.questions?.has(details.re)) running.questions.delete(details.re);
+      else running.questions?.clear();
+    }
   }
 }
 
@@ -709,6 +719,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       ...(re ? { re } : {}),
       ...(audience ? { audience } : {}),
       ...(sessionId ? { sessionId } : {}),
+      // rv-33: the choices' labels, so a reload restores them (details never reach the model).
+      ...(optionLabels ? { options: optionLabels } : {}),
     };
 
     return {

@@ -96,8 +96,10 @@ export function createBotClient(options: {
   /** 429 retries after the first try. */
   retries?: number;
   fetch?: typeof globalThis.fetch;
+  /** rv-33: runs before every attempt (a 429 retry too) and throws to stop the call: a topic's pairing check. */
+  guard?: () => void;
 }): BotClient {
-  const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch } = options;
+  const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch, guard } = options;
   const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const fail = (method: string, message: string, code?: number, retryAfter?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter);
 
@@ -134,6 +136,7 @@ export function createBotClient(options: {
   return {
     async call<T>(method: string, params: object = {}, callOptions: CallOptions = {}): Promise<T> {
       for (let attempt = 0; ; attempt++) {
+        guard?.();
         const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal, callOptions.file);
         if (reply.ok) return reply.result as T;
         const code = reply.error_code ?? status;

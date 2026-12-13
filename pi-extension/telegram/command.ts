@@ -1,5 +1,5 @@
 import { createBotClient, redact } from "./client.ts";
-import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
+import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, PairingBinding, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
 import { lockIsFree, pollWanted, POLLER_TIMING, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
 import { getToken, tokenKnown, type Token } from "./token.ts";
 import { telegramChanged, telegramFailing } from "./health.ts";
@@ -120,14 +120,32 @@ async function topicFor(deps: TelegramDeps, ui: TelegramUi): Promise<TopicSessio
   if (!pairing) return "Telegram isn't paired yet: /fl telegram pair first, then /fl telegram on.";
   if (topicSession) return topicSession;
   // rv-28: a second caller in the same tick waits for the first one's session instead of making its own.
-  const host = deps.topic;
-  topicStarting ??= (async () => {
-    const found = await (deps.token ?? getToken)();
-    if (found.source === "none") return `No Telegram bot token. ${found.help}`;
-    const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token });
-    return (topicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish }));
-  })().finally(() => (topicStarting = undefined));
+  topicStarting ??= openTopicSession(deps, ui).then((made) => (typeof made === "string" ? made : (topicSession = made))).finally(() => (topicStarting = undefined));
   return topicStarting;
+}
+
+/**
+ * A lead's TopicSession bound to the current pairing (rv-33): its client checks pairing.json before every call, a
+ * retry too; once the pairing is gone or another, the session stops for good and says so once. Exported so a test can
+ * run two leads in one process.
+ */
+export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Promise<TopicSession | string> {
+  if (!deps.topic) return "Telegram topics are for lead sessions only.";
+  const dir = deps.dir ?? TELEGRAM_DIR;
+  const pairing = readPairing(dir);
+  if (!pairing) return "Telegram isn't paired yet: /fl telegram pair first, then /fl telegram on.";
+  const found = await (deps.token ?? getToken)();
+  if (found.source === "none") return `No Telegram bot token. ${found.help}`;
+  const binding = new PairingBinding(dir, pairing);
+  const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
+  const session = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding });
+  binding.onLost(() => {
+    // Gone for good: a later `on` makes a new session under the new pairing (another chat gets another topic).
+    if (topicSession === session) topicSession = undefined;
+    ui.notify("Telegram pairing changed: publishing stopped", "warning");
+    telegramChanged();
+  });
+  return session;
 }
 
 async function topicOn(ui: TelegramUi, deps: TelegramDeps): Promise<void> {

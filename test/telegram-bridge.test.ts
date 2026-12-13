@@ -102,6 +102,25 @@ describe("TG-4: flock → topic", () => {
     assert.deepEqual(running.questions.get("q-2").options, ["v1", "v2"]);
   });
 
+  it("rv-33 P1: a question routed through the lead and still unanswered comes back after a reload, with its choices", () => {
+    const asked = (id: string, extra: object = {}) => ({ type: "custom_message", customType: "subagent_question", details: { name: "api", id, re: "wo-3", audience: "user", question: `Ship ${id}?`, options: ["v1", "v2"], ...extra } });
+    const leadAnswer = (re: string) => ({ type: "message", message: { role: "toolResult", toolName: "subagent_message", details: { name: "api", status: "steered", kind: "answer", re, messageId: "m-9" } } });
+    const userAnswer = (re: string) => ({ type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "answer", re, id: "m-10", text: "v2" } });
+    const running: any = { name: "api" };
+    restoreUserQuestions(running, [
+      asked("q-1"), asked("q-2"), asked("q-3"), asked("q-4", { audience: "orchestrator" }), asked("q-5", { settled: true }),
+      leadAnswer("q-1"), userAnswer("q-2"),
+      { type: "custom_message", customType: "subagent_question", details: { name: "web", id: "q-7", audience: "user", question: "other child" } },
+    ]);
+    assert.deepEqual([...running.questions.entries()], [["q-3", { re: "wo-3", audience: "user", question: "Ship q-3?", options: ["v1", "v2"] }]]);
+    // An order (or any send but an info) settles them all, as it does live.
+    const ordered: any = { name: "api" };
+    restoreUserQuestions(ordered, [asked("q-3"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "info", id: "m-1" } }]);
+    assert.equal(ordered.questions.size, 1, "an info settles nothing");
+    restoreUserQuestions(ordered, [asked("q-3"), { type: "custom_message", customType: "flock_user_message", details: { name: "api", kind: "order", id: "m-2" } }]);
+    assert.equal(ordered.questions.size, 0);
+  });
+
   it("index.ts: the lead's final text goes out once its run has settled, not at each agent_end", async () => {
     const pi = createMockExtensionApi();
     const { default: extension } = await import("../pi-extension/subagents/index.ts");

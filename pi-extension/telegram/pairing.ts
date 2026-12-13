@@ -1,5 +1,5 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import { linkSync, renameSync, rmSync } from "node:fs";
+import { linkSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { readJson, writePrivate } from "./files.ts";
@@ -144,4 +144,65 @@ export function pairOnCode(dir: string, pending: PendingPair, from: User, chat: 
   if (readPendingPair(dir) && previous) savePairing(dir, previous);
   else clearPairing(dir);
   return undefined;
+}
+
+/** rv-33: a topic call refused because the pairing it was made under is gone or changed. */
+export class UnboundError extends Error {
+  constructor() {
+    super("Telegram pairing changed: publishing stopped");
+    this.name = "UnboundError";
+  }
+}
+
+/**
+ * rv-33: the pairing a topic was made under ({userId, chatId}). `holds()` compares it with pairing.json, re-read only
+ * when the file changes (a stat per call); once it doesn't hold it never holds again, and `onLost` listeners run once.
+ * A revoke or a re-pair in any lead's pane therefore stops every other lead's topic at its next call.
+ */
+export class PairingBinding {
+  readonly userId: number;
+  readonly chatId: number;
+  private readonly dir: string;
+  private seen?: { stamp: string; holds: boolean };
+  private lost = false;
+  private readonly listeners: Array<() => void> = [];
+
+  constructor(dir: string, pairing: Pick<Pairing, "userId" | "chatId">) {
+    this.dir = dir;
+    this.userId = pairing.userId;
+    this.chatId = pairing.chatId;
+  }
+
+  holds(): boolean {
+    if (this.lost) return false;
+    let stamp: string;
+    try {
+      const stat = statSync(pairingFile(this.dir));
+      stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    } catch {
+      stamp = "missing";
+    }
+    if (this.seen?.stamp !== stamp) {
+      const pairing = stamp === "missing" ? undefined : readPairing(this.dir);
+      this.seen = { stamp, holds: pairing?.userId === this.userId && pairing.chatId === this.chatId };
+    }
+    if (this.seen.holds) return true;
+    this.lost = true;
+    for (const listener of this.listeners.splice(0)) {
+      try {
+        listener();
+      } catch {} // One listener's failure is its own.
+    }
+    return false;
+  }
+
+  /** For a client's guard: throws UnboundError when it no longer holds. */
+  assert(): void {
+    if (!this.holds()) throw new UnboundError();
+  }
+
+  onLost(listener: () => void): void {
+    if (this.lost) listener();
+    else this.listeners.push(listener);
+  }
 }

@@ -29,9 +29,10 @@ export type AskKind = "approval" | "gate";
 export type EntryKind = "question" | "lead" | AskKind;
 /**
  * A message with buttons that was SENT (`messageId`): only sent ones are in the outbox. `text`: as sent (HTML);
- * `resolution`: what the TUI decided, once it did; `at`: when it was sent.
+ * `resolution`: what the TUI decided, once it did; `at`: when it was sent. rv-33: `thread`, the topic it went to (a
+ * replaced topic's entries don't count as sent); `edited: false` while its settlement edit hasn't reached Telegram.
  */
-export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number };
+export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean };
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string };
@@ -39,6 +40,8 @@ type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<voi
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
+/** rv-33: an open entry whose topic was replaced: closed, never edited (its topic is gone). */
+export const TOPIC_REPLACED = "✗ topic replaced";
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const cut = (text: string, max: number) => {
@@ -81,6 +84,8 @@ export class Publisher {
   private stopped = false;
   private lastSentAt = 0;
   private wake?: () => void;
+  /** Settlement edits on their way now (rv-33: one per message). */
+  private readonly editing = new Set<string>();
 
   constructor(options: PublisherOptions) {
     this.o = options;
@@ -94,6 +99,18 @@ export class Publisher {
       // Dialogs live in one process: an approval, a gate or a lead question an earlier run left open waits for nothing now.
       else if (entry.open && entry.kind !== "question") this.resolveKey(key, "✗ no longer waiting");
     }
+    this.retire();
+    this.resumeEdits();
+  }
+
+  /** Sent to this topic: an entry from a topic that was replaced since doesn't count (legacy entries have no thread). */
+  private current(entry: OutboxEntry): boolean {
+    return entry.thread === undefined || entry.thread === this.o.thread();
+  }
+
+  /** rv-33: open entries of a replaced topic are closed without an edit: their topic is gone, their question goes again. */
+  private retire(): void {
+    for (const [key, entry] of Object.entries(this.outbox())) if (entry.open && !this.current(entry)) this.write(key, { ...entry, open: false, resolution: TOPIC_REPLACED, edited: true });
   }
 
   /**
@@ -102,6 +119,7 @@ export class Publisher {
    */
   questions(open: OpenQuestion[], settled: (ref: string) => string, ring = true): void {
     const live = new Set(open.map((question) => question.ref));
+    this.retire();
     if (ring) for (const question of open) {
       if (this.openKey(question.ref)) continue;
       const text = `❓ ${escapeHtml(question.child)}: ${escapeHtml(cut(question.question, 3500))}`;
@@ -109,6 +127,7 @@ export class Publisher {
     }
     for (const [key, entry] of Object.entries(this.outbox())) if (entry.kind === "question" && entry.open && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
     for (const [key, entry] of this.pending) if (entry.kind === "question" && !entry.resolution && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
+    this.resumeEdits();
   }
 
   /** A launch approval or a review-gate decision waiting for you in the TUI. */
@@ -136,11 +155,12 @@ export class Publisher {
     if (key) return this.resolveKey(key, resolution);
     if (resolution === NOT_OPEN) return;
     for (const entry of this.pending.values()) if (entry.ref === ref && entry.resolution === NOT_OPEN) entry.resolution = resolution;
-    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && entry.resolution === NOT_OPEN).at(-1);
+    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && entry.resolution === NOT_OPEN && this.current(entry)).at(-1);
     if (amend) {
-      this.write(amend[0], { ...amend[1], resolution });
+      this.write(amend[0], { ...amend[1], resolution, edited: false });
       this.pushEdit(amend[0]);
     }
+    this.resumeEdits();
   }
 
   /** The lead's reply at the end of a turn: Telegram HTML, plain text if refused, a .md file when too long. */
@@ -154,17 +174,26 @@ export class Publisher {
     this.push({ ring: false, run: () => this.send({ text: cut(text, TEXT_MAX), disable_notification: true }) });
   }
 
-  /** Drops what is queued (publishing off); later items queue again, and a dropped question goes again. */
+  /**
+   * Drops what is queued (publishing off); later items queue again, and a dropped question goes again. Settlement edits
+   * stay: they are owed whether publishing is on or off (rv-33).
+   */
   clear(): void {
-    this.queue = [];
+    this.queue = this.queue.filter((item) => item.edit !== undefined);
     for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
   }
 
-  /** For good (reload, switch): nothing more is sent; a send already on its way still records itself. */
+  /** For good (reload, switch, a changed pairing): nothing more is sent; a send already on its way still records itself. */
   stop(): void {
     this.stopped = true;
-    this.clear();
+    this.queue = [];
+    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
     this.wake?.();
+  }
+
+  /** rv-33: settlement edits that never reached Telegram (off, a reload, a failure) go again. */
+  resumeEdits(): void {
+    for (const [key, entry] of Object.entries(this.outbox())) if (entry.edited === false && this.current(entry)) this.pushEdit(key);
   }
 
   /** Waits until the queue is sent, or `ms` passed (a quit's window). */
@@ -199,7 +228,7 @@ export class Publisher {
   private openKey(ref: string): string | undefined {
     for (const [key, entry] of this.pending) if (entry.ref === ref && !entry.resolution) return key;
     const sent = this.outbox();
-    return Object.keys(sent).find((key) => sent[key].open && sent[key].ref === ref);
+    return Object.keys(sent).find((key) => sent[key].open && sent[key].ref === ref && this.current(sent[key]));
   }
 
   /** A fresh key: 6 random base-36 characters (any process, any reload: no counter to race on). */
@@ -229,7 +258,7 @@ export class Publisher {
         // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
         // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
         if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
-        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution } : {}), at: Date.now() });
+        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution, edited: false } : {}), at: Date.now(), thread: this.o.thread() });
         // Decided in the TUI while it was on its way: say so at once.
         if (entry.resolution && !this.stopped) this.pushEdit(key);
       } finally {
@@ -251,21 +280,29 @@ export class Publisher {
     }
     const entry = this.outbox()[key];
     if (!entry?.open) return;
-    this.write(key, { ...entry, open: false, resolution });
+    this.write(key, { ...entry, open: false, resolution, edited: false });
     this.pushEdit(key);
   }
 
   /** The message as sent plus its resolution, without reply_markup: Telegram removes the keyboard. */
   private pushEdit(key: string): void {
     // Never dropped: an edit is as important as the message it settles. Read when it runs (the latest resolution), so
-    // one queued edit per message is enough.
-    if (this.queue.some((item) => item.edit === key)) return;
+    // one queued (or running) edit per message is enough. Delivered, it is marked `edited`; otherwise it is owed still.
+    if (this.editing.has(key) || this.queue.some((item) => item.edit === key)) return;
     this.push({ ring: true, edit: key, run: async () => {
       const entry = this.outbox()[key];
-      if (!entry) return;
-      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
-        if (!/not modified/i.test((error as Error).message)) throw error;
-      });
+      if (!entry || entry.edited !== false) return;
+      this.editing.add(key);
+      try {
+        await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
+          if (!/not modified/i.test((error as Error).message)) throw error;
+        });
+        // Only if nothing newer came meanwhile (an amended answer): that one is owed still.
+        const now = this.outbox()[key];
+        if (now && now.resolution === entry.resolution) this.write(key, { ...now, edited: true });
+      } finally {
+        this.editing.delete(key);
+      }
     } });
   }
 
