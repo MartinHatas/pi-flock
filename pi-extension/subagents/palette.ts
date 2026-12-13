@@ -121,7 +121,7 @@ export function reducedMotion(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 let stillRender = false;
-/** Render `fn` without motion (no spinner frames, waddle or pulse), whatever the setting: a still copy such as the Telegram card. */
+/** Render `fn` without motion (no spinner frames or pulse), whatever the setting: a still copy such as the Telegram card. */
 export function stillMotion<T>(fn: () => T): T {
   const was = stillRender;
   stillRender = true;

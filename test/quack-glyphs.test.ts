@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { plainGlyphs, setEmoji } from "../pi-extension/subagents/flair.ts";
-import { glyphOf, PALETTE, REPORTED_PALETTE, REVIEW_CAP_TEXT, REVIEW_PALETTE, reviewGlyph, switchDot } from "../pi-extension/subagents/palette.ts";
+import { glyphOf, PALETTE, stillMotion, REPORTED_PALETTE, REVIEW_CAP_TEXT, REVIEW_PALETTE, reviewGlyph, switchDot } from "../pi-extension/subagents/palette.ts";
 import { goalBadgeLabel } from "../pi-extension/subagents/goal.ts";
 import { dashboardView, legendLines, panelHeader, panelLineBudget, renderFlockPanelLines, widgetGlyph, WIDGET_PHASE } from "../pi-extension/subagents/panel.ts";
 import { dashboardPlace, FlockDashboard, HOME, TABS } from "../pi-extension/subagents/flock-dashboard.ts";
@@ -20,6 +20,7 @@ import { deliverPendingReport } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
 import { reviewGate } from "../pi-extension/subagents/review.ts";
 import { buildTimeline } from "../pi-extension/subagents/timeline.ts";
+import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "../pi-extension/subagents/progress.ts";
 
 beforeEach(() => setEmoji(true));
 afterEach(() => {
@@ -83,6 +84,43 @@ describe("QO-2: the glyph set", () => {
   });
 });
 
+describe("QO-4: the duck's activity slot", () => {
+  const panel = { flockOn: true, autoSpawn: false };
+  /** The visible columns of `●` and `flock` in the header. */
+  const columns = (line: string) => ({ dot: visibleWidth(line.slice(0, line.indexOf("●"))), name: visibleWidth(line.slice(0, line.indexOf("flock"))) });
+  const header = (states: Parameters<typeof panelHeader>[0], now: number) => strip(panelHeader(states, 200, now, panel));
+
+  it("one column: every spinner frame while a child works, a space when idle or still; `● flock` never moves", () => {
+    for (const emoji of [true, false]) {
+      setEmoji(emoji);
+      const working = SPINNER_FRAMES.map((_, i) => header(["active"], i * SPINNER_INTERVAL_MS));
+      working.forEach((line, i) => assert.ok(line.startsWith(`╭ 🦆${SPINNER_FRAMES[i]}● flock · `), line));
+      const idle = header(["idle"], 0);
+      assert.ok(idle.startsWith("╭ 🦆 ● flock · "), idle);
+      process.env.PI_FLOCK_REDUCED_MOTION = "1";
+      const still = SPINNER_FRAMES.map((_, i) => header(["active"], i * SPINNER_INTERVAL_MS));
+      delete process.env.PI_FLOCK_REDUCED_MOTION;
+      for (const line of still) assert.ok(line.startsWith("╭ 🦆 ● flock · "), line);
+      assert.equal(new Set([...working, idle, ...still].map((line) => JSON.stringify(columns(line)))).size, 1, `emoji ${emoji}`);
+      // The idle header's counts differ; with the same children the title keeps its width.
+      assert.equal(new Set([...working, ...still].map((line) => visibleWidth(line))).size, 1, `emoji ${emoji}`);
+    }
+  });
+
+  it("the dashboard's name and the one-line panel use the same slot; stillMotion shows a space", () => {
+    const name = (now: number) => { Date.now = () => now; return strip(dashboardView([flock()[0]], { ...panel }, PHASES).name); };
+    const real = Date.now;
+    try {
+      assert.equal(name(0), `🦆${SPINNER_FRAMES[0]}● flock`);
+      assert.equal(name(SPINNER_INTERVAL_MS), `🦆${SPINNER_FRAMES[1]}● flock`);
+      assert.equal(stillMotion(() => name(SPINNER_INTERVAL_MS)), "🦆 ● flock");
+    } finally {
+      Date.now = real;
+    }
+    assert.match(strip(renderFlockPanelLines([], 120, new Map(), panel)[0]), /^🦆 ● flock · /);
+  });
+});
+
 describe("QO-2: the panel", () => {
   it("eight states: emoji glyphs, the state word keeps its colour, glyph and time columns line up", () => {
     const lines = at(() => renderFlockPanelLines(flock(), 160, PHASES, { flockOn: true, autoSpawn: false, goal: GOAL }, 60));
@@ -98,12 +136,8 @@ describe("QO-2: the panel", () => {
 
   it("header counts: words when wide, `1🦆 1❓ …` when narrow, then plain glyph counts", () => {
     const header = (width: number) => strip(at(() => panelHeader(["active", "asking", "ready", "idle"], width, NOW, { flockOn: true, autoSpawn: false, goal: GOAL })));
-    // A child works: the duck waddles before the dot; one space before the dot, the frame's padding after the name.
-    assert.match(header(200), /^╭ 🦆·{0,2} ● flock {0,2} · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
-    // QO-3: every frame as off mode draws it, one space before the dot; the title keeps its width.
-    const frames = [1_000_000, 1_000_400, 1_000_800].map((now) => strip(at(() => panelHeader(["active"], 200, now, { flockOn: true, autoSpawn: false }))));
-    frames.forEach((line, i) => assert.match(line, [/^╭ 🦆 ● flock   · /, /^╭ 🦆· ● flock  · /, /^╭ 🦆·· ● flock · /][(Math.floor(1_000_000 / 400) + i) % 3], line));
-    assert.equal(new Set(frames.map((line) => visibleWidth(line))).size, 1);
+    // A child works: QO-4's slot between the duck and the dot holds the spinner.
+    assert.match(header(200), /^╭ 🦆[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]● flock · 🥅 goal active · ABC-1 · 1 working · 1 asking · 1 idle · 1 ready to close ─/);
     const shorts = WIDTHS.map(header).filter((line) => /\d🦆/.test(line));
     assert.ok(shorts.length, "some width shows the emoji counts");
     for (const line of shorts) assert.match(line, /1🦆 1❓ 1💤 1🏁/, line);
