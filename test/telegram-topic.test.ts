@@ -45,6 +45,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     return { saves, host: value, setCard: (lines: string[]) => void (card = lines) };
   }
   const session = (h: TopicHost, everyMs = EVERY) => {
+    // A topic in chat 42 is registered only while chat 42 is the paired one (TG-2b).
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
     const created = new TopicSession({ client: client(), dir, chatId: 42, host: h, notify: ui.notify, everyMs });
     sessions.push(created);
     return created;
