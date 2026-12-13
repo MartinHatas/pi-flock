@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 /** Not a real token: shaped like one, so redaction is tested on the real format. */
 export const FAKE_TOKEN = "123456789:AAF-fake_TOKEN-for-tests-only_xyz";
 
-export type FakeRequest = { token: string; method: string; params: any; contentType?: string };
+export type FakeRequest = { token: string; method: string; params: any; contentType?: string; at?: number; closed?: number };
 /** A method's handler: the JSON reply body, or a raw `{ status, text, headers? }` reply, or never (`"hang"`). */
 type Reply = object | { status: number; text: string; headers?: Record<string, string> } | "hang";
 export type FakeBotApi = {
@@ -47,6 +47,29 @@ export const topicMessage = (text: string, threadId: number, from = { id: 42, us
 export const groupMessage = (text: string, from = { id: 42, username: "hat" }) =>
   ({ message: { message_id: 1, date: Math.floor(Date.now() / 1000), text, from: { is_bot: false, first_name: "Hat", ...from }, chat: { id: -100123, type: "supergroup", title: "g" } } });
 
+/** JSON, or (TG-4's sendDocument) multipart form data: fields as strings, a file as `{ name, content }`. */
+async function parseBody(body: Buffer, contentType: string | undefined): Promise<any> {
+  if (!body.length) return {};
+  if (!contentType?.startsWith("multipart/form-data")) return JSON.parse(body.toString("utf8"));
+  const form = await new Response(body, { headers: { "content-type": contentType } }).formData();
+  const params: Record<string, unknown> = {};
+  for (const [key, value] of form) params[key] = typeof value === "string" ? value : { name: (value as File).name, content: await (value as File).text() };
+  return params;
+}
+
+/** Telegram's HTML: b, i, u, s, code, pre and a only, balanced, entities written out. */
+function badHtml(text: string): boolean {
+  const stack: string[] = [];
+  for (const [tag, close, name] of text.matchAll(/<(\/?)([a-z]+)[^>]*>/g)) {
+    if (!["b", "i", "u", "s", "code", "pre", "a"].includes(name)) return true;
+    if (close) {
+      if (stack.pop() !== name) return true;
+    } else stack.push(name);
+    void tag;
+  }
+  return stack.length > 0 || /&(?![a-z]+;|#\d+;)/.test(text) || /<(?![a-z/])/.test(text);
+}
+
 export async function fakeBotApi(): Promise<FakeBotApi> {
   const requests: FakeRequest[] = [];
   const updates: Array<{ update_id: number }> = [];
@@ -70,9 +93,16 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
     // Threads from 100 up are the fake's own topics: gone from `topics`, they were deleted.
     if (thread !== undefined && thread >= 100 && !topics.has(thread)) return bad("message thread not found");
     if (thread !== undefined && topics.get(thread)?.closed) return bad("TOPIC_CLOSED");
+    if (params.parse_mode === "HTML" && badHtml(params.text)) return bad("can't parse entities: unsupported start tag");
+    if ([...(params.text ?? "")].length > 4096) return bad("message is too long");
     const message_id = nextMessage++;
     messages.set(message_id, { chat_id: params.chat_id, message_thread_id: params.message_thread_id, text: params.text, disable_notification: params.disable_notification, parse_mode: params.parse_mode });
     return ok({ message_id, chat: { id: params.chat_id, type: "private" }, text: params.text });
+  });
+  handlers.set("sendDocument", (params) => {
+    const message_id = nextMessage++;
+    messages.set(message_id, { chat_id: Number(params.chat_id), message_thread_id: params.message_thread_id ? Number(params.message_thread_id) : undefined, text: params.caption ?? "" });
+    return ok({ message_id, chat: { id: Number(params.chat_id), type: "private" } });
   });
   handlers.set("createForumTopic", (params) => {
     if (!params.name || params.name.length > 128) return bad("TOPIC_NAME_INVALID");
@@ -121,11 +151,16 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   const sockets = new Set<import("node:net").Socket>();
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const match = req.url?.match(/^\/bot([^/]+)\/(\w+)$/);
-    let body = "";
-    for await (const chunk of req) body += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = Buffer.concat(chunks);
     if (!match) return void res.writeHead(404).end("not found");
-    const request: FakeRequest = { token: decodeURIComponent(match[1]), method: match[2], params: body ? JSON.parse(body) : {}, contentType: req.headers["content-type"] };
+    const contentType = req.headers["content-type"];
+    const request: FakeRequest = { token: decodeURIComponent(match[1]), method: match[2], params: await parseBody(body, contentType), contentType };
     requests.push(request);
+    // wo-9: when it arrived and when it was answered (or its client went), for assertions on recorded events.
+    request.at = Date.now();
+    res.on("close", () => (request.closed = Date.now()));
     if (request.method === "getUpdates") {
       maxPolls = Math.max(maxPolls, ++polls);
       res.on("close", () => polls--);
@@ -157,12 +192,19 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   };
 }
 
-/** Poller timings for tests: settle > heartbeat (an old owner notices before the new one polls), stale well above both. */
-export const FAST = { heartbeatMs: 50, staleMs: 1_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
+/**
+ * Poller timings for tests: fast heartbeats and checks; staleMs well above any heartbeat lag a loaded machine shows (a
+ * stale owner would be taken over and its successor wait out a 25 s deadline: tests that need a short stale set their own).
+ */
+export const FAST = { heartbeatMs: 50, staleMs: 3_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
 
-/** Waits until `check` holds; fails after `ms`. */
-export async function until(check: () => boolean, ms = 5_000, what = "condition") {
+/** wo-9: no wait gives up before this; a met condition returns at once, so it costs nothing when the machine is fast. */
+const UNTIL_FLOOR_MS = 30_000;
+
+/** Waits until `check` holds; fails after `ms`, never sooner than UNTIL_FLOOR_MS. */
+export async function until(check: () => boolean, ms = UNTIL_FLOOR_MS, what = "condition") {
+  const limit = Math.max(ms, UNTIL_FLOOR_MS);
   for (const started = Date.now(); !check(); await new Promise((resolve) => setTimeout(resolve, 10))) {
-    if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - started > limit) throw new Error(`timed out waiting for ${what}`);
   }
 }

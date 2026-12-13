@@ -246,7 +246,8 @@ describe("user questions in the child's own pane (U-8)", () => {
         assert.equal(child.tmuxLog().match(/display-message -t %99 api asks you: Ship v1 or v2\?/g)?.length, 1, "rings once");
         assert.deepEqual(child.reports(), [
           { v: 2, re: "wo-7", state: "accepted" },
-          { v: 2, re: "wo-7", state: "asked-user", id: "q-1", question: "Ship v1 or v2?", report: "asks YOU in its pane q-1 (re wo-7): Ship v1 or v2?" },
+          // TG-4: the choices' labels go along (for the lead's Telegram topic); never the answer.
+          { v: 2, re: "wo-7", state: "asked-user", id: "q-1", question: "Ship v1 or v2?", options: ["v1", "v2"], report: "asks YOU in its pane q-1 (re wo-7): Ship v1 or v2?" },
         ]);
         assert.ok(!existsSync(child.askDir()), "not routed through the lead");
         let settled = false;

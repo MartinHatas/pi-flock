@@ -218,9 +218,11 @@ export class Poller {
       const current = readLock(this.dir);
       if (current && current.instance !== this.instance && !lockIsFree(current, this.t.staleMs)) return undefined;
       const generation = (current?.generation ?? 0) + 1;
-      writeLock(this.dir, { pid: this.pid, sessionId: this.sessionId, instance: this.instance, generation, heartbeatAt: Date.now() });
       // A stale owner's poll may still be open (it froze, or never saw the takeover): wait until it has surely ended.
-      return { generation, notBefore: current?.pollDeadline ?? 0 };
+      // wo-9: the deadline stays on the lock until this poller polls, so a taker after us (we stop, or stall first) waits too.
+      const inherited = current?.pollDeadline && current.pollDeadline > Date.now() ? current.pollDeadline : undefined;
+      writeLock(this.dir, { pid: this.pid, sessionId: this.sessionId, instance: this.instance, generation, heartbeatAt: Date.now(), ...(inherited ? { pollDeadline: inherited } : {}) });
+      return { generation, notBefore: inherited ?? 0 };
     });
     if (!taken) return false;
     this.generation = taken.generation;
@@ -253,6 +255,8 @@ export class Poller {
   }
 
   private lose() {
+    // rv-28: a failure of the poll this poller no longer makes isn't the switch's to show.
+    telegramOk("poller");
     this.owner = false;
     clearInterval(this.heartbeat);
     this.inflight?.abort();
@@ -267,8 +271,10 @@ export class Poller {
       await this.locked(() => {
         const lock = readLock(this.dir);
         if (!this.isMine(lock)) return;
-        const { pollDeadline: _ended, ...rest } = lock;
-        writeLock(this.dir, { ...rest, heartbeatAt: Date.now(), released: true });
+        const { pollDeadline, ...rest } = lock;
+        // Our own polls have ended; an inherited deadline (we never polled after it) still binds the next poller.
+        const inherited = pollDeadline && pollDeadline === this.notBefore && pollDeadline > Date.now() ? { pollDeadline } : {};
+        writeLock(this.dir, { ...rest, ...inherited, heartbeatAt: Date.now(), released: true });
       });
     } catch (error) {
       this.log(`lock release failed: ${(error as Error).message}`);

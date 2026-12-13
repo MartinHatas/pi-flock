@@ -589,23 +589,40 @@ function inboxNoteMessage(running: RunningSubagent, payload: InboxNote): ParentM
   };
 }
 
+/** TG-4: a child's choice labels, as sent (strings only, at most 8); undefined without any. */
+const labels = (options: unknown): string[] | undefined => {
+  const list = Array.isArray(options) ? options.filter((option): option is string => typeof option === "string" && !!option.trim()).slice(0, 8) : [];
+  return list.length ? list : undefined;
+};
+
 /** An in-pane question opens on `asked-user` and settles on `user-answered` (answered or cancelled). */
-function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { state?: unknown; id: string; re?: string; question?: string }): void {
-  if (note.state === "asked-user") (running.questions ??= new Map()).set(note.id, { re: note.re, audience: "user", question: note.question, inPane: true });
+function trackUserQuestion(running: Pick<RunningSubagent, "questions">, note: { state?: unknown; id: string; re?: string; question?: string; options?: unknown }): void {
+  const options = labels(note.options);
+  if (note.state === "asked-user") (running.questions ??= new Map()).set(note.id, { re: note.re, audience: "user", question: note.question, inPane: true, ...(options ? { options } : {}) });
   else running.questions?.delete(note.id);
 }
 
 /**
  * UX2-06: a reconnected child's in-pane questions, from the lead's own notes (its session branch): an
  * `asked-user` note with no later `user-answered` note is still open. A later close message for the
- * child settles all of them (a reopened child with the same name asks anew).
+ * child settles all of them (a reopened child with the same name asks anew). rv-33: likewise its questions to the user
+ * routed through the lead (`subagent_question`, choices included), settled the way a live send settles them: an answer
+ * `re` that question, any other send but an info all of them (the lead's subagent_message results, your dashboard sends).
  */
 export function restoreUserQuestions(running: Pick<RunningSubagent, "name" | "questions">, branch: readonly unknown[]): void {
-  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any }>) {
-    const details = entry?.type === "custom_message" ? entry.details : undefined;
+  for (const entry of branch as Array<{ type?: string; customType?: string; details?: any; message?: any }>) {
+    const message = entry?.type === "message" && entry.message?.role === "toolResult" && entry.message.toolName === "subagent_message" ? entry.message : undefined;
+    const details = entry?.type === "custom_message" ? entry.details : message?.details;
     if (details?.name !== running.name) continue;
     if (entry.customType === "subagent_result" || entry.customType === "subagent_review" || entry.customType === "subagent_undelivered") running.questions?.clear();
     else if (entry.customType === "subagent_user_question" && typeof details.id === "string") trackUserQuestion(running, details);
+    else if (entry.customType === "subagent_question" && details.audience === "user" && !details.settled && typeof details.id === "string") {
+      const options = labels(details.options);
+      (running.questions ??= new Map()).set(details.id, { ...(details.re ? { re: details.re } : {}), audience: "user", question: details.question, ...(options ? { options } : {}) });
+    } else if ((message || entry.customType === "flock_user_message") && typeof details.kind === "string" && !details.error && details.kind !== "info") {
+      if (details.kind === "answer" && details.re && running.questions?.has(details.re)) running.questions.delete(details.re);
+      else running.questions?.clear();
+    }
   }
 }
 
@@ -656,7 +673,7 @@ function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestion
       customType: "subagent_user_question",
       content: `Sub-agent "${running.name}": ${userQuestionLine(payload)}`,
       display: true,
-      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}) },
+      details: { name: running.name, agent: running.agent, id: payload.id, state: payload.state, ...(payload.re ? { re: payload.re } : {}), question: payload.question, ...(payload.state === "user-answered" ? { status: payload.status === "cancelled" ? "cancelled" : "answered" } : {}), ...(payload.state === "asked-user" && labels(payload.options) ? { options: labels(payload.options) } : {}) },
     },
     options: { triggerTurn: false },
   };
@@ -676,7 +693,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
     const { id, re, audience, options, multiSelect } = payload;
     const fresh = !running.questions?.has(id);
-    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question });
+    const optionLabels = labels(options?.map((option) => option?.label));
+    (running.questions ??= new Map()).set(id, { re, audience, question: payload.question, ...(optionLabels ? { options: optionLabels } : {}) });
     const toUser = audience === "user";
     // A headless child routes the user's question here; tell the user where to answer, once per question.
     if (toUser && fresh && live.ctx?.hasUI) {
@@ -701,6 +719,8 @@ export function deliverPendingQuestion(running: RunningSubagent): void {
       ...(re ? { re } : {}),
       ...(audience ? { audience } : {}),
       ...(sessionId ? { sessionId } : {}),
+      // rv-33: the choices' labels, so a reload restores them (details never reach the model).
+      ...(optionLabels ? { options: optionLabels } : {}),
     };
 
     return {

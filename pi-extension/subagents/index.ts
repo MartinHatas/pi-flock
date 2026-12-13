@@ -1,4 +1,5 @@
-import { approvePane, dialogsSettled } from "./approval.ts";
+import { approvePane, dialogsSettled, setDialogTap } from "./approval.ts";
+import { lastAssistantText } from "./child-report.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -116,8 +117,9 @@ import { registerFooter } from "./footer.ts";
 import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
-import { flockEvents, loadEvents, recordEvent, toolEvent, unreadChildren } from "./events.ts";
-import { runTelegram, startTelegram, stopTelegram, telegramIndicator, type TelegramDeps } from "../telegram/command.ts";
+import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
+import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
+import { eventMessage, leadAnswerText, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
@@ -317,8 +319,33 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   /** TG-3b: the `telegram` switch, read with the panel state (once per slow tick and on changes), never per frame. */
   let telegramState: TelegramSwitch | undefined;
-  const refreshTelegramSwitch = () => (telegramState = telegramIndicator());
+  const refreshTelegramSwitch = () => {
+    // TG-4: with the panel's state, the child questions to you reach the topic (new ones ring, settled ones are edited).
+    telegramOut.questions(openUserQuestions(), (ref) => settledText(ref));
+    return (telegramState = telegramIndicator());
+  };
   onTelegramChange(() => updateWidget());
+  // TG-4: the lead's flock events, launch approvals, review decisions and turn-end replies go to its topic while it
+  // publishes (telegramOut does nothing otherwise, and nothing in a child pane).
+  if (!process.env.PI_SUBAGENT_SESSION) {
+    onEventRecorded((event) => {
+      const text = eventMessage(event);
+      if (text) telegramOut.event(text);
+      // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now.
+      if (event.kind === "answer" && event.child && event.re) {
+        const ref = questionRef(event.child, event.re);
+        telegramOut.done(ref, settledText(ref));
+      }
+    });
+    setDialogTap({ open: (kind, ref, text) => telegramOut.ask(kind, ref, text), done: (ref, text) => telegramOut.done(ref, text) });
+    // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
+    let reply: string | undefined;
+    pi.on("agent_end", (event) => { reply = lastAssistantText((event as { messages?: any[] }).messages) || undefined; });
+    pi.on("agent_settled", () => {
+      if (reply) telegramOut.reply(reply);
+      reply = undefined;
+    });
+  }
   registerGoal(pi, isOrchestrating);
   const leadRole = registerLeadRole(pi, isOrchestrating);
   setPanelStateReader(() => {
@@ -471,9 +498,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (event.toolName !== "ask_user_question" || askingUser.has(event.toolCallId)) return;
     askingUser.add(event.toolCallId);
     setLeadAttention(true, String(event.args?.question ?? "question").split("\n")[0].slice(0, 120));
+    // rv-29: it rings in the session's Telegram topic too.
+    const args = event.args ?? {};
+    const options = Array.isArray(args.options) ? args.options.map((option: any) => String(option?.label ?? "").trim()).filter(Boolean) : [];
+    telegramOut.lead(`lead/${event.toolCallId}`, { question: String(args.question ?? "question"), ...(typeof args.details === "string" ? { details: args.details } : {}), options });
   });
   pi.on("tool_execution_end", (event) => {
-    if (askingUser.delete(event.toolCallId)) setLeadAttention(false, "");
+    if (!askingUser.delete(event.toolCallId)) return;
+    setLeadAttention(false, "");
+    telegramOut.done(`lead/${event.toolCallId}`, leadAnswerText(event.result, event.isError));
   });
 
   // The spawning tools are always registered here. Whether a child process can

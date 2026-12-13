@@ -18,6 +18,20 @@ const AMBER = PALETTE.question.ansi;
 const BOLD = "\x1b[1m";
 const DIM = PALETTE.ready.ansi;
 let approvalQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * TG-4: who else hears about a launch approval or a review decision waiting for the user (index.ts: the session's
+ * Telegram topic): `open` when it starts waiting, `done` with how it ended. Plain text; the tap never blocks a dialog.
+ */
+export type DialogTap = { open(kind: "approval" | "gate", ref: string, text: string): void; done(ref: string, text: string): void };
+let tap: DialogTap | undefined;
+export const setDialogTap = (next: DialogTap | undefined) => void (tap = next);
+let tapped = 0;
+const tell = (run: () => void) => {
+  try {
+    run();
+  } catch {} // A tap's failure is its own; the dialog goes on.
+};
 /** DX-9: settles once the launch and review dialogs queued so far are closed. */
 export const dialogsSettled = (): Promise<void> => approvalQueue.then(() => undefined, () => undefined);
 
@@ -186,9 +200,15 @@ function flush() {
 export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefined, title: string, details: string[], task: string, autoSpawn = false, events?: Events): Promise<string | undefined> {
   if (!ctx.hasUI || signal?.aborted) return Promise.resolve(undefined);
   if (autoSpawn) return Promise.resolve(task.trim() ? task : undefined);
+  const ref = `launch-${++tapped}`;
+  tell(() => tap?.open("approval", ref, [`🛂 Launch ${displayText(title)}?`, ...details.map(displayText).filter(Boolean).slice(0, 6), "", `Work order: ${displayText(task).split("\n").find((line) => line.trim()) ?? ""}`].join("\n")));
   return new Promise((resolve, reject) => {
+    const settle = (result: string | undefined) => {
+      tell(() => tap?.done(ref, result !== undefined ? "✓ approved in TUI" : signal?.aborted ? "✗ no longer waiting" : "✗ declined in TUI"));
+      resolve(result);
+    };
     pending ??= { ctx, events, requests: [] };
-    pending.requests.push({ signal, title, details, task, resolve, reject });
+    pending.requests.push({ signal, title, details, task, resolve: settle, reject });
     // shortcut: a launch whose preflight is slow (a `repo` clone's ls-remote) can miss the window and get its own dialog; hold the batch for it if that annoys.
     clearTimeout(pending.timer);
     pending.timer = setTimeout(flush, BATCH_WINDOW_MS);
@@ -212,6 +232,7 @@ type ReviewRequest = ReviewAsk & { signal?: AbortSignal; resolve: (choice: Revie
 export const REVIEW_BATCH_WINDOW_MS = 1500;
 let pendingReviews: { ctx: ApprovalContext; events?: Events; requests: ReviewRequest[]; timer?: ReturnType<typeof setTimeout> } | undefined;
 const ABORTED: ReviewChoice = { action: "skip", aborted: true };
+const GATE_DONE: Record<ReviewChoice["action"], string> = { review: "✓ review chosen in TUI", always: "✓ review chosen in TUI (always from now on)", lead: "✓ left to the lead in TUI", skip: "✓ skipped in TUI" };
 
 const reviewBody = ({ lines }: ReviewAsk, note: string | undefined, inner: number) => [
   ...wrapTextWithAnsi(displayText(lines.join("\n")), inner),
@@ -316,7 +337,13 @@ async function decideBatch(ctx: ApprovalContext, events: Events | undefined, req
 export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Events, signal?: AbortSignal): Promise<ReviewChoice> {
   if (signal?.aborted) return Promise.resolve(ABORTED);
   if (!ctx.hasUI) return Promise.resolve({ action: "skip", headless: true });
-  return new Promise((resolve, reject) => {
+  const ref = `review-${++tapped}`;
+  tell(() => tap?.open("gate", ref, [`🙋 Review ${displayText(request.title)}?`, ...request.lines.map(displayText).filter(Boolean).slice(0, 8)].join("\n")));
+  return new Promise((resolveChoice, reject) => {
+    const resolve = (choice: ReviewChoice) => {
+      tell(() => tap?.done(ref, choice.aborted ? "✗ no longer waiting" : GATE_DONE[choice.action]));
+      resolveChoice(choice);
+    };
     const entry: ReviewRequest = { ...request, signal, resolve, reject };
     const batch = (pendingReviews ??= { ctx, events, requests: [] });
     batch.requests.push(entry);
