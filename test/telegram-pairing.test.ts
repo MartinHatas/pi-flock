@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { createBotClient } from "../pi-extension/telegram/client.ts";
 import { clearPairing, clearPendingPair, consumePendingPair, hashCode, isAllowed, pairOnCode, newPairCode, PAIR_CODE_TTL_MS, readPairing, readPendingPair, savePairing, TELEGRAM_DIR, writePendingPair } from "../pi-extension/telegram/pairing.ts";
 import { pairingDone, runTelegram, startTelegram, stopPairing, TELEGRAM_SUBCOMMANDS } from "../pi-extension/telegram/command.ts";
-import { currentPoller, Poller, readLock, stopPoller } from "../pi-extension/telegram/poller.ts";
+import { currentPoller, PACKAGE_VERSION, Poller, POLLER_PROTO, readLock, stopPoller } from "../pi-extension/telegram/poller.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, groupMessage, privateMessage, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -165,14 +165,23 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
     await until(() => other.isOwner && api.requests.some((req) => req.method === "getUpdates"));
     await sleep(200);
     await runTelegram("status", ui, deps());
-    assert.match(said(), new RegExp(`poller +session other-session \\(pid ${process.pid}\\) · last poll \\d+ s ago`));
+    assert.match(said(), new RegExp(`poller +session other-session \\(pid ${process.pid}\\) · proto ${POLLER_PROTO} · v${PACKAGE_VERSION.replace(/\./g, "\\.")} · last poll \\d+ s ago`));
+    assert.doesNotMatch(said(), /differs/);
     await other.stop();
+    // TG-2c: an older code version polling is called out.
+    const older = new Poller({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), sessionId: "kiwi", dir, timing: FAST, proto: POLLER_PROTO - 1 }).start();
+    others.push(older);
+    await until(() => older.isOwner && readLock(dir)?.sessionId === "kiwi");
+    notes = [];
+    await runTelegram("status", ui, deps());
+    assert.match(said(), new RegExp(`proto ${POLLER_PROTO - 1} · v[^\\n]*\\n +⚠ differs from this session's \\(proto ${POLLER_PROTO} · v${PACKAGE_VERSION.replace(/\./g, "\\.")}\\): it is older; /reload it`));
+    await older.stop();
     await startTelegram(deps(), ui);
     await until(() => currentPoller()?.isOwner === true);
     await sleep(200);
     notes = [];
     await runTelegram("status", ui, deps());
-    assert.match(said(), /poller +this session · last poll \d+ s ago/);
+    assert.match(said(), /poller +this session · proto \d+ · v[\d.]+ · last poll \d+ s ago/);
   });
 
   it("TG-2 startTelegram: a poller only when paired (or a pair is pending), never in a child pane", async () => {

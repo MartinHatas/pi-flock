@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { rmSync, statSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BotClient, TelegramError } from "./client.ts";
 import { createExclusive, logLine, pidAlive, privateDir, readJson, writePrivate } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
-import { appendToInbox, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
+import { appendToInbox, publishingTopics, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
 import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
@@ -44,6 +44,21 @@ export const POLLER_TIMING = {
   closedReplyMs: 10 * 60_000,
 };
 export type PollerTiming = typeof POLLER_TIMING;
+/**
+ * TG-2c: the poller's code version. Bump it whenever routing, inbox or offset semantics change: a lead with a higher
+ * proto takes the lock from a lower one at once (a lead started before an update must not route for newer ones), and a
+ * lower one never takes a live higher one's. A lock without it (from before) is proto 0.
+ */
+export const POLLER_PROTO = 5;
+/** The package version, shown with the proto (`/fl telegram status`). */
+export const PACKAGE_VERSION: string = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version ?? "?");
+  } catch {
+    return "?";
+  }
+})();
+export const NEWER_POLLER_NOTICE = "Telegram: a newer pi-flock took over polling; /reload this session to update";
 export const ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "message_reaction"];
 export const CLOSED_REPLY = "session not running";
 
@@ -60,7 +75,11 @@ export type LockInfo = {
   lastPollAt?: number;
   pollDeadline?: number;
   released?: boolean;
+  /** TG-2c: the holder's POLLER_PROTO (absent: 0) and package version. */
+  proto?: number;
+  version?: string;
 };
+export const protoOf = (lock: LockInfo) => (typeof lock.proto === "number" ? lock.proto : 0);
 const lockFile = (dir: string) => join(dir, "poller.lock");
 const commitFile = (dir: string) => join(dir, "commit.lock");
 const offsetFile = (dir: string) => join(dir, "offset.json");
@@ -96,6 +115,17 @@ export function pollWanted(dir = TELEGRAM_DIR): boolean {
   const pending = readPendingPair(dir);
   return !!pending && pending.expiresAt > Date.now();
 }
+
+let newerNoticed = false;
+/** rv-42: older holders this process took over from and said so (once each). */
+const olderNoticed = new Set<string>();
+/** In a reply built under the commit lock, the bot's username (getMe) goes here when it is sent. */
+const BOT_PLACEHOLDER = "\u0000bot\u0000";
+/** Tests: the notice may show again. */
+export const resetNewerNotice = () => {
+  newerNoticed = false;
+  olderNoticed.clear();
+};
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -133,6 +163,8 @@ export type PollerOptions = {
   /** One-time TUI notices (a foreign poller's 409). */
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
   timing?: Partial<PollerTiming>;
+  /** Tests: another code version than POLLER_PROTO. */
+  proto?: number;
 };
 
 export class Poller {
@@ -143,6 +175,10 @@ export class Poller {
   private readonly t: PollerTiming;
   private readonly notify?: PollerOptions["notify"];
   private readonly instance = randomUUID();
+  private readonly proto: number;
+  private botName?: string;
+  /** TG-2c: a higher proto holds the lock: this poller is done for good (one notice). */
+  private superseded = false;
   private started = false;
   private finished = false;
   private stopped = false;
@@ -173,6 +209,7 @@ export class Poller {
     this.pid = options.pid ?? process.pid;
     this.t = { ...POLLER_TIMING, ...options.timing };
     this.notify = options.notify;
+    this.proto = options.proto ?? POLLER_PROTO;
   }
 
   get isOwner() {
@@ -200,7 +237,7 @@ export class Poller {
 
   private async run(): Promise<void> {
     try {
-      while (!this.stopped && pollWanted(this.dir)) {
+      while (!this.stopped && !this.superseded && pollWanted(this.dir)) {
         if (!this.owner) {
           if (!(await this.acquire())) await this.sleep(this.t.checkMs);
           continue;
@@ -231,14 +268,27 @@ export class Poller {
   private async acquire(): Promise<boolean> {
     const taken = await this.locked(() => {
       const current = readLock(this.dir);
-      if (current && current.instance !== this.instance && !lockIsFree(current, this.t.staleMs)) return undefined;
+      const live = !!current && current.instance !== this.instance && !lockIsFree(current, this.t.staleMs);
+      // TG-2c: a live holder of an older code version is taken over at once (the deadline rule below keeps polls
+      // apart); a live newer one ends this poller.
+      if (live && protoOf(current!) > this.proto) return "newer" as const;
+      if (live && protoOf(current!) === this.proto) return undefined;
       const generation = (current?.generation ?? 0) + 1;
       // A stale owner's poll may still be open (it froze, or never saw the takeover): wait until it has surely ended.
       // wo-9: the deadline stays on the lock until this poller polls, so a taker after us (we stop, or stall first) waits too.
       const inherited = current?.pollDeadline && current.pollDeadline > Date.now() ? current.pollDeadline : undefined;
-      writeLock(this.dir, { pid: this.pid, sessionId: this.sessionId, instance: this.instance, generation, heartbeatAt: Date.now(), ...(inherited ? { pollDeadline: inherited } : {}) });
-      return { generation, notBefore: inherited ?? 0 };
+      if (live) this.log(`took over polling from session ${current!.sessionId} (proto ${protoOf(current!)}, this is ${this.proto})`);
+      writeLock(this.dir, { pid: this.pid, sessionId: this.sessionId, instance: this.instance, generation, heartbeatAt: Date.now(), proto: this.proto, version: PACKAGE_VERSION, ...(inherited ? { pollDeadline: inherited } : {}) });
+      return { generation, notBefore: inherited ?? 0, ...(live ? { from: current! } : {}) };
     });
+    // rv-42: an older holder can't say it was displaced (before TG-2c it has no notice), and once this poller exits it
+    // may poll again with its old routing: say so here, once per holder session, naming its session and cwd.
+    if (taken && taken !== "newer" && taken.from && !olderNoticed.has(taken.from.sessionId)) {
+      olderNoticed.add(taken.from.sessionId);
+      const cwd = Object.values(readTopics(this.dir)).find((topic) => topic.sessionId === taken.from!.sessionId)?.cwd;
+      this.notify?.(`Telegram: took over polling from an older pi-flock (session ${taken.from.sessionId}${cwd ? `, ${cwd}` : ""}); /reload that session, or it may poll with old routing again after this one exits`, "warning");
+    }
+    if (taken === "newer") return this.supersede(), false;
     if (!taken) return false;
     this.generation = taken.generation;
     this.notBefore = taken.notBefore;
@@ -278,6 +328,20 @@ export class Poller {
     this.owner = false;
     clearInterval(this.heartbeat);
     this.inflight?.abort();
+    // TG-2c: taken by a newer code version: this poller stops for good.
+    const lock = readLock(this.dir);
+    if (lock && lock.instance !== this.instance && protoOf(lock) > this.proto) this.supersede();
+  }
+
+  /** TG-2c: a newer pi-flock polls now: stop for good, say so once. */
+  private supersede() {
+    if (this.superseded) return;
+    this.superseded = true;
+    this.stopper.abort();
+    this.log(`a newer poller (proto ${protoOf(readLock(this.dir) ?? ({} as LockInfo))}) took over; this one (proto ${this.proto}) stops`);
+    // Once per process: a later `on` or re-attach starts a poller that ends here again, silently.
+    if (!newerNoticed) this.notify?.(NEWER_POLLER_NOTICE, "warning");
+    newerNoticed = true;
   }
 
   /** After the last poll has ended: marks the lock released (keeping its generation), so the next poller needs no wait. */
@@ -401,6 +465,26 @@ export class Poller {
         continue;
       }
       const thread = threadOf(update);
+      // TG-2c: a message written outside any topic (General) goes to the one session publishing, else is answered there.
+      if (thread === undefined && update.message && origin(update).chat?.type === "private") {
+        const chatId = origin(update).chat!.id;
+        const open = publishingTopics(topics, chatId);
+        // rv-42: only a route that takes General's messages (its consumer reads `flock_thread`); an older pi-flock drops them.
+        if (open.length === 1 && !open[0].generalInput) {
+          replies.push({ chat_id: chatId, text: `${open[0].title} runs an older pi-flock that can't take messages from here; write in its topic: t.me/${BOT_PLACEHOLDER}/${open[0].threadId}` });
+          routed.set(UNROUTED, [...(routed.get(UNROUTED) ?? []), update]);
+          continue;
+        }
+        if (open.length === 1) {
+          const [only] = open;
+          routed.set(only.sessionId, [...(routed.get(only.sessionId) ?? []), { ...update, flock_thread: only.threadId } as Update]);
+          replies.push({ chat_id: chatId, text: `→ sent to ${only.title}` });
+          continue;
+        }
+        replies.push({ chat_id: chatId, text: open.length ? ["Several sessions publish; write in one of their topics:", ...open.map((topic) => `${topic.title}: t.me/${BOT_PLACEHOLDER}/${topic.threadId}`)].join("\n") : "no session is publishing" });
+        routed.set(UNROUTED, [...(routed.get(UNROUTED) ?? []), update]);
+        continue;
+      }
       const route = thread === undefined ? undefined : topics[thread];
       // A route names its chat (rv-35/36); one without (from before) is no route: its session registers again on attach.
       const topic = route && route.chatId === origin(update).chat?.id ? route : undefined;
@@ -421,6 +505,11 @@ export class Poller {
 
   private async send(reply: Reply): Promise<void> {
     try {
+      // The bot's username for topic links: asked once.
+      if (reply.text.includes(BOT_PLACEHOLDER)) {
+        this.botName ??= (await this.client.call<{ username: string }>("getMe")).username;
+        reply = { ...reply, text: reply.text.replaceAll(BOT_PLACEHOLDER, this.botName) };
+      }
       await this.client.call("sendMessage", reply);
     } catch (error) {
       this.log(`reply failed: ${(error as Error).message}`);

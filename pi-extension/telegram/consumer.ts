@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { BotClient } from "./client.ts";
 import { logLine, readJson } from "./files.ts";
-import { epochOf, readInbox, threadOf } from "./inbox.ts";
+import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
 
@@ -95,7 +95,8 @@ export class Consumer {
       const saved = readJson<{ offset?: number; epoch?: number }>(join(this.o.dir, "offset.json"));
       this.cutoffId = saved?.offset ?? 0;
       this.cutoffEpoch = saved?.epoch ?? 0;
-      this.listMissed(readInbox(this.o.sessionId, this.o.dir));
+      // TG-2c: and what an older poller, not knowing this topic's route, filed as unrouted: listed too, never run.
+      this.listMissed([...takeUnrouted(this.o.dir, this.o.thread(), this.o.chatId), ...readInbox(this.o.sessionId, this.o.dir)]);
     } catch (error) {
       // Left unread: the first tick lists it (it is before the cutoff).
       logLine(this.o.dir, `inbox read failed: ${(error as Error).message}`);
@@ -115,6 +116,15 @@ export class Consumer {
   /** Still allowed to act: not stopped, and the pairing still holds (checked right before every action). */
   private live(): boolean {
     return !this.stopped && this.o.holds();
+  }
+
+  /** TG-2c: updates filed as unrouted since this session attached (any topic, or none): a sign routing is off. */
+  unroutedSinceAttach(): number {
+    try {
+      return readUnrouted(this.o.dir).filter((update) => !this.missed(update)).length;
+    } catch {
+      return 0;
+    }
   }
 
   private listMissed(updates: Update[]): void {
@@ -169,7 +179,9 @@ export class Consumer {
     // Checked per update, against the files as they are now: the pairing (its user and chat) and this topic.
     const pairing = readPairing(this.o.dir);
     if (!pairing || !this.live() || pairing.chatId !== this.o.chatId) return;
-    if (threadOf(update) !== this.o.thread()) return logLine(this.o.dir, `inbound update ${update.update_id} ignored: not this session's topic`);
+    // TG-2c: a message from General, sent here by the poller (the one session publishing), carries this topic as `flock_thread`.
+    const thread = threadOf(update) ?? (update as { flock_thread?: number }).flock_thread;
+    if (thread !== this.o.thread()) return logLine(this.o.dir, `inbound update ${update.update_id} ignored: not this session's topic`);
     if (update.callback_query) return this.button(update, pairing.userId);
     const message = update.message as (Update["message"] & { message_id: number; reply_to_message?: { message_id: number } }) | undefined;
     if (!message?.text || message.from?.id !== pairing.userId || message.chat.id !== pairing.chatId) return;
