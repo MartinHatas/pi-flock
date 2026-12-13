@@ -212,6 +212,7 @@ The top five; the rest is in [docs/reference.md](docs/reference.md#troubleshooti
 - [docs/ui.md](docs/ui.md): panel, states, dashboard and its tabs, child card, footer, pane borders
 - [docs/reference.md](docs/reference.md): tools, commands, dashboard keys, config file, environment variables, profiles
 - [docs/telegram.md](docs/telegram.md): control lead sessions from Telegram: setup, pairing, design
+- [docs/miniapp.md](docs/miniapp.md): the Telegram Mini App dashboard: relay, API, snapshot, security, setup
 - [docs/migrating.md](docs/migrating.md): from `pi-interactive-subagents`, and upgrading
 - [PROTOCOL.md](PROTOCOL.md): the lead ↔ child protocol · [CHANGELOG.md](CHANGELOG.md) · [BACKLOG.md](BACKLOG.md)
 

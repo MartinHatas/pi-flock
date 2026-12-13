@@ -1,0 +1,260 @@
+import { createHash, timingSafeEqual, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem, type SessionEvent, type SessionSummary, type Snapshot } from "../shared/snapshot.ts";
+import { verifyInitData } from "./initdata.ts";
+
+/**
+ * TG-7: the relay between Pi (behind a filter that only lets it call out) and the Mini App on the phone. Pi PUTs
+ * snapshots with a bearer secret; the app reads them with its Telegram initData. In memory only. docs/miniapp.md.
+ */
+
+export const ONLINE_MS = 90_000;
+export const EXPIRE_MS = 24 * 60 * 60_000;
+const SWEEP_MS = 10_000;
+/** SSE comment lines keep idle proxies from closing the stream. */
+const KEEPALIVE_MS = 25_000;
+/** A stream ends after this; the app reconnects (and its initData is checked again). */
+const STREAM_MAX_MS = 30 * 60_000;
+const STREAMS_PER_USER = 4;
+const PUT_PER_SEC = 2;
+const GET_PER_SEC = 10;
+
+/** Only self, plus Telegram's script; Telegram Web embeds the app in a frame. */
+export const SECURITY_HEADERS = {
+  "content-security-policy": "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+export type RelayOptions = {
+  /** sha256 (hex) of Pi's bearer secret: FLOCK_RELAY_SECRET_SHA256. */
+  secretSha256: string;
+  /** FLOCK_BOT_ID. */
+  botId: string;
+  /** FLOCK_ALLOWED_USER_ID. */
+  allowedUserId: number;
+  /** The built web app (index.html, app.js, app.css); `miniapp/dist/web` by default. */
+  webDir?: string;
+  /** Tests only: their own Ed25519 key instead of Telegram's. */
+  publicKey?: KeyObject;
+  now?: () => number;
+  log?: (line: string) => void;
+  sweepMs?: number;
+  keepaliveMs?: number;
+};
+
+type Stored = { raw: string; snapshot: Snapshot; receivedAt: number; online: boolean };
+type Static = { type: string; body: Buffer; etag: string };
+
+const DEFAULT_WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "web");
+const sha256 = (text: string) => createHash("sha256").update(text).digest();
+
+/** At most `max` hits per key in any second. */
+function rateLimit(max: number) {
+  const hits = new Map<string, number[]>();
+  return {
+    allow(key: string, now: number): boolean {
+      const recent = (hits.get(key) ?? []).filter((at) => now - at < 1_000);
+      const ok = recent.length < max;
+      if (ok) recent.push(now);
+      hits.set(key, recent);
+      return ok;
+    },
+    prune(now: number) {
+      for (const [key, list] of hits) if (list.every((at) => now - at >= 1_000)) hits.delete(key);
+    },
+  };
+}
+
+function loadWeb(dir: string, log: (line: string) => void): Map<string, Static> {
+  const files = new Map<string, Static>();
+  for (const [path, name, type] of [["/", "index.html", "text/html; charset=utf-8"], ["/app.js", "app.js", "text/javascript; charset=utf-8"], ["/app.css", "app.css", "text/css; charset=utf-8"]]) {
+    try {
+      const body = readFileSync(join(dir, name));
+      files.set(path, { type, body, etag: `"${createHash("sha1").update(body).digest("base64url")}"` });
+    } catch {
+      log(`web app file missing: ${name} (build it: npm run build:miniapp)`);
+    }
+  }
+  return files;
+}
+
+export function createRelay(options: RelayOptions): { server: Server; sweep(): void; close(): Promise<void> } {
+  const { botId, allowedUserId, publicKey, now = Date.now, log = (line) => console.log(line) } = options;
+  const expected = Buffer.from(options.secretSha256, "hex");
+  if (!/^[0-9a-f]{64}$/i.test(options.secretSha256) || expected.length !== 32) throw new Error("FLOCK_RELAY_SECRET_SHA256 must be 64 hex characters");
+  if (!/^\d+$/.test(botId)) throw new Error("FLOCK_BOT_ID must be the bot's numeric id");
+  if (!Number.isSafeInteger(allowedUserId) || allowedUserId <= 0) throw new Error("FLOCK_ALLOWED_USER_ID must be a Telegram user id");
+  const web = loadWeb(options.webDir ?? DEFAULT_WEB_DIR, log);
+  const sessions = new Map<string, Stored>();
+  const streams = new Set<{ res: ServerResponse; user: number }>();
+  const putLimit = rateLimit(PUT_PER_SEC);
+  const getLimit = rateLimit(GET_PER_SEC);
+
+  /** Constant time: both sides are sha256 digests, whatever the header held. */
+  const piAllowed = (req: IncomingMessage) => {
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
+    return timingSafeEqual(sha256(token), expected);
+  };
+  const appUser = (req: IncomingMessage) => {
+    const header = req.headers["x-telegram-init-data"];
+    return verifyInitData(typeof header === "string" ? header : undefined, { botId, allowedUserId, ...(publicKey ? { publicKey } : {}), now: now() });
+  };
+  const emit = (event: SessionEvent) => {
+    const line = `data: ${JSON.stringify(event)}\n\n`;
+    for (const { res } of streams) res.write(line);
+  };
+  const summary = (id: string, stored: Stored, at: number): SessionSummary => ({
+    sessionId: id, title: stored.snapshot.title, updatedAt: stored.snapshot.updatedAt, online: at - stored.receivedAt <= ONLINE_MS,
+    needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot),
+  });
+
+  const sweep = () => {
+    const at = now();
+    for (const [id, stored] of sessions) {
+      if (at - stored.receivedAt > EXPIRE_MS) {
+        sessions.delete(id);
+        emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
+      } else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
+        stored.online = false;
+        emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, online: false });
+      }
+    }
+    putLimit.prune(at);
+    getLimit.prune(at);
+  };
+
+  const json = (res: ServerResponse, status: number, body: unknown) =>
+    void res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
+  const empty = (res: ServerResponse, status: number, headers: Record<string, string> = {}) => void res.writeHead(status, { "cache-control": "no-store", ...headers }).end();
+
+  async function readBody(req: IncomingMessage): Promise<string | undefined> {
+    if (Number(req.headers["content-length"] ?? 0) > SNAPSHOT_MAX_BYTES) return undefined;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > SNAPSHOT_MAX_BYTES) return undefined;
+      chunks.push(chunk as Buffer);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+
+  async function piSession(req: IncomingMessage, res: ServerResponse, id: string) {
+    if (!piAllowed(req)) return empty(res, 401);
+    if (req.method === "DELETE") {
+      const stored = sessions.get(id);
+      if (sessions.delete(id)) emit({ sessionId: id, updatedAt: stored!.snapshot.updatedAt, removed: true });
+      return empty(res, 204);
+    }
+    if (req.method !== "PUT") return empty(res, 405, { allow: "PUT, DELETE" });
+    if (!putLimit.allow(id, now())) return empty(res, 429, { "retry-after": "1" });
+    const body = await readBody(req);
+    if (body === undefined) return empty(res, 413, { connection: "close" });
+    let snapshot: unknown;
+    try {
+      snapshot = JSON.parse(body);
+    } catch {
+      return json(res, 400, { error: "invalid JSON" });
+    }
+    const problem = snapshotProblem(snapshot, id);
+    if (problem) return json(res, 400, { error: problem });
+    const raw = JSON.stringify(snapshot);
+    const previous = sessions.get(id);
+    sessions.set(id, { raw, snapshot: snapshot as Snapshot, receivedAt: now(), online: true });
+    // A keepalive (the same body) only keeps it online.
+    if (previous?.raw !== raw || !previous.online) emit({ sessionId: id, updatedAt: (snapshot as Snapshot).updatedAt });
+    empty(res, 204);
+  }
+
+  function events(res: ServerResponse, user: number) {
+    if ([...streams].filter((stream) => stream.user === user).length >= STREAMS_PER_USER) return empty(res, 429, { "retry-after": "5" });
+    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" });
+    res.write("retry: 3000\n: ok\n\n");
+    const stream = { res, user };
+    streams.add(stream);
+    const keepalive = setInterval(() => res.write(": keepalive\n\n"), options.keepaliveMs ?? KEEPALIVE_MS);
+    const end = setTimeout(() => res.end(), STREAM_MAX_MS);
+    res.on("close", () => {
+      streams.delete(stream);
+      clearInterval(keepalive);
+      clearTimeout(end);
+    });
+  }
+
+  async function app(req: IncomingMessage, res: ServerResponse, rest: string) {
+    const user = appUser(req);
+    if (user === undefined) return empty(res, 401);
+    if (req.method !== "GET") return empty(res, 405, { allow: "GET" });
+    if (!getLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "1" });
+    if (rest === "events") return events(res, user);
+    if (rest === "sessions") {
+      const at = now();
+      return json(res, 200, [...sessions].map(([id, stored]) => summary(id, stored, at)).sort((a, b) => b.updatedAt - a.updatedAt));
+    }
+    const id = decodeURIComponent(rest.slice("sessions/".length));
+    const stored = sessions.get(id);
+    if (!stored) return json(res, 404, { error: "not found" });
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(stored.raw);
+  }
+
+  function staticFile(req: IncomingMessage, res: ServerResponse, path: string) {
+    const file = web.get(path === "/index.html" ? "/" : path);
+    if (!file) return json(res, 404, { error: "not found" });
+    if (req.method !== "GET" && req.method !== "HEAD") return empty(res, 405, { allow: "GET, HEAD" });
+    const headers = { "content-type": file.type, "cache-control": "no-cache", etag: file.etag };
+    if (req.headers["if-none-match"] === file.etag) return void res.writeHead(304, headers).end();
+    res.writeHead(200, { ...headers, "content-length": String(file.body.length) }).end(req.method === "HEAD" ? undefined : file.body);
+  }
+
+  /** The path's template for the log: never the session id, a query, a header or a body. */
+  function route(path: string): { template: string; run: (req: IncomingMessage, res: ServerResponse) => unknown } {
+    if (path === "/healthz") return { template: "/healthz", run: (_req, res) => void res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" }).end("ok\n") };
+    const pi = /^\/api\/v1\/pi\/sessions\/([^/]+)$/.exec(path);
+    if (pi) {
+      const id = decodeURIComponent(pi[1]);
+      return { template: "/api/v1/pi/sessions/:sessionId", run: (req, res) => (SESSION_ID.test(id) ? piSession(req, res, id) : json(res, 404, { error: "not found" })) };
+    }
+    if (path === "/api/v1/app/sessions") return { template: path, run: (req, res) => app(req, res, "sessions") };
+    if (path === "/api/v1/app/events") return { template: path, run: (req, res) => app(req, res, "events") };
+    const one = /^\/api\/v1\/app\/sessions\/([^/]+)$/.exec(path);
+    if (one && SESSION_ID.test(decodeURIComponent(one[1]))) return { template: "/api/v1/app/sessions/:sessionId", run: (req, res) => app(req, res, `sessions/${one[1]}`) };
+    if (web.has(path) || path === "/index.html") return { template: path, run: (req, res) => staticFile(req, res, path) };
+    return { template: "*", run: (_req, res) => json(res, 404, { error: "not found" }) };
+  }
+
+  const server = createServer((req, res) => {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+    let path = "/";
+    try {
+      path = new URL(req.url ?? "/", "http://relay").pathname;
+    } catch {}
+    let found: ReturnType<typeof route>;
+    try {
+      found = route(path);
+    } catch {
+      found = { template: "*", run: (_req, out) => json(out, 400, { error: "bad path" }) };
+    }
+    const started = now();
+    res.on("close", () => log(`${new Date().toISOString()} ${req.method} ${found.template} ${res.statusCode} ${now() - started}ms`));
+    Promise.resolve(found.run(req, res)).catch(() => {
+      if (!res.headersSent) json(res, 500, { error: "internal error" });
+      else res.end();
+    });
+  });
+  const timer = setInterval(sweep, options.sweepMs ?? SWEEP_MS);
+  timer.unref();
+  return {
+    server,
+    sweep,
+    close: () => new Promise<void>((resolve) => {
+      clearInterval(timer);
+      for (const { res } of streams) res.end();
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    }),
+  };
+}

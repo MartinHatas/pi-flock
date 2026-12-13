@@ -52,7 +52,7 @@ The spawning tools are active only while flock mode is on.
 | `/fl review <child>` | Review the commit of the child's last report now, in any mode (dashboard `r`). |
 | `/fl transcript [compact\|full]` | Flock messages and the `subagent`, `subagent_message` and `subagent_review` rows in the lead's pane: one line each, the whole in `/fl` or the expand key (`compact`), or boxes (`full`); no argument toggles. Display only. |
 | `/fl emoji [on\|off]` | [Quack Ops](ui.md#quack-ops): emoji and duck puns in the panel, dashboard, chips, cards and notices, or plain text; no argument toggles. Display only. |
-| `/fl telegram [status\|pair\|revoke\|on\|off]` | The [Telegram bot](telegram.md): base URL, token source, bot, pairing, poller and topic (`status`, also with no argument); a one-time code to send as `/pair <code>` (`pair`); forget the paired user (`revoke`); publish this lead session to its own topic with a pinned status card, or stop (`on`, `off`). |
+| `/fl telegram [status\|pair\|revoke\|on\|off\|relay-secret]` | The [Telegram bot](telegram.md): base URL, token source, bot, pairing, poller, topic and Mini App pushes (`status`, also with no argument); a one-time code to send as `/pair <code>` (`pair`); forget the paired user (`revoke`); publish this lead session to its own topic with a pinned status card, or stop (`on`, `off`); make the [Mini App](miniapp.md) relay's secret in the Keychain and show its hash for the relay (`relay-secret`). |
 
 In a child pane, `/flock` (or `Ctrl+Alt+F`) offers **Back to lead** (first, so Enter takes it; also `/flock lead`), **Progress** (persistent children) and **Tools list** (`Ctrl+Alt+O`). `/flock recap` works there too.
 
@@ -148,7 +148,7 @@ The lead's own sends are events too: a spawn or order (`order`), an answer, info
 
 ## Config file
 
-Copy [`config.json.example`](../config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example. `status.enabled` is required. An unknown key inside `status`, `flock`, `flock.defaults`, `flock.telegram`, `review` or `worktrees`, or a value of the wrong type, stops pi-flock from loading with `Invalid subagent status config in <file>: …`; only a bad `worktrees.branchPattern` regex is soft.
+Copy [`config.json.example`](../config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example. `status.enabled` is required. An unknown key inside `status`, `flock`, `flock.defaults`, `flock.telegram`, `flock.telegram.miniApp`, `review` or `worktrees`, or a value of the wrong type, stops pi-flock from loading with `Invalid subagent status config in <file>: …`; only a bad `worktrees.branchPattern` regex is soft.
 
 | Key | Default | Effect |
 | --- | --- | --- |
@@ -162,6 +162,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `flock.defaults.emoji` | `"on"` | [Quack Ops](ui.md#quack-ops) emoji in a new session: `on` or `off`. |
 | `flock.defaults.childBashTimeoutSec` | `7200` | Timeout in seconds a child's `bash` or `safe_bash` call gets when the model sets none (2 h), so a stuck command can't hold a child forever; a timeout the model sets is kept. An integer up to 2147483, or `0` for no default. Children only; a timeout is a Feed event `⌛ <child> shell command timed out after 2h` (the configured duration; no `⌛` with emoji off). Unlike the other `flock.defaults`, it isn't a session setting: each child reads config.json when it starts. |
 | `flock.telegram.baseUrl` | `"https://api.telegram.org"` | The Bot API's base URL, such as a proxy that forwards `/bot<TOKEN>/<method>`: an `https` URL (`http` only for `localhost`, `127.0.0.1`, `[::1]`), trailing slash dropped. Never put the token in config. See [telegram.md](telegram.md#setup). |
+| `flock.telegram.miniApp.url` | none | The [Mini App](miniapp.md) relay, which serves the app too, such as `"https://flock.hat.monster"`: an `https` URL (`http` only for loopback), trailing slash dropped. Set, a publishing lead pushes its snapshot there, sets the chat's menu button and adds `📊 dashboard` to its card. Never put the relay secret in config. |
 | `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 
@@ -180,6 +181,7 @@ Set these before you start the lead.
 | `PI_RECAP_AUTO` | unset | `on` or `off` forces automatic recaps; unset, they run in the lead and `repo` children. |
 | `PI_RECAP_DELAY_SECONDS` | unset | Idle seconds before an automatic recap (1–86400); overrides `recap.local.json`. |
 | `PI_FLOCK_TELEGRAM_TOKEN` | unset | The [Telegram](telegram.md#2-the-token) bot token when the macOS Keychain has none (service `pi-flock-telegram`). |
+| `PI_FLOCK_RELAY_SECRET` | unset | The [Mini App](miniapp.md#1-the-relay-secret) relay secret when the macOS Keychain has none (service `pi-flock-relay`). |
 | `PI_FLOCK_REDUCED_MOTION` | unset | `1` stops spinners, pulses and the panel duck. |
 | `PI_TEST_MODEL` | `anthropic/claude-haiku-4-5` | Model for the integration tests. |
 
