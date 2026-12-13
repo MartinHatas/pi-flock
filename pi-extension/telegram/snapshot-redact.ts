@@ -17,8 +17,11 @@ import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 export const REDACTED = "‹redacted›";
 const NAMES = "KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|AUTH|CREDENTIAL|PRIVATE|SESSION|COOKIE|BEARER";
 const NAME = String.raw`[A-Za-z0-9_.-]*(?:${NAMES})[A-Za-z0-9_.-]*`;
-/** A value: quoted (to its closing quote, or to the end when cut), else up to a separator; an auth scheme goes with it. */
-const VALUE = String.raw`(?:(?:Bearer|Basic|Digest|Token)\s+)?(?:"[^"]*"?|'[^']*'?|[^\s,;&)}\]]+)`;
+/**
+ * A value: quoted (to its closing quote, escapes such as `\"`, `\'` and `\\` included, or to the end when cut), else
+ * up to a separator; an auth scheme goes with it.
+ */
+const VALUE = String.raw`(?:(?:Bearer|Basic|Digest|Token)\s+)?(?:"(?:[^"\\]|\\[\s\S]?)*"?|'(?:[^'\\]|\\[\s\S]?)*'?|[^\s,;&)}\]]+)`;
 
 const quoted = (value: string) => (/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED);
 const lastSegment = (path: string, separator: RegExp) => `…/${path.split(separator).filter(Boolean).at(-1) ?? ""}`;

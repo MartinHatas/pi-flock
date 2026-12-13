@@ -18,6 +18,12 @@ const CASES: Array<[string, string[]]> = [
   [`key id ${FAKE.awsKeyId2} in the log`, [FAKE.awsKeyId2]],
   [`{"password": "hunter2-correct-horse"}`, ["hunter2-correct-horse"]],
   ["DB_PASSWD='p4ss w0rd!'", ["p4ss"]],
+  // rv-41: quoted values with escapes (`\"`, `\'`, `\\`): no part of the value survives, whatever follows an escape.
+  ['{"password": "hunt\\"er2-tail-SUFFIXA"}', ["hunt", "er2-tail", "SUFFIXA"]],
+  ['{"db_password":"a\\\\\\"b-SUFFIXB-c"}', ["b-SUFFIXB", "SUFFIXB"]],
+  ["PASSWORD='it\\'s-SUFFIXC-x'", ["s-SUFFIXC", "SUFFIXC"]],
+  ['api_key: "C:\\\\temp\\\\SUFFIXD\\"q-SUFFIXE"', ["temp", "SUFFIXD", "q-SUFFIXE", "SUFFIXE"]],
+  ["token = 'x\\\\y\\\\SUFFIXF' then more", ["y\\\\", "SUFFIXF"]],
   [`GITHUB_TOKEN=${FAKE.github}`, [FAKE.github, "16C7e42F292c"]],
   [`pushed with ${FAKE.githubPat}`, [FAKE.githubPat.slice(0, 20), "abcdefghijklmnop"]],
   [`oauth ${FAKE.githubOauth} done`, [FAKE.githubOauth]],

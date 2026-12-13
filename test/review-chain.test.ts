@@ -121,6 +121,18 @@ describe("RB-2 review rounds per fix chain", () => {
     assert.equal(childOrders(t.api).get(b.re)?.fixes, null);
   });
 
+  it("rv-41 3: an empty `## Goal` right before `## Findings` names nothing; the review under Findings links nothing", async () => {
+    const t = setup("always");
+    await t.reviewed();
+    t.verdict(BLOCK);
+    for (const message of ["## Goal\n## Findings\n1. rv-1 P1 cache", "## Goal\n\n## Findings\n1. rv-1 P1 cache", "Goal:\n### Findings\n- rv-1"]) {
+      const b = order(t, message);
+      assert.equal(childOrders(t.api).get(b.re)?.fixes, null, JSON.stringify(message));
+    }
+    const fix = order(t, "## Goal\nFix rv-1.\n## Findings\n1. P1 cache");
+    assert.equal(childOrders(t.api).get(fix.re)?.fixes, "rv-1", `a Goal that names it still does: ${JSON.stringify([...childOrders(t.api)])}`);
+  });
+
   it("rv-39 3: record is refused with the gate off, even while a report handed over with `l` keeps the tool; that decision still works", async () => {
     const t = setup("ask");
     const tool = t.registeredTools.find((item: any) => item.name === "subagent_review");

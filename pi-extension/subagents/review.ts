@@ -218,8 +218,9 @@ const blocking = (record: ReviewRecord) => record.verdict === "BLOCK" || !!recor
  */
 export function fixedReview(registryDir: string | undefined, child: string, text: string): string | undefined {
   const reviews = store(registryDir).reviews;
-  // The Goal ends at any heading too (`## Findings`, `### Notes`), not only at the work-order sections.
-  const goal = workOrderSection(text, "goal", Infinity).split(/\r?\n(?=[ \t]*#{1,6}[ \t])/)[0];
+  // The Goal ends at any heading too (`## Findings`, `### Notes`), not only at the work-order sections; rv-41: also
+  // right after an empty Goal (the cut comes before the trim).
+  const goal = workOrderSection(text, "goal", Infinity, true);
   // An empty Goal names nothing; only an order with no Goal heading or `Goal:` line is read whole.
   const scope = goal || (/^[ \t]*(?:#{1,6}[ \t]+(?:\*\*)?goal\b|(?:\*\*)?goal(?:\*\*)?[ \t]*:)/im.test(text) ? "" : text);
   const named = [...scope.matchAll(/\brv-(\d+)\b/g)].map((match) => `rv-${Number(match[1])}`);
