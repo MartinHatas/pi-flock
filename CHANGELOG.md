@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed (TG-6 review): the Telegram `🧾 diff` button runs no textconv, external diff, system config or fsmonitor hook, and its git is aborted when publishing goes off; no file is sent after `off`; a closed child's report takes its diff from the child's own checkout. The topic's name always gets its plain title back on `off` and quit (a rename under way is aborted first, and the restore is one bounded try early in the quit), a rename that is "not modified" or succeeds clears the error colour, and a solo lead's own question shows `🙋` at once. A settled question's amended answer (`⏳ sent to its pane` giving way to `✓ answered in TUI`) that came while the first edit was on its way is now edited too, not left owed.
+
 - Added: Telegram extras (TG-6). A session's topic name shows its state: `🙋` something needs you, `🦆` children working, `🏁` children ready to close (renamed only on a change, at most every 30 s, and back to the plain title on `off` or quit). Report, verdict, failure and close one-liners get `ⓘ details`, which expands the message to its full text and collapses it with `▴ less` (a `.md` file when over 4096 characters); report one-liners with `branch@sha` get `🧾 diff`, which sends `git diff --stat` and the diff from the merge-base with the default branch as a `.diff` file (stat only over 1 MB).
 
 - Fixed: Telegram input could stop after a week without updates, when Telegram restarts update ids lower: the poller now drops its offset after 6 idle days and starts a new epoch, and the inboxes and the attach cutoff compare (epoch, update_id). A stale lead's `on` resuming after a re-pair could overwrite the new chat's topic route; routes are now written only for the paired chat.

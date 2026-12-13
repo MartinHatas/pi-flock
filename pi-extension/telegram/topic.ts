@@ -23,6 +23,10 @@ export const CARD_WIDTH = 40;
 export const ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
 const CARD_EVERY_MS = 3_000;
 const NAME_EVERY_MS = 30_000;
+/** rv-38: the plain title's one try at off or quit, out of the quit's 8 s. */
+const RESTORE_MS = 2_000;
+/** What the topic's name shows when it isn't known (a reload, a rename that failed or was aborted). */
+const UNKNOWN_NAME = "?";
 const NOTICE_EVERY_MS = 60_000;
 
 /**
@@ -117,6 +121,10 @@ export class TopicSession {
   private wantedState = "";
   private lastRenameAt = 0;
   private renaming = false;
+  private renamed?: Promise<void>;
+  private renameAbort?: AbortController;
+  /** The `life` renames run in: set when publishing starts. */
+  private namesLife = -1;
   private nameTimer?: ReturnType<typeof setTimeout>;
   /** rv-36: bumped by stop, off and close; a start under way that sees it change ends there. */
   private life = 0;
@@ -141,7 +149,7 @@ export class TopicSession {
     // rv-33: a saved topic, on or off, has its publisher from the start: settlement edits are owed either way.
     if (this.state) this.ensurePublisher();
     // TG-6: a saved topic's name may show a state from before (a reload): unknown, so the first state is written.
-    if (this.state) this.shownState = "?";
+    if (this.state) this.shownState = UNKNOWN_NAME;
   }
 
   private ensurePublisher(): void {
@@ -234,6 +242,8 @@ export class TopicSession {
     registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId });
     this.save();
     this.active = true;
+    // TG-6: renames belong to this run of publishing; off, quit and reload (`life++`) end them at once.
+    this.namesLife = this.life;
     this.ensurePublisher();
     // TG-5: while publishing, its input is read too; what waited in the inbox is listed, not acted on.
     if (this.o.remote && !this.consumer) {
@@ -298,7 +308,7 @@ export class TopicSession {
   }
 
   private syncName(): void {
-    if (!this.publishing || this.wantedState === this.shownState || this.renaming) return;
+    if (this.namesLife !== this.life || !this.publishing || this.wantedState === this.shownState || this.renaming) return;
     const wait = this.lastRenameAt + (this.o.nameEveryMs ?? NAME_EVERY_MS) - Date.now();
     if (wait > 0) {
       this.nameTimer ??= setTimeout(() => {
@@ -308,33 +318,51 @@ export class TopicSession {
       this.nameTimer.unref?.();
       return;
     }
-    void this.rename(this.wantedState);
+    this.renamed = this.rename(this.wantedState);
   }
 
-  /** Names the topic for `state` now (no wait: off and quit put the plain title back at once). */
-  private async rename(state: string): Promise<void> {
+  /**
+   * Names the topic for `state`. A success or "not modified" (the name is right already) clears the topic's failure;
+   * a failure leaves the name unknown (`?`), so it is tried again. `restore` is the plain title at off or quit: one
+   * try within RESTORE_MS, no 429 wait.
+   */
+  private async rename(state: string, restore = false): Promise<void> {
     const topic = this.state;
     if (!topic) return;
     this.renaming = true;
     this.lastRenameAt = Date.now();
+    const abort = (this.renameAbort = new AbortController());
+    const name = Array.from(state ? `${state} ${topic.title}` : topic.title).slice(0, 128).join("");
     try {
-      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name: Array.from(state ? `${state} ${topic.title}` : topic.title).slice(0, 128).join("") });
+      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name }, restore ? { signal: abort.signal, timeoutMs: RESTORE_MS, retries: 0 } : { signal: abort.signal });
       this.shownState = state;
+      telegramOk("topic");
     } catch (error) {
-      if (/not modified/i.test((error as Error).message)) this.shownState = state;
-      else this.problem("editForumTopic", error);
+      if (notModified(error)) {
+        this.shownState = state;
+        telegramOk("topic");
+      } else {
+        // It may have landed (a timeout, an abort): what the name shows is unknown.
+        this.shownState = UNKNOWN_NAME;
+        if (!abort.signal.aborted) this.problem("editForumTopic", error);
+      }
     } finally {
       this.renaming = false;
     }
     if (this.wantedState !== this.shownState) this.syncName();
   }
 
-  /** Off or quit: the plain title back, if the name shows a state. */
+  /**
+   * rv-38, off or quit: the plain title back. Renames ended already (`life++`); one still under way is aborted and
+   * waited for, so the restore comes after it, and the restore is one bounded try whatever the name may show.
+   */
   private async plainName(): Promise<void> {
     clearTimeout(this.nameTimer);
     this.nameTimer = undefined;
     this.wantedState = "";
-    if (this.shownState) await this.rename("");
+    this.renameAbort?.abort();
+    await this.renamed;
+    if (this.shownState) await this.rename("", true);
   }
 
   /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
@@ -352,10 +380,11 @@ export class TopicSession {
     // topic with "session not running" instead of filing messages for a session that has ended.
     // TG-5b: only this session's route in this chat: a re-pair since may have given another chat's topic the same id.
     closeTopic(dir, state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
+    // rv-38: the plain title first, in its own bounded slot (≤ RESTORE_MS), before the queue may use up the quit's wait.
+    await this.plainName();
     // TG-4: what is queued goes first, within the quit's window.
     await this.publisher?.flush(4_000);
     this.publisher?.stop();
-    await this.plainName();
     if (state.enabled) {
       await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
       await this.writeCard(card).catch((error) => this.problem("card", error));

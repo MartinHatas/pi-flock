@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { oneLine } from "./display.ts";
 import { flockEvents, type FlockEvent } from "./events.ts";
 import { eventQuip } from "./flair.ts";
+import { readNameRegistry, readSubagentLoadout } from "./session.ts";
 import { runningSubagents, type RunningSubagent } from "./state.ts";
 import { NOT_OPEN, PENDING_MARK, type OpenQuestion } from "../telegram/publisher.ts";
 
@@ -79,4 +80,17 @@ export function eventExtras(event: FlockEvent): { ts: number; details: boolean; 
   const sha = event.kind === "report" ? /@([0-9a-f]{7,40})\b/.exec(event.text)?.[1] : undefined;
   if (!details && !sha) return;
   return { ts: event.ts, details, ...(sha ? { sha } : {}) };
+}
+
+/**
+ * rv-38: where a report's diff is made: the child's checkout while it runs, else the one recorded at its launch (its
+ * saved loadout in this session's registry), so a closed child's separate clone still has its commits. Undefined for a
+ * child with no record: the lead's repo then.
+ */
+export function childCheckout(name: string, registryDir: string | undefined): string | undefined {
+  const running = [...runningSubagents.values()].find((child) => child.name === name)?.cwd;
+  if (running) return running;
+  if (!registryDir) return;
+  const sessionFile = readNameRegistry(registryDir)[name]?.sessionFile;
+  return typeof sessionFile === "string" ? readSubagentLoadout(sessionFile)?.cwd ?? undefined : undefined;
 }

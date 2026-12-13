@@ -375,6 +375,9 @@ export class Publisher {
       } finally {
         this.editing.delete(key);
       }
+      // An amendment that came while this edit ran found it running and queued nothing: its edit goes now.
+      const after = this.outbox()[key];
+      if (after?.edited === false && after.resolution !== entry.resolution) this.pushEdit(key);
     } });
   }
 

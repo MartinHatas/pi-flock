@@ -3,19 +3,24 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createBotClient } from "../pi-extension/telegram/client.ts";
 import { openTopicSession, type TelegramDeps } from "../pi-extension/telegram/command.ts";
+
 import type { RemoteActions } from "../pi-extension/telegram/consumer.ts";
 import { appendToInbox } from "../pi-extension/telegram/inbox.ts";
 import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
 import { DETAILS_LABEL, DIFF_LABEL, LESS_LABEL } from "../pi-extension/telegram/publisher.ts";
 import { reportDiff } from "../pi-extension/subagents/report-diff.ts";
-import { eventExtras, topicStateFor } from "../pi-extension/subagents/telegram-bridge.ts";
+import { childCheckout, eventExtras, topicStateFor } from "../pi-extension/subagents/telegram-bridge.ts";
+import { registerNameOrThrow, writeSubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { telegramFailing, telegramOk } from "../pi-extension/telegram/health.ts";
+import { telegramOut } from "../pi-extension/telegram/command.ts";
+import { createMockExtensionApi } from "./helpers.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,6 +41,7 @@ describe("TG-6: the topic's name shows the state", () => {
     topic = new TopicSession({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), dir, chatId: 42, host: host(), notify: () => {}, everyMs: 60_000, nameEveryMs: 300 });
   });
   afterEach(async () => {
+    telegramOk("topic");
     topic.stop();
     await api.close();
     rmSync(join(dir, ".."), { recursive: true, force: true });
@@ -78,6 +84,50 @@ describe("TG-6: the topic's name shows the state", () => {
     assert.ok(order.lastIndexOf("editForumTopic") < order.indexOf("closeForumTopic"), "renamed back before it closes");
   });
 
+  it("rv-38: a quit while a rename hangs: renames stop at once, the plain title goes in its own bounded slot, early", async () => {
+    let edits = 0;
+    api.on("editForumTopic", (params) => (++edits === 1 ? "hang" : (api.topics.get(params.message_thread_id)!.name = params.name, { ok: true, result: true })));
+    await topic.on();
+    topic.setState("🦆");
+    await until(() => renames().length === 1);
+    const started = Date.now();
+    await topic.close();
+    assert.ok(Date.now() - started < 4_000, `closed in ${Date.now() - started} ms`);
+    assert.deepEqual(renames(), ["🦆 ABC-1 · api", "ABC-1 · api"]);
+    const order = api.requests.map((req) => req.method);
+    assert.ok(order.lastIndexOf("editForumTopic") < order.indexOf("closeForumTopic"));
+    topic.setState("🙋");
+    await sleep(500);
+    assert.equal(renames().length, 2, "no rename after the quit");
+  });
+
+  it("rv-38: the restore is one try: a 429 doesn't eat the quit's budget", async () => {
+    let edits = 0;
+    api.on("editForumTopic", () => (++edits === 1 ? { ok: true, result: true } : { ok: false, error_code: 429, description: "Too Many Requests: retry after 6", parameters: { retry_after: 6 } }));
+    await topic.on();
+    topic.setState("🦆");
+    await until(() => edits === 1);
+    await sleep(50);
+    const started = Date.now();
+    await topic.close();
+    assert.ok(Date.now() - started < 3_000, `closed in ${Date.now() - started} ms`);
+    assert.equal(edits, 2, "one try");
+  });
+
+  it("rv-38: a rename that fails turns the switch red; not modified (an already right title) or a success clears it", async () => {
+    telegramOk("topic");
+    let edits = 0;
+    api.on("editForumTopic", () => (++edits === 1 ? { ok: false, error_code: 400, description: "Bad Request: something broke" } : { ok: false, error_code: 400, description: "Bad Request: TOPIC_NOT_MODIFIED" }));
+    await topic.on();
+    topic.setState("🦆");
+    await until(() => telegramFailing(), 30_000, "red");
+    await until(() => edits === 2, 30_000, "the retry");
+    await until(() => !telegramFailing(), 30_000, "cleared by not modified");
+    topic.setState("🦆");
+    await sleep(500);
+    assert.equal(edits, 2, "shown now: no retry");
+  });
+
   it("which state: needs you, then children working, then ready to close or done, else none", () => {
     assert.equal(topicStateFor({ needsYou: true, phases: ["working"] }), "🙋");
     assert.equal(topicStateFor({ needsYou: false, phases: ["done", "working"] }), "🦆");
@@ -96,10 +146,17 @@ describe("TG-6: details and diff buttons", () => {
   let details: Map<number, string>;
   let diffs: string[];
   let diffResult: Awaited<ReturnType<RemoteActions["diff"]>>;
+  let diffDelayMs: number;
+  let signals: AbortSignal[];
   const actions: RemoteActions = {
     steer: () => {}, order: () => undefined, answer: () => "unknown", stop: () => "", status: () => "", children: () => "", goal: () => "",
     detail: (_child, ts) => details.get(ts),
-    diff: async (child, sha) => (diffs.push(`${child}@${sha}`), diffResult),
+    diff: async (child, sha, signal) => {
+      diffs.push(`${child}@${sha}`);
+      signals.push(signal);
+      await sleep(diffDelayMs);
+      return diffResult;
+    },
   };
   const outbox = (): Record<string, any> => {
     try {
@@ -121,6 +178,8 @@ describe("TG-6: details and diff buttons", () => {
     dir = join(mkdtempSync(join(tmpdir(), "flock-tg6-")), "telegram");
     details = new Map([[1000, "Status: done\nChanges: odds v2\nBranch/commit: feat/x@abc1234"]]);
     diffs = [];
+    diffDelayMs = 0;
+    signals = [];
     diffResult = { stat: " src/a.ts | 2 +-\n 1 file changed", diff: "diff --git a/src/a.ts b/src/a.ts\n-old\n+new\n" };
     nextId = 9000;
     savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
@@ -180,6 +239,25 @@ describe("TG-6: details and diff buttons", () => {
     assert.equal(api.requests.filter((req) => req.method === "editMessageText").length, 0);
   });
 
+  it("rv-38: off while the press's answer is slow: no file goes; off while git runs: git is aborted", async () => {
+    const key = await sendReport();
+    api.on("answerCallbackQuery", async () => (await sleep(600), { ok: true, result: true }));
+    deliver(press(`f:${key}`));
+    await until(() => api.requests.some((req) => req.method === "answerCallbackQuery"));
+    const documents = () => api.requests.filter((req) => req.method === "sendDocument").length;
+    const before = documents();
+    await session.off();
+    await sleep(1_000);
+    assert.equal(documents(), before, "nothing sent after off (the press's answer is never waited for)");
+    await session.on();
+    diffDelayMs = 5_000;
+    deliver(press(`f:${key}`));
+    await until(() => signals.length === 2);
+    assert.equal(signals[1].aborted, false);
+    await session.off();
+    assert.equal(signals[1].aborted, true, "git aborted");
+  });
+
   it("🧾 diff sends the stat as caption and the diff as a .diff file; a stat-only note over the cap; a reason when it can't", async () => {
     const key = await sendReport();
     deliver(press(`f:${key}`));
@@ -207,6 +285,28 @@ describe("TG-6: which event lines get buttons", () => {
     assert.equal(eventExtras({ ...base, kind: "close", text: "api ○ closed by you", detail: "api ○ closed by you" }), undefined, "nothing more than its line");
     assert.equal(eventExtras({ ...base, kind: "order", text: "→ api", detail: "do it" }), undefined);
     assert.equal(eventExtras({ ...base, child: undefined, kind: "report", text: "x@abc1234", detail: "y" }), undefined);
+  });
+});
+
+describe("rv-38: a solo lead's own question", () => {
+  it("shows 🙋 in the topic's name while it waits, with no child and no panel tick", async () => {
+    const pi = createMockExtensionApi();
+    const { default: extension } = await import("../pi-extension/subagents/index.ts");
+    const states: string[] = [];
+    const saved = { topicState: telegramOut.topicState, lead: telegramOut.lead, done: telegramOut.done };
+    telegramOut.topicState = (state: string) => void states.push(state);
+    telegramOut.lead = () => {};
+    telegramOut.done = () => {};
+    try {
+      extension(pi.api);
+      pi.fire("tool_execution_start", { toolName: "ask_user_question", toolCallId: "c9", args: { question: "Ship?" } });
+      assert.equal(states.at(-1), "🙋");
+      pi.fire("tool_execution_end", { toolName: "ask_user_question", toolCallId: "c9", result: { details: { status: "cancelled" } } });
+      assert.equal(states.at(-1), "");
+    } finally {
+      Object.assign(telegramOut, saved);
+      pi.fire("session_shutdown", { reason: "reload" });
+    }
   });
 });
 
@@ -248,6 +348,41 @@ describe("TG-6: reportDiff (git, no shell)", () => {
     assert.match(result.diff!, /^diff --git a\/a\.txt b\/a\.txt/m);
     assert.match(result.diff!, /\+new file/);
     assert.doesNotMatch(result.diff!, /untracked/);
+  });
+
+  it("rv-38: no textconv or external diff runs, from config or the environment; an aborted press stops git", async () => {
+    const marker = join(repo, "..", `${repo.split("/").pop()}-ran`);
+    writeFileSync(join(repo, ".gitattributes"), "*.txt diff=evil\n");
+    git("config", "diff.evil.textconv", `touch ${marker}; cat`);
+    git("config", "diff.external", `sh -c 'touch ${marker}'`);
+    const saved = process.env.GIT_EXTERNAL_DIFF;
+    process.env.GIT_EXTERNAL_DIFF = `/bin/sh -c 'touch ${marker}'`;
+    try {
+      const result = await reportDiff(repo, git("rev-parse", "HEAD"));
+      assert.ok(!("error" in result), JSON.stringify(result));
+      assert.match(result.diff!, /\+two/);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_EXTERNAL_DIFF;
+      else process.env.GIT_EXTERNAL_DIFF = saved;
+    }
+    assert.equal(existsSync(marker), false, "a converter ran");
+    rmSync(marker, { force: true });
+    const aborted = await reportDiff(repo, git("rev-parse", "HEAD"), { signal: AbortSignal.abort() });
+    assert.match((aborted as { error: string }).error, /aborted/);
+  });
+
+  it("rv-38: a closed child's diff comes from its own checkout (its saved loadout), not the lead's", async () => {
+    const registry = mkdtempSync(join(tmpdir(), "flock-tg6-reg-"));
+    try {
+      const sessionFile = join(registry, "api.jsonl");
+      writeSubagentLoadout(sessionFile, { agent: null, toolAllowlist: null, model: null, cwd: repo } as any);
+      registerNameOrThrow(registry, "api", { sessionFile, sessionId: null });
+      assert.equal(childCheckout("api", registry), repo);
+      assert.equal(childCheckout("nobody", registry), undefined);
+      assert.equal(childCheckout("api", undefined), undefined);
+    } finally {
+      rmSync(registry, { recursive: true, force: true });
+    }
   });
 
   it("over the cap: the stat only and a note; an unknown sha or a missing checkout: the reason", async () => {
