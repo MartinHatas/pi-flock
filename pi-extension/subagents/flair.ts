@@ -100,6 +100,11 @@ export const flair = (onText: string, offText = ""): string => (on ? onText : of
 /** `🐣 text` while on, `text` while off. */
 export const prefixed = (emoji: string, text: string): string => (on ? `${emoji} ${text}` : text);
 
+/** CH-1: a child's shell timeout event, as orders.ts records it: `api shell command timed out after 2h`. */
+const SHELL_TIMEOUT = / shell command timed out after \d+[hms]$/;
+/** The glyph a flock event's line starts with while on (`⌛ ` for a child's shell timeout), else "". Drawn, never stored. */
+export const eventGlyph = (event: Pick<FlockEvent, "kind" | "text">): string => (on && event.kind === "note" && SHELL_TIMEOUT.test(event.text) ? `${QUACK.coffee} ` : "");
+
 /** The joke lines, each used once (one joke per message at most); each keeps the plain text's words around its pun. */
 export const QUIPS = {
   quietPond: `${QUACK.quiet} no children, the pond is quiet`,

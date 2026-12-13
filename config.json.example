@@ -10,11 +10,13 @@
       "review": "ask",
       "rounds": 1,
       "transcript": "compact",
-      "emoji": "on"
+      "emoji": "on",
+      "childBashTimeoutSec": 7200
     },
     "telegram": {
       "baseUrl": "https://api.telegram.org"
     }
   },
+  "//childBashTimeoutSec": "Seconds a child's bash/safe_bash call without its own timeout may run (default 7200 = 2 h); 0 turns the default off. The lead is never affected.",
   "//": "Optional: a branch passed to a worktree launch must match worktrees.branchPattern. Example (<type>/<JIRA-KEY>): \"worktrees\": { \"branchPattern\": \"^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$\" }"
 }

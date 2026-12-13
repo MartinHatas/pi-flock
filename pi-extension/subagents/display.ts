@@ -46,3 +46,6 @@ export const shortModel = (model: string) => model.slice(model.lastIndexOf("/") 
 
 /** RN-1: what a review shows for its model: the full or short form, or `model not recorded`. */
 export const modelText = (model: string | undefined, short = false) => (model ? (short ? shortModel(model) : model) : "model not recorded");
+
+/** CH-1: whole seconds in the largest unit that divides them: `7200` → `2h`, `90` → `90s`, `600` → `10m`. */
+export const wholeDuration = (sec: number) => (sec % 3600 === 0 ? `${sec / 3600}h` : sec % 60 === 0 ? `${sec / 60}m` : `${sec}s`);
