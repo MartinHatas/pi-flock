@@ -286,3 +286,74 @@ describe("TG-4b (rv-35)", () => {
     await until(() => lead.saves.at(-1)!.pinned === true);
   });
 });
+
+describe("TG-5b", () => {
+  let api: FakeBotApi;
+  let dir: string;
+  let notes: string[];
+  const ui = { notify: (text: string) => void notes.push(text) };
+  const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
+  const host = (sessionId: string): TopicHost & { saves: TopicState[] } => {
+    const saves: TopicState[] = [];
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+  };
+  beforeEach(async () => {
+    api = await fakeBotApi();
+    dir = join(mkdtempSync(join(tmpdir(), "flock-tg5b-")), "telegram");
+    notes = [];
+    telegramOk("topic");
+  });
+  afterEach(async () => {
+    await stopTelegram("reload");
+    await stopPoller();
+    await api.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  it("1: a lead that was open before the pairing joins the shared poller on `on`: when the pairing lead leaves, it still gets its input", async () => {
+    const { Poller, currentPoller } = await import("../pi-extension/telegram/poller.ts");
+    const { createBotClient } = await import("../pi-extension/telegram/client.ts");
+    const { topicMessage } = await import("./telegram-fake.ts");
+    // Lead B started before anyone paired: no poller at its session start.
+    const b = host("lead-b");
+    const steered: string[] = [];
+    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => "", status: () => "", children: () => "", goal: () => "" };
+    const deps: TelegramDeps = { baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-b", timing: FAST, topic: b, cardEveryMs: 60_000, publish: { gapMs: 20 }, remote, inboxEveryMs: 30 };
+    await startTelegram(deps, ui);
+    assert.equal(currentPoller(), undefined, "nothing to poll for yet");
+    // Lead A pairs and polls (another process: its own Poller).
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+    const a = new Poller({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), sessionId: "lead-a", dir, timing: FAST }).start();
+    await until(() => a.isOwner);
+    // B turns publishing on: it must become a poller candidate too.
+    await runTelegram("on", ui, deps);
+    assert.ok(currentPoller()?.running, "B joined the shared poller");
+    const thread = b.saves.at(-1)!.threadId;
+    // A leaves; B takes over and its topic's input still arrives.
+    await a.stop();
+    api.push(topicMessage("still there?", thread));
+    await until(() => steered.length === 1, 30_000, "B got its input");
+    assert.deepEqual(steered, ["still there?"]);
+  });
+
+  it("2: a stale lead quitting after a re-pair leaves the other chat's route (same thread id) open", async () => {
+    const { readTopics, registerTopic, closeTopic } = await import("../pi-extension/telegram/inbox.ts");
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
+    const old = host("lead-old");
+    const session = await openTopicSession({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-old", timing: FAST, topic: old, cardEveryMs: 60_000 }, ui);
+    assert.ok(typeof session !== "string");
+    await (session as TopicSession).on();
+    const thread = old.saves.at(-1)!.threadId;
+    // Re-paired to chat 99, where a new lead's topic happens to have the same thread id.
+    savePairing(dir, { userId: 42, chatId: 99, pairedAt: new Date().toISOString() });
+    registerTopic(dir, thread, { sessionId: "lead-new", cwd: "/r/new", title: "new", chatId: 99 });
+    await (session as TopicSession).close();
+    assert.deepEqual([readTopics(dir)[thread].sessionId, readTopics(dir)[thread].state], ["lead-new", "open"]);
+    // The owner check itself: only the route's own chat and session close it.
+    assert.equal(closeTopic(dir, thread, { chatId: 42, sessionId: "lead-new" }), false);
+    assert.equal(closeTopic(dir, thread, { chatId: 99, sessionId: "lead-old" }), false);
+    assert.equal(readTopics(dir)[thread].state, "open");
+    assert.equal(closeTopic(dir, thread, { chatId: 99, sessionId: "lead-new" }), true);
+    assert.equal(readTopics(dir)[thread].state, "closed");
+  });
+});

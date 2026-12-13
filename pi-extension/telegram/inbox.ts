@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
-import { appendPrivate, logLine, readJson, writePrivate } from "./files.ts";
+import { appendPrivate, logLine, readJson, withFileLockSync, writePrivate } from "./files.ts";
 import { TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
@@ -17,6 +17,8 @@ export const UNROUTED = "_unrouted";
 const legacyTopicsFile = (dir: string) => join(dir, "topics.json");
 const routeFile = (dir: string, threadId: number) => join(dir, "topics", `${threadId}.json`);
 const inboxFile = (dir: string, name: string) => join(dir, "inbox", `${name}.jsonl`);
+/** The poller's commit lock: route changes take it too (TG-5b). */
+const routeLock = (dir: string) => join(dir, "commit.lock");
 /** A session id is a file name here: anything else is never a path. */
 export const safeName = (name: string) => /^[\w.-]+$/.test(name) && !/^\.+$/.test(name);
 
@@ -36,13 +38,21 @@ export function readTopics(dir = TELEGRAM_DIR): Record<string, Topic> {
 
 /** TG-3 writes these when it creates and closes a session's topic: its own file, nobody else's route touched. */
 export function registerTopic(dir: string, threadId: number, topic: Omit<Topic, "state"> & { state?: Topic["state"] }): void {
-  writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: topic.state ?? "open" }, null, 2)}\n`);
+  withFileLockSync(routeLock(dir), () => writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: topic.state ?? "open" }, null, 2)}\n`));
 }
 
-export function closeTopic(dir: string, threadId: number): void {
-  const topic = readTopics(dir)[threadId];
-  if (!topic) return;
-  writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: "closed" }, null, 2)}\n`);
+/**
+ * Closes a route. TG-5b: with `owner`, only the route that chat and session hold (a stale lead quitting after a re-pair
+ * must not close the new chat's route that has the same thread id), checked and written under the same lock as
+ * registration. True when it closed it.
+ */
+export function closeTopic(dir: string, threadId: number, owner?: { chatId: number; sessionId: string }): boolean {
+  return withFileLockSync(routeLock(dir), () => {
+    const topic = readTopics(dir)[threadId];
+    if (!topic || (owner && (topic.chatId !== owner.chatId || topic.sessionId !== owner.sessionId))) return false;
+    writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: "closed" }, null, 2)}\n`);
+    return true;
+  });
 }
 
 /** The topic an update belongs to: a message's, or a pressed button's message's. Reactions carry none. */

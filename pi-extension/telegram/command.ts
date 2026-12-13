@@ -144,6 +144,7 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   const binding = new PairingBinding(dir, pairing);
   const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
   const session = new TopicSession({ client, dir, chatId: pairing.chatId, host: deps.topic, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs });
+  sessionTokens.set(session, found);
   binding.onLost(() => {
     // Gone for good: a later `on` makes a new session under the new pairing (another chat gets another topic).
     if (topicSession === session) topicSession = undefined;
@@ -158,9 +159,24 @@ async function topicOn(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
   if (typeof topic === "string") return ui.notify(topic, "warning");
   try {
     ui.notify(await topic.on(), "info");
+    // TG-5b: a publishing lead is always a poller candidate (one started before the pairing had none), so its topic's
+    // input keeps coming when the lead that polls now goes away. Idempotent: a running poller is kept.
+    if (topic.publishing) await joinPoller(deps, ui, sessionTokens.get(topic));
   } catch (error) {
     ui.notify(`Telegram on failed: ${redact((error as Error).message)}`, "error");
   }
+}
+
+/** The token each topic session was opened with: its poller candidate uses the same one. */
+const sessionTokens = new WeakMap<TopicSession, Token>();
+
+/** This lead's poller candidate, when there is a reason to poll and none runs in this process yet. */
+async function joinPoller(deps: TelegramDeps, ui: TelegramUi, token?: Token): Promise<void> {
+  const dir = deps.dir ?? TELEGRAM_DIR;
+  if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
+  const found = token ?? (await (deps.token ?? getToken)());
+  if (found.source === "none") return;
+  startPoller({ client: createBotClient({ baseUrl: deps.baseUrl, token: found.token }), sessionId: sessionOf(deps), dir, notify: (text, type) => ui.notify(text, type), timing: deps.timing });
 }
 
 async function topicOff(ui: TelegramUi): Promise<void> {
@@ -174,7 +190,7 @@ export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?:
   if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
   const found = await (deps.token ?? getToken)();
   if (found.source === "none") return;
-  startPoller({ client: createBotClient({ baseUrl: deps.baseUrl, token: found.token }), sessionId: sessionOf(deps), dir, notify: (text, type) => ui.notify(text, type), timing: deps.timing });
+  await joinPoller(deps, ui, found);
   // TG-3: a saved topic is this session's again (a quit closes it even while off); an enabled one publishes at once.
   if (!deps.topic?.saved()) return;
   const topic = await topicFor({ ...deps, token: async () => found }, ui);

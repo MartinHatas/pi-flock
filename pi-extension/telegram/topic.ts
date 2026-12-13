@@ -212,7 +212,7 @@ export class TopicSession {
     const { client, chatId, host, dir } = this.o;
     const title = topicTitle(host.ticket(), host.cwd);
     const topic = await client.call<{ message_thread_id: number }>("createForumTopic", { chat_id: chatId, name: title, icon_color: iconColor(host.cwd) });
-    if (this.state) closeTopic(dir, this.state.threadId);
+    if (this.state) closeTopic(dir, this.state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
     this.state = { threadId: topic.message_thread_id, enabled: true, title, chatId: this.o.chatId };
     this.lastText = undefined;
   }
@@ -289,7 +289,8 @@ export class TopicSession {
     const card = cardHtml([...host.card(), "■ session ended"]);
     // Local first (rv-27): when Telegram is slow or gone and the quit's wait runs out, the poller still answers this
     // topic with "session not running" instead of filing messages for a session that has ended.
-    closeTopic(dir, state.threadId);
+    // TG-5b: only this session's route in this chat: a re-pair since may have given another chat's topic the same id.
+    closeTopic(dir, state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
     // TG-4: what is queued goes first, within the quit's window.
     await this.publisher?.flush(4_000);
     this.publisher?.stop();
