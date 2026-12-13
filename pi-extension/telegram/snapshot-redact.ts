@@ -1,0 +1,68 @@
+import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
+
+/**
+ * TG-7 rv-40: what never leaves Pi in a Mini App snapshot. `redactText` cuts credentials and local paths out of one
+ * text; `redactSnapshot` runs it over every string of a snapshot at serialization (the pusher), on top of the builder's
+ * own pass, so a field the builder missed can't leak. Defence in depth: a false positive costs a word on the phone, a
+ * miss costs a credential.
+ *
+ * - Assignments: `NAME=value`, `NAME: value`, `"name": "value"`, `--name value`, where NAME holds KEY, TOKEN, SECRET,
+ *   PASSWORD, PASSWD, PWD, AUTH, CREDENTIAL, PRIVATE, SESSION, COOKIE or BEARER (any case): the value goes.
+ * - Known shapes anywhere: `sk-…`, Stripe keys, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `xox?-`, AWS key ids,
+ *   JWTs, PEM private keys, Telegram bot tokens, `Bearer …`, URL credentials, 64+ hex, and long mixed-case base64-ish runs.
+ * - Paths: `file://` URIs, Windows `C:\…`, and absolute or `~/` paths of two segments or more keep only their last
+ *   segment (`…/name`); URLs, `/fl`-style commands and `1/2` stay.
+ */
+
+export const REDACTED = "‹redacted›";
+const NAMES = "KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|AUTH|CREDENTIAL|PRIVATE|SESSION|COOKIE|BEARER";
+const NAME = String.raw`[A-Za-z0-9_.-]*(?:${NAMES})[A-Za-z0-9_.-]*`;
+/** A value: quoted (to its closing quote, or to the end when cut), else up to a separator; an auth scheme goes with it. */
+const VALUE = String.raw`(?:(?:Bearer|Basic|Digest|Token)\s+)?(?:"[^"]*"?|'[^']*'?|[^\s,;&)}\]]+)`;
+
+const quoted = (value: string) => (/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED);
+const lastSegment = (path: string, separator: RegExp) => `…/${path.split(separator).filter(Boolean).at(-1) ?? ""}`;
+/** Long enough, and upper, lower and digits all in it: a key, not a word or a branch name. */
+const looksRandom = (run: string) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run);
+
+const RULES: Array<[RegExp, string | ((match: string, ...groups: string[]) => string)]> = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, `${REDACTED} private key`],
+  // scheme://user:pass@host
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
+  [new RegExp(String.raw`(["']?)(${NAME})\1(\s*[:=]\s*)(${VALUE})`, "gi"), (_match, quote, name, sep, value) => `${quote}${name}${quote}${sep}${quoted(value)}`],
+  [new RegExp(String.raw`(?<![\w-])(--?${NAME})\s+(?!-)(${VALUE})`, "gi"), (_match, flag, value) => `${flag} ${quoted(value)}`],
+  [/\bBearer\s+[^\s,;]+/gi, `Bearer ${REDACTED}`],
+  [/\bsk-[A-Za-z0-9_-]{8,}/g, REDACTED],
+  [/\b[rsp]k_(?:live|test)_[A-Za-z0-9]{6,}/g, REDACTED],
+  [/\bgh[pousr]_[A-Za-z0-9]{8,}/g, REDACTED],
+  [/\bgithub_pat_[A-Za-z0-9_]{8,}/g, REDACTED],
+  [/\bxox[abposr]-[A-Za-z0-9-]{8,}/g, REDACTED],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{12,}/g, REDACTED],
+  [/\beyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*){0,2}/g, REDACTED],
+  [/\bbot\d+(?::|%3A)[\w-]+/gi, `bot${REDACTED}`],
+  [/\b\d{6,}:[A-Za-z0-9_-]{20,}/g, REDACTED],
+  [/\b[0-9a-f]{64,}\b/gi, REDACTED],
+  [/[A-Za-z0-9+/_=]{32,}/g, (run) => (looksRandom(run) ? REDACTED : run)],
+  [/\bfile:\/\/[^\s"'<>]*/gi, (uri) => lastSegment(uri.replace(/^file:\/\//i, ""), /[\\/]/)],
+  [/(?<![\w.])[A-Za-z]:\\[^\s"'<>|]*/g, (path) => lastSegment(path.slice(2), /\\/)],
+  // Not after a word, a dot or a slash: a URL's path and `a/b` stay; `error:/Users/…` and `cwd=/…` don't.
+  [/(?<![\w.~/-])(?:~|\/[^\s/'"`<>()[\]{}]+)(?:\/[^\s/'"`<>()[\]{}]*)+/g, (path) => lastSegment(path, /\//)],
+];
+
+/** `text` without credentials or local paths. */
+export function redactText(text: string): string {
+  let out = text;
+  for (const [rule, replacement] of RULES) out = out.replace(rule, replacement as string);
+  return out;
+}
+
+/** Every string in `snapshot` redacted; only `sessionId` stays as it is (the relay keys on it, Pi made it). */
+export function redactSnapshot(snapshot: Snapshot): Snapshot {
+  const walk = (value: unknown): unknown => {
+    if (typeof value === "string") return redactText(value);
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item)]));
+    return value;
+  };
+  return { ...(walk(snapshot) as Snapshot), sessionId: snapshot.sessionId };
+}

@@ -70,7 +70,7 @@ describe("Mini App snapshot (TG-7)", () => {
     assert.equal(scrub("a\n\tb\x07  c"), "a b c");
     assert.equal(scrub("x".repeat(400)).length, 300);
     assert.equal(scrub("cwd=/opt/flock/repo done"), "cwd=…/repo done");
-    assert.equal(scrub("password: s3cret!"), "password: <secret>");
+    assert.equal(scrub("password: s3cret!"), "password: ‹redacted›");
   });
 
   it("drops the oldest feed lines, then the last children, to stay under 256 KB", () => {

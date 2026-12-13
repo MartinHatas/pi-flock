@@ -87,6 +87,29 @@ describe("Mini App push (TG-7)", () => {
       assert.equal(JSON.parse(sent[0]).title, "<secret> <token>");
     });
 
+    it("rv-40: after a failed PUT, a keepalive sends the current snapshot, never the stale one, and only its success clears the error", async () => {
+      const bodies: Array<{ unread: number; status: number }> = [];
+      const statuses = [204, 500];
+      const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+        const status = statuses.shift() ?? 204;
+        bodies.push({ unread: JSON.parse(String(init?.body)).unread, status });
+        return new Response(null, { status });
+      };
+      const { pusher: p, set } = pusher({ fetch: fetch as typeof globalThis.fetch, everyMs: 50, keepaliveMs: 150 });
+      p.start();
+      await until(() => bodies.length === 1, 3_000, "first push");
+      set(snapshot(1));
+      await sleep(60);
+      p.changed();
+      await until(() => bodies.length === 2, 3_000, "failed push");
+      assert.ok(p.lastError);
+      await until(() => bodies.length === 3, 3_000, "keepalive");
+      assert.deepEqual(bodies, [{ unread: 0, status: 204 }, { unread: 1, status: 500 }, { unread: 1, status: 204 }]);
+      assert.equal(p.lastError, undefined);
+      await until(() => bodies.length === 4, 3_000, "next keepalive");
+      assert.equal(bodies[3].unread, 1, "unchanged: the same body again");
+    });
+
     it("a keepalive repeats the last body, so the relay keeps it online", async () => {
       const { pusher: p } = pusher({ keepaliveMs: 700 }); // the relay takes 2 PUTs per second
       p.start();

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { snapshotKey, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { baseUrlProblem, debugLogsRequests, redact } from "./client.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
+import { redactSnapshot } from "./snapshot-redact.ts";
 import type { ExecFile } from "./token.ts";
 
 /**
@@ -155,19 +156,24 @@ export class MiniAppPusher {
     void this.flush(false);
   }
 
-  /** Builds and pushes when it changed (`keepalive`: the last body again, or a fresh one if none went yet). */
+  /**
+   * Builds the snapshot and pushes it when it differs from what the relay last took. `keepalive`: an unchanged one goes
+   * again (the same body); rv-40: a changed one (a failed push included) goes fresh, never the stale body.
+   */
   private async flush(keepalive: boolean): Promise<void> {
     if (!this.o.active() || this.pushing) return;
     let body: string;
-    let key: string | undefined;
+    let key: string;
     try {
-      if (keepalive && this.lastBody) body = this.lastBody;
-      else {
-        const snapshot = this.o.build();
-        if (!snapshot) return;
-        key = snapshotKey(snapshot);
-        if (key === this.lastKey) return;
-        body = (this.o.redact ?? ((text: string) => text))(JSON.stringify(snapshot));
+      const snapshot = this.o.build();
+      if (!snapshot) return;
+      key = snapshotKey(snapshot);
+      if (key === this.lastKey) {
+        if (!keepalive || !this.lastBody) return;
+        body = this.lastBody;
+      } else {
+        // rv-40: every string redacted as it is serialized, whatever built it.
+        body = (this.o.redact ?? ((text: string) => text))(JSON.stringify(redactSnapshot(snapshot)));
       }
     } catch (error) {
       return this.fail(`snapshot failed: ${(error as Error).message}`);
@@ -176,7 +182,7 @@ export class MiniAppPusher {
     this.lastAt = Date.now();
     try {
       await this.request("PUT", body, REQUEST_TIMEOUT_MS);
-      if (key !== undefined) this.lastKey = key;
+      this.lastKey = key;
       this.lastBody = body;
       this.lastPushAt = Date.now();
       this.pushedOnce = true;

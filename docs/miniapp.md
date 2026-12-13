@@ -35,7 +35,7 @@ flowchart LR
     relay -. "SSE: a snapshot changed" .-> app
 ```
 
-1. While a lead publishes to its topic (`/fl telegram on`) and `flock.telegram.miniApp.url` is set, Pi builds a [Snapshot](#snapshot-v1) of the flock and `PUT`s it to the relay: at most one every 2 s, only when it changed (a change inside the wait goes at its end), plus a keepalive of the same body every 30 s so the relay keeps the session online. A quit `DELETE`s it; `off` and a reload just stop pushing.
+1. While a lead publishes to its topic (`/fl telegram on`) and `flock.telegram.miniApp.url` is set, Pi builds a [Snapshot](#snapshot-v1) of the flock and `PUT`s it to the relay: at most one every 2 s, only when it changed (a change inside the wait goes at its end), plus a keepalive every 30 s so the relay keeps the session online. A keepalive builds the snapshot again: unchanged since the relay took it, the same body goes; changed (a failed push included), the new one goes, so the relay never gets a stale body after a failure. A quit `DELETE`s it; `off` and a reload just stop pushing.
 2. The relay keeps the latest snapshot per session in memory. It never writes them to disk.
 3. The app loads the session list and the open session, then listens to the relay's event stream and fetches what changed. Without the stream it polls every 3 s.
 
@@ -149,7 +149,12 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - A review's `verdict` is `OK`, `OK with notes`, `BLOCK` or `unknown` once done, else its state: `starting`, `running`, `failed`, `lost`.
 - `feed`: the last 50 flock events, oldest first, each the Feed's own line (`kind` as in the Feed: `report`, `review`, `question`, `order`, …).
 - `needsYou`: what waits on you, at most 20: a child's question to you, a child's launch approval in its pane, and the TUI's launch approvals (`approval`), review decisions (`review`) and the lead's own question (`lead`).
-- What never goes: secrets, environment, file contents, report bodies (only the Feed's line), absolute paths. Every text is one plain line (no ANSI), cut to 300 characters; a path keeps its last segment (`…/x.ts`); a bot token, a bearer, a 64-hex secret, `token=`/`password:` values and the known token and relay secret become `<token>`/`<secret>`. A snapshot over 256 KB drops its oldest feed lines, then its last children.
+- What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential), and the pusher redacts every string of the snapshot again as it serializes it (`pi-extension/telegram/snapshot-redact.ts`):
+  - **Assignments:** `NAME=value`, `NAME: value`, `"name": "value"`, `--name value` where NAME contains KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD, AUTH, CREDENTIAL, PRIVATE, SESSION, COOKIE or BEARER (any case): the value becomes `‹redacted›`.
+  - **Known shapes anywhere:** `sk-…`, Stripe `sk_/rk_/pk_live|test_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `xox?-`, `AKIA…`/`ASIA…`, JWTs, PEM private key blocks, Telegram bot tokens, `Bearer …`, `scheme://user:pass@`, 64+ hex, and runs of 32+ base64-ish characters mixing upper case, lower case and digits. The known bot token and relay secret are cut out by value too.
+  - **Paths:** `file://` URIs, Windows `C:\…`, and absolute or `~/` paths (`/Users/…`, `/home/…`, `/root/…`, `/private/…`, `/var/folders/…`) keep only their last segment, as `…/name`; URLs, `/fl` commands and `2/5` stay.
+  - A report's `Branch/commit:` is redacted before it is parsed. `sessionId` is the one string left as it is (Pi's own id, the relay's key).
+- A snapshot over 256 KB drops its oldest feed lines, then its last children.
 
 ## Security model
 
@@ -166,7 +171,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 ## The app
 
 - **Sessions:** a card per lead: title, online dot, `🙋 n` when something needs you, the children by state (`🦆 2 ❓ 1 🏁 1`), last update. Needs-you first, then online, then newest.
-- **Session:** title, cwd, online and last update; what needs you; the goal with its checks (tap to expand) and a progress bar; the switches; tabs **Children** (state emoji, label, elapsed time ticking, question and review chips) and **Feed** (newest first, filter by child, unread badge).
+- **Session:** title, cwd, online and last update; what needs you; the goal with its checks (tap to expand; they stay open through live updates) and a progress bar; the switches; tabs **Children** (state emoji, label, elapsed time ticking, question and review chips) and **Feed** (newest first, filter by child, unread badge).
 - **Child:** state, label and elapsed time; order and `branch@commit`; its questions; its reviews with verdict colours and models; its recent events.
 - Telegram: `ready()`, `expand()`, full screen on phones (Bot API 8.0+), the theme as CSS variables (light and dark, live), header and background colours, safe-area insets, the native **Back** button, a haptic warning when something new needs you.
 - States: loading skeletons, empty lists, Pi offline (`💤 Pi is offline · last update 5 min ago`), relay unreachable (last data kept, retrying), a session that ended, and opened outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`.
@@ -182,6 +187,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model). |
 | `miniapp/build.mjs` | esbuild: `dist/web/` and `dist/relay.mjs` (Node ≥ 20). `npm run build:miniapp`. |
 | `pi-extension/subagents/miniapp-snapshot.ts` | Builds the Snapshot from the panel's rows, the goal and the event log, and scrubs it. |
+| `pi-extension/telegram/snapshot-redact.ts` | `redactText` (credentials, local paths) and `redactSnapshot` (every string of a snapshot). |
 | `pi-extension/telegram/miniapp.ts` | The pusher (throttle, keepalive, DELETE), the relay secret and `relay-secret`, the menu and card buttons. |
 
 The relay has no dependencies beyond Node; esbuild (a dev dependency) only builds it.

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { build } from "../miniapp/build.mjs";
 import type { SessionSummary, Snapshot } from "../miniapp/shared/snapshot.ts";
-import { ago, childView, feedChildren, feedRows, formatElapsed, needsYouGrew, reviewChip, sessionCards, sessionView, startRoutes } from "../miniapp/web/model.ts";
+import { ago, childView, feedChildren, feedRows, formatElapsed, goalOpen, needsYouGrew, reviewChip, sessionCards, sessionView, setGoalOpen, startRoutes } from "../miniapp/web/model.ts";
 
 const T = new Date(2026, 11, 13, 14, 5).getTime();
 const counts = (over = {}) => ({ children: 0, working: 0, asking: 0, reported: 0, done: 0, failed: 0, ...over });
@@ -77,6 +77,17 @@ describe("Mini App web (TG-7)", () => {
     assert.deepEqual([api.emoji, api.tone, api.order, api.ref], ["🦆", "working", "order 3", "feat/ABC-1@abcdef1"]);
     assert.deepEqual(api.review, { id: "rv-2", text: "reviewing", tone: "running", model: "" });
     assert.deepEqual([web.emoji, web.tone, web.questions, web.toUser], ["❓", "question", 1, true]);
+  });
+
+  it("rv-40: the goal's checks stay open across live refreshes (per session) until the user closes them", () => {
+    assert.equal(sessionView(SNAPSHOT, true, T).goal!.open, false);
+    setGoalOpen("lead-1", true);
+    const refreshed = { ...SNAPSHOT, updatedAt: T + 2_000, unread: 3 };
+    assert.equal(sessionView(refreshed, true, T + 2_000).goal!.open, true);
+    assert.equal(sessionView({ ...SNAPSHOT, sessionId: "lead-2" }, true, T).goal!.open, false, "another session's goal");
+    setGoalOpen("lead-1", false);
+    assert.equal(goalOpen("lead-1"), false);
+    assert.equal(sessionView(refreshed, true, T).goal!.open, false);
   });
 
   it("child: questions, reviews newest first with verdict tones, its own events", () => {

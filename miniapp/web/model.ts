@@ -80,9 +80,14 @@ export function childRow(child: SnapshotChild): ChildRow {
   };
 }
 
+/** rv-40: whose goal checks the user opened; a live refresh redraws the view and must not close them. */
+const openGoals = new Set<string>();
+export const goalOpen = (sessionId: string) => openGoals.has(sessionId);
+export const setGoalOpen = (sessionId: string, open: boolean) => void (open ? openGoals.add(sessionId) : openGoals.delete(sessionId));
+
 export type SessionView = {
   title: string; cwd: string; online: boolean; updated: string;
-  goal?: { objective: string; status: string; done: number; total: number; checks: Array<{ text: string; accepted: boolean }> };
+  goal?: { objective: string; status: string; done: number; total: number; checks: Array<{ text: string; accepted: boolean }>; open: boolean };
   switches: Array<{ name: string; on: boolean; value?: string }>;
   needsYou: Array<{ icon: string; child?: string; text: string }>;
   children: ChildRow[]; unread: number;
@@ -95,7 +100,7 @@ export function sessionView(snapshot: Snapshot, online: boolean, now: number): S
   const { switches } = snapshot;
   return {
     title: snapshot.title, cwd: snapshot.cwd, online, updated: ago(snapshot.updatedAt, now),
-    ...(goal ? { goal: { objective: goal.objective, status: goal.status, done: goal.checks.filter((check) => check.accepted).length, total: goal.checks.length, checks: goal.checks } } : {}),
+    ...(goal ? { goal: { objective: goal.objective, status: goal.status, done: goal.checks.filter((check) => check.accepted).length, total: goal.checks.length, checks: goal.checks, open: goalOpen(snapshot.sessionId) } } : {}),
     switches: [
       { name: "flock", on: switches.flock }, { name: "autospawn", on: switches.autospawn }, { name: "autoclose", on: switches.autoclose },
       { name: "review", on: switches.review !== "off", value: switches.review }, { name: "telegram", on: switches.telegram === "on" || switches.telegram === "error", value: switches.telegram },

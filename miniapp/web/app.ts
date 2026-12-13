@@ -1,6 +1,6 @@
 import type { SessionEvent, SessionSummary, Snapshot } from "../shared/snapshot.ts";
 import {
-  ago, childView, feedChildren, feedRows, formatElapsed, needsYouGrew, sessionCards, sessionView, startRoutes,
+  ago, childView, feedChildren, feedRows, formatElapsed, needsYouGrew, sessionCards, sessionView, setGoalOpen, startRoutes,
   type ChildRow, type FeedRow, type ReviewChip, type Route,
 } from "./model.ts";
 
@@ -230,12 +230,13 @@ function sessionsView(): HTMLElement {
   return h("div", { class: "view" }, header("Flock", "Lead sessions"), error && data ? h("div", { class: "banner banner-warn", role: "status" }, "📡 Can't reach the relay · showing the last data") : null, body);
 }
 
-function goalCard(goal: NonNullable<ReturnType<typeof sessionView>["goal"]>) {
+function goalCard(sessionId: string, goal: NonNullable<ReturnType<typeof sessionView>["goal"]>) {
   const pct = goal.total ? Math.round((goal.done / goal.total) * 100) : 0;
   return h("section", { class: "section goal", "aria-label": "Goal" },
     h("div", { class: "goal-top" }, h("span", { class: "goal-icon", "aria-hidden": "true" }, goal.status === "complete" ? "🏆" : goal.status === "paused" ? "💤" : "🥅"), h("p", { class: "goal-text" }, goal.objective), pill(goal.status, `pill-goal-${goal.status}`)),
     goal.total
-      ? h("details", {}, h("summary", {}, h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": goal.total, "aria-valuenow": goal.done, "aria-label": "Goal checks accepted" }, h("div", { class: "progress-bar", "data-pct": pct })), h("span", { class: "hint" }, `${goal.done}/${goal.total} checks`)),
+      // rv-40: drawn open when the user opened it, so a live refresh keeps the checks readable.
+      ? h("details", { open: goal.open, onToggle: (event: Event) => setGoalOpen(sessionId, (event.currentTarget as HTMLDetailsElement).open) }, h("summary", {}, h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": goal.total, "aria-valuenow": goal.done, "aria-label": "Goal checks accepted" }, h("div", { class: "progress-bar", "data-pct": pct })), h("span", { class: "hint" }, `${goal.done}/${goal.total} checks`)),
         h("ul", { class: "checks" }, goal.checks.map((check) => h("li", { class: check.accepted ? "accepted" : "" }, h("span", { "aria-hidden": "true" }, check.accepted ? "✓" : "○"), h("span", { class: "sr" }, check.accepted ? "accepted: " : "open: "), check.text))))
       : h("p", { class: "hint" }, "no checks"));
 }
@@ -284,7 +285,7 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement 
     offline(route.id),
     loaded?.error === "network" ? h("div", { class: "banner banner-warn", role: "status" }, "📡 Can't reach the relay · showing the last data") : null,
     view.needsYou.length ? h("section", { class: "section needs", "aria-label": "Needs you" }, h("h2", {}, "🙋 Needs you"), h("ul", {}, view.needsYou.map((item) => h("li", {}, h("span", { "aria-hidden": "true" }, item.icon), " ", item.child && h("b", {}, `${item.child}: `), item.text)))) : null,
-    view.goal ? goalCard(view.goal) : null,
+    view.goal ? goalCard(route.id, view.goal) : null,
     h("div", { class: "switches", "aria-label": "Switches" }, view.switches.map((item) => h("span", { class: `switch ${item.on ? "on" : "off"}${item.value === "error" ? " error" : ""}` }, h("span", { class: "switch-dot", "aria-hidden": "true" }, item.on ? "●" : "○"), item.value && item.name === "review" ? `review ${item.value}` : item.name, h("span", { class: "sr" }, item.on ? " on" : " off")))),
     h("div", { class: "tabs", role: "tablist", "aria-label": "Session" }, tab("children", `Children ${view.children.length}`), tab("feed", "Feed", view.unread)),
     h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `tab-${route.tab}` },
