@@ -148,8 +148,11 @@ export interface RunningSubagent {
 export type ReviewRef = { id: string; child: string; re?: string; sha: string };
 
 export type OrderState = "queued" | "accepted" | "reported" | "cancelled";
-/** One order: its state, its `Goal:` line if it had one, its first line as sent (the dashboard's order list and cancel confirm) and its Acceptance section (a review's task). */
-export type OrderRecord = { state: OrderState; goal?: string; text?: string; acceptance?: string };
+/**
+ * One order: its state, its `Goal:` line if it had one, its first line as sent (the dashboard's order list and cancel confirm) and its Acceptance section (a review's task).
+ * RB-2 `fixes`: recorded when the order is created (queued): the review whose findings it fixes (review.ts fixedReview), `null` for none; missing on orders from before RB-2.
+ */
+export type OrderRecord = { state: OrderState; goal?: string; text?: string; acceptance?: string; fixes?: string | null };
 
 /** All currently running subagents, keyed by id. */
 export const runningSubagents = new Map<string, RunningSubagent>();

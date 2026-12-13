@@ -871,7 +871,7 @@ describe("flock panel and dashboard in the lead (U-3)", () => {
       { v: 2, id: "m-2", kind: "answer", re: "q-1", text: "use v2" },
       { v: 2, id: "m-3", kind: "cancel", re: "wo-1", text: "" },
     ]);
-    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": { state: "queued", text: "Run the e2e suite" } });
+    assert.deepEqual(JSON.parse(readFileSync(`${child.sessionFile}.orders.json`, "utf8")), { "wo-1": { state: "queued", text: "Run the e2e suite", fixes: null } });
     assert.deepEqual(sentMessages.map(({ message, options }) => [message.customType, message.content, options]), [
       ["flock_user_message", 'You sent order wo-1 to "api": Run the e2e suite', { triggerTurn: false }],
       ["flock_user_message", 'You sent info m-1 to "api": heads-up', { triggerTurn: false }],
@@ -1452,9 +1452,9 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     setOrderState(first, "wo-3", "accepted");
     const saved = JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8"));
     assert.deepEqual(saved, {
-      "wo-1": { state: "reported", goal: "Find the test command", text: "Goal: Find the test command" },
-      "wo-2": { state: "accepted", goal: "Ship the frame", text: "[orchestrator order wo-2]" },
-      "wo-3": { state: "accepted", text: "no goal line" },
+      "wo-1": { state: "reported", goal: "Find the test command", text: "Goal: Find the test command", fixes: null },
+      "wo-2": { state: "accepted", goal: "Ship the frame", text: "[orchestrator order wo-2]", fixes: null },
+      "wo-3": { state: "accepted", text: "no goal line", fixes: null },
     });
 
     // Reload: a fresh RunningSubagent restores orders and goals from orders.json.
@@ -1499,8 +1499,8 @@ describe("shared frame, child card and dashboard goal/recap (U-7)", () => {
     assert.deepEqual(JSON.parse(readFileSync(`${sessionFile}.orders.json`, "utf8")), {
       "wo-1": "reported",
       "wo-2": { state: "accepted", goal: "Ship v1" },
-      "wo-3": { state: "queued", text: "Add the retry test" },
-      "wo-4": { state: "queued", text: `${"y".repeat(119)}…` },
+      "wo-3": { state: "queued", text: "Add the retry test", fixes: null },
+      "wo-4": { state: "queued", text: `${"y".repeat(119)}…`, fixes: null },
     });
     const view = dashboardView([child], { flockOn: true, autoSpawn: false }, new Map());
     assert.deepEqual(view.children[0].orderTexts, { "wo-3": "Add the retry test", "wo-4": `${"y".repeat(119)}…` });

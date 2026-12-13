@@ -50,7 +50,8 @@ describe("decision dialog", () => {
     assert.equal(leadToolWanted(), true, "subagent_review is offered while it waits");
     assert.match(await t.review(), /^Review rv-1 of "api" wo-1 @\w{7} started/);
     assert.equal(t.launches.length, 1);
-    assert.equal(leadToolWanted(), false);
     assert.equal(reviewGate.mode, "ask", "the mode stays");
+    reviewGate.mode = "off";
+    assert.equal(leadToolWanted(), false, "nothing handed over waits, gate off");
   });
 });

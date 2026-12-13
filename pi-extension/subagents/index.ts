@@ -308,7 +308,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   const isOrchestrating = () => pi.getActiveTools().includes("subagent");
   // The gate is the top lead's: a child running helpers of its own never reviews them.
-  // subagent_review (and its guidelines) is active only in auto, or while a report the user handed to the lead (`l`) waits.
+  // subagent_review (and its guidelines) is active while the gate is on, or while a report the user handed to the lead (`l`) waits.
   const syncReviewTool = () => {
     if (process.env.PI_SUBAGENT_SESSION) return;
     const want = leadToolWanted();
@@ -1129,12 +1129,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       "as a steer tagged `Review rv-N of <child> …`); `subagent_review({name, skip: true, reason})` records that it needs no review. " +
       "With several such reports of one child on different commits, pass `sha`. It decides nothing else: with no report waiting for " +
       "your decision (none, still on its way to you, held for the user's own decision, or already decided) it refuses and launches " +
-      "nothing; only the user can review then, with /flock review <child>.",
+      "nothing; only the user can review then, with /flock review <child>. In any mode, `subagent_review({name, record: {sha, verdict, …}})` " +
+      "records a review you ran yourself, so its fix counts as the next review round.",
     promptSnippet: "Decide a waiting `Review gate auto` report: start the harness reviewer, or skip with a reason.",
     promptGuidelines: [
       "When a child's report ends with `Review gate auto: …`, decide in the same turn with subagent_review: call subagent_review({name}) when the change touches code logic, contracts, auth/secrets, data or infra effects, or is non-trivial in size; call subagent_review({name, skip: true, reason}) for docs, typos or formatting only.",
-      "subagent_review only decides a report that ends with `Review gate auto: …`; it cannot review anything else. To have other work reviewed, ask the user to run /flock review <child>. Never spawn a raw `subagent` reviewer for a child's work while subagent_review is available.",
-      "After subagent_review starts a review, wait for its verdict before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge.",
+      "subagent_review only decides a report that ends with `Review gate auto: …`; it cannot review anything else. To have other work reviewed, ask the user to run /flock review <child>. Never spawn a raw `subagent` reviewer for a child's work while subagent_review is available; only if the gate's reviewer can't run, run your own reviewer and record its verdict with subagent_review({name, record}).",
+      "After subagent_review starts a review, wait for its verdict before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message, naming the review (`rv-N`) in its Goal, and do not merge.",
     ],
     parameters: Type.Object({
       name: Type.String({ description: "The child whose work to review (its display name)." }),
@@ -1142,9 +1143,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       skip: Type.Optional(Type.Boolean({ description: "true: no review for the waiting report; give `reason`." })),
       sha: Type.Optional(Type.String({ description: "The commit (as in the report's `@<sha>`) when several reports of the child wait for your decision." })),
       reason: Type.Optional(Type.String({ description: "Why no review is needed (required with skip)." })),
+      record: Type.Optional(Type.Object({
+        sha: Type.String({ description: "The reviewed commit." }),
+        verdict: Type.String({ description: "OK, OK with notes or BLOCK." }),
+        p0: Type.Optional(Type.Number()),
+        p1: Type.Optional(Type.Number()),
+        p2: Type.Optional(Type.Number()),
+        reviewer: Type.Optional(Type.String({ description: "Who reviewed (child name or model)." })),
+        text: Type.Optional(Type.String({ description: "The reviewer's output; counts not given are read from it." })),
+      }, { description: "Record a review you ran yourself (outside the gate) instead of deciding one." })),
     }),
     renderCall(args, theme, context) {
-      const text = `◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.skip ? " — skip review" : " — review")}`;
+      const text = `◇ ${theme.fg("toolTitle", theme.bold(args.name ?? "(unknown)"))}${theme.fg("dim", args.record ? " — record review" : args.skip ? " — skip review" : " — review")}`;
       // DX-6 compact: the result row (`◉ rv-3 started for api`) replaces it once decided.
       return modeRow(context?.expanded, toolLine(text, () => !!context?.state?.decided), new Text(text, 0, 0));
     },
@@ -1155,11 +1165,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const decided = !!details.skipped || (!!details.id && !details.error);
       if (context?.state) context.state.decided = decided;
       const name = (context?.args as { name?: string } | undefined)?.name ?? "?";
+      // RB-2: a review the lead recorded is done already.
+      const word = details.state === "starting" ? "starting" : details.state === "done" ? "recorded" : "started";
       const compact = decided ? toolLine(details.skipped
         ? reviewChipText({ phase: "skipped", text: `review of ${name} skipped: ${oneLine(details.reason ?? "")}` })
-        : () => `${reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` })} for ${theme.fg("toolTitle", theme.bold(name))}${emojiOn() ? theme.fg("dim", ` · ${QUIPS.reading}`) : ""}`) : undefined;
+        : () => `${reviewChipText({ phase: "reviewing", text: `${details.id} ${word}` })} for ${theme.fg("toolTitle", theme.bold(name))}${emojiOn() ? theme.fg("dim", ` · ${QUIPS.reading}`) : ""}`) : undefined;
       const full = details.skipped ? new Text(reviewChipText({ phase: "skipped", text: `review skipped: ${details.reason ?? ""}` }), 0, 0)
-        : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${details.state === "starting" ? "starting" : "started"}` }), 0, 0)
+        : details.id && !details.error ? new Text(reviewChipText({ phase: "reviewing", text: `${details.id} ${word}` }), 0, 0)
         : liveText(() => theme.fg("dim", refusalText(text, details)));
       return modeRow(opts.expanded, compact, full);
     },

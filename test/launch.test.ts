@@ -560,7 +560,7 @@ describe("multi-repo orchestration", () => {
     const ctx = { ui: { notify() {} }, sessionManager: { getBranch: () => [] } };
 
     await cmd.handler("on", ctx);
-    assert.deepEqual([...active].sort(), ["bash", "read", "subagent", "subagent_message", "subagents_list"]);
+    assert.deepEqual([...active].sort(), ["bash", "read", "subagent", "subagent_message", "subagent_review", "subagents_list"], "RB-2: subagent_review with the gate on (ask)");
     await cmd.handler("off", ctx);
     assert.deepEqual(active, ["read", "bash"]);
     // FS-1: one flock-settings entry per change, with every setting.

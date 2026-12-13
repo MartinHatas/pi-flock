@@ -5,7 +5,7 @@ import { child, commit, fixture, lead, registryDir, report, repo, strip } from "
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { join } from "node:path";
-import { deliverPendingReport, handleSubagentSteer, restoreReply } from "../pi-extension/subagents/orders.ts";
+import { deliverPendingReport, handleSubagentSteer, restoreReply, setOrderState } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { runningSubagents } from "../pi-extension/subagents/state.ts";
@@ -99,7 +99,22 @@ describe("RC-1 fixing chip", () => {
     handleSubagentSteer({ name: "api", kind: "info", message: "FYI: rv-1 is in" });
     assert.equal(reviewState(api)?.text, "BLOCK 1·P0 2·P1");
     assert.equal(dashboardView([api], panel as any, phases).children[0].attention, "block");
-    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix" });
+    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix rv-1's findings" });
+    assert.equal(reviewState(api)?.phase, "fixing");
+  });
+
+  it("RB-2: an order saved as fixing nothing is no fix; the one naming rv-1 is", async () => {
+    const { api } = await verdict();
+    handleSubagentSteer({ name: "api", kind: "order", message: "## Goal\nTG-5 test stability.\n\n## Findings\n- rv-1 P1 cache" });
+    assert.equal(reviewState(api)?.phase, "block", "unrelated order: still BLOCK");
+    handleSubagentSteer({ name: "api", kind: "order", message: "## Goal\nFix rv-1's findings." });
+    assert.equal(reviewState(api)?.phase, "fixing");
+  });
+
+  it("RB-2: an open order from before the link (no `fixes` saved) keeps the send-time rule", async () => {
+    const { api } = await verdict();
+    setOrderState(api, "wo-2", "accepted", "Goal: fix"); // no `fixes` key
+    api.reply = { kind: "turn", seq: 1, at: Date.now() };
     assert.equal(reviewState(api)?.phase, "fixing");
   });
 
@@ -113,7 +128,8 @@ describe("RC-1 fixing chip", () => {
     it(`the child's next report hands back to the normal flow (${rounds} round${rounds > 1 ? "s" : ""}: ${next})`, async () => {
       const { api, cwd, contents } = await verdict();
       reviewGate.maxRounds = rounds;
-      handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix" });
+      // RB-2: the fix order names the review in its Goal.
+      handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix rv-1's findings" });
       assert.equal(reviewState(api)?.phase, "fixing");
       const fixed = commit(cwd, "fix.ts");
       queueReport(api.sessionFile, report(fixed, "done", "wo-2"));
@@ -136,7 +152,7 @@ describe("RC-1 fixing chip", () => {
     const { api } = await verdict("- Finding: P1, no test\n- Merge verdict: OK with notes");
     assert.equal(reviewState(api)?.text, "OK with notes 1·P1");
     assert.equal(reviewState(api)?.phase, "block");
-    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: add the test" });
+    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: add the test rv-1 asks for" });
     assert.deepEqual([reviewState(api)?.phase, reviewState(api)?.text], ["fixing", "fixing rv-1 · 1 P1"]);
   });
 
@@ -144,7 +160,7 @@ describe("RC-1 fixing chip", () => {
     const { api } = await verdict();
     const blocked = reviewState(api)!;
     assert.equal(reviewCard(blocked)?.next.short, "BLOCK — fix order expected");
-    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix" });
+    handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix rv-1's findings" });
     const card = reviewCard(reviewState(api)!)!;
     assert.equal(`${card.swatch.glyph} ${card.title}`, "↻ FIXING rv-1");
     assert.equal(card.next.full, "Fixing rv-1 · its findings (1 P0 2 P1) were sent back; the next report decides");

@@ -95,7 +95,7 @@ describe("rv-2 finding 3: the reviewer gets the report's contract changes", () =
 });
 
 describe("rv-2 finding 4: pending auto work follows the mode", () => {
-  it("auto → always: the tool goes away and the waiting report is lead: no review; → off: the tool refuses, nothing launches", async () => {
+  it("auto → always: the waiting report is lead: no review (the tool stays for RB-2 record); → off: the tool refuses, nothing launches", async () => {
     const t = setup({ tools: ["subagent"] });
     await t.flock("review auto");
     assert.ok(t.active().includes("subagent_review"));
@@ -103,7 +103,7 @@ describe("rv-2 finding 4: pending auto work follows the mode", () => {
     await until(() => t.contents().length === 1, "the report");
     assert.equal(reviewStatus(t.api), "lead deciding");
     await t.flock("review always");
-    assert.ok(!t.active().includes("subagent_review"), "not offered in always");
+    assert.ok(t.active().includes("subagent_review"), "RB-2: offered in always, for record");
     assert.equal(reviewStatus(t.api), "lead: no review");
     assert.equal(reviewHoldsClose(t.api), false, "autoclose released");
     await t.flock("review off");
