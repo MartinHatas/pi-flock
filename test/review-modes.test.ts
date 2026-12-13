@@ -154,7 +154,7 @@ describe("subagent_review outside auto", () => {
     });
   }
 
-  it("is active (and its guidelines sent) only while the gate is auto", async () => {
+  it("is active (and its guidelines sent) while the gate is on (RB-2: `record` works in any mode)", async () => {
     const { createMockExtensionApi } = await import("./helpers.ts");
     const subagentsModule = await import("../pi-extension/subagents/index.ts");
     const pi = createMockExtensionApi();
@@ -169,12 +169,14 @@ describe("subagent_review outside auto", () => {
     const tool = pi.registeredTools.find((item) => item.name === "subagent_review");
     assert.equal(tool.defaultActive, false);
     assert.ok(tool.promptGuidelines.some((line: string) => /docs, typos or formatting/.test(line)));
-    assert.ok(tool.promptGuidelines.some((line: string) => /[Nn]ever spawn a raw `subagent` reviewer/.test(line)));
-    assert.equal(active.includes("subagent_review"), false, "ask by default");
+    assert.ok(tool.promptGuidelines.some((line: string) => /[Nn]ever spawn a raw `subagent` reviewer.*record its verdict with subagent_review\(\{name, record\}\)/.test(line)));
+    assert.equal(active.includes("subagent_review"), true, "ask by default");
     await flock("review auto");
     assert.equal(active.includes("subagent_review"), true);
     await flock("review always");
-    assert.equal(active.includes("subagent_review"), false);
+    assert.equal(active.includes("subagent_review"), true);
+    await flock("review off");
+    assert.equal(active.includes("subagent_review"), false, "gate off");
     await flock("review auto");
     await flock("off");
     assert.equal(active.includes("subagent_review"), false, "flock off: gate off");

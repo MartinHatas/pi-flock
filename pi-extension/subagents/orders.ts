@@ -7,7 +7,7 @@ import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.t
 import type { ReportedStep } from "./palette.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isShellTimeout, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
-import { canWrite, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
+import { canWrite, fixedReview, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
@@ -37,11 +37,11 @@ export function childOrders(running: OrderTracking): Map<string, OrderRecord> {
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
     for (const [id, value] of Object.entries(saved ?? {})) {
-      // `"accepted"` (older files) or `{ state, goal?, text?, acceptance? }`.
-      const { state, goal, text, acceptance } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown; acceptance?: unknown }) ?? {};
+      // `"accepted"` (older files) or `{ state, goal?, text?, acceptance?, fixes? }`.
+      const { state, goal, text, acceptance, fixes } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown; acceptance?: unknown; fixes?: unknown }) ?? {};
       if (!ORDER_STATES.has(state as string)) continue;
       const str = (field: unknown) => (typeof field === "string" && field ? field : undefined);
-      running.orders.set(id, { state: state as OrderState, goal: str(goal), text: str(text), ...(str(acceptance) ? { acceptance: str(acceptance) } : {}) });
+      running.orders.set(id, { state: state as OrderState, goal: str(goal), text: str(text), ...(str(acceptance) ? { acceptance: str(acceptance) } : {}), ...(fixes === null || str(fixes) ? { fixes: str(fixes) ?? null } : {}) });
     }
   } catch {}
   return running.orders;
@@ -56,9 +56,10 @@ export function orderFirstLine(text: string): string {
 /**
  * Record an order's state; `text` (the order as sent) stores its `Goal:` line and first line for the dashboard.
  * Read-modify-write of the ledger on disk: another record of the same child (an earlier launch's late report,
- * confirmed after a reopen) must not write back its stale copy (A2-4).
+ * confirmed after a reopen) must not write back its stale copy (A2-4). RB-2: an order created (queued, with its text)
+ * for a named child records the review it fixes, or `fixes: null`.
  */
-export function setOrderState(running: OrderTracking, id: string, state: OrderState, text?: string): void {
+export function setOrderState(running: OrderTracking & Partial<Pick<RunningSubagent, "name" | "registryDir">>, id: string, state: OrderState, text?: string): void {
   running.orders = undefined;
   const orders = childOrders(running);
   // A terminal state never goes back to open (late or duplicate ack).
@@ -68,10 +69,11 @@ export function setOrderState(running: OrderTracking, id: string, state: OrderSt
   const first = text === undefined ? "" : orderFirstLine(text);
   // The Acceptance section feeds a review of the order's work (review.ts).
   const acceptance = (text === undefined ? "" : workOrderAcceptance(text)) || current?.acceptance;
-  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text, ...(acceptance ? { acceptance } : {}) });
+  const fixes = current ? current.fixes : state === "queued" && text !== undefined && running.name ? fixedReview(running.registryDir, running.name, text) ?? null : undefined;
+  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text, ...(acceptance ? { acceptance } : {}), ...(fixes !== undefined ? { fixes } : {}) });
   try {
-    // `{ state, goal?, text?, acceptance? }`, or just the state when it has none; JSON drops the undefined ones.
-    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text || record.acceptance ? record : record.state]));
+    // `{ state, goal?, text?, acceptance?, fixes? }`, or just the state when it has none; JSON drops the undefined ones.
+    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text || record.acceptance || record.fixes !== undefined ? record : record.state]));
     writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
 }

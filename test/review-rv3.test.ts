@@ -78,13 +78,14 @@ describe("rv-3 finding 3: a reload and saved decisions", () => {
     t.lead.start(); // busy: the released report waits in the child's .reports/
     t.keys.push("l");
     t.deliver();
-    await until(() => t.active().includes("subagent_review"), "handed to the lead");
+    // RB-2: the tool is offered in ask anyway; the saved delegation is what the lead decides.
+    await until(() => reviewStatus(t.api) === "lead deciding", "handed to the lead");
     // Reload: memory gone, reviews.json and the report file stay.
     forgetReviewStores();
     dropHandoffs();
     const after = wire(lead({ tools: ["subagent"] }));
     assert.equal(reviewGate.mode, "ask");
-    assert.ok(!after.active().includes("subagent_review"), "nothing read yet");
+    assert.ok(after.active().includes("subagent_review"), "RB-2: offered in ask anyway, for record");
     deliverPendingReport(t.api);
     await until(() => after.contents().length === 1, "the report after the reload");
     assert.match(after.contents()[0], /Review gate auto: .*subagent_review/);

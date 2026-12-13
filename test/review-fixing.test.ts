@@ -113,7 +113,8 @@ describe("RC-1 fixing chip", () => {
     it(`the child's next report hands back to the normal flow (${rounds} round${rounds > 1 ? "s" : ""}: ${next})`, async () => {
       const { api, cwd, contents } = await verdict();
       reviewGate.maxRounds = rounds;
-      handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix" });
+      // RB-2: the fix order names the review in its Goal.
+      handleSubagentSteer({ name: "api", kind: "order", message: "Goal: fix rv-1's findings" });
       assert.equal(reviewState(api)?.phase, "fixing");
       const fixed = commit(cwd, "fix.ts");
       queueReport(api.sessionFile, report(fixed, "done", "wo-2"));

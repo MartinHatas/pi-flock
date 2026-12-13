@@ -77,18 +77,27 @@ Review gate auto: 3 commits · 5 files +120 −14 @abc1234; call subagent_review
 
 - `subagent_review({ name, note? })` starts the same reviewer as the gate (one active review per commit, `rv-N` ids, rounds). `subagent_review({ name, skip: true, reason })` records the skip (`– lead skipped: docs only`). With several waiting reports of one child on different commits, it needs `sha`.
 - It decides only a report the lead has received. For anything else (no report waiting, one still on its way, one held for your decision, a commit already decided, a child not running) it refuses, launches nothing and says `To review it anyway, ask the user to run /flock review <child>.`
-- The lead's rules: review changes to code logic, contracts, auth or secrets, data or infra, and anything not small; skip docs, typos and formatting; never spawn a raw `subagent` reviewer while `subagent_review` is there.
-- `subagent_review` and its rules exist only in `auto`, or while a report you handed over with `l` waits. Reports handed over with `l` stay the lead's to decide in any mode and across a restart.
+- The lead's rules: review changes to code logic, contracts, auth or secrets, data or infra, and anything not small; skip docs, typos and formatting; never spawn a raw `subagent` reviewer while `subagent_review` is there. If the gate's reviewer can't run, the lead runs its own and records it with `subagent_review({ name, record })` (see [Round cap](#round-cap)).
+- `subagent_review` and its rules are there whenever the gate is on, or while a report you handed over with `l` waits. Deciding (review or skip) works only in `auto`, or for a report handed over with `l`; outside those it refuses as before. Reports handed over with `l` stay the lead's to decide in any mode and across a restart.
 - If the lead's run ends without a decision on a report it received, it's recorded as `lead: no review`. Leaving `auto` records the reports still waiting the same way, and a report still queued for a busy lead then says `Review not started: the review gate switched from auto to off before the lead decided (lead: no review).` A lead that restarts outside `auto` does the same.
 - Meanwhile the row reads `◇ lead deciding` and autoclose waits.
 
 ## Round cap
 
-`/fl review rounds <n|unlimited>` (`/fl rr`, Settings tab ←/→: 1…9, then unlimited) sets how many reviews a child's fix loop gets. Default 1.
+`/fl review rounds <n|unlimited>` (`/fl rr`, Settings tab ←/→: 1…9, then unlimited) sets how many reviews a fix chain gets. Default 1.
 
-- A report's round is 1 plus the finished blocking reviews (BLOCK or any P0/P1) in the child's current loop. A review still starting or running has no findings yet, so work reported meanwhile is round 1.
-- A loop ends with a clean verdict (OK, or OK with notes and no P0/P1), a skip (yours, the lead's, or `lead: no review`), or a report passed over by the cap.
-- A done report past the cap goes to the lead at once in `ask`, `auto` and `always`: no dialog, no lead decision, no reviewer. It ends in `Review cap reached (1/1 rounds): merge on green tests; /flock review api to review anyway.` with chip `– review cap`. Autoclose isn't held for it, and the child's next report starts a new loop. In `auto`, `subagent_review` re-checks the round when called and refuses an over-cap report with the same line.
+Rounds count per fix chain: a review and the orders that fix it, not per child.
+
+- An order fixes `rv-N` when, at the moment it is sent, its Goal section (its whole text if it has no Goal section) names `rv-N`, and `rv-N` is a finished blocking review (BLOCK or any P0/P1) of the same child. If it names several, the highest number wins. The link is saved with the order as `fixes` in `<session>.orders.json`. The lead writes `Fix rv-N's findings` in the Goal; a review named only in the Context or Findings doesn't link.
+- A report's round is 1 when its order fixes nothing. When its order fixes `rv-N`, the round is 1 plus the length of the blocking chain `rv-N` ← the review `rv-N`'s own order fixes ← … A review still starting or running has no findings yet, so an order sent meanwhile fixes nothing.
+- A clean verdict (OK, or OK with notes and no P0/P1) ends a chain, because no order can fix it. Other orders of the child, and skips, `lead: no review` or cap pass-overs on their reports, don't touch it.
+- Orders from before this rule have no `fixes` saved and keep the old per-child loop: 1 plus the finished blocking reviews since the last clean verdict, skip, `lead: no review` or cap pass-over.
+
+Example with cap 1: rv-1 BLOCKs wo-8. The lead then sends wo-9 (test stability, Goal without `rv-1`) and wo-11 (`Goal: fix rv-1's findings`). wo-9's report is round 1 and gets reviewed. wo-11's report is round 2 and is passed over with `Review cap reached (1/1 rounds)`. With cap 2, wo-11 is reviewed as round 2 (rv-2), and a `fix rv-2` order after a BLOCK is round 3 and capped.
+
+A review the lead ran itself counts too. If the gate's reviewer can't run (its model is out of quota, say), the lead runs its own and records the verdict with `subagent_review({ name, record: { sha, verdict, p0?, p1?, p2?, reviewer?, text? } })`. That stores a done review `rv-N` with `source: "lead"`. Its order is the one whose report named that commit, and P0/P1/P2 counts not given are read from `text`. A report of that commit waiting for the lead's decision is decided by it. The review shows in the dashboard like any other, and a fix order naming `rv-N` is its next round. `record` works in every mode except `off`.
+
+- A done report past the cap goes to the lead at once in `ask`, `auto` and `always`: no dialog, no lead decision, no reviewer. It ends in `Review cap reached (1/1 rounds): merge on green tests; /flock review api to review anyway.` with chip `– review cap`. Autoclose isn't held for it. Only that chain ends: the child's other orders keep their own rounds. In `auto`, `subagent_review` re-checks the round when called and refuses an over-cap report with the same line.
 - The lead runs the tests and merges if they're green.
 - `/fl review <child>` and dashboard `r` ignore the cap.
 - A new session takes `flock.defaults.rounds` from [config.json](reference.md#config-file) (an integer ≥ 1 or `"unlimited"`), else `review.maxRounds`, else 1.
@@ -104,7 +113,7 @@ pi-flock launches it itself, without the launch preview (your decision, or the m
 - Every review records the model its reviewer ran (`model` in `reviews.json`): the launch's `provider/model[:thinking]`, a fallback to your default included, checked against the reviewer's session when it finishes and corrected if Pi ran another. A session that ran with thinking `off` drops the launch's suffix. The session is read only at its first 64 kB and last 256 kB, however long it is. A review from before this has none; its model is read from the reviewer's session file while it exists, in the background after the first frame (in memory, `reviews.json` isn't rewritten), else it reads `model not recorded`.
 - Review ids are `rv-N` per lead session. The result reaches the lead tagged `Review rv-1 of api wo-7 @abc1234: BLOCK · 1 P0 · 2 P1 · by github-copilot/gpt-6.2-sol`, read from its `Merge verdict:` line and P0/P1 findings. An unreadable verdict shows as `unknown verdict "…"` or `no verdict`.
 - A reviewer that fails shows `FAILED` whatever it printed, and its commit counts as not reviewed. A reviewer's own report never starts a review.
-- The lead sends BLOCK or P0/P1 findings back to the same child as a new order and doesn't merge. The child's next done report (a new commit) goes through the gate again, up to the round cap. The lead merges after OK, or on green tests after `Review cap reached`.
+- The lead sends BLOCK or P0/P1 findings back to the same child as a new order naming the review in its Goal (`Fix rv-1's findings`), and doesn't merge. The child's next done report (a new commit) goes through the gate again, up to the round cap. The lead merges after OK, or on green tests after `Review cap reached`.
 - In the lead's transcript the verdict is a box headed `Review rv-1 of api wo-7 @abc1234 · ✗ BLOCK 1·P0 2·P1 · gpt-6.2-sol` in the verdict's colour, P0/P1 findings below; expand it for the whole review. A report's review line shows as a chip (`◉ rv-1 started`, `– review skipped`, `◇ lead deciding`); the model's text is unchanged.
 
 ## Review now

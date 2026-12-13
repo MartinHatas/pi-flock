@@ -8,7 +8,7 @@
  * branch) that no earlier review or skip already covered. `ask` holds a qualifying report, its file staying in the
  * child's `.reports/`, until the user decides; `always` holds it until the reviewer launched; `auto` delivers it at
  * once with a hint line and the lead decides with subagent_review (its run settling undecided records `lead: no
- * review`). A report past the round cap (reviewGate.maxRounds reviews in the child's fix loop) goes on at once in every
+ * review`). A report past the round cap (reviewGate.maxRounds reviews in the report's fix chain) goes on at once in every
  * mode, with no review and the trailer `Review cap reached …`. The decision is saved in `<registryDir>/reviews.json`
  * before the report goes on with one trailer line, so a lead restart re-reads the file and delivers it with the same
  * trailer instead of asking again.
@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { askReview, type ReviewChoice } from "./approval.ts";
 import { loadAgentDefaults } from "./agents.ts";
-import { parseReportFields } from "./child-report.ts";
+import { parseReportFields, workOrderSection } from "./child-report.ts";
 import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
@@ -74,9 +74,9 @@ export const reviewGate = {
  */
 const leadMay = (decision: Decision) => decision.lead === "pending" && (!!decision.delegated || reviewGate.mode === "auto");
 
-/** subagent_review is offered: the gate is auto, or a report the user handed to the lead (`l`) waits. */
+/** subagent_review is offered: the gate is on (RB-2: its `record` works in any mode), or a report the user handed to the lead (`l`) waits. */
 export function leadToolWanted(): boolean {
-  return reviewGate.mode === "auto" || [...stores.values()].some((reviews) => Object.values(reviews.decisions).some(leadMay));
+  return reviewGate.mode !== "off" || [...stores.values()].some((reviews) => Object.values(reviews.decisions).some(leadMay));
 }
 
 /**
@@ -111,6 +111,8 @@ export type ReviewRecord = {
   at?: number; doneAt?: number;
   /** The reviewer's output, cut to REVIEW_TEXT_MAX: the dashboard timeline's full verdict. */
   text?: string;
+  /** RB-2 `lead`: a review the lead ran itself and recorded with subagent_review({name, record}). */
+  source?: "lead";
 };
 /** A review target's size, for the auto hint. */
 type Stat = { commits: number; files: number; added: number; deleted: number };
@@ -210,12 +212,45 @@ const REVIEW_TEXT_MAX = 12_000;
 const blocking = (record: ReviewRecord) => record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
 
 /**
- * The one round rule, at gate handoff, in the dialog, at subagent_review's launch and in the reviewer task: 1 + the
- * completed blocking reviews in the child's current fix loop, and the latest of them. Starting, running, failed and lost
- * reviews have no findings yet, so work reported meanwhile is not a fix. A clean verdict ends the loop, and so does a
- * report passed on without a review (a skip, the lead's none, the round cap). Over the cap iff round > maxRounds.
+ * RB-2: the review an order fixes, from its text as sent: the highest-numbered `rv-N` its Goal section names (the whole
+ * text when it has no Goal section) that is a finished blocking review of this child, i.e. one whose findings it can
+ * carry. Undefined when it names none.
  */
-function roundFor(registryDir: string | undefined, child: string): { round: number; previous?: ReviewRecord } {
+export function fixedReview(registryDir: string | undefined, child: string, text: string): string | undefined {
+  const reviews = store(registryDir).reviews;
+  const named = [...(workOrderSection(text, "goal") || text).matchAll(/\brv-(\d+)\b/g)].map((match) => `rv-${Number(match[1])}`);
+  return named.filter((id) => reviews[id]?.child === child && reviews[id].state === "done" && blocking(reviews[id]))
+    .sort((a, b) => reviewNumber(b) - reviewNumber(a))[0];
+}
+
+/**
+ * The one round rule, at gate handoff, in the dialog, at subagent_review's launch and in the reviewer task, for a report
+ * on order `re`, with the latest review of its fix chain. RB-2: when the order `fixes` rv-N, 1 + the blocking chain rv-N,
+ * the review rv-N's own order fixes, and so on; else 1. A clean verdict ends a chain (no order fixes it), and other
+ * orders never touch it. Over the cap iff round > maxRounds.
+ */
+function roundFor(registryDir: string | undefined, child: Pick<RunningSubagent, "name" | "sessionFile" | "orders">, re: string | undefined): { round: number; previous?: ReviewRecord } {
+  const orders = childOrders(child);
+  const order = re ? orders.get(re) : undefined;
+  if (order && order.fixes === undefined) return legacyRound(registryDir, child.name);
+  const reviews = store(registryDir).reviews;
+  const chain: ReviewRecord[] = [];
+  for (let fixes = order?.fixes; fixes && !chain.some((record) => record.id === fixes);) {
+    const record = reviews[fixes];
+    if (record?.child !== child.name || record.state !== "done" || !blocking(record)) break;
+    chain.push(record);
+    fixes = record.re ? orders.get(record.re)?.fixes : undefined;
+  }
+  return { round: chain.length + 1, previous: chain[0] };
+}
+
+/**
+ * The rule before RB-2, for an order created before it (no `fixes` recorded): 1 + the completed blocking reviews in the
+ * child's current fix loop, and the latest of them. Starting, running, failed and lost reviews have no findings yet, so
+ * work reported meanwhile is not a fix. A clean verdict ends the loop, and so does a report passed on without a review
+ * (a skip, the lead's none, the round cap).
+ */
+function legacyRound(registryDir: string | undefined, child: string): { round: number; previous?: ReviewRecord } {
   const ended = Math.max(0, ...Object.values(store(registryDir).decisions)
     .filter((decision) => decision.child === child && !decision.review && decision.lead !== "pending").map((decision) => decision.at ?? 0));
   const loop: ReviewRecord[] = [];
@@ -291,7 +326,7 @@ function target(child: RunningSubagent, fields: ReportFields | undefined, re: st
     child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base: base!, ...(single ? { single } : {}), commits,
     files: count(/(\d+) files? changed/), added: count(/(\d+) insertions?/), deleted: count(/(\d+) deletions?/),
     goal: order?.goal, acceptance: order?.acceptance, contractChanges: fields.contractChanges, verification: fields.verification,
-    ...roundFor(child.registryDir, child.name),
+    ...roundFor(child.registryDir, child, re),
   };
 }
 
@@ -445,7 +480,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
     save(child.registryDir);
     return gated(child.registryDir, decision);
   }
-  // Past the round cap, in any mode: the report goes on now, unreviewed, and ends the fix loop.
+  // Past the round cap, in any mode: the report goes on now, unreviewed, and ends its fix chain.
   const capped = overCap(found);
   if (capped) {
     const decision: Decision = { child: child.name, sha: found.sha, ...(found.re ? { re: found.re } : {}), capped, at: Date.now() };
@@ -725,11 +760,13 @@ export type LeadReviewResult = { ok: boolean; text: string; details: Record<stri
  * `l`). Several such reports on different commits need `sha`. That commit is reviewed (`note` for the reviewer) or
  * skipped with `reason`. Anything else (nothing waiting, a report still queued or held for the user, a commit already
  * decided) is refused and launches nothing: only the user's `/flock review <child>` reviews outside a decision.
+ * RB-2 `record`: in any mode, record a review the lead ran itself (recordReview).
  */
-export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string; sha?: string }): Promise<LeadReviewResult> {
+export async function leadReview(child: RunningSubagent, params: { note?: string; skip?: boolean; reason?: string; sha?: string; record?: LeadRecord }): Promise<LeadReviewResult> {
   const anyway = `To review it anyway, ask the user to run /flock review ${child.name}.`;
   const refuse = (text: string, override = true) => ({ ok: false, text: override ? `${text} ${anyway}` : text, details: { name: child.name, error: text } });
   if (child.review) return refuse(`"${child.name}" is a reviewer; review the child it reviews.`, false);
+  if (params.record) return recordReview(child, params.record);
   // A report already in the lead's session counts as received, even if its handoff wasn't confirmed yet.
   confirmHandoffs();
   const pending = leadPending(child.registryDir, child.name);
@@ -786,6 +823,50 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
     ok: true,
     text: `Review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} ${shared ? "is already running" : "started"} (${record.reviewer}); wait for its verdict, tagged "Review ${record.id} of …", before merging.`,
     details,
+  };
+}
+
+/** RB-2: a review the lead ran itself (its own reviewer), as subagent_review's `record` takes it. */
+export type LeadRecord = { sha?: string; verdict?: string; p0?: number; p1?: number; p2?: number; reviewer?: string; text?: string };
+const VERDICTS: ReviewVerdict[] = ["OK", "OK with notes", "BLOCK"];
+
+/**
+ * RB-2 subagent_review({name, record}): store a review the lead ran outside the gate as a done review (`source: "lead"`),
+ * so a fix order naming its id counts as the next round of its chain, and it shows in the dashboard. Its order is the
+ * one whose report named the commit (a gate decision, else the child's last report). P0/P1/P2 counts not given are read
+ * from `text`. A report of that commit waiting for the lead's decision is decided by it.
+ */
+function recordReview(child: RunningSubagent, given: LeadRecord): LeadReviewResult {
+  const refuse = (text: string) => ({ ok: false, text, details: { name: child.name, error: text } });
+  const verdict = VERDICTS.find((word) => word.toLowerCase() === given.verdict?.trim().toLowerCase());
+  if (!given.sha?.trim() || !verdict) return refuse(`A recorded review needs sha and verdict (${VERDICTS.join(", ")}): subagent_review({name, record: {sha, verdict, p0, p1, reviewer, text}}).`);
+  const found = target(child, { status: "done", commit: given.sha.trim() }, undefined, true);
+  if (typeof found === "string") return refuse(`Cannot record a review of ${child.name}: ${found}.`);
+  const sameCommit = (sha?: string) => !!sha && (sha.startsWith(found.sha) || found.sha.startsWith(sha));
+  const reported = child.lastReport?.text ? parseReportFields(child.lastReport.text).commit : undefined;
+  const re = childDecisions(child.registryDir, child.name).filter((decision) => decision.sha === found.sha && decision.re).at(-1)?.re
+    ?? (sameCommit(reported) ? child.lastReport?.re : undefined);
+  const parsed = parseReview(given.text ?? "");
+  const count = (value: number | undefined, fallback: number) => (Number.isInteger(value) && value! >= 0 ? value! : fallback);
+  const reviews = store(child.registryDir);
+  const id = `rv-${++reviews.seq}`;
+  const now = Date.now();
+  const record: ReviewRecord = {
+    id, child: child.name, ...(re ? { re } : {}), sha: found.sha, base: found.base, ...(found.branch ? { branch: found.branch } : {}),
+    round: roundFor(child.registryDir, child, re).round, state: "done", source: "lead", ...(given.reviewer?.trim() ? { reviewer: given.reviewer.trim() } : {}),
+    verdict, p0: count(given.p0, parsed.p0), p1: count(given.p1, parsed.p1), p2: count(given.p2, parsed.p2), findings: parsed.findings,
+    at: now, doneAt: now, ...(given.text ? { text: given.text.slice(0, REVIEW_TEXT_MAX) } : {}),
+  };
+  reviews.reviews[id] = record;
+  for (const [, decision] of leadPending(child.registryDir, child.name)) if (decision.sha === found.sha) Object.assign(decision, { lead: "review", review: id, at: now });
+  save(child.registryDir);
+  reviewGate.leadTool();
+  updateWidget();
+  const fix = blocking(record) ? ` Name ${id} in the Goal of the fix order: its report is round ${record.round + 1}.` : "";
+  return {
+    ok: true,
+    text: `Recorded review ${id} of "${child.name}"${re ? ` ${re}` : ""} @${short(found.sha)}: ${verdictLine(record)} (round ${record.round}).${fix}`,
+    details: { name: child.name, id, ...(re ? { re } : {}), sha: found.sha, state: record.state, source: "lead", round: record.round, verdict, p0: record.p0, p1: record.p1 },
   };
 }
 
