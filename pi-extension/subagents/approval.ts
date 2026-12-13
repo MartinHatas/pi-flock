@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { frameBox } from "./frame.ts";
 import { PALETTE, RESET } from "./palette.ts";
 import { setLeadAttention } from "./tmux.ts";
+import { once, registerRemote, unregisterRemote } from "./remote.ts";
 
 type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 /** `pi.events`: a child's subagent-done.ts hears APPROVAL_DIALOG and shows its own attention. */
@@ -202,13 +203,28 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
   if (autoSpawn) return Promise.resolve(task.trim() ? task : undefined);
   const ref = `launch-${++tapped}`;
   tell(() => tap?.open("approval", ref, [`🛂 Launch ${displayText(title)}?`, ...details.map(displayText).filter(Boolean).slice(0, 6), "", `Work order: ${displayText(task).split("\n").find((line) => line.trim()) ?? ""}`].join("\n")));
+  // TG-5: Telegram may decide it too; whichever answers first wins, and the dialog closes if Telegram did.
+  const remote = new AbortController();
+  const dialogSignal = signal ? AbortSignal.any([signal, remote.signal]) : remote.signal;
+  const decision = once();
   return new Promise((resolve, reject) => {
-    const settle = (result: string | undefined) => {
-      tell(() => tap?.done(ref, result !== undefined ? "✓ approved in TUI" : signal?.aborted ? "✗ no longer waiting" : "✗ declined in TUI"));
+    const settle = (result: string | undefined, via: "TUI" | "Telegram" = "TUI") => {
+      if (!decision.take()) return false;
+      unregisterRemote(ref);
+      tell(() => tap?.done(ref, via === "Telegram" ? `✓ answered in Telegram: ${result !== undefined ? "yes" : "no"}` : result !== undefined ? "✓ approved in TUI" : signal?.aborted ? "✗ no longer waiting" : "✗ declined in TUI"));
       resolve(result);
+      return true;
     };
+    // rv-36: the caller gave up (its tool call was aborted): settled and unregistered at once, dialog open or not.
+    signal?.addEventListener("abort", () => void settle(undefined), { once: true });
+    registerRemote(ref, { answer: (value) => {
+      if (value.kind !== "approval" || signal?.aborted || !settle(value.yes && task.trim() ? task : undefined, "Telegram")) return false;
+      remote.abort();
+      tell(() => ctx.ui.notify(`${displayText(title)}: answered in Telegram (${value.yes ? "yes" : "no"})`, "info"));
+      return true;
+    } });
     pending ??= { ctx, events, requests: [] };
-    pending.requests.push({ signal, title, details, task, resolve: settle, reject });
+    pending.requests.push({ signal: dialogSignal, title, details, task, resolve: (result) => void settle(result), reject });
     // shortcut: a launch whose preflight is slow (a `repo` clone's ls-remote) can miss the window and get its own dialog; hold the batch for it if that annoys.
     clearTimeout(pending.timer);
     pending.timer = setTimeout(flush, BATCH_WINDOW_MS);
@@ -233,6 +249,7 @@ export const REVIEW_BATCH_WINDOW_MS = 1500;
 let pendingReviews: { ctx: ApprovalContext; events?: Events; requests: ReviewRequest[]; timer?: ReturnType<typeof setTimeout> } | undefined;
 const ABORTED: ReviewChoice = { action: "skip", aborted: true };
 const GATE_DONE: Record<ReviewChoice["action"], string> = { review: "✓ review chosen in TUI", always: "✓ review chosen in TUI (always from now on)", lead: "✓ left to the lead in TUI", skip: "✓ skipped in TUI" };
+const GATE_WORD: Record<ReviewChoice["action"], string> = { review: "review", always: "review (always)", lead: "lead decides", skip: "skip" };
 
 const reviewBody = ({ lines }: ReviewAsk, note: string | undefined, inner: number) => [
   ...wrapTextWithAnsi(displayText(lines.join("\n")), inner),
@@ -339,16 +356,31 @@ export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Eve
   if (!ctx.hasUI) return Promise.resolve({ action: "skip", headless: true });
   const ref = `review-${++tapped}`;
   tell(() => tap?.open("gate", ref, [`🙋 Review ${displayText(request.title)}?`, ...request.lines.map(displayText).filter(Boolean).slice(0, 8)].join("\n")));
+  // TG-5: as for launches, Telegram may decide it; the first answer wins and the dialog closes if Telegram did.
+  const remote = new AbortController();
+  const dialogSignal = signal ? AbortSignal.any([signal, remote.signal]) : remote.signal;
+  const decision = once();
   return new Promise((resolveChoice, reject) => {
-    const resolve = (choice: ReviewChoice) => {
-      tell(() => tap?.done(ref, choice.aborted ? "✗ no longer waiting" : GATE_DONE[choice.action]));
+    const settle = (choice: ReviewChoice, via: "TUI" | "Telegram" = "TUI") => {
+      if (!decision.take()) return false;
+      unregisterRemote(ref);
+      tell(() => tap?.done(ref, via === "Telegram" ? `✓ answered in Telegram: ${GATE_WORD[choice.action]}` : choice.aborted ? "✗ no longer waiting" : GATE_DONE[choice.action]));
       resolveChoice(choice);
+      return true;
     };
-    const entry: ReviewRequest = { ...request, signal, resolve, reject };
+    const resolve = (choice: ReviewChoice) => void settle(choice);
+    signal?.addEventListener("abort", () => void settle(ABORTED), { once: true });
+    registerRemote(ref, { answer: (value) => {
+      if (value.kind !== "gate" || signal?.aborted || !settle({ action: value.action }, "Telegram")) return false;
+      remote.abort();
+      tell(() => ctx.ui.notify(`Review ${displayText(request.title)}: answered in Telegram (${GATE_WORD[value.action]})`, "info"));
+      return true;
+    } });
+    const entry: ReviewRequest = { ...request, signal: dialogSignal, resolve, reject };
     const batch = (pendingReviews ??= { ctx, events, requests: [] });
     batch.requests.push(entry);
-    // Not dispatched yet: an abort takes it out, and an empty batch never opens a dialog with a stale context.
-    signal?.addEventListener("abort", () => {
+    // Not dispatched yet: an abort (or Telegram's answer) takes it out, and an empty batch never opens a dialog with a stale context.
+    dialogSignal.addEventListener("abort", () => {
       if (pendingReviews !== batch) return;
       batch.requests = batch.requests.filter((other) => other !== entry);
       if (!batch.requests.length) {

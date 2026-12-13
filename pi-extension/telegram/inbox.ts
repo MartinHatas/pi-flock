@@ -1,33 +1,48 @@
-import { closeSync, fstatSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { appendPrivate, logLine, readJson, writePrivate } from "./files.ts";
 import { TELEGRAM_DIR, type Update } from "./pairing.ts";
 
 /**
- * TG-2: where the shared poller puts allowed updates. `topics.json` maps a topic (message_thread_id) to its lead session;
+ * TG-2: where the shared poller puts allowed updates. A route maps a topic (message_thread_id) to its lead session;
  * an update in an open session's topic is a JSON line in `inbox/<sessionId>.jsonl`, anything else in `inbox/_unrouted.jsonl`.
- * Each session reads its own with `readInbox`, from a cursor. All files 0600 in 0700 directories.
+ * Each session reads its own with `readInbox`, from a cursor. All files 0600 in 0700 directories. rv-35: one file per
+ * route, `topics/<threadId>.json`, written whole in one rename: two leads registering at once never lose each other's
+ * route (one shared file, read and rewritten, did). `topics.json` from before is still read; a route file wins over it.
  */
 
-export type Topic = { sessionId: string; cwd: string; title: string; state: "open" | "closed" };
+/** `chatId`: the chat the topic is in (rv-35: thread ids are per chat); absent in routes from before. */
+export type Topic = { sessionId: string; cwd: string; title: string; state: "open" | "closed"; chatId?: number };
 export const UNROUTED = "_unrouted";
-const topicsFile = (dir: string) => join(dir, "topics.json");
+const legacyTopicsFile = (dir: string) => join(dir, "topics.json");
+const routeFile = (dir: string, threadId: number) => join(dir, "topics", `${threadId}.json`);
 const inboxFile = (dir: string, name: string) => join(dir, "inbox", `${name}.jsonl`);
 /** A session id is a file name here: anything else is never a path. */
 export const safeName = (name: string) => /^[\w.-]+$/.test(name) && !/^\.+$/.test(name);
 
-export const readTopics = (dir = TELEGRAM_DIR): Record<string, Topic> => readJson<Record<string, Topic>>(topicsFile(dir)) ?? {};
+export function readTopics(dir = TELEGRAM_DIR): Record<string, Topic> {
+  const topics: Record<string, Topic> = { ...readJson<Record<string, Topic>>(legacyTopicsFile(dir)) };
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(dir, "topics"));
+  } catch {}
+  for (const name of names) {
+    const thread = /^(\d+)\.json$/.exec(name)?.[1];
+    const topic = thread ? readJson<Topic>(join(dir, "topics", name)) : undefined;
+    if (thread && topic?.sessionId) topics[thread] = topic;
+  }
+  return topics;
+}
 
-/** TG-3 writes these when it creates and closes a session's topic. */
+/** TG-3 writes these when it creates and closes a session's topic: its own file, nobody else's route touched. */
 export function registerTopic(dir: string, threadId: number, topic: Omit<Topic, "state"> & { state?: Topic["state"] }): void {
-  writePrivate(topicsFile(dir), `${JSON.stringify({ ...readTopics(dir), [threadId]: { ...topic, state: topic.state ?? "open" } }, null, 2)}\n`);
+  writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: topic.state ?? "open" }, null, 2)}\n`);
 }
 
 export function closeTopic(dir: string, threadId: number): void {
-  const topics = readTopics(dir);
-  if (!topics[threadId]) return;
-  topics[threadId] = { ...topics[threadId], state: "closed" };
-  writePrivate(topicsFile(dir), `${JSON.stringify(topics, null, 2)}\n`);
+  const topic = readTopics(dir)[threadId];
+  if (!topic) return;
+  writePrivate(routeFile(dir, threadId), `${JSON.stringify({ ...topic, state: "closed" }, null, 2)}\n`);
 }
 
 /** The topic an update belongs to: a message's, or a pressed button's message's. Reactions carry none. */

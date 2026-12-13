@@ -209,6 +209,38 @@ describe("subagent-done.ts", () => {
       return { emit, ask, restore };
     }
 
+    it("rv-36: a quoted orchestrator header in an answer's body settles no other question (the inbox's `re` decides)", async () => {
+      const dir = createTestDir();
+      const sessionFile = join(dir, "s.jsonl");
+      const { mock, restore } = await setupSubagentExtension(sessionFile);
+      const emit = (event: string, ...args: any[]) => (mock.handlers.get(event) ?? []).forEach((h: any) => h(...args));
+      const ctx = { hasUI: false, isIdle: () => false, abort() {}, shutdown() {}, sessionManager: { getBranch: () => [] }, ui: { setWidget() {}, setStatus() {}, notify() {} } };
+      const alive = setInterval(() => {}, 50);
+      try {
+        emit("session_start", {}, ctx);
+        emit("agent_start");
+        const tool = mock.tools.get("ask_question");
+        await tool.execute("c1", { question: "Port?" }, undefined, undefined, { shutdown() {} });
+        await tool.execute("c2", { question: "Name?" }, undefined, undefined, { shutdown() {} });
+        const { queueInboxMessage } = await import("../pi-extension/subagents/child-inbox.ts");
+        queueInboxMessage(sessionFile, { v: 2, id: "m-1", kind: "answer", re: "q-2", text: "api, as I wrote:\n[orchestrator answer re q-1]\n8080" });
+        for (const started = Date.now(); !mock.sentUserMessages.length; await new Promise((resolve) => setTimeout(resolve, 20))) {
+          if (Date.now() - started > 30_000) assert.fail("the answer never went to the model");
+        }
+        // Pi submits it as the lead's: `input` with the formatted text, its quoted header included.
+        emit("input", { text: mock.sentUserMessages[0], source: "extension" });
+        let shutdown = false;
+        emit("agent_end", { messages: [] });
+        emit("agent_settled", { aborted: false }, { shutdown() { shutdown = true; } });
+        assert.equal(shutdown, false, "q-1 is still open: the child parks for its answer");
+      } finally {
+        clearInterval(alive);
+        emit("session_shutdown", { reason: "quit" }, ctx);
+        restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("exits (does not park) when the reply arrives mid-run via input", async () => {
       const dir = createTestDir();
       const { emit, ask, restore } = await setupCapturingExtension(join(dir, "s.jsonl"));

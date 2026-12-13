@@ -374,7 +374,9 @@ export class Poller {
         continue;
       }
       const thread = threadOf(update);
-      const topic = thread === undefined ? undefined : topics[thread];
+      const route = thread === undefined ? undefined : topics[thread];
+      // A route names its chat (rv-35/36); one without (from before) is no route: its session registers again on attach.
+      const topic = route && route.chatId === origin(update).chat?.id ? route : undefined;
       const target = topic?.state === "open" && safeName(topic.sessionId) ? topic.sessionId : UNROUTED;
       routed.set(target, [...(routed.get(target) ?? []), update]);
       if (topic?.state === "closed" && this.closedReplyDue(thread!)) replies.push({ chat_id: origin(update).chat!.id, message_thread_id: thread, text: CLOSED_REPLY });

@@ -26,13 +26,15 @@ export type OpenQuestion = { ref: string; child: string; question: string; optio
 /** rv-29: the lead's own `ask_user_question`. */
 export type LeadQuestion = { question: string; details?: string; options: string[] };
 export type AskKind = "approval" | "gate";
-export type EntryKind = "question" | "lead" | AskKind;
+export type EntryKind = "question" | "lead" | AskKind | "event";
 /**
  * A message with buttons that was SENT (`messageId`): only sent ones are in the outbox. `text`: as sent (HTML);
  * `resolution`: what the TUI decided, once it did; `at`: when it was sent. rv-33: `thread`, the topic it went to (a
  * replaced topic's entries don't count as sent); `edited: false` while its settlement edit hasn't reached Telegram.
+ * rv-35: `chat`, the chat it is in: message and thread ids are per chat, so an entry of another chat (a re-pair since)
+ * is never edited, answered or taken for sent here.
  */
-export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean };
+export type OutboxEntry = { kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[]; chat?: number };
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string };
@@ -40,6 +42,9 @@ type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<voi
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
+/** rv-36: a resolution starting with this is provisional too (an answer sent to a child's pane, not yet taken there). */
+export const PENDING_MARK = "⏳";
+const provisional = (resolution: string | undefined) => resolution === NOT_OPEN || !!resolution?.startsWith(PENDING_MARK);
 /** rv-33: an open entry whose topic was replaced: closed, never edited (its topic is gone). */
 export const TOPIC_REPLACED = "✗ topic replaced";
 
@@ -97,15 +102,15 @@ export class Publisher {
       // rv-29: an entry without a messageId (written before the send by an older version) was never sent.
       if (typeof entry.messageId !== "number") this.write(key, undefined);
       // Dialogs live in one process: an approval, a gate or a lead question an earlier run left open waits for nothing now.
-      else if (entry.open && entry.kind !== "question") this.resolveKey(key, "✗ no longer waiting");
+      else if (entry.open && entry.kind !== "question" && this.current(entry)) this.resolveKey(key, "✗ no longer waiting");
     }
     this.retire();
     this.resumeEdits();
   }
 
-  /** Sent to this topic: an entry from a topic that was replaced since doesn't count (legacy entries have no thread). */
+  /** Sent to this topic of this chat: an entry of a replaced topic or of another chat doesn't count (rv-35: one without a chat, from before, is no chat's). */
   private current(entry: OutboxEntry): boolean {
-    return entry.thread === undefined || entry.thread === this.o.thread();
+    return entry.chat === this.o.chatId && (entry.thread === undefined || entry.thread === this.o.thread());
   }
 
   /** rv-33: open entries of a replaced topic are closed without an edit: their topic is gone, their question goes again. */
@@ -123,7 +128,7 @@ export class Publisher {
     if (ring) for (const question of open) {
       if (this.openKey(question.ref)) continue;
       const text = `❓ ${escapeHtml(question.child)}: ${escapeHtml(cut(question.question, 3500))}`;
-      this.ringWithButtons("question", question.ref, text, (key) => choiceRows("q", key, question.options, question.freeText));
+      this.ringWithButtons("question", question.ref, text, (key) => choiceRows("q", key, question.options, question.freeText), question.options.slice(0, MAX_OPTIONS));
     }
     for (const [key, entry] of Object.entries(this.outbox())) if (entry.kind === "question" && entry.open && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
     for (const [key, entry] of this.pending) if (entry.kind === "question" && !entry.resolution && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
@@ -136,14 +141,14 @@ export class Publisher {
     this.ringWithButtons(kind, ref, escapeHtml(cut(text, 3500)), (key) =>
       kind === "approval"
         ? [[button("✅ yes", `a:${key}:y`), button("❌ no", `a:${key}:n`)]]
-        : [[button("🦉 review", `g:${key}:review`), button("⏭ skip", `g:${key}:skip`), button("🙋 leave to me", `g:${key}:user`)]]);
+        : [[button("🦉 review", `g:${key}:review`), button("⏭ skip", `g:${key}:skip`), button("👔 lead decides", `g:${key}:lead`)]]);
   }
 
   /** rv-29: the lead's own question to you: its choices (several picks show as plain buttons for now) and ✍ reply. */
   lead(ref: string, question: LeadQuestion): void {
     if (this.openKey(ref)) return;
     const details = question.details?.trim() ? `\n${cut(question.details.trim(), 800)}` : "";
-    this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => choiceRows("u", key, question.options, true));
+    this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => choiceRows("u", key, question.options, true), question.options.slice(0, MAX_OPTIONS));
   }
 
   /**
@@ -153,9 +158,9 @@ export class Publisher {
   done(ref: string, resolution: string): void {
     const key = this.openKey(ref);
     if (key) return this.resolveKey(key, resolution);
-    if (resolution === NOT_OPEN) return;
-    for (const entry of this.pending.values()) if (entry.ref === ref && entry.resolution === NOT_OPEN) entry.resolution = resolution;
-    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && entry.resolution === NOT_OPEN && this.current(entry)).at(-1);
+    if (provisional(resolution)) return;
+    for (const entry of this.pending.values()) if (entry.ref === ref && provisional(entry.resolution)) entry.resolution = resolution;
+    const amend = Object.entries(this.outbox()).filter(([, entry]) => entry.ref === ref && !entry.open && provisional(entry.resolution) && this.current(entry)).at(-1);
     if (amend) {
       this.write(amend[0], { ...amend[1], resolution, edited: false });
       this.pushEdit(amend[0]);
@@ -170,8 +175,31 @@ export class Publisher {
   }
 
   /** One silent line (a flock event). */
-  event(text: string): void {
-    this.push({ ring: false, run: () => this.send({ text: cut(text, TEXT_MAX), disable_notification: true }) });
+  /**
+   * One silent line (a flock event). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
+   * to it can go to that child.
+   */
+  event(text: string, child?: string): void {
+    this.push({ ring: false, run: async () => {
+      const sent = await this.send({ text: cut(text, TEXT_MAX), disable_notification: true });
+      if (child) this.write(this.newKey(), { kind: "event", ref: child, messageId: sent.message_id, text: "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId });
+    } });
+  }
+
+  /** TG-5: a silent answer in the topic (a command's), as a reply to `replyTo`; never dropped from the queue. */
+  say(text: string, replyTo?: number): void {
+    this.push({ ring: true, run: () => this.send({ text: cut(text, TEXT_MAX), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) }) });
+  }
+
+  /** TG-5: the sent entry with this key in this topic, if any (a button press names its key). */
+  entry(key: string): OutboxEntry | undefined {
+    const entry = this.outbox()[key];
+    return entry && this.current(entry) ? entry : undefined;
+  }
+
+  /** TG-5: the sent entry for a message of this topic (a reply names its message). */
+  entryFor(messageId: number): OutboxEntry | undefined {
+    return Object.values(this.outbox()).find((entry) => entry.messageId === messageId && this.current(entry));
   }
 
   /**
@@ -240,7 +268,7 @@ export class Publisher {
     }
   }
 
-  private ringWithButtons(kind: EntryKind, ref: string, text: string, keyboard: (key: string) => Button[][]): void {
+  private ringWithButtons(kind: EntryKind, ref: string, text: string, keyboard: (key: string) => Button[][], options?: string[]): void {
     if (this.stopped) return;
     const key = this.newKey();
     let rows: Button[][];
@@ -258,7 +286,7 @@ export class Publisher {
         // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
         // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
         if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
-        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution, edited: false } : {}), at: Date.now(), thread: this.o.thread() });
+        this.write(key, { kind, ref, messageId: sent.message_id, text, open: !entry.resolution, ...(entry.resolution ? { resolution: entry.resolution, edited: false } : {}), at: Date.now(), thread: this.o.thread(), chat: this.o.chatId, ...(options?.length ? { options } : {}) });
         // Decided in the TUI while it was on its way: say so at once.
         if (entry.resolution && !this.stopped) this.pushEdit(key);
       } finally {
@@ -291,7 +319,8 @@ export class Publisher {
     if (this.editing.has(key) || this.queue.some((item) => item.edit === key)) return;
     this.push({ ring: true, edit: key, run: async () => {
       const entry = this.outbox()[key];
-      if (!entry || entry.edited !== false) return;
+      // Never into another chat or a replaced topic (rv-35): the same message id there is some other message.
+      if (!entry || entry.edited !== false || !this.current(entry)) return;
       this.editing.add(key);
       try {
         await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {

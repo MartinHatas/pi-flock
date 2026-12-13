@@ -5,7 +5,9 @@ import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
 import { latestRecap, PROGRESS_CHANGED } from "./progress.ts";
-import { goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { checkLines, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
+import { answerRemote } from "./remote.ts";
+import type { RemoteActions } from "../telegram/consumer.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
@@ -119,7 +121,7 @@ import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
-import { eventMessage, leadAnswerText, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
+import { eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText } from "./telegram-bridge.ts";
 import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, type TopicHost } from "../telegram/topic.ts";
@@ -202,7 +204,7 @@ function liveChildCwds(): string[] {
 }
 
 /** Entrypoint seam for tests; every other helper is imported from its own module. */
-export const __test__ = { liveChildCwds };
+export const __test__ = { liveChildCwds, telegramRemote: () => telegramRemote };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
 function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {
@@ -253,8 +255,10 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
 const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
   baseUrl: statusConfig.telegramBaseUrl,
   sessionId: ctx.sessionManager.getSessionId?.(),
-  ...(process.env.PI_SUBAGENT_SESSION ? {} : { topic: topicHost(ctx) }),
+  ...(process.env.PI_SUBAGENT_SESSION ? {} : { topic: topicHost(ctx), ...(telegramRemote ? { remote: telegramRemote(ctx) } : {}) }),
 });
+/** TG-5: set by the extension (it needs its dashboard host): what the topic's input may do. */
+let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 
 /** TG-3: a lead session's side of its Telegram topic: name, card, end summary, and its state in `flock-telegram` entries. */
 function topicHost(ctx: ExtensionContext): TopicHost {
@@ -330,7 +334,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_SESSION) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
-      if (text) telegramOut.event(text);
+      if (text) telegramOut.event(text, event.child);
       // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now.
       if (event.kind === "answer" && event.child && event.re) {
         const ref = questionRef(event.child, event.re);
@@ -1396,6 +1400,60 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   };
   // Autoclose goes through dashboard `c`'s close, so the close note is the same.
   setAutoCloser((agent) => { if (live.ctx) flockHost.close(live.ctx, agent.name); });
+  // TG-5: what the session's Telegram topic can do: the same paths as the TUI (dashboard sends, dialogs, Esc).
+  telegramRemote = (ctx) => ({
+    // A user message like one typed in the TUI: a turn when idle, a steer while the lead works (no prefix: the channel
+    // doesn't change what the user means, and the lead's reply reaches the phone anyway).
+    steer: (text) => pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" }),
+    order: (child, text) => {
+      if (![...runningSubagents.values()].some((item) => item.name === child)) return `${child} isn't running: nothing sent.`;
+      flockHost.message(ctx, child, "order", text);
+      ctx.ui.notify(`↪ from Telegram → ${child}: ${oneLine(text).slice(0, 100)}`, "info");
+      return undefined;
+    },
+    answer: (ref, value) => {
+      if (value.kind !== "question") return answerRemote(ref, value);
+      // A child's question: its open entry in the lead is the lock (an answer from anywhere takes it out at once).
+      const cut = ref.lastIndexOf("/");
+      const child = [...runningSubagents.values()].find((item) => item.name === ref.slice(0, cut));
+      if (!child) return "unknown";
+      const id = ref.slice(cut + 1);
+      const question = child.questions?.get(id);
+      if (!question) return "already";
+      ctx.ui.notify(`↪ from Telegram → ${child.name}: answered ${humanIds(id)}`, "info");
+      if (!question.inPane) {
+        flockHost.message(ctx, child.name, "answer", value.text, id);
+        return "done";
+      }
+      // rv-36: asked in its pane: the child decides there (its dialog may have been answered first) and its note says
+      // who won; marked `pane`, the answer never reaches its model.
+      notePaneAnswer(ref, value.text);
+      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true });
+      if ("error" in result.details) {
+        ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
+        return "unknown";
+      }
+      return "sent";
+    },
+    stop: () => {
+      if (ctx.isIdle()) return "The lead is idle: nothing to stop.";
+      ctx.abort();
+      return "🛑 Stopped the lead's turn.";
+    },
+    status: () => {
+      const state = flockHost.state(ctx);
+      const goal = state.goal ? `goal ${state.goal.status} · ${goalChecks(state.goal)}` : "no goal";
+      return [`🦆 ${state.flockOn ? "flock on" : "flock off"} · ${state.children.length} open · ${unreadChildren().length} unread · ${goal}`, `lead ${ctx.isIdle() ? "idle" : "working"}`].join("\n");
+    },
+    children: () => {
+      const children = flockHost.state(ctx).children;
+      return children.length ? children.map((child) => child.label).join("\n") : "No children.";
+    },
+    goal: () => {
+      const goal = readGoal(ctx);
+      return goal ? [`${goal.status}: ${goal.objective}`, ...checkLines(goal)].join("\n") : "No goal.";
+    },
+  });
   if (!process.env.PI_SUBAGENT_SESSION) {
     for (const name of FLOCK_COMMANDS) pi.registerCommand(name, {
       description: name === "flock" ? "Flock dashboard: children, messages, goal, spawn, settings" : "Alias of /flock",

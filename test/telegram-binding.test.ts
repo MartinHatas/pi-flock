@@ -2,7 +2,7 @@
 // publishing, retries included); a replaced topic gets its open questions again; settlement edits survive off and reload.
 import "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -185,5 +185,104 @@ describe("TG-4 rv-33", () => {
       await until(() => edits().length === 1, 30_000, "the next run's edit");
       assert.match(edits()[0].params.text, /✓ approved in TUI$/);
     });
+  });
+});
+
+describe("TG-4b (rv-35)", () => {
+  let api: FakeBotApi;
+  let dir: string;
+  let notes: string[];
+  let sessions: TopicSession[];
+  const ui = { notify: (text: string) => void notes.push(text) };
+  const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
+  const host = (sessionId: string, saved?: TopicState): TopicHost & { saves: TopicState[] } => {
+    const saves: TopicState[] = saved ? [saved] : [];
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+  };
+  const deps = (topic: TopicHost, extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: topic.sessionId, timing: FAST, topic, cardEveryMs: 100, publish: { gapMs: 20 }, ...extra });
+  const pair = (chatId: number) => savePairing(dir, { userId: 42, chatId, pairedAt: new Date().toISOString() });
+  const open = async (topic: TopicHost) => {
+    const session = await openTopicSession(deps(topic), ui);
+    assert.ok(typeof session !== "string", String(session));
+    sessions.push(session as TopicSession);
+    return session as TopicSession;
+  };
+  beforeEach(async () => {
+    api = await fakeBotApi();
+    dir = join(mkdtempSync(join(tmpdir(), "flock-tg4b-")), "telegram");
+    notes = [];
+    sessions = [];
+    telegramOk("topic");
+  });
+  afterEach(async () => {
+    for (const session of sessions) session.stop();
+    await stopTelegram("reload");
+    await stopPoller();
+    await api.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  it("P1: after a re-pair to another chat, its saved topic, card and owed edits are never used there (Telegram ids are per chat)", async () => {
+    pair(42);
+    const lead = host("lead-a");
+    const first = await open(lead);
+    await first.on();
+    const old = lead.saves.at(-1)!;
+    assert.equal(old.chatId, 42, "the saved topic names its chat");
+    first.out!.ask("approval", "launch-1", "🛂 Launch api?");
+    await until(() => { try { return readFileSync(join(dir, "outbox", "lead-a.json"), "utf8").includes("launch-1"); } catch { return false; } });
+    first.stop();
+    // An edit owed in chat 42, not yet sent when the session ended.
+    const outboxFile = join(dir, "outbox", "lead-a.json");
+    const entries = JSON.parse(readFileSync(outboxFile, "utf8"));
+    for (const entry of Object.values(entries) as any[]) Object.assign(entry, { open: false, resolution: "✓ approved in TUI", edited: false });
+    writeFileSync(outboxFile, JSON.stringify(entries));
+    assert.equal((Object.values(entries)[0] as any).chat, 42, "outbox entries name their chat");
+    // Re-paired to chat 99, where the same thread and message ids may well exist and mean something else.
+    pair(99);
+    const before = api.requests.length;
+    const second = await open(lead);
+    await second.on();
+    await sleep(300);
+    const into99 = api.requests.slice(before).filter((req) => Number(req.params.chat_id) === 99);
+    for (const req of into99) {
+      assert.notEqual(Number(req.params.message_thread_id), old.threadId, `${req.method} into chat 99's thread ${old.threadId}`);
+      assert.notEqual(Number(req.params.message_id), old.cardId, `${req.method} on chat 99's message ${old.cardId}`);
+    }
+    assert.ok(into99.some((req) => req.method === "createForumTopic"), "a topic of its own in the new chat");
+    assert.ok(!into99.some((req) => req.method === "editMessageText" && /approved in TUI/.test(req.params.text)), "chat 42's owed edit is not replayed in chat 99");
+    assert.equal(lead.saves.at(-1)!.chatId, 99);
+  });
+
+  it("P2: two leads registering at once keep both routes (two processes, many rounds)", async () => {
+    const { spawn } = await import("node:child_process");
+    const inbox = new URL("../pi-extension/telegram/inbox.ts", import.meta.url).pathname;
+    const script = (from: number) => `import { registerTopic } from ${JSON.stringify(inbox)}; for (let i = 0; i < 150; i++) registerTopic(${JSON.stringify(dir)}, ${from} + i, { sessionId: "s${from}", cwd: "/r", title: "t" });`;
+    const run = (from: number) => new Promise<number>((resolve) => spawn(process.execPath, ["--input-type=module", "-e", script(from)], { stdio: "inherit" }).on("exit", (code) => resolve(code ?? 1)));
+    assert.deepEqual(await Promise.all([run(1000), run(5000)]), [0, 0]);
+    const { readTopics } = await import("../pi-extension/telegram/inbox.ts");
+    const topics = readTopics(dir);
+    const missing = [...Array.from({ length: 150 }, (_, i) => 1000 + i), ...Array.from({ length: 150 }, (_, i) => 5000 + i)].filter((thread) => !topics[thread]);
+    assert.deepEqual(missing, []);
+  });
+
+  it("P3: a card whose pin failed is pinned on a later refresh, without being sent again", async () => {
+    pair(42);
+    let fails = 1;
+    api.on("pinChatMessage", (params) => {
+      if (fails-- > 0) return { ok: false, error_code: 500, description: "Internal Server Error" };
+      const message = api.messages.get(params.message_id);
+      if (message) message.pinned = true;
+      return { ok: true, result: true };
+    });
+    const lead = host("lead-a");
+    const session = await open(lead);
+    await session.on();
+    const cardId = lead.saves.at(-1)!.cardId!;
+    assert.equal(api.messages.get(cardId)!.pinned, undefined, "the first pin failed");
+    assert.equal(lead.saves.at(-1)!.pinned, false);
+    await until(() => api.messages.get(cardId)!.pinned === true, 30_000, "pinned on a later refresh");
+    assert.equal(api.requests.filter((req) => req.method === "sendMessage" && /^<pre>/.test(req.params.text)).length, 1, "the card went once");
+    await until(() => lead.saves.at(-1)!.pinned === true);
   });
 });

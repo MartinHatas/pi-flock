@@ -1,0 +1,243 @@
+import { join } from "node:path";
+import type { BotClient } from "./client.ts";
+import { logLine, readJson } from "./files.ts";
+import { readInbox, threadOf } from "./inbox.ts";
+import { readPairing, type Update } from "./pairing.ts";
+import { PENDING_MARK, type OutboxEntry, type Publisher } from "./publisher.ts";
+
+/**
+ * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
+ * (TG-2 routes the paired user's updates there by topic) every `everyMs`: free text goes to the lead, a reply to a
+ * message about a child to that child, a button answers or decides through the same once-only path as the TUI dialog,
+ * and `/status`, `/stop`, `/children`, `/goal` answer in the topic. What waited in the inbox when it attached is listed
+ * in the TUI, never acted on.
+ */
+
+export type RemoteAnswer =
+  | { kind: "question"; text: string }
+  | { kind: "lead"; text: string; index?: number }
+  | { kind: "approval"; yes: boolean }
+  | { kind: "gate"; action: "review" | "skip" | "lead" };
+
+/** What flock does for the topic (index.ts). Every call is the TUI's own path. */
+export type RemoteActions = {
+  /** Free text: a turn for the lead when idle, a steer while it works. */
+  steer(text: string): void;
+  /** A reply to a message about `child`: an order to it; a reason when it can't go. */
+  order(child: string, text: string): string | undefined;
+  /** An open item by its outbox ref; the first answer wins. */
+  /** `sent`: an answer for a question in a child's pane, which decides there (its note says who won). */
+  answer(ref: string, value: RemoteAnswer): "done" | "sent" | "already" | "unknown";
+  /** `/stop`: what happened. */
+  stop(): string;
+  status(): string;
+  children(): string;
+  goal(): string;
+};
+
+export type ConsumerOptions = {
+  client: BotClient;
+  dir: string;
+  sessionId: string;
+  chatId: number;
+  thread: () => number;
+  publisher: Publisher;
+  actions: RemoteActions;
+  /** The topic's pairing still holds (rv-33): otherwise nothing is acted on. */
+  holds: () => boolean;
+  refreshCard: () => Promise<void>;
+  notify: (message: string, type?: "info" | "warning" | "error") => void;
+  everyMs?: number;
+};
+
+const HELP = "Commands: /status · /stop · /children · /goal. Anything else you write goes to the lead; a reply to a message about a child goes to that child; a reply to a question answers it.";
+const PREFIX_KIND: Record<string, OutboxEntry["kind"]> = { q: "question", u: "lead", a: "approval", g: "gate" };
+const childOf = (entry: OutboxEntry) => (entry.kind === "question" ? entry.ref.slice(0, entry.ref.lastIndexOf("/")) : entry.kind === "event" ? entry.ref : undefined);
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * rv-36: Telegram text is the user's words, never one of flock's markers: a line opening with `[orchestrator` (what a
+ * child takes for the lead's envelope) gets a full-width bracket, and `__SUBAGENT_DONE_` (an exit marker) a zero-width
+ * break. Everything else is as written.
+ */
+export const inert = (text: string) => text.replace(/^\[(?=\s*orchestrator\b)/gim, "［").replace(/__SUBAGENT_DONE_/g, "_\u200b_SUBAGENT_DONE_");
+
+export class Consumer {
+  private readonly o: ConsumerOptions;
+  private timer?: ReturnType<typeof setInterval>;
+  private busy = false;
+  private stopped = false;
+  /**
+   * rv-36: the attach cutoff. An update the poller had already fetched when this session attached (update_id below the
+   * poller's offset then), or a message sent before it (`date`, in seconds), was meant for a session that wasn't
+   * there: listed, never run, even when a slow first poll brings it in later.
+   */
+  private cutoffId = 0;
+  private cutoffSec = 0;
+
+  constructor(options: ConsumerOptions) {
+    this.o = options;
+  }
+
+  /** Attach: set the cutoff, list what waited, then read the inbox every `everyMs`. */
+  start(): void {
+    if (this.timer || this.stopped) return;
+    this.cutoffSec = Math.floor(Date.now() / 1000);
+    try {
+      this.cutoffId = readJson<{ offset?: number }>(join(this.o.dir, "offset.json"))?.offset ?? 0;
+      this.listMissed(readInbox(this.o.sessionId, this.o.dir));
+    } catch (error) {
+      // Left unread: the first tick lists it (it is before the cutoff).
+      logLine(this.o.dir, `inbox read failed: ${(error as Error).message}`);
+    }
+    this.timer = setInterval(() => void this.tick(), this.o.everyMs ?? 500);
+    this.timer.unref?.();
+  }
+
+  /** For good: no tick starts, and no action of a tick under way runs from now on. */
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  /** Still allowed to act: not stopped, and the pairing still holds (checked right before every action). */
+  private live(): boolean {
+    return !this.stopped && this.o.holds();
+  }
+
+  private listMissed(updates: Update[]): void {
+    const texts = updates.map((update) => update.message?.text ?? (update.callback_query ? "(a button press)" : undefined)).filter((text): text is string => !!text);
+    if (!texts.length) return;
+    const lines = texts.slice(0, 5).map((text) => `  ${oneLine(text).slice(0, 80)}`);
+    this.o.notify([`Telegram: ${texts.length} message${texts.length === 1 ? "" : "s"} arrived while this session was closed (not acted on):`, ...lines, ...(texts.length > 5 ? [`  +${texts.length - 5} more`] : [])].join("\n"), "info");
+  }
+
+  /** Before the attach cutoff: see `cutoffId`. A button press has no date of its own: its update_id decides. */
+  private missed(update: Update): boolean {
+    const date = (update.message as { date?: number } | undefined)?.date;
+    return update.update_id < this.cutoffId || (typeof date === "number" && date < this.cutoffSec);
+  }
+
+  /** One read of the inbox; never two at once, and never a rejection (rv-36: a failed read is logged and retried). */
+  async tick(): Promise<void> {
+    if (this.busy || this.stopped) return;
+    this.busy = true;
+    try {
+      if (!this.o.holds()) return this.stop();
+      // A read that fails (its cursor write too) leaves the updates unread for the next tick.
+      const updates = readInbox(this.o.sessionId, this.o.dir);
+      const missed: Update[] = [];
+      for (const update of updates) {
+        if (!this.live()) break;
+        if (this.missed(update)) {
+          missed.push(update);
+          continue;
+        }
+        try {
+          await this.handle(update);
+        } catch (error) {
+          logLine(this.o.dir, `inbound update ${update.update_id} failed: ${(error as Error).message}`);
+        }
+      }
+      this.listMissed(missed);
+    } catch (error) {
+      logLine(this.o.dir, `inbox read failed: ${(error as Error).message}`);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async handle(update: Update): Promise<void> {
+    // Checked per update, against the files as they are now: the pairing (its user and chat) and this topic.
+    const pairing = readPairing(this.o.dir);
+    if (!pairing || !this.live() || pairing.chatId !== this.o.chatId) return;
+    if (threadOf(update) !== this.o.thread()) return logLine(this.o.dir, `inbound update ${update.update_id} ignored: not this session's topic`);
+    if (update.callback_query) return this.button(update, pairing.userId);
+    const message = update.message as (Update["message"] & { message_id: number; reply_to_message?: { message_id: number } }) | undefined;
+    if (!message?.text || message.from?.id !== pairing.userId || message.chat.id !== pairing.chatId) return;
+    // Receipts never hold up an action, and an action never waits for one (rv-36).
+    this.react(message.message_id, "👀");
+    const text = inert(message.text.trim());
+    // A reply to a question or to a message about a child is that, whatever it starts with (rv-36: `/tmp` is an answer).
+    const replyTo = message.reply_to_message?.message_id;
+    const entry = replyTo === undefined ? undefined : this.o.publisher.entryFor(replyTo);
+    if (entry?.open && (entry.kind === "question" || entry.kind === "lead")) {
+      const result = this.o.actions.answer(entry.ref, entry.kind === "question" ? { kind: "question", text } : { kind: "lead", text });
+      if (result === "done" || result === "sent") {
+        if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${oneLine(text).slice(0, 300)}` : `✓ answered in Telegram: ${oneLine(text).slice(0, 300)}`);
+        return this.react(message.message_id, "👍");
+      }
+      return this.o.publisher.say(result === "already" ? `already answered${entry.resolution ? `: ${entry.resolution}` : ""}` : "no longer waiting", message.message_id);
+    }
+    const child = entry && childOf(entry);
+    if (child) {
+      const problem = this.o.actions.order(child, text);
+      if (problem) return this.o.publisher.say(problem, message.message_id);
+      return this.react(message.message_id, "👍");
+    }
+    if (/^\/\w+(@\w+)?(\s|$)/.test(text)) return this.command(text, message.message_id);
+    this.o.actions.steer(text);
+    this.react(message.message_id, "👍");
+  }
+
+  /** A button: `q:`/`u:` a choice or `reply`, `a:` y/n, `g:` review/skip/lead (`user`: the TG-4 label's alias for lead). */
+  private async button(update: Update, userId: number): Promise<void> {
+    const query = update.callback_query as NonNullable<Update["callback_query"]> & { id: string; data?: string; message?: { message_id?: number; chat: { id: number } } };
+    if (query.from.id !== userId) return;
+    const answer = (text: string, alert = false) => this.o.client.call("answerCallbackQuery", { callback_query_id: query.id, text: text.slice(0, 200), show_alert: alert });
+    const match = /^([quag]):([0-9a-z]{1,16}):(\w+)$/.exec(query.data ?? "");
+    const entry = match ? this.o.publisher.entry(match[2]) : undefined;
+    // rv-36: the press must come from the very message the key was sent with, in this chat.
+    const same = !!entry && query.message?.message_id === entry.messageId && query.message?.chat.id === this.o.chatId;
+    if (!match || !entry || !same || entry.kind !== PREFIX_KIND[match[1]]) return void (await answer("no longer waiting", true));
+    if (!entry.open) return void (await answer(`already answered${entry.resolution ? `: ${entry.resolution}` : ""}`, true));
+    const [, prefix, , arg] = match;
+    let value: RemoteAnswer;
+    let said: string;
+    if (prefix === "q" || prefix === "u") {
+      if (arg === "reply") return void (await answer("reply to this message with your answer"));
+      const index = Number(arg);
+      const label = entry.options?.[index];
+      if (label === undefined) return void (await answer("no longer waiting", true));
+      value = prefix === "q" ? { kind: "question", text: label } : { kind: "lead", text: label, index };
+      said = label;
+    } else if (prefix === "a") {
+      value = { kind: "approval", yes: arg === "y" };
+      said = arg === "y" ? "yes" : "no";
+    } else {
+      const action = arg === "user" ? "lead" : arg;
+      if (action !== "review" && action !== "skip" && action !== "lead") return void (await answer("no longer waiting", true));
+      value = { kind: "gate", action };
+      said = action === "lead" ? "lead decides" : action;
+    }
+    if (!this.live()) return;
+    const result = this.o.actions.answer(entry.ref, value);
+    if (result === "done" || result === "sent") {
+      if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${said}` : `✓ answered in Telegram: ${said}`);
+      return void (await answer(result === "sent" ? `sent to its pane: ${said}` : `✓ ${said}`));
+    }
+    if (result === "unknown") this.o.publisher.done(entry.ref, "✗ no longer waiting");
+    const now = this.o.publisher.entry(match[2]);
+    await answer(result === "already" ? `already answered${now?.resolution ? `: ${now.resolution}` : ""}` : "no longer waiting", true);
+  }
+
+  private async command(text: string, messageId: number): Promise<void> {
+    const name = text.slice(1).split(/[\s@]/)[0].toLowerCase();
+    const { actions, publisher } = this.o;
+    if (name === "status") {
+      await this.o.refreshCard();
+      if (!this.live()) return;
+      return publisher.say(actions.status(), messageId);
+    }
+    if (name === "stop") return publisher.say(actions.stop(), messageId);
+    if (name === "children") return publisher.say(actions.children(), messageId);
+    if (name === "goal") return publisher.say(actions.goal(), messageId);
+    publisher.say(HELP, messageId);
+  }
+
+  /** A receipt, in the background: never awaited by an action. */
+  private react(messageId: number, emoji: string): void {
+    void this.o.client.call("setMessageReaction", { chat_id: this.o.chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }).catch((error) => logLine(this.o.dir, `reaction failed: ${(error as Error).message}`));
+  }
+}

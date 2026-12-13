@@ -85,7 +85,7 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     const [create] = calls("createForumTopic");
     assert.deepEqual(create.params, { chat_id: 42, name: "ABC-1 · api", icon_color: iconColor("/r/api") });
     const threadId = [...api.topics.keys()][0];
-    assert.deepEqual(readTopics(dir)[threadId], { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open" });
+    assert.deepEqual(readTopics(dir)[threadId], { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open", chatId: 42 });
     const saved = h.saves.at(-1)!;
     assert.equal(saved.threadId, threadId);
     assert.equal(saved.enabled, true);
@@ -435,7 +435,7 @@ describe("Telegram topic and pinned card (TG-3)", () => {
       await startTelegram(deps(h.host), ui);
       await sleep(200);
       assert.equal(api.requests.slice(before).filter((req) => req.method !== "getUpdates").length, 0);
-      assert.ok(existsSync(join(dir, "topics.json")));
+      assert.ok(existsSync(join(dir, "topics")));
     });
   });
 });

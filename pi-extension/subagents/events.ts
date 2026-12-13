@@ -186,7 +186,7 @@ export function messageEvent(message: Message): FlockEventInput | undefined {
       return { kind: "question", level: toUser ? "warn" : "info", child: name, re: d.id, text: `${who} ? asks ${toUser ? "YOU" : "the lead"} ${ids(d.id ?? "")}: ${d.question ?? ""}`, detail: d.question };
     }
     case "subagent_user_question":
-      if (d.state === "user-answered") return { kind: "answer", level: "info", child: name, re: d.id, text: `${who} ↳ you ${d.status === "cancelled" ? "cancelled" : "answered"} ${ids(d.id ?? "")} in its pane`, detail: d.question };
+      if (d.state === "user-answered") return { kind: "answer", level: "info", child: name, re: d.id, text: `${who} ↳ you ${d.status === "cancelled" ? "cancelled" : "answered"} ${ids(d.id ?? "")}${d.via === "lead" ? " from Telegram" : ""} in its pane`, detail: d.question };
       return { kind: "question", level: "warn", child: name, re: d.id, text: `${who} ? asks YOU in its pane ${ids(d.id ?? "")}: ${d.question ?? ""}`, detail: d.question };
     case "subagent_status": {
       const lines: string[] = Array.isArray(d.lines) && d.lines.length ? d.lines : content.split("\n").filter(Boolean);

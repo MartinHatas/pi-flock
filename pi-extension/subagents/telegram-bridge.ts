@@ -3,7 +3,7 @@ import { oneLine } from "./display.ts";
 import { flockEvents, type FlockEvent } from "./events.ts";
 import { eventQuip } from "./flair.ts";
 import { runningSubagents, type RunningSubagent } from "./state.ts";
-import { NOT_OPEN, type OpenQuestion } from "../telegram/publisher.ts";
+import { NOT_OPEN, PENDING_MARK, type OpenQuestion } from "../telegram/publisher.ts";
 
 /**
  * TG-4: what flock tells its Telegram topic, in flock's terms (index.ts wires it to `telegramOut`): the child
@@ -21,6 +21,10 @@ export function openUserQuestions(agents: Iterable<Pick<RunningSubagent, "name" 
     .map(([id, question]) => ({ ref: questionRef(agent.name, id), child: agent.name, question: question.question ?? id, options: question.options ?? [], freeText: true })));
 }
 
+/** rv-36: answers sent from Telegram to a child's pane, by ref: the child decides whether they won (its note says). */
+const paneAnswers = new Map<string, string>();
+export const notePaneAnswer = (ref: string, text: string) => void paneAnswers.set(ref, oneLine(text).slice(0, 300));
+
 /** How a question to you ended, from the flock event log: `✓ answered in TUI: v2`, `✗ cancelled in TUI`, … */
 export function settledText(ref: string, events: readonly FlockEvent[] = flockEvents()): string {
   const cut = ref.lastIndexOf("/");
@@ -28,7 +32,13 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
   const answer = events.findLast((event) => event.kind === "answer" && event.child === child && event.re === id);
   // Its answer event may come after: the message is edited again then (index.ts, onEventRecorded).
   if (!answer) return NOT_OPEN;
-  if (/ in its pane$/.test(answer.text)) return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
+  // rv-36: an answer Telegram sent to the child's pane is provisional until the child's note says who won.
+  if (paneAnswers.has(ref) && !/ in its pane$/.test(answer.text)) return `${PENDING_MARK} sent to its pane: ${paneAnswers.get(ref)}`;
+  if (/ in its pane$/.test(answer.text)) {
+    // rv-36: the child says which side won its pane's dialog; Telegram's answer text is the lead's to remember.
+    if (/ from Telegram in its pane$/.test(answer.text)) return `✓ answered in Telegram${paneAnswers.has(ref) ? `: ${paneAnswers.get(ref)}` : ""}`;
+    return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
+  }
   const text = oneLine(answer.detail ?? "").slice(0, 300);
   return `${/ ← lead: /.test(answer.text) ? "✓ answered by the lead" : "✓ answered in TUI"}${text ? `: ${text}` : ""}`;
 }
@@ -45,10 +55,10 @@ export function eventMessage(event: FlockEvent, events: readonly FlockEvent[] = 
 }
 
 /** rv-29: how the lead's own question (ask_user_question) ended, from its tool result. */
-export function leadAnswerText(result: { details?: { status?: string; picked?: Array<{ label: string }>; typed?: string } } | undefined, isError = false): string {
+export function leadAnswerText(result: { details?: { status?: string; picked?: Array<{ label: string }>; typed?: string; via?: string } } | undefined, isError = false): string {
   const details = result?.details;
   if (isError || !details?.status) return "✗ no longer waiting";
   if (details.status !== "answered") return "✗ cancelled in TUI";
   const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
-  return `✓ answered in TUI${answer ? `: ${answer}` : ""}`;
+  return `✓ answered in ${details.via === "telegram" ? "Telegram" : "TUI"}${answer ? `: ${answer}` : ""}`;
 }

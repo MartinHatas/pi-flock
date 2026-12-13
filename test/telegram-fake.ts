@@ -119,6 +119,9 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
       return ok(true);
     });
   }
+  // TG-5: reactions and button answers, recorded in `requests` like everything else.
+  handlers.set("setMessageReaction", () => ok(true));
+  handlers.set("answerCallbackQuery", () => ok(true));
   handlers.set("pinChatMessage", (params) => {
     const message = messages.get(params.message_id);
     if (!message) return bad("message to pin not found");

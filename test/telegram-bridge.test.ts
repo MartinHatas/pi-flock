@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { approvePane, askReview, setDialogTap } from "../pi-extension/subagents/approval.ts";
 import { onEventRecorded, recordEvent, type FlockEvent } from "../pi-extension/subagents/events.ts";
 import { restoreUserQuestions } from "../pi-extension/subagents/orders.ts";
-import { eventMessage, leadAnswerText, openUserQuestions, questionRef, settledText } from "../pi-extension/subagents/telegram-bridge.ts";
+import { eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText } from "../pi-extension/subagents/telegram-bridge.ts";
 import { NOT_OPEN } from "../pi-extension/telegram/publisher.ts";
 import { setEmoji } from "../pi-extension/subagents/flair.ts";
 import { telegramOut } from "../pi-extension/telegram/command.ts";
@@ -35,6 +35,16 @@ describe("TG-4: flock → topic", () => {
     assert.equal(settledText("api/q-2", answered("api ← lead: answer to question 2 · v1", "v1")), "✓ answered by the lead: v1");
     assert.equal(settledText("api/q-2", []), "✓ no longer open");
     assert.equal(settledText("a/b/q-2", [event({ kind: "answer", child: "a/b", re: "q-2", text: "a/b ↳ you answered question 2 in its pane" })]), "✓ answered in TUI");
+  });
+
+  it("rv-36: an answer sent to a child's pane stays provisional until its note says who won", () => {
+    notePaneAnswer("api/q-7", "v2 from the phone");
+    const sent = event({ kind: "answer", child: "api", re: "q-7", text: "api ← you: answer to question 7 · v2 from the phone", detail: "v2 from the phone" });
+    assert.equal(settledText("api/q-7", [sent]), "⏳ sent to its pane: v2 from the phone");
+    const lost = event({ kind: "answer", child: "api", re: "q-7", text: "api ↳ you answered question 7 in its pane" });
+    assert.equal(settledText("api/q-7", [sent, lost]), "✓ answered in TUI");
+    const won = event({ kind: "answer", child: "api", re: "q-7", text: "api ↳ you answered question 7 from Telegram in its pane" });
+    assert.equal(settledText("api/q-7", [sent, won]), "✓ answered in Telegram: v2 from the phone");
   });
 
   it("events become silent lines (Feed text and quip, plain), except a question to you and its answer", () => {

@@ -3,6 +3,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { askInPaneChoice, type DialogAnswer } from "./question-dialog.ts";
 import { oneLine } from "./display.ts";
+import { once, registerRemote, unregisterRemote } from "./remote.ts";
 
 type Option = { label: string; value: string; description?: string };
 type Picked = { index: number; label: string; value: string };
@@ -12,6 +13,8 @@ export type AskUserQuestionDetails = {
   status: "answered" | "cancelled";
   picked?: Picked[];
   typed?: string;
+  /** TG-5: answered from the session's Telegram topic (the model reads the same answer text). */
+  via?: "telegram";
 };
 
 const parameters = Type.Object({
@@ -72,19 +75,40 @@ export const askUserQuestionTool = {
     "Use multiSelect: true only when several options may apply together.",
   ],
   parameters,
-  async execute(_toolCallId: string, params: Static<typeof parameters>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) {
+  async execute(toolCallId: string, params: Static<typeof parameters>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) {
     // Print, JSON and RPC modes have no terminal dialog (RPC's `custom()` returns undefined): fail instead of hanging.
     if (!ctx?.hasUI || ctx.mode !== "tui") {
       throw new Error("ask_user_question needs Pi's interactive terminal UI; no user can answer in this mode. Decide yourself and say what you assumed, or ask in your reply.");
     }
     const options = normalize(params.options);
-    const answer = await askInPaneChoice(ctx.ui, {
-      id: "question", // title: `? QUESTION FOR YOU`
-      question: params.question,
-      ...(params.details?.trim() ? { details: params.details } : {}),
-      ...(options.length ? { options, ...(params.multiSelect ? { multiSelect: true } : {}) } : {}),
-    }, signal);
-    const details = resultDetails(params, options, answer);
+    // TG-5: the session's Telegram topic may answer it too (ref lead/<toolCallId>); the first answer wins.
+    const ref = `lead/${toolCallId}`;
+    const remote = new AbortController();
+    const decision = once();
+    let fromTelegram: DialogAnswer | undefined;
+    registerRemote(ref, { answer: (value) => {
+      if (value.kind !== "lead" || !decision.take()) return false;
+      const picked = value.index !== undefined && options[value.index] ? [value.index] : [];
+      fromTelegram = { picked, ...(picked.length ? {} : { typed: value.text }), text: value.text } as DialogAnswer;
+      remote.abort();
+      ctx.ui.notify?.(`Question answered in Telegram: ${oneLine(value.text)}`, "info");
+      return true;
+    } });
+    let answer: DialogAnswer | undefined;
+    try {
+      answer = await askInPaneChoice(ctx.ui, {
+        id: "question", // title: `? QUESTION FOR YOU`
+        question: params.question,
+        ...(params.details?.trim() ? { details: params.details } : {}),
+        ...(options.length ? { options, ...(params.multiSelect ? { multiSelect: true } : {}) } : {}),
+      }, signal ? AbortSignal.any([signal, remote.signal]) : remote.signal);
+    } finally {
+      unregisterRemote(ref);
+    }
+    // A dialog that returned an answer was answered in the TUI (Telegram's answer closes it with none).
+    decision.take();
+    if (answer === undefined && fromTelegram) answer = fromTelegram;
+    const details = { ...resultDetails(params, options, answer), ...(fromTelegram && answer === fromTelegram ? { via: "telegram" as const } : {}) };
     return { content: [{ type: "text" as const, text: answerText(details) }], details };
   },
   renderCall(args: any, theme: any) {
