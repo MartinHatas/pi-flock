@@ -36,6 +36,7 @@ import { PALETTE, reducedMotion, type ReportedStep, type ReviewPhase } from "./p
 import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
+import { registerChildShellTimeout } from "./child-shell-timeout.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, modelErrorText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { cardTitle, childPhase, createBorderSpinner, nextStep, readPhase, reviewCard, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
@@ -579,6 +580,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   forwardActivityEvents(pi, recorder);
+  registerChildShellTimeout(pi);
 
   // UX2-11: the model reads `[orchestrator info m-N]`; the pane shows a plain heading and the text unchanged.
   pi.registerMessageRenderer("orchestrator_info", (message, options, theme) => {
