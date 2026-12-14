@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-14
+
 ## [0.14.0] - 2026-12-14
 
 - Mini App (wo-4): opening the app no longer runs into the relay's GET limit (`429`s on session and artifact reads). The relay's per-user GET limit is a token bucket: 30 at once, refilled 10 a second (`Retry-After: 1` on `429`). The app's reads share one request when identical and in flight, fetch at most 3 session snapshots at a time, load only the sessions on screen (those that need you, the opened one; every online one on Feed and Settings) and the rest when shown, and ask a `429` again after its `Retry-After` (else a doubling backoff) for up to 10 s before it shows as an error. Redeploy the relay.
