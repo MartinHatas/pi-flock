@@ -19,7 +19,8 @@ export const LAUNCH_NAME = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 
 export type LaunchTemplate = { id: string; label: string; sections: Partial<Record<LaunchSection, string>> };
 /** What the snapshot offers the form; `cwds[].path` is `…/<basename>`, never a path. */
-export type LaunchOptions = { profiles: Array<{ name: string; description?: string }>; cwds: Array<{ path: string; key: string }>; templates: LaunchTemplate[] };
+/** rv-53 `profiles[].worktree`: it can work in a worktree (a persistent profile); absent: it can't. */
+export type LaunchOptions = { profiles: Array<{ name: string; description?: string; worktree?: true }>; cwds: Array<{ path: string; key: string }>; templates: LaunchTemplate[] };
 export type LaunchRequest = { profile: string; cwdKey: string; worktree: boolean; name?: string; task: string };
 
 export const LAUNCH_TEMPLATES: LaunchTemplate[] = [

@@ -15,14 +15,19 @@ export type LaunchDraft = {
 const EMPTY = Object.fromEntries(LAUNCH_SECTIONS.map((name) => [name, ""])) as Record<LaunchSection, string>;
 /** A worktree by default for the repo profile (one checkout per child); off for the others. */
 const worktreeFor = (profile: string) => profile === "repo";
+/** rv-53: the profile can work in a worktree (a persistent one: the snapshot says so). Unknown profiles: no. */
+export const canWorktree = (profile: string, options?: LaunchOptions) => (options ? !!options.profiles.find((item) => item.name === profile)?.worktree : profile === "repo");
 
 /** A fresh draft: `repo` when offered (else the first profile), the first dir, a blank work order. */
 export function newDraft(options: LaunchOptions): LaunchDraft {
   const profile = options.profiles.find((item) => item.name === "repo")?.name ?? options.profiles[0]?.name ?? "";
-  return { profile, cwdKey: options.cwds[0]?.key ?? "", worktree: worktreeFor(profile), worktreeTouched: false, name: "", template: "blank", sections: { ...EMPTY } };
+  return { profile, cwdKey: options.cwds[0]?.key ?? "", worktree: worktreeFor(profile) && canWorktree(profile, options), worktreeTouched: false, name: "", template: "blank", sections: { ...EMPTY } };
 }
 
-export const setProfile = (draft: LaunchDraft, profile: string): LaunchDraft => ({ ...draft, profile, worktree: draft.worktreeTouched ? draft.worktree : worktreeFor(profile) });
+/** rv-53: a profile without worktrees drops the switch, whatever was set before; `options`: what the snapshot says it supports. */
+export const setProfile = (draft: LaunchDraft, profile: string, options?: LaunchOptions): LaunchDraft => ({
+  ...draft, profile, worktree: !canWorktree(profile, options) ? false : draft.worktreeTouched ? draft.worktree : worktreeFor(profile),
+});
 
 /** A template's sections replace the work order (the app asks first when something is written: `dirty`). */
 export const applyTemplate = (draft: LaunchDraft, template: LaunchTemplate): LaunchDraft => ({ ...draft, template: template.id, sections: { ...EMPTY, ...template.sections } });
@@ -36,6 +41,7 @@ export function launchFormView(draft: LaunchDraft, options: LaunchOptions, taken
   const problems = [
     ...(!options.profiles.some((item) => item.name === draft.profile) ? ["Pick a profile."] : []),
     ...(!options.cwds.some((item) => item.key === draft.cwdKey) ? ["Pick a working dir."] : []),
+    ...(draft.worktree && !canWorktree(draft.profile, options) ? [`${draft.profile} can't work in a worktree: turn it off.`] : []),
     ...(name && !LAUNCH_NAME.test(name) ? ["The name: lowercase letters, digits, dots, dashes or underscores, at most 48."] : []),
     ...(name && taken.some((other) => other.toLowerCase() === name.toLowerCase()) ? [`A child is already named ${name}: pick another name.`] : []),
     ...(!draft.sections.Goal.trim() ? ["The Goal is required."] : []),
@@ -73,4 +79,28 @@ export function launchFollowUp(track: LaunchTrack, snapshot: Pick<Snapshot, "chi
   const child = snapshot?.children.find((row) => (track.name ? row.name.toLowerCase() === track.name.toLowerCase() : !known.has(row.name.toLowerCase()) && row.profile === track.profile));
   if (child) return { state: "launched", child: child.name };
   return now - track.at > LAUNCH_FOLLOW_MS ? { state: "late" } : { state: "waiting" };
+}
+
+/** A tracked request, as the session shows it: `sent` once Pi took it, then how it follows up. */
+export type LaunchRow = LaunchTrack & { key: string; sent: boolean; follow?: ReturnType<typeof launchFollowUp> };
+/** How long a request shows on its session. */
+export const LAUNCH_TRACK_KEEP_MS = 30 * 60_000;
+/**
+ * rv-53: the app's launch requests by session. Completion is recorded when the action's result comes in (`result`, from
+ * the action handler), whatever screen is up: the action itself is let go a few seconds after it settles.
+ */
+export class LaunchTracks {
+  private readonly bySession = new Map<string, Array<LaunchTrack & { key: string; sent: boolean }>>();
+  add(sessionId: string, track: LaunchTrack & { key: string }): void {
+    this.bySession.set(sessionId, [...(this.bySession.get(sessionId) ?? []).filter((item) => track.at - item.at < LAUNCH_TRACK_KEEP_MS), { ...track, sent: false }]);
+  }
+  /** An action's status: a request's `done` is kept. */
+  result(key: string, status: string): void {
+    if (status !== "done") return;
+    for (const tracks of this.bySession.values()) for (const track of tracks) if (track.key === key) track.sent = true;
+  }
+  rows(sessionId: string, snapshot: Pick<Snapshot, "children"> | undefined, now: number): LaunchRow[] {
+    return (this.bySession.get(sessionId) ?? []).filter((track) => now - track.at < LAUNCH_TRACK_KEEP_MS)
+      .map((track) => ({ ...track, ...(track.sent ? { follow: launchFollowUp(track, snapshot, now) } : {}) }));
+  }
 }

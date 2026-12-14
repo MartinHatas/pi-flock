@@ -3,7 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, relayGet, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
-import { applyTemplate, launchBody, launchConfirmText, launchFollowUp, launchFormView, newDraft, setProfile, type LaunchDraft, type LaunchTrack } from "./launch.ts";
+import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
 import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
@@ -418,6 +418,8 @@ const actions = new ActionClient({
   uuid,
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
+    // rv-53: a launch request's completion is kept here, whatever screen is up (the action goes 6 s after it settles).
+    launchTracks.result(key, now.status);
     // MA-7: the last action's round-trip, from its first send to done (Pi ran it and said so).
     if (now.status === "sending" && !sentAt.has(now.id)) sentAt.set(now.id, Date.now());
     if (now.status === "done" && before !== "done" && sentAt.has(now.id)) {
@@ -945,9 +947,8 @@ function openRemote(key: string): void {
 // ── MA-8: launch a child, through the lead (launch.ts: the form's model) ──
 /** The form's drafts, by session (until sent or the app closes); the requests on their way, by session. */
 const launchDrafts = new Map<string, LaunchDraft>();
-/** `sent`: Pi took it (done): its outcome line goes after a while, the follow-up stays. */
-const launchTracks = new Map<string, Array<LaunchTrack & { key: string; sent?: boolean }>>();
-const LAUNCH_TRACK_KEEP_MS = 30 * 60_000;
+/** rv-53: completion recorded by the action handler (actions' onChange), not by a render. */
+const launchTracks = new LaunchTracks();
 function launchOptionsOf(id: string): LaunchOptions | undefined {
   return state.sessions.get(id)?.data?.launch;
 }
@@ -980,8 +981,9 @@ function launchScreen(route: Extract<Route, { view: "launch" }>): HTMLElement[] 
     h("section", { class: "card launch-form", "aria-label": "New child", "data-key": "form" },
       field("launch-profile", "Profile", h("select", { id: "launch-profile", class: "field", "data-launch": "profile" }, options.profiles.map((profile) => h("option", { value: profile.name }, profile.description ? `${profile.name} — ${profile.description}` : profile.name)))),
       field("launch-cwd", "Working dir", h("select", { id: "launch-cwd", class: "field", "data-launch": "cwd" }, options.cwds.map((cwd) => h("option", { value: cwd.key }, cwd.path))), "The session's recent dirs; the lead sees the real path."),
-      h("button", { class: "switch-row", role: "switch", "aria-checked": String(draft.worktree), "data-act": "launch-worktree", "data-key": "worktree" },
+      h("button", { class: "switch-row", role: "switch", "aria-checked": String(draft.worktree), "data-act": "launch-worktree", "data-key": "worktree", disabled: !canWorktree(draft.profile, options) && !draft.worktree, "aria-describedby": "worktree-help" },
         h("span", {}, "In a new worktree"), h("span", { class: `toggle${draft.worktree ? " on" : ""}`, "aria-hidden": "true" })),
+      h("p", { class: "hint", id: "worktree-help", "data-key": "worktree-help" }, canWorktree(draft.profile, options) ? "A checkout of its own, from committed HEAD." : `${draft.profile} works where it's started: no worktree.`),
       field("launch-name", "Name (optional)", h("input", { id: "launch-name", class: "field", "data-launch": "name", maxlength: "48", autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "lowercase, e.g. odds-fix" })),
       h("div", { class: "launch-field", "data-key": "templates" }, h("p", { class: "field-label", id: "tpl-label" }, "Template"),
         h("div", { class: "filter-row", role: "group", "aria-labelledby": "tpl-label" }, options.templates.map((template) =>
@@ -1022,7 +1024,7 @@ root.addEventListener("input", (event) => {
   const el = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   const what = el.dataset?.launch;
   if (!what) return;
-  if (what === "profile") editLaunch((draft) => setProfile(draft, el.value));
+  if (what === "profile") editLaunch((draft) => setProfile(draft, el.value, launchOptionsOf(top().view === "launch" ? (top() as { id: string }).id : "")));
   else if (what === "cwd") editLaunch((draft) => ({ ...draft, cwdKey: el.value }), false);
   else if (what === "name") editLaunch((draft) => ({ ...draft, name: el.value }), false);
   else if (what === "section") editLaunch((draft) => ({ ...draft, sections: { ...draft.sections, [el.dataset.section as LaunchSection]: el.value } }), false);
@@ -1042,18 +1044,17 @@ async function sendLaunch(): Promise<void> {
   const key = `${id}:launch:${Date.now()}`;
   const said = `launch request (${draft.profile})`;
   void act(key, id, body, said, undefined, texts);
-  launchTracks.set(id, [...(launchTracks.get(id) ?? []).filter((track) => Date.now() - track.at < LAUNCH_TRACK_KEEP_MS), { key, profile: draft.profile, ...(body.name ? { name: body.name } : {}), at: Date.now(), known: snapshot.children.map((child) => child.name) }]);
+  launchTracks.add(id, { key, profile: draft.profile, ...(body.name ? { name: body.name } : {}), at: Date.now(), known: snapshot.children.map((child) => child.name) });
   launchDrafts.delete(id);
   back();
 }
 /** The session's requests on their way: the action's outcome, then whether the lead launched it. */
 function launchTracksView(id: string, snapshot: Snapshot): HTMLElement | null {
-  const tracks = (launchTracks.get(id) ?? []).filter((track) => Date.now() - track.at < LAUNCH_TRACK_KEEP_MS);
+  const tracks = launchTracks.rows(id, snapshot, Date.now());
   if (!tracks.length) return null;
   return h("div", { class: "stack launch-tracks", "data-key": "launch-tracks" }, tracks.map((track) => {
     const pending = actions.tracked.get(track.key);
-    if (pending?.status === "done") track.sent = true;
-    const follow = track.sent ? launchFollowUp(track, snapshot, Date.now()) : undefined;
+    const follow = track.follow;
     return h("section", { class: "card launch-track", "aria-label": "Launch request", "data-key": track.key },
       h("p", { class: "launch-track-title" }, `🚀 Launch request · ${track.profile}${track.name ? ` · ${track.name}` : ""}`),
       pending ? pendingLine(track.key) : track.sent ? h("p", { class: "hint", "data-key": "sent" }, "✓ sent to the lead") : null,
@@ -2061,7 +2062,12 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "open-remote": () => go({ view: "remote" }),
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
-  "launch-worktree": () => editLaunch((draft) => ({ ...draft, worktree: !draft.worktree, worktreeTouched: true })),
+  "launch-worktree": () => editLaunch((draft) => {
+    const route = top();
+    // rv-53: only for a profile that can have one (the switch is off and disabled otherwise).
+    if (!draft.worktree && !canWorktree(draft.profile, route.view === "launch" ? launchOptionsOf(route.id) : undefined)) return draft;
+    return { ...draft, worktree: !draft.worktree, worktreeTouched: true };
+  }),
   "launch-template": async (el) => {
     const route = top();
     const options = route.view === "launch" ? state.sessions.get(route.id)?.data?.launch : undefined;

@@ -17,7 +17,8 @@ import { scrubBlock } from "./miniapp-snapshot.ts";
 
 /** A session entry left at input time: where a user message came from, by a digest of its text (not the text). */
 export const MESSAGE_SOURCE_ENTRY = "flock-message-source";
-export type MessageSourceMarker = { v: 1; source: "tui" | "telegram" | "miniapp"; digest: string };
+/** rv-53 `display`: what the app shows instead of the text (a launch request without its local path). */
+export type MessageSourceMarker = { v: 1; source: "tui" | "telegram" | "miniapp"; digest: string; display?: string };
 const digest = (text: string) => createHash("sha256").update(text.trim()).digest("hex").slice(0, 16);
 export const sourceMarker = (text: string, source: MessageSourceMarker["source"]): MessageSourceMarker => ({ v: 1, source, digest: digest(text) });
 
@@ -51,7 +52,10 @@ export function conversationItems(branch: readonly Entry[]): ConversationItem[] 
       const text = partsText(content);
       // Its own marker only, used once: unvouched text (an expansion, an injected or generated prompt) stays here.
       const mine = text ? markers.findIndex((marker) => marker.digest === digest(text)) : -1;
-      if (mine >= 0) items.push({ at, role: "user", source: markers.splice(mine, 1)[0].source, text });
+      if (mine >= 0) {
+        const marker = markers.splice(mine, 1)[0];
+        items.push({ at, role: "user", source: marker.source, text: typeof marker.display === "string" ? marker.display : text });
+      }
     } else if (message.role === "assistant" && message.stopReason === "stop") {
       const text = partsText(content);
       if (text) items.push({ at, role: "lead", text });

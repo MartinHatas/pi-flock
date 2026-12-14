@@ -136,7 +136,9 @@ import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
 import { NOT_OPEN } from "../telegram/publisher.ts";
 import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
-import { launchBlock, launchDirs, launchMessage, launchProfiles, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
+import { launchBlock, launchDirs, launchMessage, launchProfiles, PendingLaunches, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
+/** rv-53: the app's launch requests delivered to the lead, until a launch takes them. */
+const pendingLaunches = new PendingLaunches();
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
@@ -297,7 +299,8 @@ function launchChoices(ctx: ExtensionContext): LaunchChoices {
   });
   return {
     profiles: launchProfiles(discoverAgentDefinitions(), statusConfig.telegramMiniAppLaunchProfiles),
-    dirs: launchDirs([ctx.cwd ?? process.cwd(), ...[...runningSubagents.values()].filter((child) => !child.review).map((child) => child.sourceCwd ?? child.cwd), ...closed.reverse()]),
+    // rv-53: keyed by this session too (the snapshot's sessionId): another session's key is none here.
+    dirs: launchDirs([ctx.cwd ?? process.cwd(), ...[...runningSubagents.values()].filter((child) => !child.review).map((child) => child.sourceCwd ?? child.cwd), ...closed.reverse()], undefined, ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`),
   };
 }
 /** MA-7: this Pi for the app's Health: pi-flock's version and proto, the lead's model and context use (unknown: left out). */
@@ -522,7 +525,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       pi: piInfo(ctx),
-      ...(telegramRemote ? { launch: launchBlock(launchChoices(ctx)) } : {}),
+      // rv-53: only where the lead can launch (flock on).
+      ...(telegramRemote && isOrchestrating() ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET, ...doorSecrets].filter((secret): secret is string => !!secret),
     });
@@ -910,7 +914,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
             intent: params.intent, clone: params.repo?.trim(), clonePath: clone?.path, empty, isolate, readFirst,
             branch: params.branch ?? `pi-intent/${worktreeSlug(params.name)}-<id>`,
             model: launchModelLine(launchModel, ctx.model), modelNotes: launchModel.notes,
-          }), params.task, launchAutoSpawn(), pi.events);
+          }), params.task, launchAutoSpawn() && !pendingLaunches.waiting(), pi.events);
+          // rv-53: the launch that answers an app request takes it (approved or not); while one waits, autospawn never skips the approval.
+          const asked = params as Parameters<typeof resolveSubagentPaths>[0] & { agent: string; name?: string };
+          pendingLaunches.take({ profile: asked.agent, dir: cwd ?? canonicalDir(resolveSubagentPaths(asked, spawnDefs).effectiveCwd ?? ctx.cwd), name: asked.name });
           if (approvedTask === undefined) {
             return { content: [{ type: "text", text: "Child launch not approved. No pane or worktree created." }], details: { error: "approval required" } };
           }
@@ -1152,7 +1159,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return { content: [{ type: "text" as const, text: err }], details: { error: err } };
     }
 
-    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: goalNotes(ctx), autoSpawn: launchAutoSpawn() }, _signal);
+    return resumeSubagent(pi, ctx, requestedName, { message: params.message, readFirst: goalNotes(ctx), autoSpawn: launchAutoSpawn() && !pendingLaunches.waiting() }, _signal);
   }
 
   // ── subagent_message tool ──
@@ -1677,14 +1684,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // MA-8: the app asks the lead to launch a child: checked against this session's own lists, then the operator's
     // message to the lead (marked as from the app, as a steer); the lead decides and calls `subagent` itself.
     launchRequest: (request) => {
+      // rv-53: only a lead that can launch (flock on: its subagent tool).
+      if (!isOrchestrating()) return { error: "flock is off in this session: the lead can't launch children (/fl on first)" };
       const resolved = resolveLaunch(request, launchChoices(ctx));
       if ("error" in resolved) return { error: resolved.error };
       if (request.name) {
         const taken = takenNameError(request.name, registryNames(ctx));
         if (taken) return { error: taken };
       }
-      const text = launchMessage(request, resolved);
-      pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(text, "miniapp"));
+      const { text, display } = launchMessage(request, resolved);
+      // rv-53: the app shows the request with the dir's label (its path stays here); the launch that answers it asks for approval.
+      pi.appendEntry(MESSAGE_SOURCE_ENTRY, { ...sourceMarker(text, "miniapp"), display });
+      pendingLaunches.add({ profile: resolved.profile, dir: resolved.dir.dir, ...(request.name ? { name: request.name } : {}) });
       pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
       ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
       return { label: resolved.dir.path };
