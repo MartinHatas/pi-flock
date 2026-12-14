@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createRelay } from "../miniapp/relay/server.ts";
 import { ActionClient } from "../miniapp/web/actions.ts";
-import { pendingView } from "../miniapp/web/model.ts";
+import { fullReplyView, pendingView } from "../miniapp/web/model.ts";
 import { BOT_ID, initData, publicKey, snapshot, USER } from "./miniapp-fixtures.ts";
 
 const SECRET = "relay-secret-for-the-app-client-test";
@@ -96,5 +96,70 @@ describe("the app's action client (rv-43)", () => {
     app.apply({ sessionId: "lead-1", id, status: "done", message: "🛑 Stopped" });
     app.apply({ sessionId: "lead-1", id, status: "picked" });
     assert.deepEqual([app.tracked.get("k")!.status, app.tracked.get("k")!.message], ["done", "🛑 Stopped"]);
+  });
+  describe("rv-52: an artifact fetch asked again by a tap", () => {
+    const FETCH = { kind: "fetch", what: "conversation", eventAt: 1_797_000_000_001 } as const;
+    /** A client that counts its action POSTs; `lose`: the first POST's answer never arrives (the relay got it). */
+    const counted = (lose = false) => {
+      const posts: string[] = [];
+      const app = client((async (url: string | URL | Request, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(JSON.parse(String(init.body)).id);
+        const response = await fetch(url, init);
+        if (lose && init?.method === "POST") {
+          lose = false;
+          throw new TypeError("network connection was lost");
+        }
+        return response;
+      }) as typeof globalThis.fetch);
+      return { app, posts };
+    };
+
+    it("Pi is done and the artifact is still downloading (slow): a second tap sends nothing, the button stays Loading…, and the old download never clears a newer entry", async () => {
+      const { app, posts } = counted();
+      await app.send("fetch:full", "lead-1", FETCH, "conversation");
+      const [action] = (await (await pi("/actions?wait=0")).json()).actions;
+      await pi(`/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ status: "done", message: "artifact-1" }) });
+      app.apply({ sessionId: "lead-1", id: action.id, status: "done", message: "artifact-1" });
+      // The download it started hasn't settled yet: the key is still that fetch's.
+      const first = app.tracked.get("fetch:full")!;
+      assert.deepEqual(fullReplyView(first, undefined), { label: "Loading…", loading: true });
+      assert.equal(await app.askAgain("fetch:full"), "busy");
+      assert.equal(app.tracked.get("fetch:full"), first, "kept, not dropped");
+      assert.deepEqual(posts, [first.id], "no second action");
+      // Its download settles after something else took the key: only its own entry goes.
+      await app.send("fetch:full", "lead-1", FETCH, "conversation");
+      const newer = app.tracked.get("fetch:full")!;
+      app.release("fetch:full", first.id);
+      assert.equal(app.tracked.get("fetch:full"), newer, "the newer entry stays");
+      app.release("fetch:full", newer.id);
+      assert.equal(app.tracked.has("fetch:full"), false);
+    });
+
+    it("its POST's answer was lost: the tap sends the same id again (the relay keeps one action), and a done one comes back with its artifact", async () => {
+      const { app, posts } = counted(true);
+      await app.send("fetch:full", "lead-1", FETCH, "conversation");
+      const lost = app.tracked.get("fetch:full")!;
+      assert.equal(lost.status, "failed");
+      assert.deepEqual(fullReplyView(lost, undefined).loading, false, "Try again shows");
+      // Pi took it and built it meanwhile.
+      const [action] = (await (await pi("/actions?wait=0")).json()).actions;
+      assert.equal(action.id, lost.id);
+      await pi(`/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ status: "done", message: "artifact-1" }) });
+      assert.equal(await app.askAgain("fetch:full"), "retried");
+      assert.deepEqual(posts, [lost.id, lost.id], "the original id, twice");
+      const again = app.tracked.get("fetch:full")!;
+      assert.deepEqual([again.id, again.status, again.message], [lost.id, "done", "artifact-1"], "its artifact id, to download");
+      assert.deepEqual((await (await pi("/actions?wait=0")).json()).actions, [], "nothing queued twice");
+    });
+
+    it("a settled one that didn't work (expired, rejected, error, unknown) is let go: the tap asks afresh", async () => {
+      const { app } = counted();
+      await app.send("fetch:full", "lead-1", FETCH, "conversation");
+      const { id } = app.tracked.get("fetch:full")!;
+      app.apply({ sessionId: "lead-1", id, status: "expired" });
+      assert.equal(await app.askAgain("fetch:full"), "free");
+      assert.equal(app.tracked.has("fetch:full"), false);
+      assert.equal(await app.askAgain("nothing-here"), "free");
+    });
   });
 });

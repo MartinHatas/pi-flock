@@ -9,7 +9,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryText
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -334,6 +334,13 @@ function fetchConversation(sessionId: string, before?: number): void {
   store.retry(key);
   void actions.send(key, sessionId, fetchBody({ what: "conversation", child: "", ...(before ? { eventAt: before } : {}) }), "conversation");
 }
+/** rv-52: a tap asks for a fetch again (actions.ts askAgain); true: nothing holds its key, send a new one. */
+async function askAgain(key: string): Promise<boolean> {
+  const plan = await actions.askAgain(key);
+  if (plan !== "busy") store.retry(key);
+  render();
+  return plan === "free";
+}
 /** rv-45 4: what the conversation still needs: its first page, else the next page of a gap (from its cursor). */
 function syncConversation(sessionId: string): void {
   const known = state.conversation.get(sessionId);
@@ -428,7 +435,7 @@ const actions = new ActionClient({
     }
     // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
     if (key.startsWith("fetch:")) {
-      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what, (now.body as { eventAt?: number }).eventAt);
+      if (now.status === "done" && before !== "done") void loadArtifact(key, now.id, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what, (now.body as { eventAt?: number }).eventAt);
       else if (now.status === "rejected" || now.status === "error") haptic("error");
       return render();
     }
@@ -463,12 +470,12 @@ const store = new ArtifactStore();
 const fetchBody = (spec: Spec): ActionBody => (spec.what === "conversation" ? { kind: "fetch", what: "conversation", ...(spec.eventAt ? { eventAt: spec.eventAt } : {}) } : { kind: "fetch", ...spec, what: spec.what });
 
 /** The fetch is done: its artifact from the relay; a failed download is an error (Try again), a 404 asks Pi again once. */
-async function loadArtifact(key: string, sessionId: string, artifactId: string, what: Spec["what"], before?: number): Promise<void> {
+async function loadArtifact(key: string, actionId: string, sessionId: string, artifactId: string, what: Spec["what"], before?: number): Promise<void> {
   await store.download(key, what, () => api<Artifact>(`sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`));
   const page = what === "conversation" ? store.get(key, "conversation") as ConversationArtifact | undefined : undefined;
   if (page) addConversation(sessionId, page, before);
-  // Settled either way: a new fetch (refetch, Try again) starts from a fresh action.
-  actions.drop(key);
+  // Settled either way: a new fetch (refetch, Try again) starts from a fresh action. rv-52: only this fetch's own entry.
+  actions.release(key, actionId);
   render();
 }
 
@@ -1443,7 +1450,8 @@ function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLEle
   const gapKey = known?.gap ? conversationKey(sessionId, known.gap.cursor) : "";
   const earlierKey = earliest ? conversationKey(sessionId, earliest) : "";
   const keys = [latestKey, earlierKey, gapKey].filter(Boolean);
-  const loading = (key: string) => actions.tracked.has(key) && !pendingView(actions.tracked.get(key)!).settled;
+  // rv-52: done with its page still downloading is loading too.
+  const loading = (key: string) => fullReplyView(actions.tracked.get(key), undefined).loading;
   const lost = keys.map((key) => actions.tracked.get(key)).find((item) => item && pendingView(item).settled && item.status !== "done");
   const failed = keys.map((key) => store.error(key)).find(Boolean) ?? (lost ? fetchProgress(lost.status, "conversation", lost.message).text : undefined);
   const retry = (cls: string) => h("button", { class: cls, "data-act": "lead-retry", "data-id": sessionId, "data-at": earliest }, "Try again");
@@ -1465,8 +1473,10 @@ function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLEle
         group.stamp && h("p", { class: "chat-stamp" }, h("time", {}, group.stamp)),
         group.bubbles.map((bubble) => {
           const cut = items.find((item) => `${item.role}:${item.at}` === bubble.key)?.cut;
+          const more = cut ? fullReplyView(actions.tracked.get(full(bubble.at)), store.error(full(bubble.at))) : undefined;
           return h("div", { class: "bubble md", "data-key": bubble.key }, blocksView(bubble.blocks),
-            cut && h("button", { class: "link bubble-more", "data-act": "lead-full", "data-id": sessionId, "data-at": bubble.at, disabled: loading(full(bubble.at)) }, loading(full(bubble.at)) ? "Loading…" : "Show full reply"));
+            more?.failed && h("p", { class: "hint", role: "status" }, `Couldn't load the full reply: ${more.failed}`),
+            more && h("button", { class: "link bubble-more", "data-act": "lead-full", "data-id": sessionId, "data-at": bubble.at, disabled: more.loading }, more.label));
         }),
         h("p", { class: "chat-meta" }, group.side === "left" ? "Lead" : ["You", group.tag && h("span", { class: "chat-tag" }, ` · ${group.tag}`)]))),
       shown.map((bubble) => h("li", { class: `chat-group chat-right chat-out chat-${bubble.state}`, "data-key": bubble.key },
@@ -1904,17 +1914,20 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (el.dataset.seg === "lead") leadToBottom = true;
     replace({ ...route, seg: el.dataset.seg as Segment });
   },
-  "lead-earlier": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at)),
+  "lead-earlier": async (el) => {
+    const before = Number(el.dataset.at);
+    if (await askAgain(conversationKey(el.dataset.id!, before))) fetchConversation(el.dataset.id!, before);
+  },
   // rv-45 5: a cut preview's whole text: the page before just after it holds it.
-  "lead-full": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at) + 1),
-  "lead-retry": (el) => {
+  "lead-full": async (el) => {
+    const before = Number(el.dataset.at) + 1;
+    if (await askAgain(conversationKey(el.dataset.id!, before))) fetchConversation(el.dataset.id!, before);
+  },
+  "lead-retry": async (el) => {
     const id = el.dataset.id!;
     // rv-45 4: the failed page again, from where it was (the first, Load earlier's, or the gap's cursor).
     const gap = state.conversation.get(id)?.gap;
-    for (const key of [conversationKey(id), ...(el.dataset.at ? [conversationKey(id, Number(el.dataset.at))] : []), ...(gap ? [conversationKey(id, gap.cursor)] : [])]) {
-      actions.drop(key);
-      store.retry(key);
-    }
+    await Promise.all([conversationKey(id), ...(el.dataset.at ? [conversationKey(id, Number(el.dataset.at))] : []), ...(gap ? [conversationKey(id, gap.cursor)] : [])].map(askAgain));
     syncConversation(id);
     render();
   },
@@ -1996,11 +2009,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   "open-diff": (el) => go({ view: "diff", id: el.dataset.id!, child: el.dataset.child!, commit: el.dataset.commit! }),
   "open-report": (el) => go({ view: "report", id: el.dataset.id!, child: el.dataset.child!, at: Number(el.dataset.at) }),
-  refetch: (el) => {
-    actions.drop(el.dataset.keyRef!);
-    store.retry(el.dataset.keyRef!);
-    render();
-  },
+  // rv-52: a free key is fetched afresh by its view (artifactFor).
+  refetch: (el) => void askAgain(el.dataset.keyRef!),
   jump: (el) => {
     haptic("selection");
     document.getElementById(el.dataset.target!)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });

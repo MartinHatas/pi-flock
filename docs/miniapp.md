@@ -133,13 +133,13 @@ Sessions offline for 24 h are dropped. M2 [adds actions](#actions-m2) as new pat
 
 ## Actions (M2)
 
-Backwards compatible: new paths, new optional Snapshot fields, and one named SSE event (`event: action`, which an M1 app reads as a refresh). A relay without them answers Pi's action poll with `404`: Pi then stays read-only and says so once in `telegram.log`.
+Backwards compatible: new paths, new optional Snapshot fields, and one named SSE event (`event: action`, which an M1 app reads as a refresh). A relay without them answers Pi's action poll with `404`: Pi then stays read-only, says so once in `telegram.log` and asks again, backing off to every 30 s (Traefik answers `404` too while the relay restarts: the actions come back with it).
 
 ### App → relay
 
 | Request | Body | Response |
 | --- | --- | --- |
-| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 40 KB (MA-8: a launch request's task holds 8000 characters). `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status, nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s; `429` over 30 actions a minute per user. |
+| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 40 KB (MA-8: a launch request's task holds 8000 characters). `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status and `message` when it has one, e.g. a done fetch's artifact id; nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s; `429` over 30 actions a minute per user. |
 | `GET /api/v1/app/sessions/:sessionId/actions/:actionId` | | `200 { sessionId, id, status, message? }`; `404` unknown (or settled over 10 min ago). |
 
 | `kind` | Fields | Does, through RemoteActions |

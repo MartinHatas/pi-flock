@@ -231,10 +231,13 @@ export class MiniAppPusher {
     const { signal } = abort;
     const wait = this.o.actions!.waitSec ?? ACTIONS_WAIT_SEC;
     let backoff = 1_000;
+    let readOnly = false;
     while (!signal.aborted && this.o.active()) {
       try {
         const reply = await this.request("GET", `/actions?wait=${wait}`, undefined, (wait + 10) * 1000, signal);
         backoff = 1_000;
+        if (readOnly) this.o.log?.("miniapp the relay takes actions again");
+        readOnly = false;
         const receivedAt = Date.now();
         const actions = ((reply ? JSON.parse(reply) : {}) as { actions?: QueuedAction[] }).actions ?? [];
         for (const action of actions) {
@@ -252,12 +255,12 @@ export class MiniAppPusher {
         }
       } catch (error) {
         if (signal.aborted) break;
-        // An M1 relay has no actions: the app stays read-only, and that is no failure.
+        // An M1 relay has no actions: the app stays read-only, and that is no failure. Traefik answers 404 too while the
+        // relay restarts (no route until it is healthy): asked again, backing off, so the actions come back with it.
         if (/answered HTTP 404\b/.test((error as Error).message)) {
-          this.o.log?.("miniapp the relay takes no actions (an M1 relay): read-only");
-          break;
-        }
-        this.fail(`action poll failed: ${(error as Error).message}`);
+          if (!readOnly) this.o.log?.("miniapp the relay takes no actions (an M1 relay, or restarting): read-only until it does");
+          readOnly = true;
+        } else this.fail(`action poll failed: ${(error as Error).message}`);
         await new Promise((resolve) => setTimeout(resolve, backoff).unref?.());
         backoff = Math.min(backoff * 2, ACTIONS_BACKOFF_MAX_MS);
       }

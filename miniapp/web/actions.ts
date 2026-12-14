@@ -1,5 +1,5 @@
 import type { ActionEvent, ActionRequest } from "../shared/snapshot.ts";
-import { advance, type NeedsCard, type Pending } from "./model.ts";
+import { advance, pendingView, type NeedsCard, type Pending } from "./model.ts";
 
 /**
  * TG-7 M2 (rv-43): the app's actions, without a DOM (test/miniapp-web-actions.test.ts). Each is kept with its id and
@@ -65,6 +65,28 @@ export class ActionClient {
     this.tracked.delete(key);
   }
 
+  /** rv-52: lets `key` go only while `id` holds it (a slow download never clears what replaced it). */
+  release(key: string, id: string): void {
+    if (this.tracked.get(key)?.id === id) this.tracked.delete(key);
+  }
+
+  /**
+   * rv-52: a fetch's `key` asked again by a tap. `busy`: one on its way, or done with its artifact still downloading
+   * (released once that settles): nothing goes. `retried`: a POST whose answer was lost goes again with its own id (the
+   * relay keeps one). `free`: any other settled one is let go, and the caller sends a new one.
+   */
+  async askAgain(key: string): Promise<"busy" | "retried" | "free"> {
+    const tracked = this.tracked.get(key);
+    if (!tracked) return "free";
+    if (tracked.status === "failed") {
+      await this.retry(key);
+      return "retried";
+    }
+    if (!pendingView(tracked).settled || tracked.status === "done") return "busy";
+    this.tracked.delete(key);
+    return "free";
+  }
+
   /** An `event: action` from the stream, or a status read. */
   apply(event: ActionEvent): void {
     for (const [key, tracked] of this.tracked) if (tracked.id === event.id) this.update(key, tracked.id, event.status, event.message);
@@ -113,8 +135,9 @@ export class ActionClient {
     }
     this.o.onNetwork?.(response.status < 500);
     if (response.status === 202) {
-      const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"] };
-      return this.update(tracked.key, tracked.id, reply.status ?? "queued");
+      const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"]; message?: string };
+      // rv-52: an id the relay knew (a retry) comes back as it is: a done fetch with its artifact's id.
+      return this.update(tracked.key, tracked.id, reply.status ?? "queued", reply.message);
     }
     const error = ((await response.json().catch(() => ({}))) as { error?: string }).error;
     this.update(tracked.key, tracked.id, "failed", WHY[response.status] ?? (error ? `Not sent: ${error}` : `Not sent (HTTP ${response.status})`));

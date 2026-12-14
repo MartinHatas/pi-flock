@@ -30,7 +30,7 @@ No new variables and no new storage: rebuild the image from the new tag and rest
 `POST /api/v1/app/sessions/:id/actions`, `GET /api/v1/app/sessions/:id/actions/:actionId`,
 `GET /api/v1/pi/sessions/:id/actions?wait=<s>` (Pi's long poll, held up to 30 s: keep Traefik's response timeouts
 above that, the defaults are) and `POST /api/v1/pi/sessions/:id/actions/:actionId/result`. Until the relay is upgraded,
-a new pi keeps the app read-only (its action poll gets 404 and stops quietly).
+a new pi keeps the app read-only (its action poll gets 404 and asks again, backing off to every 30 s).
 
 ## Upgrading to M3 (artifacts)
 
