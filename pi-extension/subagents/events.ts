@@ -201,7 +201,9 @@ export function messageEvent(message: Message): FlockEventInput | undefined {
       const messages = Array.isArray(d.messages) ? d.messages.length : 0;
       const orders = Array.isArray(d.openOrders) ? d.openOrders.length : 0;
       const what = [messages ? `${messages} undelivered message(s)` : "", orders ? `${orders} unreported order(s)` : "", d.error ? "unreadable inbox" : ""].filter(Boolean).join(", ");
-      return { kind: "undelivered", level: "warn", child: name, text: `${who} ⚠ closed with open work${what ? `: ${what}` : ""}`, detail: content };
+      // rv-49: closed from the Mini App says so here too.
+      const from = typeof d.closedFrom === "string" ? ` from ${d.closedFrom}` : "";
+      return { kind: "undelivered", level: "warn", child: name, text: `${who} ⚠ closed${from} with open work${what ? `: ${what}` : ""}`, detail: content };
     }
     case "subagent_takeover":
       return { kind: "takeover", level: "warn", child: name, re: d.re, text: `${who} ✋ ${ids(unprefixed(content))}`, detail: content };

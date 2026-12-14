@@ -123,7 +123,7 @@ const chipCodec: SyncedCodec<ChipSet> = {
  */
 export class ChipStore {
   private readonly store: SyncedStore<ChipSet>;
-  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void }) {
+  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void; readTimeoutMs?: number }) {
     this.store = new SyncedStore({ ...o, codec: chipCodec });
   }
 
@@ -149,6 +149,13 @@ export class ChipStore {
     return this.store.ready(CHIPS_KEY);
   }
 
+  /** rv-49: Telegram's read failed or timed out: "this device only" is offered. */
+  stuck(): boolean {
+    return this.store.stuck(CHIPS_KEY);
+  }
+  useDeviceOnly(): void {
+    this.store.useDeviceOnly(CHIPS_KEY);
+  }
   retry(): void {
     this.store.retry(CHIPS_KEY);
   }

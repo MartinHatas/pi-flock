@@ -316,6 +316,30 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
   return stdout;
 }
 
+/** rv-49: a child pane's `@pi-child-phase` now (not the slow tick's copy); undefined when tmux can't tell. */
+export function readPanePhase(surface: string): string | undefined {
+  requireTmux();
+  try {
+    const value = execFileSync("tmux", ["show-options", "-pqv", "-t", surface, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+    // A phase is a word (child-phase.ts); anything else is unknown (and never reaches a tmux format).
+    return /^[a-z]+$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * rv-49: close a pane only if its `@pi-child-phase` is still `phase`, in one tmux command (its own check and the kill
+ * run together in the server, so nothing in the child can change it between them). False: it had moved, nothing killed.
+ */
+export function closeSurfaceIf(surface: string, phase: string): boolean {
+  requireTmux();
+  const out = execFileSync("tmux", ["if-shell", "-F", "-t", surface, `#{==:#{@pi-child-phase},${phase}}`, `kill-pane -t ${surface}`, "display-message -p flock-close-refused"], { encoding: "utf8" });
+  if (out.includes("flock-close-refused")) return false;
+  rebalanceSurfaces();
+  return true;
+}
+
 /**
  * Close a pane.
  */

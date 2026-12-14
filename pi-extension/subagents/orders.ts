@@ -1022,7 +1022,7 @@ export function closeNote(
   const maybe = undelivered.maybe.map(show);
   const closed = result.message.details?.closed;
   const sections = [
-    closed ? `Sub-agent "${running.name}" closed by the user with open work.` : result.message.content,
+    closed ? `Sub-agent "${running.name}" ${typeof result.message.details?.closedFrom === "string" ? `closed from ${result.message.details.closedFrom}` : "closed by the user"} with open work.` : result.message.content,
     ...(unreported.length ? [`Orders accepted but never reported:\n${unreported.map((line) => `- ${line}`).join("\n")}`] : []),
     ...(texts.length ? [`${texts.length} undelivered message(s):\n\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
     ...(maybe.length ? [`${maybe.length} message(s) taken but not finished when it stopped; they may have been delivered already:\n\n${maybe.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),

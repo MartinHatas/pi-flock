@@ -255,4 +255,67 @@ describe("wo-18: a fresh device (no copy of its own) edits nothing until Telegra
     assert.equal(known.ready(key), true);
     assert.equal(known.set(key, upsertDraft(known.get(key), note("more", "n3"), T + 2)), true);
   });
+
+  it("rv-49 5: a read that hangs times out; 'this device only' edits on the device, never uploads until a good read, then the newer copy wins", async () => {
+    const { DraftStore, draftsKey, upsertDraft, decodeDrafts, encodeDrafts } = await import("../miniapp/web/comments.ts");
+    const cloud = new Map<string, string>();
+    const local = new Map<string, string>();
+    let hang = true;
+    let writes = 0;
+    const cloudApi = {
+      getItem: (key: string, cb: (error: unknown, value?: string) => void) => void (hang ? undefined : cb(null, cloud.get(key) ?? "")),
+      setItem: (key: string, value: string, cb?: (error: unknown) => void) => (writes++, cloud.set(key, value), cb?.(null)),
+      removeItem: (key: string, cb?: (error: unknown) => void) => (writes++, cloud.delete(key), cb?.(null)),
+    };
+    const localApi = { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => void local.set(key, value), removeItem: (key: string) => void local.delete(key) };
+    const key = draftsKey("lead-1", "api", "4f2a9c1e88d0b1a2");
+    const note = (n: string, anchor: string) => ({ file: "a.ts", line: 1, t: "+" as const, quote: "x", note: n, anchor });
+    cloud.set(key, encodeDrafts(upsertDraft(undefined, note("theirs", "n1"), T))!);
+    let now = T + 1;
+    const store = new DraftStore({ cloud: cloudApi, local: localApi, now: () => now, changed: () => {}, readTimeoutMs: 20 });
+    store.load(key);
+    assert.deepEqual([store.ready(key), store.stuck(key)], [false, false], "asking");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual([store.ready(key), store.stuck(key)], [false, true], "timed out: stuck, with a way out");
+    assert.match(store.note(key) ?? "", /Waiting for Telegram storage… \(no answer\)/);
+    store.useDeviceOnly(key);
+    assert.equal(store.ready(key), true);
+    assert.equal(store.set(key, upsertDraft(store.get(key), note("mine", "n2"), now)), true);
+    assert.match(store.note(key) ?? "", /this device only/);
+    assert.equal(writes, 0, "Telegram's copy untouched");
+    assert.equal(decodeDrafts(cloud.get(key), now)?.comments[0].note, "theirs");
+    // Telegram answers at last: the newer copy (this device's) wins, and goes up.
+    hang = false;
+    now = T + 2;
+    store.retry(key);
+    assert.deepEqual(decodeDrafts(cloud.get(key), now)?.comments.map((item) => item.note), ["mine"]);
+    assert.equal(store.stuck(key), false);
+    assert.equal(store.note(key), undefined);
+  });
+
+  it("rv-49 5: a failed read offers the same way out; a newer Telegram copy wins over this device's at the good read", () => {
+    const s = flaky();
+    const store = new ChipStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 1, changed: () => {} });
+    store.load();
+    assert.equal(store.stuck(), true);
+    store.useDeviceOnly();
+    assert.equal(store.set({ ...store.get(), sendNow: true, savedAt: T + 1 }), true);
+    assert.equal(s.io.writes, 0);
+    const newer = { ...defaultChips(T), savedAt: T + 5, chips: [{ id: "phone", label: "From phone", text: "x", target: "lead" as const }] };
+    s.cloud.set("flock_chips", encodeChips(newer));
+    s.io.readFails = false;
+    store.retry();
+    assert.equal(store.get().chips[0].id, "phone", "Telegram's newer set");
+    assert.equal(s.io.writes, 0, "never overwritten");
+  });
+
+  it("rv-49 5: the comment and chip editors stay open, text kept, until the save is taken", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const send = source.slice(source.indexOf("function sendSheet("), source.indexOf("const short ="));
+    // Saved first; the sheet closes only once it is.
+    assert.ok(send.indexOf("drafts.set(") < send.indexOf("closeSheet()"), send);
+    assert.ok(send.indexOf("saveChip(") < send.indexOf("closeSheet()"), send);
+    assert.match(send, /if \(!saved\)[^\n]*return/);
+  });
 });

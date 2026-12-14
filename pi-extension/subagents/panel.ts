@@ -393,7 +393,7 @@ function panelHint(rows: Array<{ agent: RunningSubagent; state: WidgetState; att
 }
 
 /** A worktree child's merge state (false until checked); undefined for a child outside a flock worktree. */
-const worktreeMerged = (agent: Pick<RunningSubagent, "cwd" | "sourceCwd" | "merged">) =>
+export const worktreeMerged = (agent: Pick<RunningSubagent, "cwd" | "sourceCwd" | "merged">) =>
   agent.merged ?? (agent.cwd && agent.sourceCwd && agent.cwd !== agent.sourceCwd ? false : undefined);
 
 /** A child's widget state from its activity, its published phase, its worktree and, when reported, who acts next. */

@@ -127,8 +127,8 @@ describe("Mini App push (TG-7)", () => {
       assert.deepEqual(pi(), []);
       active = true;
       p.start();
-      // The push itself, done (no polling, no margin).
-      await (p as any).inflight;
+      // Its push reached the relay; remove() waits for its answer (rv-49), so the DELETE comes after it.
+      await until(() => pi().length === 1, 3_000, "the push");
       await p.remove();
       assert.deepEqual(pi(), ["PUT /api/v1/pi/sessions/:sessionId 204", "DELETE /api/v1/pi/sessions/:sessionId 204"]);
       assert.equal((p as any).keepalive, undefined, "no keepalive after remove");
@@ -284,5 +284,67 @@ describe("Mini App push (TG-7)", () => {
       assert.equal(await relaySecret({ exec: async () => "", env: {} }), undefined);
       forgetRelaySecret();
     });
+  });
+});
+
+describe("rv-49: quit's DELETE comes last, in time", () => {
+  /** A fake relay: PUTs answer when released (or abort), DELETEs at once; what happened, in order. */
+  function relayDouble(opts: { hold: (n: number) => boolean }) {
+    const log: string[] = [];
+    let puts = 0;
+    const held: Array<() => void> = [];
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        const n = ++puts;
+        log.push(`PUT ${n} sent`);
+        if (opts.hold(n)) {
+          await new Promise<void>((resolve, reject) => {
+            held.push(resolve);
+            init.signal?.addEventListener("abort", () => (log.push(`PUT ${n} aborted`), reject(new Error("aborted"))));
+          });
+        }
+        log.push(`PUT ${n} applied`);
+        return new Response(null, { status: 204 });
+      }
+      log.push(`${init?.method}`);
+      return new Response(null, { status: 204 });
+    };
+    return { log, fetch: fetch as typeof globalThis.fetch, release: () => held.shift()?.() };
+  }
+
+  it("a keepalive that finds a push on its way doesn't make quit forget it: PUT, then DELETE, never a PUT after", async () => {
+    const relay = relayDouble({ hold: (n) => n === 2 });
+    let n = 0;
+    const p = new MiniAppPusher({ url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => snapshot(n), secret: async () => SECRET, everyMs: 0, keepaliveMs: 10, fetch: relay.fetch });
+    p.start();
+    await until(() => relay.log.includes("PUT 1 applied"), 3_000, "the first push");
+    n = 1;
+    p.changed();
+    await until(() => relay.log.includes("PUT 2 sent"), 3_000, "the second push, held");
+    // Keepalives run (and skip: a push is on its way) while it is held.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const removing = p.remove();
+    setTimeout(() => relay.release(), 30);
+    await removing;
+    assert.deepEqual(relay.log.filter((line) => line !== "PUT 1 sent"), ["PUT 1 applied", "PUT 2 sent", "PUT 2 applied", "DELETE"]);
+  });
+
+  it("a hung PUT at quit is aborted in time: the DELETE still goes, within the deadline, with the cached secret", async () => {
+    const relay = relayDouble({ hold: (n) => n === 2 });
+    let n = 0;
+    let lookups = 0;
+    const p = new MiniAppPusher({ url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => snapshot(n), secret: async () => (lookups++, SECRET), everyMs: 0, keepaliveMs: 60_000, fetch: relay.fetch, quitMs: 600, deleteReserveMs: 200 });
+    p.start();
+    await until(() => relay.log.includes("PUT 1 applied"), 3_000, "the first push");
+    n = 1;
+    p.changed();
+    await until(() => relay.log.includes("PUT 2 sent"), 3_000, "the hung push");
+    const before = lookups;
+    const started = Date.now();
+    await p.remove();
+    const took = Date.now() - started;
+    assert.ok(took <= 600, `${took} ms`);
+    assert.deepEqual(relay.log.slice(-2), ["PUT 2 aborted", "DELETE"]);
+    assert.equal(lookups, before, "no new secret lookup at quit");
   });
 });

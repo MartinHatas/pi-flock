@@ -294,6 +294,9 @@ button.card:active, .row:active { transform: scale(0.985); }
 }
 .sheet textarea:focus { border-color: var(--accent); }
 .sheet-help { display: flex; gap: 8px; font-size: 12px; color: var(--hint); min-height: 16px; }
+/* rv-49: Telegram's storage failed or didn't answer: the way out, inside the editor. */
+.sheet-storage { margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 13px; background: var(--question-bg); color: var(--question); }
+.sheet-storage[hidden] { display: none; }
 .sheet-reason { color: var(--interrupted); flex: 1; }
 .sheet-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .sheet-count.over { color: var(--danger); }

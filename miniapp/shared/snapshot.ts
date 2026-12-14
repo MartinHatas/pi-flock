@@ -56,6 +56,8 @@ export type SnapshotChild = {
   canOrder?: boolean;
   /** M3: when its latest report came (the event log's time: `fetch` a `report` by it). */
   reportAt?: number;
+  /** rv-49: a flock-worktree child's branch is merged into the default branch (false until checked); none outside a worktree. */
+  merged?: boolean;
 };
 export type FeedItem = { at: number; child?: string; kind: string; text: string };
 /**

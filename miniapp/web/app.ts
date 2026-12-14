@@ -638,6 +638,9 @@ function buildSheet(open: Sheet): HTMLElement {
       h("label", { class: open.chip ? "field-label" : "sr", for: "compose" }, open.chip ? "Text" : view.title),
       h("textarea", { id: "compose", rows: "4", maxlength: open.chip ? String(CHIP_TEXT_MAX + 50) : "4200", placeholder: view.placeholder, "aria-describedby": "compose-help" }),
       h("p", { id: "compose-help", class: "sheet-help" }, h("span", { class: "sheet-reason" }), h("span", { class: "sheet-count" })),
+      // rv-49: Telegram's storage failed or didn't answer: the way out, here (the page behind is out of reach).
+      (open.chip || open.draft) && h("p", { class: "sheet-storage", role: "status" }, h("span", {}, "Telegram storage didn't answer: this can't be saved yet. "),
+        h("button", { class: "link", "data-act": open.chip ? "chips-device-only" : "drafts-device-only", ...(open.draft ? { "data-key-ref": open.draft.key } : {}) }, "Use on this device only")),
       useBottomButtons() ? null : h("div", { class: "sheet-actions" },
         h("button", { class: "btn btn-quiet", "data-act": "sheet-cancel" }, "Cancel"),
         h("button", { class: "btn btn-primary", "data-act": "sheet-send" }, view.label)),
@@ -653,6 +656,8 @@ function syncSheet(): void {
   sheetRoot.querySelector(".sheet-reason")!.textContent = view.reason ?? "";
   const send = sheetRoot.querySelector<HTMLButtonElement>("[data-act=sheet-send]");
   if (send) send.disabled = !view.canSend;
+  const storage = sheetRoot.querySelector<HTMLElement>(".sheet-storage");
+  if (storage) storage.hidden = !(sheet.chip ? chipStore.stuck() : sheet.draft && drafts.stuck(sheet.draft.key));
   if (useBottomButtons()) {
     tg!.MainButton!.setParams({ text: view.label, is_active: view.canSend, is_visible: true });
     if (tg!.SecondaryButton && supports("7.10")) tg!.SecondaryButton.setParams({ text: "Cancel", is_visible: true, position: "left" });
@@ -662,17 +667,17 @@ function sendSheet(): void {
   if (!sheet || !sheetView(sheet).canSend) return;
   const { target, sessionId, key, card, draft, chip } = sheet;
   const text = sheet.text.trim();
-  closeSheet();
-  if (chip) return saveChip({ ...chip.chip, text }, chip.isNew);
-  if (target.kind === "comment") {
-    // wo-18: refused on a fresh device until Telegram's storage has answered.
-    if (draft && !drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()))) {
-      haptic("error");
-      return showToast("Waiting for Telegram storage: the comment wasn't saved.");
-    }
+  // rv-49: a comment or a quick action is saved first; refused (wo-18: Telegram's storage not read yet), the editor
+  // stays open with its text.
+  if (chip || target.kind === "comment") {
+    const refused = chip ? saveChip({ ...chip.chip, text }, chip.isNew)
+      : draft && target.kind === "comment" && !drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now())) ? "Waiting for Telegram storage: the comment wasn't saved." : undefined;
+    const saved = !refused;
+    if (!saved) return void (haptic("error"), showToast(refused));
     haptic("success");
-    return;
+    return closeSheet();
   }
+  closeSheet();
   if (target.kind === "steer") sendSteer(sessionId, key, text, `“${short(text)}”`);
   else if (target.kind === "order") void act(key, sessionId, { kind: "order", child: target.child, text }, `order to ${target.child}`);
   else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
@@ -732,18 +737,11 @@ async function useChip(el: HTMLElement, gesture: "tap" | "press"): Promise<void>
   if (body.kind === "order") void act(key, sessionId, body, `order to ${body.child}`);
   else sendSteer(sessionId, key, body.text, `“${said}”`);
 }
-/** The editor's Save: a new chip or the edited one (refused with why). */
-function saveChip(chip: Chip, isNew: boolean): void {
+/** The editor's Save: a new chip or the edited one; why not, when refused (the editor then stays open). */
+function saveChip(chip: Chip, isNew: boolean): string | undefined {
   const next = isNew ? addChip(chipStore.get(), chip, Date.now()) : updateChip(chipStore.get(), chip, Date.now());
-  if ("error" in next) {
-    haptic("error");
-    return showToast(next.error);
-  }
-  if (!chipStore.set(next)) {
-    haptic("error");
-    return showToast("Waiting for Telegram storage: nothing saved yet.");
-  }
-  haptic("success");
+  if ("error" in next) return next.error;
+  return chipStore.set(next) ? undefined : "Waiting for Telegram storage: nothing saved yet.";
 }
 function openChipEditor(chip: Chip | undefined, opener: HTMLElement): void {
   const edit = chip ?? { id: `c${Date.now().toString(36)}`, label: "", text: "", target: "lead" as const };
@@ -759,7 +757,9 @@ function settingsScreen(): HTMLElement[] {
   return [
     header("Settings"),
     waiting ? h("div", { class: "banner banner-warn", role: "status", "data-key": "chips-waiting" }, h("span", {}, "Waiting for Telegram storage… The quick actions can't change until it answers. "),
-      h("button", { class: "link", "data-act": "chips-retry" }, "Retry")) : note ? banner("warn", note, "chip-note") : null,
+      h("button", { class: "link", "data-act": "chips-retry" }, "Retry"),
+      // rv-49: it failed or didn't answer: keep them on this device until it does.
+      chipStore.stuck() ? h("button", { class: "link", "data-act": "chips-device-only" }, "Use on this device only") : null) : note ? banner("warn", note, "chip-note") : null,
     h("section", { class: "card settings", "aria-labelledby": "qa-title", "data-key": "qa" },
       h("h2", { id: "qa-title" }, "Quick actions"),
       h("p", { class: "hint" }, "Chips above the message box: plain text to the lead or a child, through the same steer and order. A tap fills the message; press and hold sends after a confirm."),
@@ -1279,7 +1279,8 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
     set && !row?.canOrder ? banner("dim", `💤 ${route.child} isn't running: your comments go to the lead instead.`, "to-lead") : null,
     set && blocked ? banner("dim", `Sending is off: ${blocked}`, "send-off") : null,
     !drafts.ready(dkey) ? h("div", { class: "banner banner-warn", role: "status", "data-key": "drafts-waiting" }, h("span", {}, "Waiting for Telegram storage… Comments can't be saved until it answers. "),
-      h("button", { class: "link", "data-act": "drafts-retry", "data-key-ref": dkey }, "Retry"))
+      h("button", { class: "link", "data-act": "drafts-retry", "data-key-ref": dkey }, "Retry"),
+      drafts.stuck(dkey) ? h("button", { class: "link", "data-act": "drafts-device-only", "data-key-ref": dkey }, "Use on this device only") : null)
       : drafts.note(dkey) || draftNotes.get(dkey) ? banner("warn", (draftNotes.get(dkey) ?? drafts.note(dkey))!, "draft-note") : null,
     h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
       h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
@@ -1687,6 +1688,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   // wo-18: Telegram's storage asked again (a fresh device waits for it before any edit).
   "chips-retry": () => chipStore.retry(),
   "drafts-retry": (el) => drafts.retry(el.dataset.keyRef!),
+  "chips-device-only": () => chipStore.useDeviceOnly(),
+  "drafts-device-only": (el) => drafts.useDeviceOnly(el.dataset.keyRef!),
   chip: (el) => useChip(el, "tap"),
   "chip-press": (el) => useChip(el, "press"),
   "chip-edit": (el) => openChipEditor(chipStore.get().chips.find((chip) => chip.id === el.dataset.chip), el),

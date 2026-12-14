@@ -696,8 +696,8 @@ export const sessionSegments = (recent: readonly ConversationItem[] | undefined)
 
 // ── MA-5: closing a child from the app ──
 
-/** In a turn (stalled is a turn gone quiet), asking, or waiting for a launch approval. */
-const BUSY_STATES = new Set<SnapshotChild["state"]>(["starting", "active", "working", "stalled", "asking", "approval"]);
+/** In a turn, asking, or waiting for a launch approval. A stalled child closes (the lead's call: a stuck turn is what you close). */
+const BUSY_STATES = new Set<SnapshotChild["state"]>(["starting", "active", "working", "asking", "approval"]);
 /** Why a child can't be closed from the app (Pi checks again): it works, asks, waits for a launch approval, or is reviewed. */
 export function closeProblem(child: SnapshotChild): string | undefined {
   if (!child.canOrder) return "a gate reviewer closes with its review";
@@ -710,6 +710,12 @@ export function closeProblem(child: SnapshotChild): string | undefined {
 export function closeConfirmText(child: SnapshotChild): string {
   const cut = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
   const head = `Close ${cut(child.name, 80)}? Its pane and session close; the worktree stays.`;
-  return child.state === "unmerged" ? `${head}\n\n⚠️ ${child.branch ? cut(child.branch, 100) : "its branch"} is not merged` : head;
+  // rv-49: the merge is its own fact (`merged`), whatever the state says (a reported or failed child's isn't checked there).
+  const warnings = [
+    ...(child.state === "stalled" ? [`⚠️ ${cut(child.name, 40)} is stalled: closing ends its current turn.`] : []),
+    ...(child.state === "unmerged" || child.merged === false ? [`⚠️ ${child.branch ? cut(child.branch, 60) : "its branch"} is not merged`] : []),
+  ];
+  // Telegram's confirm holds 256 characters: the question first, then the warnings as they fit.
+  return cut(warnings.length ? `${head}\n\n${warnings.join("\n")}` : head, 256);
 }
 
