@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { createRelay } from "../miniapp/relay/server.ts";
 import type { DiffArtifact, ReportArtifact, Snapshot, TimelineArtifact } from "../miniapp/shared/snapshot.ts";
 import { buildArtifact, parseUnifiedDiff, reportSections, type ArtifactSource } from "../pi-extension/subagents/miniapp-artifacts.ts";
+import { resolveCommit } from "../pi-extension/subagents/report-diff.ts";
+import { MiniAppPusher } from "../pi-extension/telegram/miniapp.ts";
 import type { FlockEvent } from "../pi-extension/subagents/events.ts";
 import { pairingDone, runTelegram, stopPairing, stopTelegram, type TelegramDeps } from "../pi-extension/telegram/command.ts";
 import type { RemoteActions } from "../pi-extension/telegram/consumer.ts";
@@ -128,6 +130,82 @@ describe("Mini App artifacts on the Pi side (M3)", () => {
     assert.match(diff.note!, /diff too large \(stat only\)/);
     const gone = await buildArtifact({ what: "diff", child: "api", commit: sha }, source({ checkout: () => join(repo, "nope") }));
     assert.match((gone as { error: string }).error, /^checkout is gone:/);
+  });
+
+  // ── rv-44 ──
+  // Built from parts (push-protection): `-----BEGIN <kind>PRIVATE KEY-----`.
+  const pem = (edge: "BEGIN" | "END", kind = "") => `-----${edge} ${kind}PRIVATE ${"KEY"}-----`;
+  const PEM_BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "QzPkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFg", "ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba"];
+  const sent = (built: Awaited<ReturnType<typeof buildArtifact>>) => JSON.parse(redactForRelay(JSON.stringify((built as { artifact: DiffArtifact }).artifact))) as DiffArtifact;
+
+  it("rv-44 1: a PEM private key in a diff leaves no payload line, END or not (a cut patch); markers and line count stay", async () => {
+    writeFileSync(join(repo, "key.pem"), [pem("BEGIN", "RSA "), ...PEM_BODY, pem("END", "RSA "), "after"].join("\n") + "\n");
+    git("add", ".");
+    git("commit", "-qm", "key");
+    const head = git("rev-parse", "HEAD");
+    const built = await buildArtifact({ what: "diff", child: "api", commit: head }, source({ reviews: () => [{ id: "rv-9", child: "api", sha: head } as any] }));
+    const file = sent(built).files.find((item) => item.file === "key.pem")!;
+    const lines = file.hunks[0].lines;
+    assert.equal(lines.length, 6);
+    assert.ok(lines.every((line) => line.t === "+"));
+    for (const body of PEM_BODY) assert.ok(!JSON.stringify(file).includes(body.slice(0, 20)), body);
+    assert.equal(lines.at(-1)!.s, "after", "the region ends at END");
+    // Cut before its END (a truncated patch): the region runs to the hunk's end.
+    const cut = parseUnifiedDiff(["diff --git a/k b/k", "@@ -0,0 +1,4 @@", `+${pem("BEGIN")}`, ...PEM_BODY.map((body) => `+${body}`), "@@ -9 +9 @@", " fine"].join("\n"));
+    const redacted = JSON.parse(redactForRelay(JSON.stringify(cut))) as typeof cut;
+    assert.deepEqual(redacted[0].hunks[0].lines.map((line) => line.t), ["+", "+", "+", "+"]);
+    for (const body of PEM_BODY) assert.ok(!JSON.stringify(redacted).includes(body.slice(0, 20)), body);
+    assert.deepEqual(redacted[0].hunks[1].lines, [{ t: " ", s: "fine" }], "a new hunk ends it");
+    // A service account's key in JSON, opened on the `"private_key"` line, over several lines.
+    const json = parseUnifiedDiff(["diff --git a/sa.json b/sa.json", "@@ -0,0 +1,6 @@", '+{', '+  "type": "service_account",', `+  "private_key": "${pem("BEGIN")}`, ...PEM_BODY.map((body) => `+${body}`), `+${pem("END")}\\n",`, '+  "client_email": "x@y.iam.gserviceaccount.com"'].join("\n"));
+    const jsonSent = redactForRelay(JSON.stringify(json));
+    for (const body of PEM_BODY) assert.ok(!jsonSent.includes(body.slice(0, 20)), body);
+    assert.match(jsonSent, /client_email/);
+    assert.match(jsonSent, /service_account/);
+  });
+
+  it("rv-44 1: a key past the line clip is still redacted (redaction before the cut)", () => {
+    const long = `+${"x".repeat(1_990)} OPENAI_API_KEY=${FAKE.openai}`;
+    const [file] = parseUnifiedDiff(["diff --git a/a b/a", "@@ -0,0 +1 @@", long].join("\n"));
+    const text = redactForRelay(JSON.stringify(file));
+    assert.ok(!text.includes(FAKE.openai.slice(0, 8)), "no first half of the key either");
+  });
+
+  it("rv-44 2: a report the gate holds (not delivered yet) and its exact commit are fetchable, without delivering it", async () => {
+    const heldSha = git("rev-parse", "HEAD");
+    const events = source().events.filter((event) => event.kind !== "report" || event.child !== "api");
+    const held = [{ sha: heldSha, re: "wo-3", branch: "feat/x", at: T + 9_000, text: `Status: done\nChanges: held work\nBranch/commit: feat/x@${heldSha}` }];
+    const src = source({ events, reviews: () => [], held: () => held });
+    const report = await buildArtifact({ what: "report", child: "api", eventAt: T + 9_000 }, src);
+    assert.deepEqual(["artifact" in report, (report as any).artifact.commit, (report as any).artifact.re, (report as any).artifact.status], [true, heldSha, "wo-3", "done"]);
+    const diff = await buildArtifact({ what: "diff", child: "api", commit: heldSha.slice(0, 10) }, src);
+    assert.ok("artifact" in diff, JSON.stringify(diff));
+    assert.deepEqual(await buildArtifact({ what: "report", child: "api", eventAt: T + 9_001 }, src), { error: "report unknown: it is no longer in the session's event log" });
+  });
+
+  it("rv-44 6: a 1.2 MB UTF-8 patch (under git's limit) falls back to the stat only, within 1 MB once serialized and redacted", async () => {
+    writeFileSync(join(repo, "wide.txt"), Array.from({ length: 12_000 }, (_, i) => `ř${"é".repeat(40)} ${i} žluťoučký kůň úpěl ďábelské ódy`).join("\n") + "\n");
+    git("add", ".");
+    git("commit", "-qm", "wide");
+    const head = git("rev-parse", "HEAD");
+    const built = await buildArtifact({ what: "diff", child: "api", commit: head }, source({ reviews: () => [{ id: "rv-9", child: "api", sha: head } as any] }));
+    const artifact = (built as { artifact: DiffArtifact }).artifact;
+    const bytes = Buffer.byteLength(redactForRelay(JSON.stringify(artifact)));
+    assert.ok(bytes <= 1_000_000, `${bytes} bytes`);
+    assert.deepEqual([artifact.files.length, artifact.truncated, artifact.note], [0, true, "diff too large (stat only)"]);
+    assert.ok(artifact.stat.some((row) => row.file === "wide.txt" && row.added === 12_000));
+  });
+
+  it("rv-44 8: an ambiguous short sha is refused; a report's short sha resolves to the full one", async () => {
+    // Shares 9 characters, never the 10th (the repo's sha changes with the commit time).
+    const twin = `${sha.slice(0, 9)}${sha[9] === "0" ? "1" : "0"}${"0".repeat(30)}`;
+    const src = source({ reviews: () => [{ id: "rv-7", child: "api", sha: twin } as any] });
+    assert.deepEqual(await buildArtifact({ what: "diff", child: "api", commit: sha.slice(0, 8) }, src), { error: `commit ambiguous: ${sha.slice(0, 7)} matches more than one of api's commits` });
+    const longer = await buildArtifact({ what: "diff", child: "api", commit: sha.slice(0, 10) }, src);
+    assert.ok("artifact" in longer, `longer: one match: ${JSON.stringify(longer)}`);
+    assert.equal(resolveCommit(repo, sha.slice(0, 7)), sha);
+    assert.equal(resolveCommit(repo, "deadbee"), undefined);
+    assert.equal(resolveCommit(join(repo, "nope"), sha.slice(0, 7)), undefined);
   });
 
   it("parses unified diffs: renames, new and deleted files, `\\\\ No newline`, many hunks; caps lines per artifact", () => {
@@ -246,5 +324,54 @@ describe("Mini App fetch end to end (M3)", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     assert.equal(built, 2);
     assert.notEqual((await statusOf(afterRevoke)).status, "done");
+  });
+});
+
+describe("Mini App fetch and quit (rv-44 4)", () => {
+  /** A pusher on a fake relay: one fetch to take; `onBuilding` runs when Pi says it is building. */
+  function setup(onBuilding: (pusher: MiniAppPusher) => void, build: () => Promise<{ status: "done"; message: string; artifact: object }>) {
+    const calls: string[] = [];
+    let served = false;
+    let pusher!: MiniAppPusher;
+    const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, "");
+      calls.push(`${init?.method} ${path.replace(/[0-9a-f-]{36}/g, ":id")}${init?.body && /result$/.test(path) ? ` ${JSON.parse(String(init.body)).status}` : ""}`);
+      if (init?.method === "GET") {
+        if (served) return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ actions: [] })), 100));
+        served = true;
+        return Response.json({ actions: [{ id: "f-0000000001", kind: "fetch", what: "timeline", child: "api", userId: 42, queuedAt: 0, ageMs: 0 }] });
+      }
+      if (/result$/.test(path) && JSON.parse(String(init!.body)).status === "building") onBuilding(pusher);
+      return new Response(null, { status: 204 });
+    };
+    let built = 0;
+    pusher = new MiniAppPusher({
+      url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => undefined, secret: async () => "relay-secret-value", fetch: fetch as typeof globalThis.fetch,
+      actions: { waitSec: 1, run: async () => (built++, await build()) },
+    });
+    return { pusher, calls, built: () => built };
+  }
+
+  it("a quit while Pi says `building`: the build never starts, nothing is uploaded", async () => {
+    const run = setup((pusher) => pusher.stop(), async () => ({ status: "done", message: "", artifact: { kind: "timeline", child: "api", items: [] } }));
+    run.pusher.start();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(run.built(), 0);
+    assert.ok(!run.calls.some((call) => call.startsWith("PUT")), run.calls.join("\n"));
+  });
+
+  it("a quit during the build: its artifact is not uploaded", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const run = setup(() => {}, async () => {
+      await gate;
+      return { status: "done", message: "", artifact: { kind: "timeline", child: "api", items: [] } };
+    });
+    run.pusher.start();
+    await until(() => run.built() === 1, 3_000, "the build started");
+    run.pusher.stop();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(!run.calls.some((call) => call.startsWith("PUT")), run.calls.join("\n"));
   });
 });

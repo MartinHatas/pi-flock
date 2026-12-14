@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
 /**
@@ -27,6 +27,20 @@ function git(cwd: string, args: string[], options: { maxBuffer?: number; signal?
   return new Promise((resolve, reject) =>
     execFile("git", ["-c", "core.fsmonitor=false", "-C", cwd, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: options.maxBuffer ?? 1_000_000, signal: options.signal, env: GIT_ENV() }, (error, stdout) => (error ? reject(error) : resolve(stdout))),
   );
+}
+
+/**
+ * rv-44: a report's commit, whole: `sha` (hex only) resolved in `cwd` with the same hardened git; undefined when it
+ * isn't a commit there, the checkout is gone, or a short sha is ambiguous (git refuses it).
+ */
+export function resolveCommit(cwd: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{4,40}$/i.test(sha) || !existsSync(cwd)) return;
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "-C", cwd, "rev-parse", "--verify", "--quiet", `${sha}^{commit}`], { encoding: "utf8", timeout: 3_000, env: GIT_ENV(), stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return /^[0-9a-f]{40}$/.test(out) ? out : undefined;
+  } catch {
+    return;
+  }
 }
 
 /** The repo's default branch: origin's HEAD, else main, else master. */

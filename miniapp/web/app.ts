@@ -1,7 +1,8 @@
 import type { ActionEvent, Artifact, DiffArtifact, ReportArtifact, SessionEvent, SessionSummary, Snapshot, TimelineArtifact } from "../shared/snapshot.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
+import { ArtifactStore } from "./artifacts.ts";
 import {
-  actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
+  actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -254,7 +255,7 @@ const actions = new ActionClient({
   onChange: (key, before, now) => {
     // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
     if (key.startsWith("fetch:")) {
-      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "");
+      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what);
       else if (now.status === "rejected" || now.status === "error") haptic("error");
       return render();
     }
@@ -281,27 +282,13 @@ const act = (key: string, sessionId: string, body: ActionBody, said: string, car
 // ── M3: artifacts, fetched on demand ──
 type Spec = { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number };
 const specKey = (sessionId: string, spec: Spec) => `fetch:${sessionId}|${spec.what}|${spec.child}|${spec.commit ?? ""}|${spec.eventAt ?? ""}`;
-/** Fetched artifacts by spec key; a diff or report doesn't change, a timeline is fetched again after a minute. */
-const artifacts = new Map<string, { artifact: Artifact; at: number }>();
-const KEEP_MS = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000 };
-/** One new fetch after a 404 (the relay keeps artifacts 10 min); a second 404 shows this error (Try again clears it). */
-const refetched = new Set<string>();
-const fetchErrors = new Map<string, string>();
+/** Fetched artifacts (artifacts.ts): kept a while, pruned and capped; failed downloads are errors to retry. */
+const store = new ArtifactStore();
 
-async function loadArtifact(key: string, sessionId: string, artifactId: string): Promise<void> {
-  let found: Artifact | "gone";
-  try {
-    found = await api<Artifact>(`sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`);
-  } catch {
-    return render();
-  }
-  if (found === "gone") {
-    actions.drop(key);
-    if (refetched.has(key)) fetchErrors.set(key, "The relay no longer has it (it keeps them 10 min).");
-    refetched.add(key);
-    return render();
-  }
-  artifacts.set(key, { artifact: found, at: Date.now() });
+/** The fetch is done: its artifact from the relay; a failed download is an error (Try again), a 404 asks Pi again once. */
+async function loadArtifact(key: string, sessionId: string, artifactId: string, what: Spec["what"]): Promise<void> {
+  await store.download(key, what, () => api<Artifact>(`sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`));
+  // Settled either way: a new fetch (refetch, Try again) starts from a fresh action.
   actions.drop(key);
   render();
 }
@@ -309,15 +296,15 @@ async function loadArtifact(key: string, sessionId: string, artifactId: string):
 /** The artifact if fetched (and still fresh); else a fetch starts (once), and its progress shows. */
 function artifactFor<T extends Artifact>(sessionId: string, spec: Spec): { artifact?: T; key: string } {
   const key = specKey(sessionId, spec);
-  const cached = artifacts.get(key);
-  if (cached && Date.now() - cached.at < KEEP_MS[spec.what]) return { artifact: cached.artifact as T, key };
-  if (!actions.tracked.has(key) && !fetchErrors.has(key) && summaryOf(sessionId)?.online && state.network) {
+  const artifact = store.get(key, spec.what) as T | undefined;
+  if (artifact) return { artifact, key };
+  if (!actions.tracked.has(key) && !store.error(key) && summaryOf(sessionId)?.online && state.network) {
     // Not from inside a render: right after it.
     setTimeout(() => {
-      if (!actions.tracked.has(key)) void actions.send(key, sessionId, { kind: "fetch", ...spec }, spec.what);
+      if (!actions.tracked.has(key) && !store.error(key)) void actions.send(key, sessionId, { kind: "fetch", ...spec }, spec.what);
     }, 0);
   }
-  return { key, ...(cached ? { artifact: cached.artifact as T } : {}) };
+  return { key };
 }
 
 /**
@@ -511,8 +498,8 @@ function sendSheet(): void {
 }
 const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
-tg?.MainButton?.onClick(() => (sheet ? sendSheet() : void runBottom(bottom.main?.act)));
-tg?.SecondaryButton?.onClick(() => (sheet ? closeSheet() : void runBottom(bottom.secondary?.act)));
+tg?.MainButton?.onClick(() => (sheet ? sendSheet() : void runBottom(bottom.main?.act, bottom.gateKey)));
+tg?.SecondaryButton?.onClick(() => (sheet ? closeSheet() : void runBottom(bottom.secondary?.act, bottom.gateKey)));
 sheetRoot.addEventListener("input", (event) => {
   if (!sheet || !(event.target instanceof HTMLTextAreaElement)) return;
   sheet.text = event.target.value;
@@ -783,7 +770,7 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
 /** A fetch under way, or why it failed (with Try again); offline: why it can't be fetched now. */
 function fetching(sessionId: string, spec: Spec, key: string, rows = 4): HTMLElement {
   const tracked = actions.tracked.get(key);
-  const lost = fetchErrors.get(key);
+  const lost = store.error(key);
   if (!tracked && !lost) {
     if (!state.network) return emptyState("📡", "No connection to the relay", "It is fetched once the connection is back.");
     if (!summaryOf(sessionId)?.online) return emptyState("💤", "Pi is offline", "It can't build this now: it is fetched when the session is back.");
@@ -838,14 +825,23 @@ function blocksView(blocks: Block[]): Child[] {
 }
 
 /** The open review decision of a child (its gate card), if any: the report and diff views offer it. */
-const gateOf = (sessionId: string, child: string) => cards().find((card) => card.sessionId === sessionId && card.child === child && card.action?.kind === "gate");
+const reportOf = (route: Extract<Route, { view: "report" }>) => store.get(specKey(route.id, { what: "report", child: route.child, eventAt: route.at }), "report") as ReportArtifact | undefined;
+/**
+ * rv-44: the review decision this very view may act on: the gate of the report's (or diff's) own commit, and for a report
+ * its own time; an older report or another commit gets none (model.ts gateForView).
+ */
+function gateOf(route: Extract<Route, { view: "report" | "diff" }>) {
+  if (route.view === "diff") return gateForView(cards(), route.id, { child: route.child, commit: route.commit });
+  const report = reportOf(route);
+  return gateForView(cards(), route.id, { child: route.child, ...(report?.commit ? { commit: report.commit } : {}), at: route.at });
+}
 
 function reportScreen(route: Extract<Route, { view: "report" }>): HTMLElement[] {
   const spec: Spec = { what: "report", child: route.child, eventAt: route.at };
   const { artifact, key } = artifactFor<ReportArtifact>(route.id, spec);
   if (!artifact) return [header("Report", route.child), networkBanner()!, fetching(route.id, spec, key, 5)].filter(Boolean) as HTMLElement[];
   const view = reportView(artifact);
-  const gate = gateOf(route.id, route.child);
+  const gate = gateOf(route);
   return [
     h("header", { class: "head", "data-key": "head" },
       h("p", { class: "eyebrow" }, `${route.child}${view.order ? ` · ${view.order}` : ""} · `, agoText(artifact.at)),
@@ -870,7 +866,7 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   const local = diffState.get(key) ?? { expanded: new Set<string>(), folded: new Set<string>(), budget: DIFF_BUDGET };
   diffState.set(key, local);
   const view = diffView(artifact, local.expanded, local.budget);
-  const gate = gateOf(route.id, route.child);
+  const gate = gateOf(route);
   return [
     h("header", { class: "head", "data-key": "head" },
       h("p", { class: "eyebrow" }, `${route.child} · ${artifact.base ? `${artifact.base}…` : ""}${artifact.commit.slice(0, 7)}`),
@@ -918,20 +914,21 @@ function hunksView(hunks: DiffArtifact["files"][number]["hunks"], shown: number)
 }
 
 // ── M3: the view's context action: Telegram's BottomButton and SecondaryButton (else a bar of our own) ──
-function bottomFor(route: Route): BottomButtons {
+/** The view's buttons, and (rv-44) the exact gate card they decide: a click acts on that card's ref only. */
+function bottomFor(route: Route): BottomButtons & { gateKey?: string } {
   if (route.view !== "report" && route.view !== "diff") return {};
-  const gate = gateOf(route.id, route.child);
+  const gate = gateOf(route);
   const pending = gate && actions.tracked.get(gate.key);
   const gateOpen = gate?.action && !pending ? { ref: gate.action.ref, ...(gate.commit ? { commit: gate.commit } : {}) } : undefined;
+  const bound = gateOpen ? { gateKey: gate!.key } : {};
   if (route.view === "report") {
-    const report = artifacts.get(specKey(route.id, { what: "report", child: route.child, eventAt: route.at }))?.artifact as ReportArtifact | undefined;
-    return bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(report?.commit ? { commit: report.commit } : {}) });
+    const report = reportOf(route);
+    return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(report?.commit ? { commit: report.commit } : {}) }), ...bound };
   }
   const previous = state.stack.at(-2);
   const fromReport = previous?.view === "report" && previous.child === route.child;
-  const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
-  const reportAt = gate?.commit && gate.commit.startsWith(route.commit) ? gate.reportAt : row?.commit && row.commit.startsWith(route.commit) ? row.reportAt : undefined;
-  return bottomButtons(route, { ...(gateOpen && gate?.commit?.startsWith(route.commit) ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport });
+  const reportAt = reportAtFor(route);
+  return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport }), ...bound };
 }
 
 /** Outside Telegram (no BottomButton): the same actions as a bar of our own. */
@@ -940,11 +937,11 @@ function actionBar(route: Route): HTMLElement | null {
   const buttons = bottomFor(route);
   if (!buttons.main && !buttons.secondary) return null;
   return h("div", { class: "composebar actionbar", "data-key": "actionbar" }, h("div", { class: "row-actions" },
-    buttons.secondary ? h("button", { class: "btn btn-quiet", "data-act": "bottom", "data-bottom": buttons.secondary.act }, buttons.secondary.text) : null,
-    buttons.main ? h("button", { class: "btn btn-primary", "data-act": "bottom", "data-bottom": buttons.main.act }, buttons.main.text) : null));
+    buttons.secondary ? h("button", { class: "btn btn-quiet", "data-act": "bottom", "data-bottom": buttons.secondary.act, "data-gate": buttons.gateKey }, buttons.secondary.text) : null,
+    buttons.main ? h("button", { class: "btn btn-primary", "data-act": "bottom", "data-bottom": buttons.main.act, "data-gate": buttons.gateKey }, buttons.main.text) : null));
 }
 
-let bottom: BottomButtons = {};
+let bottom: BottomButtons & { gateKey?: string } = {};
 function syncBottom(): void {
   if (sheet || !useBottomButtons()) return;
   bottom = bottomFor(top());
@@ -958,13 +955,13 @@ function syncBottom(): void {
   }
 }
 
-/** A context action, from Telegram's buttons or our own bar. */
-async function runBottom(name: string | undefined): Promise<void> {
+/** A context action, from Telegram's buttons or our own bar; a gate action only on the card the buttons were bound to. */
+async function runBottom(name: string | undefined, gateKey: string | undefined): Promise<void> {
   const route = top();
   if (!name || (route.view !== "report" && route.view !== "diff")) return;
   if (name === "back") return back();
   if (name === "open-diff" && route.view === "report") {
-    const report = artifacts.get(specKey(route.id, { what: "report", child: route.child, eventAt: route.at }))?.artifact as ReportArtifact | undefined;
+    const report = reportOf(route);
     if (report?.commit) go({ view: "diff", id: route.id, child: route.child, commit: report.commit });
     return;
   }
@@ -973,14 +970,15 @@ async function runBottom(name: string | undefined): Promise<void> {
     if (at) go({ view: "report", id: route.id, child: route.child, at });
     return;
   }
-  const gate = gateOf(route.id, route.child);
-  if (!gate?.action) return;
+  // rv-44: the card the buttons showed for, still this view's own gate; else nothing is decided.
+  const gate = gateOf(route);
+  if (!gate?.action || gate.key !== gateKey) return;
   const decision = name === "gate-skip" ? "skip" : "review";
   if (decision === "skip" && !(await confirmAsk("Skip the review? The work goes on without one."))) return;
   await act(gate.key, gate.sessionId, { kind: "gate", ref: gate.action.ref, decision }, decision, gate);
 }
 function reportAtFor(route: Extract<Route, { view: "diff" }>): number | undefined {
-  const gate = gateOf(route.id, route.child);
+  const gate = gateOf(route);
   const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
   return gate?.commit?.startsWith(route.commit) ? gate.reportAt : row?.commit?.startsWith(route.commit) ? row.reportAt : undefined;
 }
@@ -1094,8 +1092,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "open-report": (el) => go({ view: "report", id: el.dataset.id!, child: el.dataset.child!, at: Number(el.dataset.at) }),
   refetch: (el) => {
     actions.drop(el.dataset.keyRef!);
-    fetchErrors.delete(el.dataset.keyRef!);
-    refetched.delete(el.dataset.keyRef!);
+    store.retry(el.dataset.keyRef!);
     render();
   },
   jump: (el) => {
@@ -1140,7 +1137,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (tg?.openLink && supports("6.4")) tg.openLink(href);
     else window.open(href, "_blank", "noopener,noreferrer");
   },
-  bottom: (el) => runBottom(el.dataset.bottom),
+  bottom: (el) => runBottom(el.dataset.bottom, el.dataset.gate),
   "sheet-send": () => sendSheet(),
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),

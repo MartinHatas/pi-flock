@@ -2,12 +2,13 @@
 // at most 20 MB in all (oldest out first). Also the `fetch` action's validation and its `building` progress.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createRelay } from "../miniapp/relay/server.ts";
 import { ARTIFACT_TTL_MS } from "../miniapp/shared/snapshot.ts";
 import { BOT_ID, initData, publicKey, snapshot, T0, USER } from "./miniapp-fixtures.ts";
+import { until } from "./helpers.ts";
 
 const SECRET = "relay-secret-for-the-artifacts-test";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -52,7 +53,8 @@ describe("relay artifacts (M3)", () => {
   it("only JSON, at most 1 MB; bad ids and unknown artifacts are 404", async () => {
     assert.equal((await put(id(1), "not json")).status, 400);
     assert.equal((await put(id(1), json(10), SECRET, "text/plain")).status, 415);
-    assert.equal((await put(id(1), json(1_000_001))).status, 413);
+    // Over 1 MB: 413 (rv-44: on the declared length, before the body is read).
+    assert.match((await raw(`PUT /api/v1/pi/sessions/lead-1/artifacts/${id(1)} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nContent-Length: 1000001\r\n\r\n`)).head, /^HTTP\/1\.1 413/);
     assert.equal((await put("short", json(10))).status, 404);
     assert.equal((await get(id(9))).status, 404);
   });
@@ -81,6 +83,48 @@ describe("relay artifacts (M3)", () => {
     await put(id(1), json(10));
     await fetch(`${base}/api/v1/pi/sessions/lead-1`, { method: "DELETE", headers: { authorization: `Bearer ${SECRET}` } });
     assert.equal((await get(id(1))).status, 404);
+  });
+
+  it("rv-44 4: a PUT that comes after its session was deleted (a quit) is refused, so nothing comes back", async () => {
+    await fetch(`${base}/api/v1/pi/sessions/lead-1`, { method: "DELETE", headers: { authorization: `Bearer ${SECRET}` } });
+    assert.equal((await put(id(1), json(10))).status, 404);
+    assert.equal((await get(id(1))).status, 404);
+  });
+
+  /** A raw HTTP exchange: what the relay answers, and how long it took, on a socket we control. */
+  const raw = (request: string, resetOk = false, hold = 5_000) => new Promise<{ head: string; ms: number; closed: boolean }>((resolve, reject) => {
+    const { port } = relay.server.address() as AddressInfo;
+    const started = Date.now();
+    const socket = connect(port, "127.0.0.1", () => socket.write(request));
+    let data = "";
+    let closed = false;
+    const answer = { head: "", ms: 0, closed };
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      if (data.includes("\r\n\r\n") && !answer.head) resolve(Object.assign(answer, { head: data.split("\r\n")[0], ms: Date.now() - started }));
+    });
+    // Seen by the caller after the answer, too (the answer object is the one it holds).
+    socket.on("close", () => (closed = answer.closed = true));
+    // The relay resets a connection it stopped reading: a client still writing may get the reset before (or instead
+    // of) the answer, as with any server that closes on an unread body. `reset` says so.
+    socket.on("error", (error) => {
+      closed = answer.closed = true;
+      if (!answer.head && (error as NodeJS.ErrnoException).code && ["ECONNRESET", "EPIPE"].includes((error as NodeJS.ErrnoException).code!) && resetOk) resolve(Object.assign(answer, { head: "reset", ms: Date.now() - started }));
+      else if (!answer.head) reject(error);
+    });
+    setTimeout(() => (socket.destroy(), reject(new Error(`no answer: ${data.slice(0, 80)}`))), hold);
+  });
+
+  it("rv-44 7: a declared 5 MB body is refused at once, unread; a chunked one stops at the limit and the connection closes", async () => {
+    const declared = await raw(`PUT /api/v1/pi/sessions/lead-1/artifacts/${id(1)} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nContent-Length: 5000000\r\n\r\n{"a":`);
+    assert.match(declared.head, /^HTTP\/1\.1 413/);
+    assert.ok(declared.ms < 2_000, `answered in ${declared.ms} ms without the body`);
+    const chunk = "x".repeat(64 * 1024);
+    const chunked = await raw(`PUT /api/v1/pi/sessions/lead-1/artifacts/${id(2)} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n` + `${(chunk.length).toString(16)}\r\n${chunk}\r\n`.repeat(20), true);
+    assert.match(chunked.head, /^(HTTP\/1\.1 413|reset)/, "a 413, or the reset that cuts the upload off");
+    await until(() => chunked.closed, "the relay closed it instead of reading on", 3_000);
+    // Unauthenticated: 401 before anything is read.
+    assert.match((await raw(`PUT /api/v1/pi/sessions/lead-1/artifacts/${id(3)} HTTP/1.1\r\nHost: x\r\nContent-Length: 5000000\r\n\r\n`)).head, /^HTTP\/1\.1 401/);
   });
 
   it("the fetch action: validated by what; Pi may say `building` before its result; logs carry templates only", async () => {

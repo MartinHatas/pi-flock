@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { approvePane, dialogsSettled, setDialogTap } from "./approval.ts";
 import { lastAssistantText } from "./child-report.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -118,7 +119,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, childReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
+import { abortReviews, childReviews, forgetReviewStores, heldReportsOf, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
@@ -300,6 +301,15 @@ function topicHost(ctx: ExtensionContext): TopicHost {
         // TG-6/rv-38: its own checkout (a closed one's from its loadout); the lead's repo only for a child with no record.
         checkout: (child) => childCheckout(child, registryDir) ?? ctx.cwd ?? process.cwd(),
         reviews: (child) => childReviews(registryDir, child),
+        // rv-44: what the gate holds is read from its report file, never delivered to the lead early.
+        held: (child) => heldReportsOf(child).flatMap((item) => {
+          try {
+            const text = (JSON.parse(readFileSync(item.file, "utf8")) as { report?: unknown }).report;
+            return typeof text === "string" ? [{ ...item, text }] : [];
+          } catch {
+            return [];
+          }
+        }),
         orders: (child) => {
           const live = running(child);
           const sessionFile = live?.sessionFile ?? (registryDir ? readNameRegistry(registryDir)[child]?.sessionFile : undefined);
@@ -434,6 +444,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal },
       agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
+      held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
     });
   };

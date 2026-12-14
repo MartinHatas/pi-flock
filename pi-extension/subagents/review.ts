@@ -375,13 +375,23 @@ export function reviewTrigger(child: RunningSubagent, payload: OrderReport, late
 
 /** A report held for a decision; `leader`: the held report of the same commit whose decision this one shares. */
 /** `branch`, `contractChanges`, `verification`: this report's own, so a decision released to several reports keeps each one's. */
-type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; sha: string; envelope: string; redeliver: () => void; leader?: string };
+/** `at`: when the gate took it (TG-7 M3: the Mini App fetches the held report by it). */
+type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; sha: string; envelope: string; redeliver: () => void; leader?: string; at: number };
 /** Reports held for a decision, by report file. */
 const held = new Map<string, Held>();
 
 /** Orders of a child whose report the gate holds: not open, not unreported (closeNote). */
 export function heldReports(sessionFile: string): string[] {
   return [...held.values()].flatMap((entry) => (entry.sessionFile === sessionFile && entry.re ? [entry.re] : []));
+}
+
+/**
+ * TG-7 M3 (rv-44): the reports the gate holds for `child`, not yet delivered to the lead: the report file, its order,
+ * branch, the resolved sha, when held. The Mini App shows a pending review's report and diff from these, and nothing
+ * reaches the lead early.
+ */
+export function heldReportsOf(child: string): Array<{ file: string; re?: string; branch?: string; sha: string; at: number }> {
+  return [...held].filter(([, entry]) => entry.child === child).map(([file, entry]) => ({ file, sha: entry.sha, at: entry.at, ...(entry.re ? { re: entry.re } : {}), ...(entry.branch ? { branch: entry.branch } : {}) }));
 }
 
 /** The gate holds a report of this child: its close note waits behind it (sendFinal). */
@@ -462,7 +472,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   if (reviewGate.mode === "off") return {};
   const found = qualify(child, payload, late);
   if (typeof found === "string") return {};
-  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, branch: found.branch, contractChanges: found.contractChanges, verification: found.verification, sha: found.sha, envelope, redeliver };
+  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, branch: found.branch, contractChanges: found.contractChanges, verification: found.verification, sha: found.sha, envelope, redeliver, at: Date.now() };
   const leader = [...held].find(([, other]) => !other.leader && other.child === child.name && other.sha === found.sha)?.[0];
   if (leader) {
     held.set(file, { ...entry, leader });

@@ -95,6 +95,7 @@ export const menuButton = (url: string) => ({ type: "web_app", text: "Flock", we
 /** The pinned card's keyboard: one web_app button (private chats allow them). */
 export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboard: [[{ text: "📊 dashboard", web_app: { url: sessionAppUrl(url, sessionId) } }]] });
 
+const STOPPED = { status: "rejected" as const, message: "this session stopped publishing to Telegram" };
 /** An action's outcome; M3 `artifact`: uploaded first, then the action is answered `done` with its id. */
 type Outcome = { status: ActionResultStatus; message: string; artifact?: object };
 
@@ -187,12 +188,13 @@ export class MiniAppPusher {
         for (const action of actions) {
           // rv-43: its deadline on this clock (the relay's age at hand-out, never its clock), checked before each one.
           const late = Date.now() > receivedAt + ACTION_EXPIRE_MS - (action.ageMs ?? 0) - ACTION_RUN_MARGIN_MS;
-          const stopped = signal.aborted || !this.o.active();
+          const stopped = () => signal.aborted || !this.o.active();
           // M3: a fetch says it is building (the app shows it) before the build, which may take a while.
-          if (!late && !stopped && action.kind === "fetch") await this.result(action.id, { status: "building", message: "" });
+          if (!late && !stopped() && action.kind === "fetch") await this.result(action.id, { status: "building", message: "" });
+          // rv-44: checked again after each wait: a quit during the progress POST or the build runs and uploads nothing.
           let outcome: Outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
-            : stopped ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : await this.o.actions!.run(action, signal);
-          if (outcome.artifact) outcome = await this.upload(outcome.artifact);
+            : stopped() ? STOPPED : await this.o.actions!.run(action, signal);
+          if (outcome.artifact) outcome = stopped() ? STOPPED : await this.upload(outcome.artifact, signal);
           await this.result(action.id, outcome);
           if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();
         }
@@ -271,10 +273,11 @@ export class MiniAppPusher {
   }
 
   /** M3: an artifact to the relay (redacted at the door, as every body); `done` with its id, or why it couldn't go. */
-  private async upload(artifact: object): Promise<Outcome> {
+  private async upload(artifact: object, signal: AbortSignal): Promise<Outcome> {
     const id = randomUUID();
     try {
-      await this.request("PUT", `/artifacts/${id}`, JSON.stringify(artifact), ARTIFACT_TIMEOUT_MS);
+      // rv-44: a quit aborts it under way (the relay refuses one that lands after the session is gone).
+      await this.request("PUT", `/artifacts/${id}`, JSON.stringify(artifact), ARTIFACT_TIMEOUT_MS, signal);
       return { status: "done", message: id };
     } catch (error) {
       const message = (error as Error).message;

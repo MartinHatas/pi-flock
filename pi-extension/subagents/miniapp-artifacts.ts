@@ -3,7 +3,8 @@ import type { FlockEvent } from "./events.ts";
 import { reportDiff, type ReportDiff } from "./report-diff.ts";
 import type { ReviewRecord } from "./review.ts";
 import type { OrderRecord } from "./state.ts";
-import type { Artifact, DiffArtifact, DiffFile, ReportArtifact, TimelineArtifact, TimelineItem } from "../../miniapp/shared/snapshot.ts";
+import { ARTIFACT_MAX_BYTES, type Artifact, type DiffArtifact, type DiffFile, type ReportArtifact, type TimelineArtifact, type TimelineItem } from "../../miniapp/shared/snapshot.ts";
+import { REDACTED, redactForRelay, redactText } from "../telegram/snapshot-redact.ts";
 
 /**
  * TG-7 M3: the artifacts a Mini App `fetch` asks for, built on the laptop: a report's diff (report-diff.ts: hardened
@@ -22,12 +23,19 @@ export type ArtifactSource = {
   checkout: (child: string) => string | undefined;
   reviews: (child: string) => readonly ReviewRecord[];
   orders: (child: string) => ReadonlyMap<string, OrderRecord> | undefined;
+  /**
+   * rv-44: the reports the review gate holds for the child (not delivered to the lead yet): their resolved sha, order,
+   * branch, when held (the report's `eventAt`) and text. A pending review's report and diff come from these.
+   */
+  held?: (child: string) => ReadonlyArray<{ sha: string; re?: string; branch?: string; at: number; text: string }>;
   diff?: typeof reportDiff;
 };
 export type Built = { artifact: Artifact } | { error: string };
 
 /** What a diff artifact may hold: about 900 kB of lines (the relay takes 1 MB), each line cut at 2000 characters. */
 const DIFF_BUDGET_BYTES = 900_000;
+/** rv-44: the whole artifact, serialized and redacted as the relay gets it (UTF-8 bytes), stays under this. */
+const ARTIFACT_BUDGET_BYTES = ARTIFACT_MAX_BYTES - 50_000;
 const DIFF_MAX_LINES = 30_000;
 const LINE_MAX = 2_000;
 const GIT_MAX_BYTES = 1_500_000;
@@ -35,15 +43,24 @@ const GIT_MAX_BYTES = 1_500_000;
 export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, options: { maxBytes?: number; signal?: AbortSignal } = {}): Promise<Built> {
   if (!src.known(spec.child)) return { error: `unknown child: ${spec.child}` };
   const mine = src.events.filter((event) => event.child === spec.child);
+  const held = src.held?.(spec.child) ?? [];
   if (spec.what === "timeline") return { artifact: timelineArtifact(spec.child, mine, src.reviews(spec.child), src.orders(spec.child)) };
   if (spec.what === "report") {
     const event = mine.find((item) => item.kind === "report" && item.ts === spec.eventAt);
-    return event ? { artifact: reportArtifact(spec.child, event) } : { error: "report unknown: it is no longer in the session's event log" };
+    if (event) return { artifact: reportArtifact(spec.child, event) };
+    // rv-44: a report the gate holds, by when it was held; it stays undelivered to the lead.
+    const waiting = held.find((item) => item.at === spec.eventAt);
+    if (waiting) return { artifact: reportArtifact(spec.child, { v: 1, ts: waiting.at, kind: "report", level: "info", child: spec.child, text: `${spec.child} reported${waiting.re ? ` on ${waiting.re}` : ""} · held for your review decision`, detail: waiting.text, commit: waiting.sha, ...(waiting.re ? { re: waiting.re } : {}) }) };
+    return { error: "report unknown: it is no longer in the session's event log" };
   }
-  // Only a commit of its own reports or reviews, and then Pi's own whole sha, never the app's text.
+  // Only a commit of its own reports, reviews or held reports, and then Pi's own sha, never the app's text.
   const asked = (spec.commit ?? "").toLowerCase();
-  const known = [...mine.filter((event) => event.kind === "report" && event.commit).map((event) => event.commit!), ...src.reviews(spec.child).map((record) => record.sha)];
-  const commit = asked.length >= 7 && /^[0-9a-f]+$/.test(asked) ? known.find((sha) => sha.toLowerCase().startsWith(asked)) : undefined;
+  const known = [...new Set([...mine.filter((event) => event.kind === "report" && event.commit).map((event) => event.commit!.toLowerCase()), ...src.reviews(spec.child).map((record) => record.sha.toLowerCase()), ...held.map((item) => item.sha.toLowerCase())])];
+  const matches = asked.length >= 7 && /^[0-9a-f]+$/.test(asked) ? known.filter((sha) => sha.startsWith(asked) || asked.startsWith(sha)) : [];
+  // rv-44: a prefix of two different commits is refused (a shorter record of the same commit is the same one).
+  const distinct = matches.filter((sha) => !matches.some((other) => other !== sha && other.startsWith(sha)));
+  if (distinct.length > 1) return { error: `commit ambiguous: ${asked.slice(0, 7)} matches more than one of ${spec.child}'s commits` };
+  const commit = distinct[0];
   if (!commit) return { error: `commit unknown: ${asked.slice(0, 7)} isn't one of ${spec.child}'s reports` };
   const cwd = src.checkout(spec.child);
   if (!cwd) return { error: `checkout is gone: ${spec.child} has none on record` };
@@ -51,6 +68,14 @@ export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, option
   if ("error" in result) return { error: /is gone/.test(result.error) ? `checkout is gone: ${result.error}` : /isn't a commit/.test(result.error) ? `commit unknown: ${result.error}` : result.error };
   return { artifact: diffArtifact(spec.child, commit, result) };
 }
+
+const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+/** A line of a key's region: its JSON key name kept (`"private_key": "‹redacted›`), the rest redacted. */
+const keyLineText = (content: string) => {
+  const name = /^(\s*"?[\w-]*"?\s*[:=]\s*"?)-----BEGIN/.exec(content)?.[1];
+  return `${name ?? ""}${REDACTED}`;
+};
 
 /** `git diff --numstat`: added and removed per file; a binary file is `-\t-`. */
 export function parseNumstat(text: string): DiffArtifact["stat"] {
@@ -70,6 +95,8 @@ export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxB
   let lines = 0;
   let bytes = 0;
   let full = false;
+  /** rv-44: inside a private key (BEGIN … until END, or the hunk's end if the patch was cut): every line redacted. */
+  let inKey = false;
   for (const line of text.split("\n")) {
     const head = /^diff --git "?a\/(.*?)"? "?b\/(.*?)"?$/.exec(line);
     if (head) {
@@ -90,6 +117,7 @@ export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxB
       }
       hunk = { header: line, lines: [] };
       file.hunks.push(hunk);
+      inKey = false;
       continue;
     }
     const t = line[0];
@@ -99,10 +127,18 @@ export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxB
       file.truncated = true;
       continue;
     }
-    const s = line.length - 1 > LINE_MAX ? `${line.slice(1, LINE_MAX + 1)}…` : line.slice(1);
+    const content = line.slice(1);
+    // A key's region: from the line that opens it (a PEM header, a JSON "private_key": "-----BEGIN…") to its END line.
+    const opens = !inKey && PRIVATE_KEY_BEGIN.test(content) && !PRIVATE_KEY_END.test(content.slice(content.search(PRIVATE_KEY_BEGIN) + 10));
+    if (opens) inKey = true;
+    const keyLine = inKey;
+    if (inKey && !opens && PRIVATE_KEY_END.test(content)) inKey = false;
+    // Redacted whole before it is cut, so a cut never leaves half a secret; the door redacts it again.
+    const redacted = keyLine ? keyLineText(content) : redactText(content);
+    const s = redacted.length > LINE_MAX ? `${redacted.slice(0, LINE_MAX)}…` : redacted;
     hunk.lines.push({ t, s });
     lines++;
-    bytes += s.length + 16;
+    bytes += Buffer.byteLength(s) + 16;
   }
   return files;
 }
@@ -113,7 +149,10 @@ function diffArtifact(child: string, commit: string, result: Exclude<ReportDiff,
   if (result.diff === undefined) return { kind: "diff", child, commit, base, stat, files: [], truncated: true, note: "diff too large (stat only)" };
   const files = parseUnifiedDiff(result.diff);
   const truncated = files.some((file) => file.truncated);
-  return { kind: "diff", child, commit, base, stat, files, ...(truncated ? { truncated: true, note: "diff too large: the first lines only" } : {}) };
+  const artifact: DiffArtifact = { kind: "diff", child, commit, base, stat, files, ...(truncated ? { truncated: true, note: "diff too large: the first lines only" } : {}) };
+  // rv-44: measured as the relay gets it (serialized, redacted, UTF-8), not in characters; too big: the stat only.
+  if (Buffer.byteLength(redactForRelay(JSON.stringify(artifact))) > ARTIFACT_BUDGET_BYTES) return { kind: "diff", child, commit, base, stat, files: [], truncated: true, note: "diff too large (stat only)" };
+  return artifact;
 }
 
 /** A report's labels (the `repo` profile's format) and its `#` headings start sections; what comes first has none. */

@@ -51,6 +51,8 @@ export type SnapshotInput = {
   busy?: boolean;
   /** M2: the app may act (the session has Telegram input): needs-you items get their action descriptors. */
   actions?: boolean;
+  /** rv-44: reports the review gate holds (not delivered yet), by child and sha, and when held: a pending review's report. */
+  held?: ReadonlyArray<{ child: string; sha: string; at: number }>;
   /** Known secrets (the bot token, the relay secret) to cut out wherever they show up. */
   secrets?: readonly string[];
 };
@@ -102,7 +104,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     ...children.filter((child) => child.state === "approval").map((child) => ({ kind: "approval" as const, child: child.name, text: `${child.name} waits for a launch approval in its pane` })),
     ...[...input.waiting].map(({ ref, kind, text: what, since, options, child, commit }) => {
       // M3: a review decision links its commit's diff and its report.
-      const report = kind === "gate" && child ? reportAt(child, commit) : undefined;
+      const report = kind === "gate" && child ? reportAt(child, commit) ?? input.held?.find((item) => item.child === child && (!commit || item.sha === commit))?.at : undefined;
       return {
         kind: kind === "gate" ? "review" as const : kind, text: text(what.split("\n")[0]),
         ...act(ref, kind === "approval" ? "approve" : kind === "gate" ? "gate" : "answer", options), ...(since ? { since } : {}),

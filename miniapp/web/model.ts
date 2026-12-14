@@ -493,3 +493,19 @@ export function fetchProgress(status: Pending["status"], what: "diff" | "report"
   const fallback: Partial<Record<Pending["status"], string>> = { expired: "Pi didn't answer in time.", unknown: "The relay lost it: try again.", failed: "Couldn't ask Pi.", error: "Pi couldn't build it." };
   return { text: message || fallback[status] || "Not available.", done: true, error: true, step: 3 };
 }
+
+/**
+ * rv-44: the open review decision a report or diff view may act on: this session's gate card for this child whose
+ * commit is the view's (a report also by its time, when the gate knows its report's). An older report, or one of
+ * another commit, gets none: its buttons never decide a newer review.
+ */
+export function gateForView(cards: readonly NeedsCard[], sessionId: string, view: { child: string; commit?: string; at?: number }): NeedsCard | undefined {
+  if (!view.commit) return;
+  const commit = view.commit.toLowerCase();
+  return cards.find((card) => {
+    if (card.sessionId !== sessionId || card.child !== view.child || card.action?.kind !== "gate" || !card.commit) return false;
+    const gate = card.commit.toLowerCase();
+    if (!gate.startsWith(commit) && !commit.startsWith(gate)) return false;
+    return view.at === undefined || card.reportAt === undefined || card.reportAt === view.at;
+  });
+}

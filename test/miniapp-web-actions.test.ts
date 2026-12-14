@@ -76,6 +76,19 @@ describe("the app's action client (rv-43)", () => {
     void steer;
   });
 
+  it("rv-44 5: a fetch whose final event was missed while `building` is reconciled", async () => {
+    const app = client();
+    await app.send("fetch:x", "lead-1", { kind: "fetch", what: "timeline", child: "api" }, "timeline");
+    const [action] = (await (await pi("/actions?wait=0")).json()).actions;
+    await pi(`/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ status: "building" }) });
+    app.apply({ sessionId: "lead-1", id: action.id, status: "building" });
+    // The final event is lost (a disconnect); the result is on the relay.
+    await pi(`/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ status: "done", message: "00000000-0000-4000-8000-0000000000aa" }) });
+    assert.equal(app.tracked.get("fetch:x")!.status, "building");
+    await app.reconcile();
+    assert.deepEqual([app.tracked.get("fetch:x")!.status, app.tracked.get("fetch:x")!.message], ["done", "00000000-0000-4000-8000-0000000000aa"]);
+  });
+
   it("events apply by id; a settled one never goes back", async () => {
     const app = client();
     await app.send("k", "lead-1", { kind: "stop" }, "stop");

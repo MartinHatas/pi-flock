@@ -223,18 +223,38 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const empty = (res: ServerResponse, status: number, headers: Record<string, string> = {}) => void res.writeHead(status, { "cache-control": "no-store", ...headers }).end();
 
   /**
-   * The body, or undefined over `max`. Callers check auth first; an oversized body is read to its end and dropped, so
-   * the client gets its 413 instead of a broken pipe (an artifact can be just over 1 MB).
+   * The body, or undefined over `max`. rv-44: a declared length over it is refused before a byte is read, a chunked
+   * body stops being read at the limit; either way the caller answers 413 with `tooLarge`, which closes the connection
+   * (the rest is never read). Callers check auth first.
    */
+  /** The body, or `undefined` past `max`: a declared length over it is never read, a streamed one stops at it (rv-44). */
   async function readBody(req: IncomingMessage, max = SNAPSHOT_MAX_BYTES): Promise<string | undefined> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size <= max) chunks.push(chunk as Buffer);
-    }
-    return size > max ? undefined : Buffer.concat(chunks).toString("utf8");
+    if (Number(req.headers["content-length"] ?? 0) > max) return undefined;
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const onData = (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= max) return void chunks.push(chunk);
+        // Paused, not destroyed: the socket must stay up to carry the 413 (tooLarge closes it).
+        req.pause();
+        req.off("data", onData);
+        resolve(undefined);
+      };
+      req.on("data", onData);
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
   }
+  /**
+   * 413, and the connection closed with it: what is left of the body is never read. A client still sending may see a
+   * reset before it reads the 413 (TCP's way with unread data).
+   */
+  const tooLarge = (req: IncomingMessage, res: ServerResponse) => {
+    const socket = req.socket;
+    res.on("finish", () => socket?.destroy());
+    empty(res, 413, { connection: "close" });
+  };
 
   async function piSession(req: IncomingMessage, res: ServerResponse, id: string) {
     if (!piAllowed(req)) return empty(res, 401);
@@ -248,7 +268,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (req.method !== "PUT") return empty(res, 405, { allow: "PUT, DELETE" });
     if (!putLimit.allow(id, now())) return empty(res, 429, { "retry-after": "1" });
     const body = await readBody(req);
-    if (body === undefined) return empty(res, 413);
+    if (body === undefined) return tooLarge(req, res);
     let snapshot: unknown;
     try {
       snapshot = JSON.parse(body);
@@ -315,7 +335,9 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const entry = actions.get(sessionId)?.get(actionId);
     if (!entry) return json(res, 404, { error: "not found" });
     expireIfDue(sessionId, entry);
-    const body = parse((await readBody(req, ACTION_BODY_MAX)) ?? "");
+    const text = await readBody(req, ACTION_BODY_MAX);
+    if (text === undefined) return tooLarge(req, res);
+    const body = parse(text);
     const status = (body as { status?: unknown } | undefined)?.status;
     const message = (body as { message?: unknown } | undefined)?.message;
     const progress = status === "building";
@@ -335,8 +357,10 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (!piAllowed(req)) return empty(res, 401);
     if (req.method !== "PUT") return empty(res, 405, { allow: "PUT" });
     if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return empty(res, 415);
+    // rv-44: a late upload (the session was deleted at quit) never brings it back.
+    if (!sessions.has(sessionId)) return json(res, 404, { error: "not found" });
     const body = await readBody(req, ARTIFACT_MAX_BYTES);
-    if (body === undefined) return empty(res, 413);
+    if (body === undefined) return tooLarge(req, res);
     if (parse(body) === undefined) return json(res, 400, { error: "invalid JSON" });
     const key = `${sessionId}/${artifactId}`;
     dropArtifact(key);
@@ -380,7 +404,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (!stored) return json(res, 404, { error: "not found" });
     if (now() - stored.receivedAt > ONLINE_MS) return json(res, 409, { error: "the session is offline" });
     const raw = await readBody(req, ACTION_BODY_MAX);
-    if (raw === undefined) return empty(res, 413);
+    if (raw === undefined) return tooLarge(req, res);
     const body = parse(raw);
     const problem = actionProblem(body);
     if (problem) return json(res, 400, { error: problem });

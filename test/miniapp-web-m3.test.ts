@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DiffArtifact, ReportArtifact, TimelineArtifact } from "../miniapp/shared/snapshot.ts";
-import { bottomButtons, diffView, fetchProgress, inline, markdown, reportView, startRoutes, timelineView, type Route } from "../miniapp/web/model.ts";
+import { bottomButtons, diffView, fetchProgress, gateForView, inline, markdown, reportView, startRoutes, timelineView, type NeedsCard, type Route } from "../miniapp/web/model.ts";
+import { ArtifactStore } from "../miniapp/web/artifacts.ts";
 
 const T = new Date(2026, 11, 14, 9, 30).getTime();
 const lines = (n: number, t: "+" | "-" | " " = "+") => Array.from({ length: n }, (_, i) => ({ t, s: `line ${i}` }));
@@ -115,5 +116,47 @@ describe("M3 web view-model", () => {
     assert.deepEqual(startRoutes("?session=s1&child=api&view=timeline").at(-1), { view: "child", id: "s1", child: "api", seg: "timeline" });
     assert.deepEqual(startRoutes("?session=s1&child=api&view=diff&commit=HEAD~1").at(-1), { view: "child", id: "s1", child: "api" }, "a commit that isn't hex goes no further");
     assert.deepEqual(startRoutes("?session=s1&child=api").at(-1), { view: "child", id: "s1", child: "api" });
+  });
+
+  it("rv-44 3: only the report (or diff) of the gate's own commit offers its Review/Skip, bound to that gate's ref", () => {
+    const gate = { key: "s:review-4", sessionId: "s", child: "api", commit: "79e94d4d522f00ecbe30d1a46bbd1c5d12227687", reportAt: T, action: { ref: "review-4", kind: "gate", allowText: false } } as NeedsCard;
+    const cards = [gate, { ...gate, key: "s:review-9", child: "web", commit: "aaaa" } as NeedsCard];
+    assert.equal(gateForView(cards, "s", { child: "api", commit: "79e94d4", at: T }), gate, "the held report itself");
+    assert.equal(gateForView(cards, "s", { child: "api", commit: "0a1b2c3d", at: T - 60_000 }), undefined, "an older report of another commit");
+    assert.equal(gateForView(cards, "s", { child: "api", commit: "79e94d4", at: T - 60_000 }), undefined, "an older report of the same commit: not the gate's report");
+    assert.equal(gateForView(cards, "s", { child: "api", commit: "79e94d4" }), gate, "a diff of the gate's commit");
+    assert.equal(gateForView(cards, "s", { child: "api" }), undefined, "no commit: nothing to bind");
+    assert.equal(gateForView(cards, "other", { child: "api", commit: "79e94d4", at: T }), undefined);
+    const old: Route = { view: "report", id: "s", child: "api", at: T - 60_000 };
+    assert.deepEqual(bottomButtons(old, { commit: "0a1b2c3d" }), { main: { text: "View diff", act: "open-diff" } });
+  });
+
+  it("rv-44 5/9: artifacts: a failed download is an error to retry; a 404 fetches again once; expired ones are pruned and the cache is capped", async () => {
+    let clock = 0;
+    const store = new ArtifactStore({ now: () => clock, max: 3 });
+    const artifact = { kind: "timeline", child: "api", items: [] } as TimelineArtifact;
+    assert.equal(await store.download("k1", "timeline", async () => { throw new TypeError("network"); }), "failed");
+    assert.match(store.error("k1")!, /Couldn't download it/);
+    store.retry("k1");
+    assert.equal(store.error("k1"), undefined);
+    assert.equal(await store.download("k1", "timeline", async () => "gone"), "refetch", "the relay dropped it: ask Pi again");
+    assert.equal(await store.download("k1", "timeline", async () => "gone"), "failed", "twice: say so");
+    assert.match(store.error("k1")!, /no longer has it/);
+    store.retry("k1");
+    assert.equal(await store.download("k1", "timeline", async () => artifact), "ok");
+    assert.equal(store.get("k1", "timeline"), artifact);
+    clock += 61_000;
+    assert.equal(store.get("k1", "timeline"), undefined, "a timeline after a minute");
+    assert.equal(store.size, 0, "pruned, not just hidden");
+    for (const key of ["a", "b", "c", "d"]) {
+      clock += 1;
+      await store.download(key, "diff", async () => ({ kind: "diff" } as DiffArtifact));
+    }
+    assert.equal(store.size, 3);
+    assert.equal(store.get("a", "diff"), undefined, "the oldest went");
+    assert.ok(store.get("d", "diff"));
+    clock += 31 * 60_000;
+    store.prune();
+    assert.equal(store.size, 0);
   });
 });

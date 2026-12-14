@@ -120,6 +120,10 @@ describe("Mini App snapshot (TG-7)", () => {
     assert.deepEqual([gate.child, gate.commit, gate.reportAt], ["web", sha, NOW - 5_000], "the report of that commit");
     assert.equal(snapshot.children.find((child) => child.name === "web")!.reportAt, NOW - 1_000, "its latest");
     assert.equal(snapshot.children.find((child) => child.name === "api")!.reportAt, undefined);
+    // rv-44: a report the gate still holds (not in the log): its held time, to fetch it as a report.
+    const other = "1".repeat(40);
+    const held = build({ events: reports, actions: true, held: [{ child: "web", sha: other, at: NOW - 500 }], waiting: [{ ref: "review-4", kind: "gate" as const, text: "🙋 Review web?", child: "web", commit: other }] });
+    assert.deepEqual([held.needsYou.find((item) => item.kind === "review")!.commit, held.needsYou.find((item) => item.kind === "review")!.reportAt], [other, NOW - 500]);
   });
 
   it("its key ignores the clock: the same flock 15 s later is no change; a new event is", () => {
