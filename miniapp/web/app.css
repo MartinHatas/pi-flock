@@ -549,3 +549,13 @@ ol.md-list { list-style: decimal; }
 .launch-tracks { margin-bottom: 12px; }
 .launch-track { display: grid; gap: 6px; }
 .launch-track-title { margin: 0; font-weight: 600; }
+
+/* MA-9: Settings › Flock. */
+.flock-settings h2 { overflow-wrap: anywhere; }
+.setting-row { border-bottom: 1px solid var(--sep); padding-bottom: 6px; }
+.setting-row:last-child { border-bottom: 0; }
+.setting-row .switch-row { border-bottom: 0; }
+.setting-choice { display: grid; gap: 6px; padding: 8px 0 0; }
+.setting-label { margin: 0; font-size: 16px; }
+.setting-hint { margin: 0 0 4px; font-size: 12px; }
+.setting-choice .filter-row { flex-wrap: wrap; overflow-x: visible; }

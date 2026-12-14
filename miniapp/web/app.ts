@@ -1,15 +1,15 @@
-import { ACTION_TEXT_MAX, BUILD_ID, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, BUILD_ID, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
-import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
+import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryCheck, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -117,6 +117,8 @@ function noteHeard(id: string, stamp: RelayStamp): void {
 const ageOf = (id: string) => (heard.has(id) ? Date.now() - heard.get(id)! : undefined);
 const top = () => state.stack.at(-1)!;
 const summaryOf = (id: string) => state.list.data?.find((row) => row.sessionId === id);
+/** Why a session takes no action now (no relay, Pi offline, rv-54: publishing off), or undefined. */
+const blockedFor = (id: string) => actBlocked(!!summaryOf(id)?.online, state.network, takesActions(state.sessions.get(id)?.data));
 const loadedSessions = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data }));
 const cards = () => needsCards(loadedSessions(), Date.now(), state.network);
 
@@ -651,7 +653,7 @@ const sheetView = (open: Sheet) => {
     const problem = validateChip({ ...open.chip.chip, text: open.text });
     return { title: open.chip.isNew ? "New quick action" : "Edit quick action", label: "Save", placeholder: "What it says (it can use {child}, {session}, {commit})", canSend: !problem, ...(problem && open.text ? { reason: problem } : {}), count: `${[...open.text].length}/${CHIP_TEXT_MAX}`, over: [...open.text].length > CHIP_TEXT_MAX };
   }
-  return composeView(open.target, open.text, { busy: sessionBusy(open.sessionId), online: !!summaryOf(open.sessionId)?.online, network: state.network });
+  return composeView(open.target, open.text, { busy: sessionBusy(open.sessionId), online: !!summaryOf(open.sessionId)?.online, network: state.network, accepting: takesActions(state.sessions.get(open.sessionId)?.data) });
 };
 const useBottomButtons = () => !!tg?.MainButton && supports("6.1");
 
@@ -980,7 +982,7 @@ function launchScreen(route: Extract<Route, { view: "launch" }>): HTMLElement[] 
   const draft = draftOf(route.id);
   if (!snapshot || !options || !draft) return [header("New child"), snapshot ? emptyState("🚫", "This lead takes no launch requests", "It needs Telegram input on (an M2 lead).") : skeleton(4)];
   const view = launchFormView(draft, options, snapshot.children.map((child) => child.name));
-  const blocked = actBlocked(!!summaryOf(route.id)?.online, state.network);
+  const blocked = blockedFor(route.id);
   const field = (id: string, label: string, control: HTMLElement, hint?: string) => h("div", { class: "launch-field", "data-key": id }, h("label", { class: "field-label", for: id }, label), control, hint && h("p", { class: "hint" }, hint));
   return [
     header("New child", `Asks the lead of ${snapshot.title}: it decides and launches, with its approval.`),
@@ -1025,7 +1027,7 @@ function syncLaunchForm(id: string): void {
   const problem = root.querySelector<HTMLElement>(".launch-problem");
   if (problem) problem.textContent = view.problems[0] ?? "";
   const send = root.querySelector<HTMLButtonElement>(".launch-send");
-  if (send) send.disabled = !view.canSend || !!actBlocked(!!summaryOf(id)?.online, state.network);
+  if (send) send.disabled = !view.canSend || !!blockedFor(id);
 }
 root.addEventListener("input", (event) => {
   const el = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -1072,6 +1074,43 @@ function launchTracksView(id: string, snapshot: Snapshot): HTMLElement | null {
   }));
 }
 
+// ── MA-9: Settings › Flock (model.ts flockSettingsView: the values are the snapshot's, never what was asked) ──
+function flockSettingsCards(): HTMLElement[] {
+  return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot).map(({ summary, snapshot }) => {
+    const id = summary.sessionId;
+    const blocked = actBlocked(summary.online, state.network, takesActions(snapshot));
+    return h("section", { class: "card settings flock-settings", "aria-label": `Flock · ${summary.title}`, "data-key": `flock-${id}` },
+      h("h2", {}, `Flock · ${summary.title}`),
+      flockSettingsView(snapshot!).map((row) => {
+        const key = `${id}:setting:${row.name}`;
+        const off = row.disabled ?? blocked ?? (row.value === undefined ? "this Pi doesn't say (update pi-flock)" : undefined);
+        const control = row.kind === "toggle"
+          ? h("button", { class: "switch-row", role: "switch", "aria-checked": row.value === undefined ? "mixed" : String(row.value === "on"), "data-act": "setting", "data-id": id, "data-name": row.name, "data-value": row.value === "on" ? "off" : "on", disabled: !!off, "data-key": "control" },
+            h("span", {}, row.label), h("span", { class: `toggle${row.value === "on" ? " on" : ""}`, "aria-hidden": "true" }))
+          : h("div", { class: "setting-choice", "data-key": "control" },
+            h("p", { class: "setting-label", id: `lbl-${id}-${row.name}` }, row.label, h("span", { class: "hint" }, row.value === undefined ? " · unknown" : row.current ? ` · ${row.current}` : "")),
+            h("div", { class: "filter-row", role: "group", "aria-labelledby": `lbl-${id}-${row.name}` }, row.options.map((option) =>
+              h("button", { class: "chip-btn", "data-act": "setting", "data-id": id, "data-name": row.name, "data-value": option, "aria-pressed": String(row.value === option), disabled: !!off, "data-key": option }, option))));
+        return h("div", { class: "setting-row", "data-key": row.name }, control,
+          h("p", { class: "hint setting-hint", "data-key": "hint" }, off ?? row.hint),
+          actions.tracked.has(key) ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null);
+      }));
+  });
+}
+async function changeSetting(el: HTMLElement): Promise<void> {
+  const id = el.dataset.id!;
+  const name = el.dataset.name as SettingName;
+  const value = el.dataset.value!;
+  const snapshot = state.sessions.get(id)?.data;
+  const row = snapshot && flockSettingsView(snapshot).find((item) => item.name === name);
+  if (!row || row.value === value || row.disabled) return;
+  // Easily undone, so a confirm only (no second factor); review off and telegram off warn in it.
+  const confirm = settingConfirmText(name, value, summaryOf(id)?.title ?? snapshot!.title);
+  if (!(await confirmAsk(confirm))) return;
+  // rv-54: kept with it: Retry asks this again.
+  await act(`${id}:setting:${name}`, id, { kind: "setting", name, value }, `${name} ${value}`, undefined, { confirm, reason: `${name} ${value}` });
+}
+
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
@@ -1107,6 +1146,8 @@ function settingsScreen(): HTMLElement[] {
         h("span", {}, "Require biometrics for approvals"), h("span", { class: `toggle${set.bioApprovals ? " on" : ""}`, "aria-hidden": "true" })),
       h("p", { id: "bio-help", class: "hint" }, biometricNote()),
       h("button", { class: "nav-row", "data-act": "open-remote", "data-key": "remote" }, h("span", {}, "Remote actions (24 h)"), icon(ICONS.chevron))),
+    // MA-9: each online session's switches, as its snapshot says (changed through the lead's own /fl setters).
+    ...flockSettingsCards(),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -1331,7 +1372,7 @@ function childRowView(id: string, row: ChildRow, at: number) {
       h("span", { class: "row-label" }, row.label),
       (row.questions > 0 || row.review) && h("span", { class: "chips" }, row.questions > 0 && pill(`❓ ${row.questions}${row.toUser ? " → you" : ""}`, row.toUser ? "pill-needs" : "pill-question"), row.review && reviewPill(row.review))),
     h("span", { class: "row-side" }, elapsed(row.elapsedSec, at), h("span", { class: "chevron" }, icon(ICONS.chevron)))),
-    closable ? h("button", { class: "chip-btn row-close", "data-act": "close-child", "data-id": id, "data-child": row.name, disabled: !!actBlocked(!!summaryOf(id)?.online, state.network), "aria-label": `Close ${row.name}` }, "Close") : null,
+    closable ? h("button", { class: "chip-btn row-close", "data-act": "close-child", "data-id": id, "data-child": row.name, disabled: !!blockedFor(id), "aria-label": `Close ${row.name}` }, "Close") : null,
     actions.tracked.has(closeKey) ? h("div", { class: "row-outcome", "data-key": "outcome" }, pendingLine(closeKey)) : null);
 }
 const reviewPill = (review: ReviewChip) => pill(`🦉 ${review.text}`, `pill-review-${review.tone}`);
@@ -1343,8 +1384,8 @@ function offlineBanner(id: string): HTMLElement | null {
 
 /** The bottom bar of a session or a child: compose (steer / order) and stop; disabled and explained while offline. */
 function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } = {}): HTMLElement {
-  const blocked = actBlocked(!!summaryOf(id)?.online, state.network);
-  const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network });
+  const blocked = blockedFor(id);
+  const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network, accepting: takesActions(state.sessions.get(id)?.data) });
   // rv-48: the newest of this bar's sends (its own, a chip's about the child, the stop), with Retry when it failed.
   const shown = barKeys(id, target.kind === "order" ? target : { kind: "steer" }).map((key) => actions.tracked.get(key)).filter(Boolean).sort((a, b) => b!.at - a!.at)[0];
   // MA-4: quick actions above it: the session's (to the lead) or this child's.
@@ -1523,7 +1564,7 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
     row ? (() => {
       const problem = closeProblem(row);
       return h("div", { class: "close-row", "data-key": "close" },
-        h("button", { class: "btn btn-quiet danger-text", "data-act": "close-child", "data-id": route.id, "data-child": route.child, disabled: !!problem || !!actBlocked(!!summaryOf(route.id)?.online, state.network) }, `Close ${route.child}`),
+        h("button", { class: "btn btn-quiet danger-text", "data-act": "close-child", "data-id": route.id, "data-child": route.child, disabled: !!problem || !!blockedFor(route.id) }, `Close ${route.child}`),
         problem ? h("p", { class: "hint" }, `Can't close now: ${problem}.`) : h("p", { class: "hint" }, "Its pane and session close; the worktree stays."));
     })() : null,
     h("h2", { class: "section-head", "data-key": "recent" }, "Recent events"),
@@ -1645,7 +1686,7 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   // Lead's note: the older-commit warning once there is a draft on this diff (and in the send's confirm).
   const older = olderCommit(artifact.commit, row?.commit, set?.comments.length ?? 0);
   const sendKey = `${route.id}:difforder:${dkey}`;
-  const blocked = set ? actBlocked(!!summaryOf(route.id)?.online, state.network) : undefined;
+  const blocked = set ? blockedFor(route.id) : undefined;
   return [
     h("header", { class: "head", "data-key": "head" },
       h("p", { class: "eyebrow" }, `${route.child} · ${artifact.base ? `${artifact.base}…` : ""}${artifact.commit.slice(0, 7)}`),
@@ -1771,7 +1812,7 @@ async function sendComments(route: Extract<Route, { view: "diff" }>): Promise<vo
   const set = drafts.get(key);
   const sendKey = `${route.id}:difforder:${key}`;
   if (!set || sendingDrafts(sendKey)) return;
-  const blocked = actBlocked(!!summaryOf(route.id)?.online, state.network);
+  const blocked = blockedFor(route.id);
   if (blocked) return void haptic("error");
   const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
   const toLead = !row?.canOrder;
@@ -2000,10 +2041,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     // rv-43: a POST that may not have arrived goes again as itself (same id and body): never twice on the relay.
     // rv-50: through the guard again, as the policy is now (the setting may have gone on since).
     // MA-7: asking what the first confirm asked (an unmerged branch, a stalled turn, the launch declined).
-    if (pending.status === "failed") return actions.retry(pending.key, (body, tracked) => {
-      const texts = retryTexts(body, tracked.said, tracked.guard);
-      return guard(guardKind(body), texts.confirm, texts.reason);
-    });
+    // rv-54: a setting asks its first confirm again (no second factor); the rest pass the guard.
+    if (pending.status === "failed") return actions.retry(pending.key, (body, tracked) => retryCheck(body, tracked, { confirm: confirmAsk, guard }));
     // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
     actions.drop(pending.key);
@@ -2067,6 +2106,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
+  setting: (el) => changeSetting(el),
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
   "launch-worktree": () => editLaunch((draft) => {

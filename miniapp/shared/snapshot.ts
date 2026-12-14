@@ -42,7 +42,8 @@ export const CHILD_STATES: Record<ChildState, { emoji: string; tone: Tone }> = {
   failed: { emoji: "🍳", tone: "failed" },
 };
 
-export type Switches = { flock: boolean; autospawn: boolean; autoclose: boolean; review: string; telegram: string };
+/** MA-9 `rounds` (`1`…, `unlimited`) and `emoji`: absent from an older Pi (unknown, never assumed). */
+export type Switches = { flock: boolean; autospawn: boolean; autoclose: boolean; review: string; telegram: string; rounds?: string; emoji?: boolean };
 export type GoalSnapshot = { objective: string; status: "active" | "paused" | "complete"; checks: Array<{ text: string; accepted: boolean }> };
 export type ChildQuestion = { id: string; text: string; toUser: boolean };
 /** `verdict`: `OK`, `OK with notes`, `BLOCK`, `unknown` once done; else the review's state (`starting`, `running`, `failed`, `lost`). */
@@ -107,6 +108,8 @@ export type Snapshot = {
   pi?: PiInfo;
   /** MA-8: what the app may ask the lead to launch (profiles, keyed dirs, templates); only where the app may act. */
   launch?: LaunchOptions;
+  /** rv-54: the last snapshot before publishing ended (telegram off): it takes no actions (the relay answers 409). */
+  accepting?: false;
 } & RelayStamp;
 /**
  * MA-7: pi-flock's version and its Telegram poller proto (TG-2c); the lead's model id and context use (whole percent),
@@ -181,8 +184,22 @@ export type ActionRequest = { id: string } & (
   | { kind: "fetch"; what: "conversation"; child?: undefined; commit?: undefined; eventAt?: number }
   // MA-8: ask the lead to launch a child (shared/launch.ts): the lead decides and launches, never the app.
   | ({ kind: "launch-request" } & LaunchRequest)
+  // MA-9: one of the lead's switches, through `/fl`'s own setters (SETTING_VALUES).
+  | { kind: "setting"; name: SettingName; value: string }
 );
 export type ActionKind = ActionRequest["kind"];
+/** MA-9: the switches the app may set, and their values (as `/fl` takes them). */
+export const SETTING_VALUES = {
+  autospawn: ["on", "off"],
+  autoclose: ["on", "off"],
+  review: ["off", "ask", "auto", "always"],
+  rounds: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "unlimited"],
+  emoji: ["on", "off"],
+  telegram: ["on", "off"],
+} as const satisfies Record<string, readonly string[]>;
+export type SettingName = keyof typeof SETTING_VALUES;
+/** A name and value on the allowlist. */
+export const settingAllowed = (name: string, value: string) => Object.hasOwn(SETTING_VALUES, name) && (SETTING_VALUES[name as SettingName] as readonly string[]).includes(value);
 /** What a `fetch` asks for: a child's diff, report or timeline (M3), the lead's conversation (MA-1). */
 export type FetchSpec = Extract<ActionRequest, { kind: "fetch" }> extends infer A ? (A extends unknown ? Omit<A, "id" | "kind"> : never) : never;
 /**
@@ -231,6 +248,11 @@ export function actionProblem(body: unknown): string | undefined {
       return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : undefined;
     case "launch-request":
       return launchProblem(body);
+    case "setting": {
+      if (typeof body.name !== "string" || !Object.hasOwn(SETTING_VALUES, body.name)) return `name must be one of ${Object.keys(SETTING_VALUES).join(", ")}`;
+      const values = SETTING_VALUES[body.name as SettingName];
+      return typeof body.value === "string" && (values as readonly string[]).includes(body.value) ? undefined : `${body.name} must be one of ${values.join(", ")}`;
+    }
     case "fetch":
       if (body.what === "conversation") return body.eventAt === undefined || (Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0) ? undefined : "eventAt must be a time";
       if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
@@ -252,6 +274,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
+    case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
     case "launch-request": return {
       id, kind: "launch-request", profile: body.profile as string, cwdKey: body.cwdKey as string, worktree: body.worktree as boolean,
       ...(body.name !== undefined ? { name: body.name as string } : {}), task: body.task as string,

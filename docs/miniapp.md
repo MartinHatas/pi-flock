@@ -15,6 +15,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Audit trail and second confirmation (MA-6)](#audit-trail-and-second-confirmation-ma-6)
 - [Health and freshness (MA-7)](#health-and-freshness-ma-7)
 - [Launch a child (MA-8)](#launch-a-child-ma-8)
+- [Switches and the review gate (MA-9)](#switches-and-the-review-gate-ma-9)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -139,7 +140,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 
 | Request | Body | Response |
 | --- | --- | --- |
-| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 40 KB (MA-8: a launch request's task holds 8000 characters). `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status and `message` when it has one, e.g. a done fetch's artifact id; nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s; `429` over 30 actions a minute per user. |
+| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 40 KB (MA-8: a launch request's task holds 8000 characters). `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status and `message` when it has one, e.g. a done fetch's artifact id; nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s, rv-54: `409 {"error": "this session stopped publishing"}` while its last snapshot says `accepting: false` (telegram off); `429` over 30 actions a minute per user. |
 | `GET /api/v1/app/sessions/:sessionId/actions/:actionId` | | `200 { sessionId, id, status, message? }`; `404` unknown (or settled over 10 min ago). |
 
 | `kind` | Fields | Does, through RemoteActions |
@@ -151,6 +152,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `order` | `child`, `text` (≤ 4000) | An order to a running child, as a reply to a message about it. |
 | `stop` | | Stops the lead's turn, as `/stop`. |
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
+| `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
 | `launch-request` | `profile` (an agent name), `cwdKey` (12 hex), `worktree` (boolean), `name?` (lowercase, ≤ 48), `task` (1–8000 characters) | MA-8: asks the lead to launch a child; checked against the session's own lists and sent to the lead as the operator's message; `done` is "sent to the lead", never "launched" ([Launch a child](#launch-a-child-ma-8)). |
 
 `status` goes `queued` → `picked` (Pi took it) → `done` \| `already` (settled elsewhere first: `message` says how, `already answered: answered in TUI: v1`) \| `rejected` (not done: no longer waiting, not running, not the paired user) \| `error`; or `expired` when Pi took it but answered nothing, or didn't take it, within 2 min.
@@ -435,6 +437,23 @@ Start new work from the phone under the same control as at the laptop: the app a
 - **The follow-up:** the request shows on the session (`🚀 Launch request · repo · odds-fix`), with the action's outcome (rv-53: kept when its result comes in, whichever screen is up), then `Waiting for the lead's launch` until a child of that name (without one: a new child of that profile) shows up: `launched ✓ odds-fix` with Open. After 10 min without one: `Not launched yet: ask the lead`. Kept in the app's memory (a reload forgets them; the lead's conversation keeps the request).
 - **Audit:** a `remote` entry `launch-request` with the profile and the dir's label as target (`📲 Mini App · launch-request repo in …/pi-flock · done`); never the task.
 
+## Switches and the review gate (MA-9)
+
+How the flock runs, from the phone: Settings › Flock, one card per online session.
+
+| Settings › Flock | A warning (dark) | Telegram off | The result (dark) |
+| --- | --- | --- | --- |
+| ![Flock](img/miniapp-ma9-1-flock-light.jpg) | ![Review off](img/miniapp-ma9-2-confirm-review-dark.jpg) | ![Telegram off](img/miniapp-ma9-3-confirm-telegram-light.jpg) | ![Result](img/miniapp-ma9-4-result-dark.jpg) |
+
+- **What:** autospawn and autoclose (on/off), the review gate (`off`, `ask`, `auto`, `always`), review rounds (`1`…`9`, `unlimited`), emoji (on/off) and Telegram publishing (on/off): toggles and segmented choices.
+- **The values are the snapshot's, never assumed:** `switches` now carries `rounds` and `emoji` too; one an older Pi doesn't send shows as unknown and can't be changed. After a change the result shows where it was tapped (`✓ review off`, or why not with Retry, as for every action), and the control moves only when the snapshot says so (pushed at once).
+- **A confirm for each change** (`Set review to off for TG-7 · pi-flock?`), with a warning where it costs something: review off (`⚠️ Done work reaches the lead unreviewed.`) and Telegram off (`⚠️ This session stops publishing: the app loses its live updates and actions until /fl telegram on in the lead.`). No second factor: each is undone as easily.
+- **Through `/fl`'s own paths:** a new action, `setting { name, value }`, allowlisted at the relay and again in Pi, runs the very setter `/fl` runs (`setAutoSpawn`, `setAutoClose`, `setReview`, `setReviewRounds`, `setEmoji`, `/fl telegram off`): its notice in the TUI, its saved settings, its rules. Pi reads the value back: `done` only when it holds, else `rejected` with the setter's own reason (flock off: `Autospawn requires flock mode in the parent pane.`; the review gate likewise; the app greys those out then). The same value again is `already`.
+- **Telegram off** (rv-54): once the relay has taken its result, Pi pushes one last snapshot as it will be (`switches.telegram: "off"`, `accepting: false`), after the PUT on its way lands, all within 6 s (a hung relay: aborted at the deadline), and only then stops publishing. The relay answers new actions for that session `409 {"error": "this session stopped publishing"}`; the app shows it read-only (`Publishing is off: turn it on in the TUI with /fl telegram on`) and never offers On, which only the TUI can do. A result the relay didn't take changes nothing.
+- **Retry** (rv-54) of a setting whose POST may not have arrived asks its first confirm again, warning and all (still a confirm only), with the same action id.
+- **A value set in the TUI beyond the app's choices** (`/fl review rounds 10`) shows as `now 10 (set in the TUI)`.
+- **Audit:** a `remote` entry `setting` with target `<name>=<value>` (`📲 Mini App · setting review=off · done`).
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -446,7 +465,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   "title": "TG-7 · pi-flock",           // the topic's title
   "cwd": "pi-flock",                    // basename only
   "updatedAt": 1797170000000,           // when Pi built it (ms), on a 15 s step
-  "switches": { "flock": true, "autospawn": false, "autoclose": true, "review": "ask", "telegram": "on" },
+  "switches": { "flock": true, "autospawn": false, "autoclose": true, "review": "ask", "telegram": "on", "rounds": "1", "emoji": true },   // MA-9: rounds, emoji
   "goal": { "objective": "Ship v2", "status": "active", "checks": [{ "text": "tests pass", "accepted": true }] },
   "children": [{
     "name": "api", "profile": "repo",
@@ -473,6 +492,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `state`: `starting`, `active`, `working`, `waiting`, `idle`, `stalled`, `asking`, `approval`, `reported`, `leadReading`, `nextQueued`, `parked`, `reportedLocal`, `ready`, `unmerged`, `interrupted` or `failed`, as on the panel.
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
+- `accepting` (rv-54, optional): `false` on the last snapshot before publishing ended (telegram off from the app): the relay takes no actions for it.
 - `launch` (MA-8, optional, only where the app may act and the lead can launch): `{ profiles: [{ name, description?, worktree? }], cwds: [{ path: "…/<basename>", key }], templates: [{ id, label, sections }] }`, as in [Launch a child](#launch-a-child-ma-8).
 - `pi` (MA-7, optional): `{ version, proto, model?, contextPct? }`: pi-flock's version, its Telegram poller proto (TG-2c), the lead's model id and its context use in whole percent, when Pi knows them (unknown right after a compaction: left out). No push time: freshness is the relay's `receivedAt`.
 - A review's `verdict` is `OK`, `OK with notes`, `BLOCK` or `unknown` once done, else its state: `starting`, `running`, `failed`, `lost`.

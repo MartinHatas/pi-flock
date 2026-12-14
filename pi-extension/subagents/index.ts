@@ -144,7 +144,7 @@ import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
-import type { PiInfo, Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -517,7 +517,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const goal = readGoal(ctx);
     return buildSnapshot({
       sessionId: ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`, title: topicTitle(goal?.ticket, cwd), cwd, now: Date.now(),
-      panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal },
+      // MA-9: rounds and emoji too: the app shows what is, never what it asked for.
+      panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal, rounds: roundsText(reviewGate.maxRounds), emoji: emojiOn() },
       agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
       conversation: conversationItems(ctx.sessionManager.getBranch() as any).slice(-RECENT_MAX),
@@ -1699,6 +1700,34 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
       ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
       return { label: resolved.dir.path };
+    },
+    // MA-9: one switch from the app, through `/fl`'s own setter (its notice in the TUI, its saved settings), then read back:
+    // done only when it holds; refused with the setter's own reason. Telegram off waits for the result to be posted.
+    setting: (name, value) => {
+      if (!settingAllowed(name, value)) return { status: "rejected", message: `${name}=${value} isn't a setting the app may change` };
+      const onOff = (on: boolean) => (on ? "on" : "off");
+      const current = () => name === "autospawn" ? onOff(autoSpawn) : name === "autoclose" ? onOff(autoClose) : name === "review" ? reviewGate.mode
+        : name === "rounds" ? roundsText(reviewGate.maxRounds) : name === "emoji" ? onOff(emojiOn()) : onOff(telegramIndicator() !== "off");
+      if (current() === value) return { status: "already", message: `${name} is already ${value}` };
+      if (name === "telegram") {
+        // rv-54: on is the TUI's (no publisher serves the app while it's off). Off: the last snapshot says off and takes no actions.
+        if (value === "on") return { status: "rejected", message: "Publishing is turned on in the TUI: /fl telegram on" };
+        return {
+          status: "done", message: "✓ telegram off: this session stops publishing (its live updates and actions stop)",
+          final: (snapshot) => ({ ...snapshot, switches: { ...snapshot.switches, telegram: "off" }, accepting: false }),
+          after: () => void flockHost.telegram(ctx, "off"),
+        };
+      }
+      // The setter's own words are the reason when it refuses (flock mode off, …).
+      const said: string[] = [];
+      const watched = Object.create(ctx, { ui: { value: Object.create(ctx.ui, { notify: { value: (text: string, type?: "info" | "warning" | "error") => (said.push(text), ctx.ui.notify(text, type)) } }) } }) as ExtensionContext;
+      ctx.ui.notify(`↪ from the Mini App: ${name} ${value}`, "info");
+      if (name === "autospawn") flockHost.setAutoSpawn(watched, value === "on");
+      else if (name === "autoclose") flockHost.setAutoClose(watched, value === "on");
+      else if (name === "review") flockHost.setReview(watched, value as ReviewMode);
+      else if (name === "rounds") flockHost.setReviewRounds(watched, parseReviewRounds(value)!);
+      else flockHost.setEmoji(watched, value === "on");
+      return current() === value ? { status: "done", message: `✓ ${name} ${value}` } : { status: "rejected", message: said.at(-1) ?? `${name} stayed ${current()}` };
     },
     // MA-6: the audit trail: a TUI-only `remote` event (never sent to the model), its line in the Feed.
     audit: (input) => {

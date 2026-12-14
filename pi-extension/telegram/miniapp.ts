@@ -133,7 +133,8 @@ export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboa
 const STOPPED = { status: "rejected" as const, message: "this session stopped publishing to Telegram" };
 const EXPIRED = { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" };
 /** An action's outcome; M3 `artifact`: uploaded first, then the action is answered `done` with its id. */
-type Outcome = { status: ActionResultStatus; message: string; artifact?: object };
+/** MA-9 `after`/rv-54 `final`: an action that ends publishing: its last snapshot (patched by `final`) lands before `after` runs. */
+type Outcome = { status: ActionResultStatus; message: string; artifact?: object; after?: () => void; final?: (snapshot: Snapshot) => Snapshot };
 
 export type PusherOptions = {
   /** `flock.telegram.miniApp.url`, no trailing slash. */
@@ -250,8 +251,20 @@ export class MiniAppPusher {
           const refusal = late ? EXPIRED : stopped() ? STOPPED : undefined;
           let outcome: Outcome = refusal ? await (this.o.actions!.refused?.(action, refusal) ?? refusal) : await this.o.actions!.run(action, signal, await this.doorSecrets());
           if (outcome.artifact) outcome = stopped() ? STOPPED : await this.upload(outcome.artifact, signal);
-          await this.result(action.id, outcome);
-          if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();
+          const acked = await this.result(action.id, outcome);
+          if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) {
+            if (!outcome.after) this.pushNow();
+            // rv-54: one that ends publishing (telegram off) runs only once the app has its result, and its last snapshot
+            // (after the change, taking no actions) has landed or the deadline passed; not acked: nothing changes.
+            else if (acked) {
+              await this.finalPush(outcome.final);
+              try {
+                outcome.after();
+              } catch (error) {
+                this.o.log?.(`miniapp action after failed: ${(error as Error).message}`);
+              }
+            } else this.o.log?.("miniapp an action's result wasn't taken: its change is not made");
+          }
         }
       } catch (error) {
         if (signal.aborted) break;
@@ -339,9 +352,43 @@ export class MiniAppPusher {
   }
 
   /** An action's result (or M3 progress), best effort: a failure is logged and lights the switch. */
-  private async result(actionId: string, outcome: { status: string; message: string }): Promise<void> {
-    await this.request("POST", `/actions/${encodeURIComponent(actionId)}/result`, JSON.stringify({ status: outcome.status, message: outcome.message }), REQUEST_TIMEOUT_MS)
-      .catch((error) => this.fail(`action result failed: ${(error as Error).message}`));
+  /** Whether the relay took it (rv-54: an action that ends publishing waits on this). */
+  private async result(actionId: string, outcome: { status: string; message: string }): Promise<boolean> {
+    return this.request("POST", `/actions/${encodeURIComponent(actionId)}/result`, JSON.stringify({ status: outcome.status, message: outcome.message }), REQUEST_TIMEOUT_MS)
+      .then(() => true, (error) => (this.fail(`action result failed: ${(error as Error).message}`), false));
+  }
+
+  /**
+   * rv-54: the last snapshot before publishing ends, within one deadline (QUIT_MS): the PUT on its way lands first (or
+   * is aborted when the deadline comes), then one PUT of the snapshot as it is now, `patch`ed to the state the change
+   * leads to. No other push meanwhile.
+   */
+  private async finalPush(patch?: (snapshot: Snapshot) => Snapshot): Promise<void> {
+    const deadline = Date.now() + (this.o.quitMs ?? QUIT_MS);
+    const left = () => Math.max(1, deadline - Date.now());
+    const wait = (done: Promise<void>) => new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), left());
+      void done.then(() => (clearTimeout(timer), resolve(true)));
+    });
+    const put = this.put;
+    if (put && !(await wait(put.done))) {
+      put.abort.abort();
+      await put.done;
+    }
+    this.pushing = true;
+    try {
+      const secrets = await this.doorSecrets();
+      const built = this.o.build(secrets);
+      if (!built) return;
+      const snapshot = patch ? patch(built) : built;
+      await this.request("PUT", "", JSON.stringify(snapshot), left(), undefined, true);
+      this.lastKey = snapshotKey(snapshot);
+      this.lastPushAt = Date.now();
+    } catch (error) {
+      this.fail(`final push failed: ${(error as Error).message}`);
+    } finally {
+      this.pushing = false;
+    }
   }
 
   /** M3: an artifact to the relay (redacted at the door, as every body); `done` with its id, or why it couldn't go. */
