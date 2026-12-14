@@ -266,23 +266,24 @@ Reviewing on the phone shouldn't end in "and now?": comment on a diff's lines, t
 | ![Comment](img/miniapp-ma2-1-comment-light.jpg) | ![Sheet](img/miniapp-ma2-2-sheet-light.jpg) | ![Confirm](img/miniapp-ma2-3-confirm-dark.jpg) | ![Sent](img/miniapp-ma2-4-sent-light.jpg) | ![Older](img/miniapp-ma2-5-older-dark.jpg) |
 
 - **Commenting:** each diff line's number is a button (`Comment on src/odds.ts line 6`: a tap, the keyboard or a screen reader); a long press on the line does the same. The sheet shows the line with ±2 lines of its hunk around it, a text box and `Save comment`. Line numbers come from the hunk headers: the new file's for `+` and context lines, the old file's for `-` lines.
-- **Drafts:** kept per (session, child, commit) and shown under their line with a dot, `Edit` and `Delete`; the line's number turns blue. They are saved in CloudStorage (`dc_<hash>`, else `localStorage`) and dropped 24 h after the last change; a set over CloudStorage's 4096 characters stays in memory only, with a warning. Saving needs no connection.
-- **Sending:** the MainButton reads `Send N comments` (the report link moves to the SecondaryButton); a confirm names the child, the short commit, N and the first two. One `order` goes to the child, with this body (the quoted code is the diff artifact's, which Pi redacted before it left: nothing new leaves the laptop):
+- **Drafts:** kept per (session, child, commit) and shown under their line with a dot, `Edit` and `Delete`; the line's number turns blue. Each change is written on this device (`localStorage`) and to CloudStorage (`dc_<hash>`); a CloudStorage write or clear that fails says so (`Couldn't save to Telegram (…): kept on this device only.`), and on load the newer copy wins (a clear is remembered on the device, so a copy Telegram failed to clear never comes back). A set over CloudStorage's 4096 characters stays on the device only, with a warning. Drafts go 24 h after the last change, checked before they are shown or sent, and their keys are removed. Saving needs no connection.
+- **Sending:** the MainButton reads `Send N comments` (the report link moves to the SecondaryButton); a confirm names the child, the short commit, N and the first two (and the older commit, if it is). While the send is on its way the MainButton reads `Sending N comments…` and nothing else is sent. One `order` goes to the child, with this body (the quoted code is the diff artifact's, which Pi redacted before it left: nothing new leaves the laptop):
 
 ```
-## Goal
-Address review comments on <branch>@<sha> (from the Mini App).
-## Comments
+Goal: Address review comments on 79e94d4 (from the Mini App).
+## Context
+Review comments on the diff of 79e94d4d…; quoted lines and notes are the reviewer's, as written.
 1. `src/odds.ts:6` (+)
    > if (parts.some((part) => !Number.isFinite(part) || part <= 1)) throw …
-   NaN slips through Number(): parse with a regex and reject empty parts too
+   Note:
+   > NaN slips through Number(): parse with a regex and reject empty parts too
 ## Acceptance
-Fix each comment or reply why not; tests green; report strict <branch>@<sha>.
+Fix each comment or reply why not; tests green; report strict <branch>@<sha> of the commit with your fixes (not the reviewed 79e94d4).
 ```
 
-  Over the action's 4000 characters it is refused (`too long: send fewer comments or shorten them`), never split. The kind is `(+)`, `(-)` or `(ctx)`.
-- **After sending:** the drafts go once the order is `done`; `already`, `rejected` or an error keeps them, and the reason shows. On the Pi side the order's event keeps `meta: { from: "diff", comments, commit }` (read back from the body) and reads `api ← you: order 4 (from diff, 2 comments)`, in the Feed and the child's timeline (`TimelineItem.meta`).
-- **Edge cases:** a child that isn't running gets `💤 api isn't running: your comments go to the lead instead`, and the send is a steer to the lead with the same body after `Ask api's replacement or handle:`; a diff that isn't the child's latest report warns `comments are on an older commit (79e94d4); the child is at def5678` (sending still works); offline, drafts save and sending says why it is off.
+  rv-46: the `Goal:` line is the child's scoped goal, with the short sha only (no branch, so the review gate's RB-2 never reads an `rv-N` in it); everything the reviewer wrote is quoted (`   > ` on every line), so no note or quoted line can pass for a section (`## Acceptance`, `Goal:`), and work-order parsers skip lines inside fences and quotes. Acceptance asks for the commit with the fixes, which is what the review gate checks. Over the action's 4000 characters it is refused (`too long: send fewer comments or shorten them`), never split. The kind is `(+)`, `(-)` or `(ctx)`.
+- **After sending:** once the order is `done`, the drafts it carried go, as they were (one edited or added meanwhile stays); `already`, `rejected` or an error keeps them all, and the reason shows. rv-46: `done` means delivered: a delivery that fails on the laptop (the child's inbox can't be written) is an `error` with its reason, for every remote order, steer and answer. On the Pi side the order's event keeps `meta: { from: "diff", comments, commit }` (read back from the body) and reads `api ← you: order 4 (from diff, 2 comments)`, in the Feed and the child's timeline (`TimelineItem.meta`).
+- **Edge cases:** a child that isn't running gets `💤 api isn't running: your comments go to the lead instead`, and the send is a steer to the lead with the same body after `Ask api's replacement or handle:`; a diff that isn't the child's latest report warns `comments are on an older commit (79e94d4); the child is at def5678` once there is a draft on it, and again in the confirm (sending still works); offline, drafts save and sending says why it is off.
 
 ## Snapshot v1
 

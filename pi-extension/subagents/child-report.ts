@@ -114,9 +114,25 @@ export function lastAssistantText(messages: any[] | undefined): string {
   return "";
 }
 
+/**
+ * rv-46: a work order's lines as its structure sees them: a line inside a ``` or ~~~ fence, or quoted (`>`), is blank, so
+ * quoted text (a reviewer's note, code) can never start a section or be the Goal.
+ */
+export function structuralLines(text: string): string[] {
+  let fence: string | undefined;
+  return text.split(/\r?\n/).map((line) => {
+    const mark = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (mark && (!fence || mark.startsWith(fence))) {
+      fence = fence ? undefined : mark;
+      return "";
+    }
+    return fence || /^[ \t]*>/.test(line) ? "" : line;
+  });
+}
+
 /** Read the scoped objective from a work order, not the parent's overall goal. */
 export function workOrderGoal(text: string): string {
-  const match = text.match(/^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?Goal(?::(?:\*\*)?|\*\*:)[ \t]*([^\r\n]+)/im);
+  const match = structuralLines(text).join("\n").match(/^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?Goal(?::(?:\*\*)?|\*\*:)[ \t]*([^\r\n]+)/im);
   return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
 }
 
@@ -134,11 +150,14 @@ const orderSection = (line: string) => {
  */
 export function workOrderSection(text: string, name: string, max = 1500, anyHeading = false): string {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => orderSection(line)?.name === name);
+  // rv-46: sections start only outside fences and quotes; their bodies keep both.
+  const structure = structuralLines(text);
+  const start = structure.findIndex((line) => orderSection(line)?.name === name);
   if (start < 0) return "";
-  const body = [orderSection(lines[start])!.rest];
-  for (const line of lines.slice(start + 1)) {
-    if (orderSection(line) || (anyHeading && /^[ \t]*#{1,6}[ \t]/.test(line))) break;
+  const body = [orderSection(structure[start])!.rest];
+  for (const [i, line] of lines.entries()) {
+    if (i <= start) continue;
+    if (orderSection(structure[i]) || (anyHeading && /^[ \t]*#{1,6}[ \t]/.test(structure[i]))) break;
     body.push(line);
   }
   return body.join("\n").trim().slice(0, max);

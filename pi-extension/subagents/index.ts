@@ -1376,7 +1376,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     message: (ctx, name, kind, text, re, meta) => {
       const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re, ...(meta ? { meta } : {}) });
-      if ("error" in result.details) ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
+      if (!("error" in result.details)) return undefined;
+      ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
+      // rv-46: not delivered (an inbox write failed): the caller says so (a remote action is an `error`, not `done`).
+      return result.content[0].text;
     },
     // The subagent_message path: same approval, ids and report tracking as the lead's own reopen.
     reopen: async (ctx, name, order) => {
@@ -1540,7 +1543,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       if (![...runningSubagents.values()].some((item) => item.name === child)) return `${child} isn't running: nothing sent.`;
       // MA-2: diff comments from the app: the order's event says so (from diff, N comments).
       const meta = via === "Mini App" ? diffOrderMeta(text) : undefined;
-      flockHost.message(ctx, child, "order", text, undefined, meta);
+      // rv-46: not delivered: an error for the action (the app keeps its drafts), never "sent".
+      const failed = flockHost.message(ctx, child, "order", text, undefined, meta);
+      if (failed) throw new Error(failed);
       ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${meta ? `${meta.comments} diff comment${meta.comments === 1 ? "" : "s"}` : oneLine(text).slice(0, 100)}`, "info");
       return undefined;
     },
@@ -1555,7 +1560,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       if (!question) return "already";
       ctx.ui.notify(`↪ from ${answeredFrom(value.via)} → ${child.name}: answered ${humanIds(id)}`, "info");
       if (!question.inPane) {
-        flockHost.message(ctx, child.name, "answer", value.text, id);
+        const failed = flockHost.message(ctx, child.name, "answer", value.text, id);
+        if (failed) throw new Error(failed);
         return "done";
       }
       // rv-36: asked in its pane: the child decides there (its dialog may have been answered first) and its note says
@@ -1564,7 +1570,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true, ...(value.via === "Mini App" ? { from: "miniapp" as const } : {}) });
       if ("error" in result.details) {
         ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
-        return "unknown";
+        throw new Error(result.content[0].text);
       }
       return "sent";
     },

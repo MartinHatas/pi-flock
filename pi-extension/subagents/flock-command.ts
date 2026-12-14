@@ -59,7 +59,8 @@ export type FlockHost = {
   dashboard(ctx: ExtensionContext): DashboardView;
   /** Send through the subagent_message path and leave the lead a note. */
   /** `meta` (MA-2): an order made of diff comments in the Mini App. */
-  message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string, meta?: OrderMeta): void;
+  /** The delivery error's text when it wasn't delivered (rv-46), else undefined. */
+  message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string, meta?: OrderMeta): string | undefined;
   /** Reopen a closed child with `order` as its next order, through the subagent_message reopen path. */
   reopen(ctx: ExtensionContext, name: string, order: string): Promise<void>;
   profiles(): FlockProfile[];

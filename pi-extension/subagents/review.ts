@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { askReview, type ReviewChoice } from "./approval.ts";
 import { loadAgentDefaults } from "./agents.ts";
-import { parseReportFields, workOrderSection } from "./child-report.ts";
+import { parseReportFields, structuralLines, workOrderSection } from "./child-report.ts";
 import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
@@ -222,7 +222,9 @@ export function fixedReview(registryDir: string | undefined, child: string, text
   // right after an empty Goal (the cut comes before the trim).
   const goal = workOrderSection(text, "goal", Infinity, true);
   // An empty Goal names nothing; only an order with no Goal heading or `Goal:` line is read whole.
-  const scope = goal || (/^[ \t]*(?:#{1,6}[ \t]+(?:\*\*)?goal\b|(?:\*\*)?goal(?:\*\*)?[ \t]*:)/im.test(text) ? "" : text);
+  // rv-46: a Goal heading inside a fence or a quote is none; with no Goal, quoted text (a reviewer's notes) names nothing.
+  const structure = structuralLines(text).join("\n");
+  const scope = goal || (/^[ \t]*(?:#{1,6}[ \t]+(?:\*\*)?goal\b|(?:\*\*)?goal(?:\*\*)?[ \t]*:)/im.test(structure) ? "" : structure);
   const named = [...scope.matchAll(/\brv-(\d+)\b/g)].map((match) => `rv-${Number(match[1])}`);
   return named.filter((id) => reviews[id]?.child === child && reviews[id].state === "done" && blocking(reviews[id]))
     .sort((a, b) => reviewNumber(b) - reviewNumber(a))[0];

@@ -11,18 +11,28 @@ export type DiffComment = { file: string; line: number; t: "+" | "-" | " "; quot
 
 export const DIFF_ORDER_TOO_LONG = "too long: send fewer comments or shorten them";
 const KIND: Record<DiffComment["t"], string> = { "+": "+", "-": "-", " ": "ctx" };
-const GOAL = /^## Goal\nAddress review comments on (\S+)@([0-9a-f]{7,40}) \(from the Mini App\)\.$/m;
-const indent = (text: string) => text.split("\n").map((line) => `   ${line}`).join("\n");
+const GOAL = /^Goal: Address review comments on ([0-9a-f]{7}) \(from the Mini App\)\.$/m;
+const COMMENT = /^\d+\. `[^`\n]+:\d+` \((?:\+|-|ctx)\)$/;
+/**
+ * rv-46: everything the reviewer wrote (a quoted line, a note) goes quoted, `   > ` on every line, so no line of it can
+ * pass for a section (`## Acceptance`, `Goal:`) or the Goal's review link (`rv-N`) in the child's or Pi's parsers.
+ */
+const quoted = (text: string) => text.split("\n").map((line) => `   >${line ? ` ${line}` : ""}`).join("\n");
 
-/** The order's text; over the action's 4000 characters it is refused, never split. */
-export function diffOrderBody({ branch, commit, comments }: { branch: string; commit: string; comments: readonly DiffComment[] }): { text: string } | { error: string } {
+/**
+ * The order's text; over the action's 4000 characters it is refused, never split. rv-46: its Goal is a `Goal:` line the
+ * child reads as its scoped goal, naming the reviewed commit by its short sha only (no branch: nothing for RB-2 to take
+ * as `rv-N`); Acceptance asks for the sha of the fixes, not the reviewed one.
+ */
+export function diffOrderBody({ commit, comments }: { commit: string; comments: readonly DiffComment[] }): { text: string } | { error: string } {
+  const short = commit.slice(0, 7);
   const text = [
-    "## Goal",
-    `Address review comments on ${branch}@${commit} (from the Mini App).`,
-    "## Comments",
-    ...comments.map((comment, i) => [`${i + 1}. \`${comment.file}:${comment.line}\` (${KIND[comment.t]})`, indent(comment.quote.split("\n").map((line) => `> ${line}`).join("\n")), indent(comment.note.trim())].join("\n")),
+    `Goal: Address review comments on ${short} (from the Mini App).`,
+    "## Context",
+    `Review comments on the diff of ${commit}; quoted lines and notes are the reviewer's, as written.`,
+    ...comments.map((comment, i) => [`${i + 1}. \`${comment.file}:${comment.line}\` (${KIND[comment.t]})`, quoted(comment.quote), "   Note:", quoted(comment.note.trim())].join("\n")),
     "## Acceptance",
-    `Fix each comment or reply why not; tests green; report strict ${branch}@${commit}.`,
+    `Fix each comment or reply why not; tests green; report strict <branch>@<sha> of the commit with your fixes (not the reviewed ${short}).`,
   ].join("\n");
   return text.length > ACTION_TEXT_MAX ? { error: DIFF_ORDER_TOO_LONG } : { text };
 }
@@ -30,11 +40,12 @@ export function diffOrderBody({ branch, commit, comments }: { branch: string; co
 /** The child isn't running: the same body to the lead, as a steer. */
 export const leadFallback = (child: string, body: string) => `Ask ${child}'s replacement or handle:\n\n${body}`;
 
-/** Pi's read of a body the app made: how many comments, on which commit; anything else isn't one. */
+/** Pi's read of a body the app made: how many comments (never a quoted line), on which commit; anything else isn't one. */
 export function diffOrderMeta(text: string): { from: "diff"; comments: number; commit: string } | undefined {
   const goal = GOAL.exec(text);
   if (!goal) return;
-  const section = text.slice(goal.index).split(/^## Comments$/m)[1]?.split(/^## Acceptance$/m)[0] ?? "";
-  const comments = section.split("\n").filter((line) => /^\d+\. `[^`\n]+:\d+` \((?:\+|-|ctx)\)$/.test(line)).length;
-  return comments ? { from: "diff", comments, commit: goal[2] } : undefined;
+  const context = text.slice(goal.index).split(/^## Context$/m)[1]?.split(/^## Acceptance$/m)[0] ?? "";
+  const commit = /^Review comments on the diff of ([0-9a-f]{7,40});/m.exec(context)?.[1];
+  const comments = context.split("\n").filter((line) => COMMENT.test(line)).length;
+  return comments && commit?.startsWith(goal[1]) ? { from: "diff", comments, commit } : undefined;
 }

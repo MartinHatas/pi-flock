@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ACTION_TEXT_MAX, type DiffFile } from "../miniapp/shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, diffOrderMeta, leadFallback, type DiffComment } from "../miniapp/shared/diff-order.ts";
-import { decodeDrafts, diffConfirmText, draftsAfterSend, draftsKey, encodeDrafts, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft } from "../miniapp/web/comments.ts";
+import { decodeDrafts, diffConfirmText, DraftStore, draftsAfterSend, draftsKey, encodeDrafts, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment } from "../miniapp/web/comments.ts";
 import { bottomButtons, composeView } from "../miniapp/web/model.ts";
 
 const SHA = "4f2a9c1e88d0b1a2c3d4e5f60718293a4b5c6d7e";
@@ -55,51 +55,61 @@ describe("MA-2 diff comments", () => {
     assert.equal(encodeDrafts(big), undefined);
   });
 
-  it("the order body: Goal, numbered comments with file:line, kind and quote, Acceptance; over 4000 refused, never split", () => {
+  it("the order body: the child's Goal (short sha), numbered comments with file:line, kind, quote and note all quoted, Acceptance; over 4000 refused", () => {
     const body = diffOrderBody({ branch: "feat/TG-7", commit: SHA, comments: [comment(), comment({ line: 40, t: "-", quote: "gone", note: "why removed?\nit was used" }), comment({ line: 13, t: " ", quote: "d", note: "rename" })] });
     assert.ok("text" in body);
     assert.equal(body.text, [
-      "## Goal",
-      `Address review comments on feat/TG-7@${SHA} (from the Mini App).`,
-      "## Comments",
+      `Goal: Address review comments on ${SHA.slice(0, 7)} (from the Mini App).`,
+      "## Context",
+      `Review comments on the diff of ${SHA}; quoted lines and notes are the reviewer's, as written.`,
       "1. `src/odds.ts:11` (+)",
       "   > new b",
-      "   throw on NaN odds",
+      "   Note:",
+      "   > throw on NaN odds",
       "2. `src/odds.ts:40` (-)",
       "   > gone",
-      "   why removed?",
-      "   it was used",
+      "   Note:",
+      "   > why removed?",
+      "   > it was used",
       "3. `src/odds.ts:13` (ctx)",
       "   > d",
-      "   rename",
+      "   Note:",
+      "   > rename",
       "## Acceptance",
-      `Fix each comment or reply why not; tests green; report strict feat/TG-7@${SHA}.`,
+      `Fix each comment or reply why not; tests green; report strict <branch>@<sha> of the commit with your fixes (not the reviewed ${SHA.slice(0, 7)}).`,
     ].join("\n"));
     const many = Array.from({ length: 40 }, (_, i) => comment({ line: i + 1, note: "n".repeat(90) }));
     assert.deepEqual(diffOrderBody({ branch: "feat/TG-7", commit: SHA, comments: many }), { error: DIFF_ORDER_TOO_LONG });
     assert.equal(DIFF_ORDER_TOO_LONG, "too long: send fewer comments or shorten them");
-    // The lead fallback counts against the same limit.
-    assert.match(leadFallback("api", "## Goal"), /^Ask api's replacement or handle:\n\n## Goal$/);
+    assert.match(leadFallback("api", "Goal: x"), /^Ask api's replacement or handle:\n\nGoal: x$/);
     assert.ok(body.text.length <= ACTION_TEXT_MAX);
   });
 
-  it("Pi reads it back: from diff, N comments, the commit; anything else isn't one", () => {
-    const body = diffOrderBody({ branch: "feat/TG-7", commit: SHA, comments: [comment(), comment({ line: 12 })] });
+  it("Pi reads it back: from diff, N comments, the commit; a note that looks like a comment doesn't count; anything else isn't one", () => {
+    const body = diffOrderBody({ branch: "feat/TG-7", commit: SHA, comments: [comment(), comment({ line: 12, note: "1. `x.ts:9` (+)" })] });
     assert.deepEqual(diffOrderMeta((body as { text: string }).text), { from: "diff", comments: 2, commit: SHA });
     assert.equal(diffOrderMeta("## Goal\nFix the odds"), undefined);
     assert.deepEqual(diffOrderMeta(leadFallback("api", (body as { text: string }).text)), { from: "diff", comments: 2, commit: SHA });
   });
 
-  it("drafts clear only when the order is done; already, rejected or an error keep them", () => {
-    const set = upsertDraft(undefined, { ...comment(), anchor: "n11" }, T);
-    assert.equal(draftsAfterSend(set, "done"), undefined);
-    for (const status of ["already", "rejected", "error", "expired", "failed", "unknown", "queued", "picked", "sending"] as const) assert.equal(draftsAfterSend(set, status), set, status);
+  it("rv-46 2: a done send clears only the comments it carried, as they were; edits and new ones made meanwhile stay", () => {
+    let set = upsertDraft(undefined, { ...comment(), anchor: "n11" }, T);
+    set = upsertDraft(set, { ...comment({ line: 40, t: "-", note: "why?" }), anchor: "o40" }, T);
+    const sent: DraftComment[] = set.comments.map((item) => ({ ...item }));
+    // While it is on its way: one edited, one added.
+    let now = upsertDraft(set, { ...comment({ note: "throw on NaN and Infinity" }), anchor: "n11" }, T + 1);
+    now = upsertDraft(now, { ...comment({ line: 13, t: " ", note: "rename" }), anchor: "n13" }, T + 2);
+    assert.deepEqual(draftsAfterSend(now, sent, "done")!.comments.map((item) => [item.anchor, item.note]), [["n11", "throw on NaN and Infinity"], ["n13", "rename"]]);
+    assert.equal(draftsAfterSend(set, sent, "done"), undefined, "all of them sent: none left");
+    for (const status of ["already", "rejected", "error", "expired", "failed", "unknown", "queued", "picked", "sending"] as const) assert.equal(draftsAfterSend(now, sent, status), now, status);
   });
 
   it("an older commit warns (still sendable); the confirm names the child, the short commit, N and the first two", () => {
-    assert.equal(olderCommit(SHA, "def5678aa"), `comments are on an older commit (${SHA.slice(0, 7)}); the child is at def5678`);
-    assert.equal(olderCommit(SHA, SHA.slice(0, 7)), undefined);
-    assert.equal(olderCommit(SHA, undefined), undefined);
+    assert.equal(olderCommit(SHA, "def5678aa", 1), `comments are on an older commit (${SHA.slice(0, 7)}); the child is at def5678`);
+    assert.equal(olderCommit(SHA, "def5678aa", 0), undefined, "lead note: only once there is a draft");
+    assert.equal(olderCommit(SHA, SHA.slice(0, 7), 2), undefined);
+    assert.equal(olderCommit(SHA, undefined, 2), undefined);
+    assert.match(diffConfirmText({ child: "api", commit: SHA, comments: [comment()], toLead: false, older: "def5678" }), /⚠️ older commit: api is at def5678/, "and when sending");
     const text = diffConfirmText({ child: "api", commit: SHA, comments: [comment(), comment({ line: 40, note: "why removed?" }), comment({ line: 2, note: "third" })], toLead: false });
     assert.match(text, /^Send 3 comments to api as one order\?/);
     assert.match(text, new RegExp(`api · ${SHA.slice(0, 7)}`));
@@ -116,11 +126,78 @@ describe("MA-2 diff comments", () => {
     assert.deepEqual(bottomButtons(route, { reportAt: T, comments: 2 }), { main: { text: "Send 2 comments", act: "send-comments" }, secondary: { text: "Open report", act: "open-report" } });
     assert.deepEqual(bottomButtons(route, { reportAt: T, comments: 1, gate: { ref: "review-1" } }).main, { text: "Send 1 comment", act: "send-comments" });
     assert.deepEqual(bottomButtons(route, { reportAt: T }), { main: { text: "Open report", act: "open-report" } });
+    // rv-46 2: no second send while one is on its way.
+    assert.deepEqual(bottomButtons(route, { reportAt: T, comments: 2, sending: true }).main, { text: "Sending 2 comments…", act: "sending" });
   });
 
   it("offline: a comment still saves (sending is what needs Pi)", () => {
     const view = composeView({ kind: "comment", file: "src/odds.ts", anchor: "n11", line: 11, editing: false }, "throw on NaN", { online: false, network: false });
     assert.deepEqual([view.canSend, view.label, view.title], [true, "Save comment", "Comment · odds.ts:11"]);
     assert.equal(composeView({ kind: "comment", file: "src/odds.ts", anchor: "n11", line: 11, editing: true }, "", { online: true, network: true }).canSend, false);
+  });
+
+  /** CloudStorage as Telegram has it (callbacks), failing on demand; localStorage as a Map. */
+  function storages(fail: { set?: boolean; remove?: boolean } = {}) {
+    const cloud = new Map<string, string>();
+    const local = new Map<string, string>();
+    return {
+      cloud, local,
+      cloudApi: {
+        getItem: (key: string, cb: (error: unknown, value?: string) => void) => cb(null, cloud.get(key) ?? ""),
+        setItem: (key: string, value: string, cb?: (error: unknown, ok?: boolean) => void) => (fail.set ? cb?.("STORAGE_QUOTA_EXCEEDED") : (cloud.set(key, value), cb?.(null, true))),
+        removeItem: (key: string, cb?: (error: unknown, ok?: boolean) => void) => (fail.remove ? cb?.("CLOUD_STORAGE_ERROR") : (cloud.delete(key), cb?.(null, true))),
+      },
+      localApi: { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => void local.set(key, value), removeItem: (key: string) => void local.delete(key) },
+    };
+  }
+  const KEY = draftsKey("lead-1", "api", SHA);
+
+  it("rv-46 5: a failed CloudStorage write keeps the local copy and says so; reopened, the local copy is there; a failed clear says so too", () => {
+    const io = storages({ set: true, remove: true });
+    let now = T;
+    const store = new DraftStore({ cloud: io.cloudApi, local: io.localApi, now: () => now, changed: () => {} });
+    store.set(KEY, upsertDraft(undefined, { ...comment(), anchor: "n11" }, T));
+    assert.ok(io.local.has(KEY), "kept locally");
+    assert.match(store.note(KEY) ?? "", /Couldn't save to Telegram \(STORAGE_QUOTA_EXCEEDED\): kept on this device only/);
+    const reopened = new DraftStore({ cloud: io.cloudApi, local: io.localApi, now: () => now, changed: () => {} });
+    reopened.load(KEY);
+    assert.equal(reopened.get(KEY)?.comments.length, 1);
+    reopened.set(KEY, undefined);
+    assert.equal(decodeDrafts(io.local.get(KEY), now), undefined, "cleared on this device (a marker of when)");
+    assert.match(reopened.note(KEY) ?? "", /Couldn't clear on Telegram/);
+    // The newer copy wins on load (a stale CloudStorage copy doesn't bring sent drafts back).
+    const both = storages();
+    both.cloud.set(KEY, encodeDrafts(upsertDraft(undefined, { ...comment({ note: "old" }), anchor: "n11" }, T))!);
+    both.local.set(KEY, encodeDrafts(upsertDraft(undefined, { ...comment({ note: "new" }), anchor: "n11" }, T + 5))!);
+    const fresh = new DraftStore({ cloud: both.cloudApi, local: both.localApi, now: () => now, changed: () => {} });
+    fresh.load(KEY);
+    assert.equal(fresh.get(KEY)?.comments[0].note, "new");
+    // A clear Telegram failed to make: the device remembers it, so the stale CloudStorage copy doesn't come back.
+    const stale = storages({ remove: true });
+    const first = new DraftStore({ cloud: stale.cloudApi, local: stale.localApi, now: () => now, changed: () => {} });
+    first.set(KEY, upsertDraft(undefined, { ...comment(), anchor: "n11" }, T));
+    now = T + 10;
+    first.set(KEY, undefined);
+    assert.ok(stale.cloud.has(KEY), "Telegram still has it");
+    const again = new DraftStore({ cloud: stale.cloudApi, local: stale.localApi, now: () => now, changed: () => {} });
+    again.load(KEY);
+    assert.equal(again.get(KEY), undefined, "sent drafts don't come back");
+  });
+
+  it("rv-46 6: expiry holds before showing and before sending, and the expired keys are removed", () => {
+    const io = storages();
+    let now = T;
+    const store = new DraftStore({ cloud: io.cloudApi, local: io.localApi, now: () => now, changed: () => {} });
+    store.set(KEY, upsertDraft(undefined, { ...comment(), anchor: "n11" }, T));
+    assert.ok(io.cloud.has(KEY) && io.local.has(KEY));
+    now = T + 24 * 3_600_000;
+    assert.equal(store.get(KEY), undefined, "loaded already, still expired");
+    assert.ok(!io.cloud.has(KEY) && !io.local.has(KEY), "its keys removed");
+    // An expired copy found on load goes too.
+    io.local.set(KEY, encodeDrafts(upsertDraft(undefined, { ...comment(), anchor: "n11" }, T))!);
+    const later = new DraftStore({ cloud: io.cloudApi, local: io.localApi, now: () => now, changed: () => {} });
+    later.load(KEY);
+    assert.equal(later.get(KEY), undefined);
+    assert.ok(!io.local.has(KEY));
   });
 });

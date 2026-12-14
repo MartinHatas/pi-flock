@@ -475,7 +475,8 @@ export function timelineView(timeline: TimelineArtifact, now: number): TimelineR
 /** Telegram's BottomButton (`main`) and SecondaryButton for a view: the contextual action, the alternative; none elsewhere. */
 export type BottomButtons = { main?: { text: string; act: string }; secondary?: { text: string; act: string } };
 /** MA-2 `comments`: drafts on this diff: the MainButton sends them, the report link moves to the SecondaryButton. */
-export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?: string }; commit?: string; reportAt?: number; fromReport?: boolean; comments?: number }): BottomButtons {
+/** rv-46 `sending`: those comments are on their way: no second send until it settles. */
+export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?: string }; commit?: string; reportAt?: number; fromReport?: boolean; comments?: number; sending?: boolean }): BottomButtons {
   if (route.view === "report") {
     if (ctx.gate) return { main: { text: "🦉 Review", act: "gate-review" }, secondary: { text: "Skip", act: "gate-skip" } };
     return ctx.commit ? { main: { text: "View diff", act: "open-diff" } } : {};
@@ -483,7 +484,8 @@ export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?
   if (route.view === "diff") {
     const main = ctx.fromReport ? { text: "Back to report", act: "back" } : ctx.reportAt ? { text: "Open report", act: "open-report" } : undefined;
     const secondary = ctx.gate && !ctx.fromReport ? { text: "🦉 Review", act: "gate-review" } : undefined;
-    if (ctx.comments) return { main: { text: `Send ${ctx.comments} comment${ctx.comments === 1 ? "" : "s"}`, act: "send-comments" }, ...(secondary ?? main ? { secondary: secondary ?? main! } : {}) };
+    const n = `${ctx.comments} comment${ctx.comments === 1 ? "" : "s"}`;
+    if (ctx.comments) return { main: ctx.sending ? { text: `Sending ${n}…`, act: "sending" } : { text: `Send ${n}`, act: "send-comments" }, ...(secondary ?? main ? { secondary: secondary ?? main! } : {}) };
     return { ...(main ? { main } : {}), ...(secondary ? { secondary } : {}) };
   }
   return {};

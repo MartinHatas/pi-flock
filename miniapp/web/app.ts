@@ -1,6 +1,6 @@
 import { ACTION_TEXT_MAX, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
-import { decodeDrafts, diffConfirmText, draftsAfterSend, draftsKey, encodeDrafts, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftSet, type NumberedLine } from "./comments.ts";
+import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import {
@@ -35,7 +35,7 @@ type WebApp = {
   BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void };
   MainButton?: BottomButton; SecondaryButton?: BottomButton;
   HapticFeedback?: { notificationOccurred(type: string): void; selectionChanged(): void; impactOccurred(style: string): void };
-  CloudStorage?: { getItem(key: string, cb: (error: unknown, value?: string) => void): void; setItem(key: string, value: string, cb?: (error: unknown) => void): void };
+  CloudStorage?: { getItem(key: string, cb: (error: unknown, value?: string) => void): void; setItem(key: string, value: string, cb?: (error: unknown) => void): void; removeItem?(key: string, cb?: (error: unknown) => void): void };
 };
 const tg: WebApp | undefined = (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
 const supports = (version: string) => !!tg?.isVersionAtLeast?.(version);
@@ -329,8 +329,14 @@ const actions = new ActionClient({
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
     // MA-2: a diff-comments send: its drafts go only once it is done (else they stay, with its reason).
+    // rv-46: only the comments that order carried, as they were; edits and new ones made meanwhile stay.
     const sent = draftSends.get(key);
-    if (sent && now.status !== before && !draftsAfterSend(drafts.get(sent), now.status)) setDrafts(sent, undefined);
+    if (sent && now.id === sent.id && now.status !== before && now.status === "done") {
+      draftSends.delete(key);
+      const current = drafts.get(sent.key);
+      const left = draftsAfterSend(current, sent.comments, now.status);
+      if (left !== current) drafts.set(sent.key, left);
+    }
     // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
     if (key.startsWith("fetch:")) {
       if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what, (now.body as { eventAt?: number }).eventAt);
@@ -581,7 +587,7 @@ function sendSheet(): void {
   const text = sheet.text.trim();
   closeSheet();
   if (target.kind === "comment") {
-    if (draft) setDrafts(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()));
+    if (draft) drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()));
     haptic("success");
     return;
   }
@@ -1041,10 +1047,11 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   const gate = gateOf(route);
   // MA-2: this diff's draft comments, and what sending them would do.
   const dkey = draftsKey(route.id, route.child, artifact.commit);
-  loadDrafts(dkey);
+  drafts.load(dkey);
   const set = drafts.get(dkey);
   const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
-  const older = olderCommit(artifact.commit, row?.commit);
+  // Lead's note: the older-commit warning once there is a draft on this diff (and in the send's confirm).
+  const older = olderCommit(artifact.commit, row?.commit, set?.comments.length ?? 0);
   const sendKey = `${route.id}:difforder:${dkey}`;
   const blocked = set ? actBlocked(!!summaryOf(route.id)?.online, state.network) : undefined;
   return [
@@ -1059,7 +1066,7 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
     older ? banner("warn", `🕰 ${older}`, "older") : null,
     set && !row?.canOrder ? banner("dim", `💤 ${route.child} isn't running: your comments go to the lead instead.`, "to-lead") : null,
     set && blocked ? banner("dim", `Sending is off: ${blocked}`, "send-off") : null,
-    draftNotes.get(dkey) ? banner("warn", draftNotes.get(dkey)!, "draft-note") : null,
+    drafts.note(dkey) || draftNotes.get(dkey) ? banner("warn", (draftNotes.get(dkey) ?? drafts.note(dkey))!, "draft-note") : null,
     h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
       h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
       h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
@@ -1117,39 +1124,31 @@ function hunksView(file: string, hunks: DiffArtifact["files"][number]["hunks"], 
 }
 
 // ── MA-2: draft comments on a diff (comments.ts): kept per (session, child, commit) in CloudStorage for 24 h ──
-const drafts = new Map<string, DraftSet>();
-const draftsAsked = new Set<string>();
-/** A send's action key → its drafts' key (cleared once it is done). */
-const draftSends = new Map<string, string>();
-/** Why drafts aren't kept on Telegram, or why a send was refused. */
+/**
+ * rv-46: the drafts (comments.ts DraftStore): in memory, on this device and in CloudStorage; a failed CloudStorage
+ * write or clear is said; expired ones go before they are shown or sent.
+ */
+const drafts = new DraftStore({
+  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+  local: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return undefined;
+    }
+  })(),
+  now: Date.now,
+  changed: () => render(),
+});
+/** A send's action key → the drafts it carried, as they were, and its action id (rv-46: only those go when it is done). */
+const draftSends = new Map<string, { key: string; id: string; comments: DraftComment[] }>();
+/** Why a send was refused (too long). */
 const draftNotes = new Map<string, string>();
-const cloud = () => (tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined);
-function loadDrafts(key: string): void {
-  if (draftsAsked.has(key)) return;
-  draftsAsked.add(key);
-  const got = (raw: string | null | undefined) => {
-    const set = decodeDrafts(raw ?? undefined, Date.now());
-    if (set && !drafts.has(key)) drafts.set(key, set);
-    render();
-  };
-  const store = cloud();
-  if (store) store.getItem(key, (error, value) => got(error ? undefined : value));
-  else got(localStorage.getItem(key));
-}
-function setDrafts(key: string, set: DraftSet | undefined): void {
-  if (set) drafts.set(key, set);
-  else drafts.delete(key);
-  const text = set ? encodeDrafts(set) : "";
-  if (text === undefined) draftNotes.set(key, "Too many comments to keep on Telegram: they stay until the app closes.");
-  else {
-    draftNotes.delete(key);
-    const store = cloud();
-    if (store) store.setItem(key, text);
-    else if (text) localStorage.setItem(key, text);
-    else localStorage.removeItem(key);
-  }
-  render();
-}
+/** rv-46: a send of this diff's comments still on its way: no second one. */
+const sendingDrafts = (sendKey: string) => {
+  const tracked = actions.tracked.get(sendKey);
+  return !!tracked && !pendingView(tracked).settled;
+};
 /** The comment sheet for a diff line: the line with ±2 around it; its draft to edit, if it has one. */
 function openComment(el: HTMLElement): void {
   const route = top();
@@ -1174,7 +1173,8 @@ async function sendComments(route: Extract<Route, { view: "diff" }>): Promise<vo
   if (!artifact) return;
   const key = draftsKey(route.id, route.child, artifact.commit);
   const set = drafts.get(key);
-  if (!set) return;
+  const sendKey = `${route.id}:difforder:${key}`;
+  if (!set || sendingDrafts(sendKey)) return;
   const blocked = actBlocked(!!summaryOf(route.id)?.online, state.network);
   if (blocked) return void haptic("error");
   const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
@@ -1182,7 +1182,7 @@ async function sendComments(route: Extract<Route, { view: "diff" }>): Promise<vo
   // In the diff's order: by file, then line.
   const order = new Map(artifact.files.map((file, i) => [file.file, i]));
   const comments = [...set.comments].sort((a, b) => (order.get(a.file) ?? 0) - (order.get(b.file) ?? 0) || a.line - b.line);
-  const body = diffOrderBody({ branch: row?.branch ?? route.child, commit: artifact.commit, comments });
+  const body = diffOrderBody({ commit: artifact.commit, comments });
   const text = "text" in body ? (toLead ? leadFallback(route.child, body.text) : body.text) : "";
   if (!text || text.length > ACTION_TEXT_MAX) {
     draftNotes.set(key, DIFF_ORDER_TOO_LONG);
@@ -1190,11 +1190,16 @@ async function sendComments(route: Extract<Route, { view: "diff" }>): Promise<vo
     return render();
   }
   draftNotes.delete(key);
-  if (!(await confirmAsk(diffConfirmText({ child: route.child, commit: artifact.commit, comments, toLead })))) return;
-  const sendKey = `${route.id}:difforder:${key}`;
-  draftSends.set(sendKey, key);
+  const older = olderCommit(artifact.commit, row?.commit, comments.length) ? row?.commit : undefined;
+  if (!(await confirmAsk(diffConfirmText({ child: route.child, commit: artifact.commit, comments, toLead, ...(older ? { older } : {}) })))) return;
+  // The confirm waited: still not sending, still these comments.
+  if (sendingDrafts(sendKey) || drafts.get(key) !== set) return;
   const n = `${comments.length} comment${comments.length === 1 ? "" : "s"}`;
-  await act(sendKey, route.id, toLead ? { kind: "steer", text } : { kind: "order", child: route.child, text }, toLead ? `${n} to the lead` : `${n} to ${route.child}`);
+  const sending = act(sendKey, route.id, toLead ? { kind: "steer", text } : { kind: "order", child: route.child, text }, toLead ? `${n} to the lead` : `${n} to ${route.child}`);
+  const id = actions.tracked.get(sendKey)?.id;
+  if (id) draftSends.set(sendKey, { key, id, comments: comments.map((item) => ({ ...item })) });
+  render();
+  await sending;
 }
 
 // ── M3: the view's context action: Telegram's BottomButton and SecondaryButton (else a bar of our own) ──
@@ -1213,8 +1218,10 @@ function bottomFor(route: Route): BottomButtons & { gateKey?: string } {
   const fromReport = previous?.view === "report" && previous.child === route.child;
   const reportAt = reportAtFor(route);
   const artifact = store.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }), "diff") as DiffArtifact | undefined;
-  const comments = artifact ? drafts.get(draftsKey(route.id, route.child, artifact.commit))?.comments.length ?? 0 : 0;
-  return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport, comments }), ...bound };
+  const dkey = artifact ? draftsKey(route.id, route.child, artifact.commit) : "";
+  const comments = artifact ? drafts.get(dkey)?.comments.length ?? 0 : 0;
+  const sending = !!artifact && sendingDrafts(`${route.id}:difforder:${dkey}`);
+  return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport, comments, sending }), ...bound };
 }
 
 /** Outside Telegram (no BottomButton): the same actions as a bar of our own. */
@@ -1257,6 +1264,8 @@ async function runBottom(name: string | undefined, gateKey: string | undefined):
     if (at) go({ view: "report", id: route.id, child: route.child, at });
     return;
   }
+  // Anything else but a review decision (`sending`: a send on its way) does nothing.
+  if (name !== "gate-review" && name !== "gate-skip") return;
   // rv-44: the card the buttons showed for, still this view's own gate; else nothing is decided.
   const gate = gateOf(route);
   if (!gate?.action || gate.key !== gateKey) return;
@@ -1456,7 +1465,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!artifact || !(await confirmAsk("Delete this comment?"))) return;
     const key = draftsKey(route.id, route.child, artifact.commit);
     if (sheet) closeSheet();
-    setDrafts(key, removeDraft(drafts.get(key), el.dataset.file!, el.dataset.anchor!, Date.now()));
+    drafts.set(key, removeDraft(drafts.get(key), el.dataset.file!, el.dataset.anchor!, Date.now()));
   },
 };
 const onActivate = (event: Event) => {
