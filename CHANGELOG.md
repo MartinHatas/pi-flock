@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
 - Mini App (wo-4): opening the app no longer runs into the relay's GET limit (`429`s on session and artifact reads). The relay's per-user GET limit is a token bucket: 30 at once, refilled 10 a second (`Retry-After: 1` on `429`). The app's reads share one request when identical and in flight, fetch at most 3 session snapshots at a time, load only the sessions on screen (those that need you, the opened one; every online one on Feed and Settings) and the rest when shown, and ask a `429` again after its `Retry-After` (else a doubling backoff) for up to 10 s before it shows as an error. Redeploy the relay.
 - Mini App: "Show full reply" works after a relay restart. Pi's action poll no longer stops for good on a `404`: Traefik answers it while the relay container restarts, so Pi kept pushing (the session looked online) but took no action again until it was reloaded; it now asks again, backing off to every 30 s, and logs `the relay takes actions again`. In the app, a full-reply fetch that failed (expired, rejected, a failed download) says why under the preview with `Try again`, and the tap asks afresh (it did nothing before: the settled fetch still blocked it). rv-52, for every artifact fetch (diff, report, timeline, conversation pages): a tap while Pi is done but the artifact still downloads sends nothing (the button stays `Loading…`), a download only clears its own fetch, and a fetch whose POST answer was lost is retried with its own id; the relay's `202` for a known id now carries its `message` (a done fetch's artifact id). Redeploy the relay for the app.
 
