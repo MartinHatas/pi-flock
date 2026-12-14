@@ -1,4 +1,4 @@
-import type { CloudLike, LocalLike } from "./comments.ts";
+import { SyncedStore, type CloudLike, type LocalLike, type SyncedCodec } from "./synced.ts";
 
 /**
  * MA-4: quick actions, without a DOM (test/miniapp-chips.test.ts): chips above the compose box that send plain text
@@ -108,64 +108,57 @@ export function decodeChips(raw: string | null | undefined): ChipSet | undefined
   }
 }
 
-/** CloudStorage holds at most this many characters per value. */
-const CLOUD_VALUE_MAX = 4096;
 export const CHIPS_KEY = "flock_chips";
+const chipCodec: SyncedCodec<ChipSet> = {
+  encode: (entry) => encodeChips({ ...(entry.value ?? defaultChips(0)), savedAt: entry.savedAt }),
+  decode: (raw) => {
+    const set = decodeChips(raw);
+    return set ? { savedAt: set.savedAt, value: set } : undefined;
+  },
+};
 
 /**
- * The chips, in memory, on this device and in CloudStorage (as the drafts, comments.ts DraftStore): every change goes
- * to both; a CloudStorage failure (or a set too long for it) is said in `note` and the device copy stays; on load the
- * newer copy wins.
+ * The chips, in memory, on this device and in CloudStorage (rv-48, synced.ts: no cloud write before a cloud read, the
+ * newer copy wins and Telegram's is kept on the device too; failures said). Nothing saved yet: the defaults.
  */
 export class ChipStore {
-  private set_: ChipSet;
-  private asked = false;
-  private note_?: string;
-  private readonly o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void };
+  private readonly store: SyncedStore<ChipSet>;
   constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void }) {
-    this.o = o;
-    this.set_ = defaultChips(0);
+    this.store = new SyncedStore({ ...o, codec: chipCodec });
   }
 
   get(): ChipSet {
-    return this.set_;
+    return this.store.get(CHIPS_KEY) ?? defaultChips(0);
   }
 
   note(): string | undefined {
-    return this.note_;
+    return this.store.note(CHIPS_KEY);
   }
 
   load(): void {
-    if (this.asked) return;
-    this.asked = true;
-    const take = (raw: string | null | undefined) => {
-      const found = decodeChips(raw);
-      if (found && found.savedAt > this.set_.savedAt) {
-        this.set_ = found;
-        this.o.changed();
-      }
-    };
-    try {
-      take(this.o.local?.getItem(CHIPS_KEY));
-    } catch {} // No device storage: CloudStorage's alone.
-    this.o.cloud?.getItem(CHIPS_KEY, (error, value) => (error ? undefined : take(value)));
+    this.store.load(CHIPS_KEY);
   }
 
   set(next: ChipSet): void {
-    this.set_ = next;
-    this.note_ = undefined;
-    const text = encodeChips(next);
-    try {
-      this.o.local?.setItem(CHIPS_KEY, text);
-    } catch {
-      this.note_ = "Couldn't save on this device: kept until the app closes.";
-    }
-    if (text.length > CLOUD_VALUE_MAX) this.note_ = "Too long to keep on Telegram: kept on this device only.";
-    else this.o.cloud?.setItem(CHIPS_KEY, text, (error) => {
-      if (!error) return;
-      this.note_ = `Couldn't save to Telegram (${String(error)}): kept on this device only.`;
-      this.o.changed();
-    });
-    this.o.changed();
+    this.store.set(CHIPS_KEY, next);
   }
+}
+
+/**
+ * rv-48: where a send is tracked: the bar it was made from shows it (sending, done, an error with Retry). A steer made
+ * on a child screen (a chip about the child) has a key of its own there.
+ */
+export const chipSendKey = (sessionId: string, body: { kind: "steer"; text: string } | { kind: "order"; child: string; text: string }, child?: string) =>
+  body.kind === "order" ? `${sessionId}:order:${body.child}` : child ? `${sessionId}:steer:${child}` : `${sessionId}:steer`;
+/** The sends a compose bar shows the outcome of, newest first: its own, a chip's about the child, the lead's stop. */
+export const barKeys = (sessionId: string, target: { kind: "steer" } | { kind: "order"; child: string }) =>
+  target.kind === "order" ? [`${sessionId}:order:${target.child}`, `${sessionId}:steer:${target.child}`, `${sessionId}:stop`] : [`${sessionId}:steer`, `${sessionId}:stop`];
+
+/** rv-48: the send confirm, within Telegram's 256 characters: the chip and its recipient first (both cut if they must be), then as much of the text as fits. */
+export function chipConfirmText(said: string, to: string, text: string): string {
+  const cutTo = (value: string, max: number) => ([...value].length <= max ? value : `${[...value].slice(0, max - 1).join("")}…`);
+  const head = `Send “${cutTo(said, 60)}” to ${cutTo(to, 60)}?`;
+  const room = 256 - head.length - 2;
+  const body = cutTo(text.replace(/\s+/g, " ").trim(), Math.max(0, room));
+  return body ? `${head}\n\n${body}` : head;
 }

@@ -3,7 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
-import { addChip, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
+import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
@@ -595,6 +595,8 @@ function openSheet(open: Sheet): void {
   sheetRoot.replaceChildren(buildSheet(open));
   sheetRoot.hidden = false;
   document.body.classList.add("sheet-open");
+  // rv-48: modal: the page behind it is out of reach (Tab, screen readers) until it closes.
+  root.inert = true;
   const area = sheetRoot.querySelector("textarea")!;
   area.value = open.text;
   if (open.chip) {
@@ -612,6 +614,7 @@ function closeSheet(): void {
   sheetRoot.hidden = true;
   sheetRoot.replaceChildren();
   document.body.classList.remove("sheet-open");
+  root.inert = false;
   tg?.MainButton?.hide();
   tg?.SecondaryButton?.hide();
   render();
@@ -691,7 +694,8 @@ const chipStore = new ChipStore({
     }
   })(),
   now: Date.now,
-  changed: () => render(),
+  // Never inside a render (a load from one may answer at once): right after it.
+  changed: () => queueMicrotask(() => render()),
 });
 chipStore.load();
 /** What a chip's placeholders become here: the session's title, the child, its latest commit. */
@@ -712,16 +716,17 @@ async function useChip(el: HTMLElement, gesture: "tap" | "press"): Promise<void>
     return showToast(built.error);
   }
   const { body, said } = built;
-  const key = body.kind === "order" ? `${sessionId}:order:${body.child}` : `${sessionId}:steer`;
+  // rv-48: tracked where it was used (a chip about the child, on its screen), so its outcome and Retry show there.
+  const key = chipSendKey(sessionId, body, chip.target === "lead-about-child" ? child : undefined);
   if (chipGesture(gesture, chipStore.get().sendNow) === "fill") {
     haptic("selection");
     return openSheet({ target: body.kind === "order" ? { kind: "order", child: body.child } : { kind: "steer" }, sessionId, key, text: body.text, opener: el });
   }
   const to = body.kind === "order" ? body.child : "the lead";
-  if (!(await confirmAsk(`Send “${said}” to ${to}?\n\n${short(body.text.replace(/\s+/g, " "))}`))) return;
+  if (!(await confirmAsk(chipConfirmText(said, to, body.text)))) return;
+  // No success haptic here: the action's own (done, or an error) says how it went.
   if (body.kind === "order") void act(key, sessionId, body, `order to ${body.child}`);
   else sendSteer(sessionId, key, body.text, `“${said}”`);
-  haptic("success");
 }
 /** The editor's Save: a new chip or the edited one (refused with why). */
 function saveChip(chip: Chip, isNew: boolean): void {
@@ -949,17 +954,17 @@ function offlineBanner(id: string): HTMLElement | null {
 
 /** The bottom bar of a session or a child: compose (steer / order) and stop; disabled and explained while offline. */
 function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } = {}): HTMLElement {
-  const key = target.kind === "order" ? `${id}:order:${target.child}` : `${id}:steer`;
   const blocked = actBlocked(!!summaryOf(id)?.online, state.network);
   const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network });
-  const stopKey = `${id}:stop`;
+  // rv-48: the newest of this bar's sends (its own, a chip's about the child, the stop), with Retry when it failed.
+  const shown = barKeys(id, target.kind === "order" ? target : { kind: "steer" }).map((key) => actions.tracked.get(key)).filter(Boolean).sort((a, b) => b!.at - a!.at)[0];
   // MA-4: quick actions above it: the session's (to the lead) or this child's.
   const scope = target.kind === "order" ? "child" : "session";
   const child = target.kind === "order" ? target.child : undefined;
   const chips = chipsFor(chipStore.get(), scope);
   const chipCtx = chipContext(id, child);
   return h("div", { class: "composebar", "data-key": "composebar" },
-    pendingLine(actions.tracked.has(key) ? key : stopKey),
+    shown ? pendingLine(shown.key) : null,
     blocked && h("p", { class: "blocked" }, blocked),
     chips.length ? h("div", { class: "qa-chips", role: "toolbar", "aria-label": "Quick actions", "data-key": "chips" }, chips.map((chip) =>
       h("button", { class: "qa-chip", "data-act": "chip", "data-longpress": "chip-press", "data-chip": chip.id, "data-id": id, "data-child": child, disabled: !!blocked, "data-key": chip.id,
@@ -1322,7 +1327,8 @@ const drafts = new DraftStore({
     }
   })(),
   now: Date.now,
-  changed: () => render(),
+  // Never inside a render (a load from one may answer at once): right after it.
+  changed: () => queueMicrotask(() => render()),
 });
 /** A send's action key → the drafts it carried, as they were, and its action id (rv-46: only those go when it is done). */
 const draftSends = new Map<string, { key: string; id: string; comments: DraftComment[] }>();
@@ -1685,6 +1691,8 @@ sheetRoot.addEventListener("click", onActivate);
 let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | undefined;
 let pressed = false;
 root.addEventListener("pointerdown", (event) => {
+  // A new touch: a long press whose click never came (iOS may not send one) doesn't swallow this one's.
+  pressed = false;
   // MA-4: a quick action's chip too (press and hold sends it).
   const chip = (event.target as Element).closest<HTMLElement>("[data-longpress]");
   const line = chip ? undefined : (event.target as Element).closest<HTMLElement>(".dl[data-anchor]");

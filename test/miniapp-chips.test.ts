@@ -102,3 +102,96 @@ describe("MA-4 quick actions", () => {
     assert.ok(encodeChips(defaultChips(T)).length <= 4096, "fits one CloudStorage value");
   });
 });
+
+describe("rv-48: no cloud write before a cloud read, the chip's own status, the confirm's size, an inert background", () => {
+  const T = Date.UTC(2026, 11, 15, 9, 0);
+  /** CloudStorage that can fail its reads (and counts its writes); localStorage as a Map. */
+  function flaky() {
+    const cloud = new Map<string, string>();
+    const local = new Map<string, string>();
+    const io = { readFails: false, writes: 0 };
+    return {
+      io, cloud, local,
+      cloudApi: {
+        getItem: (key: string, cb: (error: unknown, value?: string) => void) => (io.readFails ? cb("NETWORK_ERROR") : cb(null, cloud.get(key) ?? "")),
+        setItem: (key: string, value: string, cb?: (error: unknown) => void) => (io.writes++, cloud.set(key, value), cb?.(null)),
+        removeItem: (key: string, cb?: (error: unknown) => void) => (io.writes++, cloud.delete(key), cb?.(null)),
+      },
+      localApi: { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => void local.set(key, value), removeItem: (key: string) => void local.delete(key) },
+    };
+  }
+
+  it("1: chips: the cloud's copy is kept on the device; a failed read then a toggle writes nothing to the cloud; the custom chips survive the next good read", () => {
+    const s = flaky();
+    const custom = { ...defaultChips(T), savedAt: T + 5, chips: [{ id: "mine", label: "Deploy staging", text: "Deploy staging now.", target: "lead" as const }] };
+    s.cloud.set("flock_chips", encodeChips(custom));
+    const first = new ChipStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 6, changed: () => {} });
+    first.load();
+    assert.equal(first.get().chips[0].id, "mine");
+    assert.equal(decodeChips(s.local.get("flock_chips"))?.chips[0].id, "mine", "cached on the device");
+    // Reopened, Telegram doesn't answer: a toggle stays on the device.
+    s.io.readFails = true;
+    s.io.writes = 0;
+    const second = new ChipStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 7, changed: () => {} });
+    second.load();
+    assert.match(second.note() ?? "", /Couldn't read from Telegram/);
+    second.set({ ...second.get(), sendNow: true, savedAt: T + 7 });
+    assert.equal(s.io.writes, 0, "no cloud write before a cloud read");
+    assert.equal(decodeChips(s.cloud.get("flock_chips"))?.chips[0].id, "mine");
+    // Telegram answers again: the next change reads first, then the newer copy (the device's) goes up, custom chips and all.
+    s.io.readFails = false;
+    second.set({ ...second.get(), sendNow: false, savedAt: T + 8 });
+    const cloud = decodeChips(s.cloud.get("flock_chips"))!;
+    assert.deepEqual([cloud.chips[0].id, cloud.sendNow], ["mine", false]);
+  });
+
+  it("1: drafts the same: a failed read then a comment writes nothing to the cloud; the earlier comments survive", async () => {
+    const { DraftStore, draftsKey, encodeDrafts, decodeDrafts, upsertDraft } = await import("../miniapp/web/comments.ts");
+    const s = flaky();
+    const key = draftsKey("lead-1", "api", "4f2a9c1e88d0b1a2");
+    const note = (n: string, anchor: string) => ({ file: "a.ts", line: 1, t: "+" as const, quote: "x", note: n, anchor });
+    s.cloud.set(key, encodeDrafts(upsertDraft(undefined, note("first", "n1"), T))!);
+    const first = new DraftStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 1, changed: () => {} });
+    first.load(key);
+    assert.equal(decodeDrafts(s.local.get(key), T + 1)?.comments.length, 1, "cached on the device");
+    s.io.readFails = true;
+    s.io.writes = 0;
+    const second = new DraftStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 2, changed: () => {} });
+    second.load(key);
+    second.set(key, upsertDraft(second.get(key), note("second", "n2"), T + 2));
+    assert.equal(s.io.writes, 0, "no cloud write before a cloud read");
+    s.io.readFails = false;
+    second.set(key, upsertDraft(second.get(key), note("third", "n3"), T + 3));
+    assert.deepEqual(decodeDrafts(s.cloud.get(key), T + 3)?.comments.map((item) => item.note), ["first", "second", "third"]);
+  });
+
+  it("2: a chip used on a child screen is tracked where the bar shows it: its steer to the lead too (sending → done / error with Retry)", async () => {
+    const { chipSendKey, barKeys } = await import("../miniapp/web/chips.ts");
+    assert.equal(chipSendKey("s1", { kind: "steer", text: "x" }), "s1:steer");
+    assert.equal(chipSendKey("s1", { kind: "steer", text: "x" }, "api"), "s1:steer:api");
+    assert.equal(chipSendKey("s1", { kind: "order", child: "api", text: "x" }, "api"), "s1:order:api");
+    assert.deepEqual(barKeys("s1", { kind: "order", child: "api" }), ["s1:order:api", "s1:steer:api", "s1:stop"]);
+    assert.deepEqual(barKeys("s1", { kind: "steer" }), ["s1:steer", "s1:stop"]);
+    const { pendingView } = await import("../miniapp/web/model.ts");
+    assert.equal(pendingView({ id: "a", key: "s1:steer:api", said: "x", status: "failed", at: 0 }).retry, true);
+  });
+
+  it("3: the send confirm stays within Telegram's 256 characters, its recipient always shown", async () => {
+    const { chipConfirmText } = await import("../miniapp/web/chips.ts");
+    const child = `api-${"x".repeat(76)}`;
+    const text = chipConfirmText(`Merge ${child} on green`, child, "y".repeat(900));
+    assert.ok(text.length <= 256, String(text.length));
+    assert.ok(text.includes(child.slice(0, 40)), "the recipient");
+    assert.match(text, /^Send “/);
+    assert.equal(chipConfirmText("Status", "the lead", "Give me a status."), "Send “Status” to the lead?\n\nGive me a status.");
+  });
+
+  it("4: every sheet (compose, comment, editor) makes the page behind it inert, and gives it back when it closes", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const open = source.slice(source.indexOf("function openSheet("), source.indexOf("function closeSheet("));
+    const close = source.slice(source.indexOf("function closeSheet("), source.indexOf("function buildSheet("));
+    assert.match(open, /root\.inert = true/);
+    assert.match(close, /root\.inert = false/);
+  });
+});
