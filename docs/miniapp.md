@@ -11,6 +11,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Diff comments (MA-2)](#diff-comments-ma-2)
 - [Open in app (MA-3)](#open-in-app-ma-3)
 - [Quick actions (MA-4)](#quick-actions-ma-4)
+- [Close a child (MA-5)](#close-a-child-ma-5)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -45,7 +46,7 @@ flowchart LR
     lead -- "GET …/actions?wait=25 (long poll),<br/>POST …/actions/:id/result" --> relay
 ```
 
-1. While a lead publishes to its topic (`/fl telegram on`) and `flock.telegram.miniApp.url` is set, Pi builds a [Snapshot](#snapshot-v1) of the flock and `PUT`s it to the relay: at most one every 2 s, only when it changed (a change inside the wait goes at its end), plus a keepalive every 30 s so the relay keeps the session online. A keepalive builds the snapshot again: unchanged since the relay took it, the same body goes; changed (a failed push included), the new one goes, so the relay never gets a stale body after a failure. A quit `DELETE`s it; `off` and a reload just stop pushing.
+1. While a lead publishes to its topic (`/fl telegram on`) and `flock.telegram.miniApp.url` is set, Pi builds a [Snapshot](#snapshot-v1) of the flock and `PUT`s it to the relay: at most one every 2 s, only when it changed (a change inside the wait goes at its end), plus a keepalive every 30 s so the relay keeps the session online. A keepalive builds the snapshot again: unchanged since the relay took it, the same body goes; changed (a failed push included), the new one goes, so the relay never gets a stale body after a failure. A quit `DELETE`s it; `off` and a reload just stop pushing. rv-49: a quit has one deadline of 6 s (the lead waits 8): a push not sent yet is dropped; the PUT on its way (tracked until it settles, whatever keepalives run meanwhile) is waited for until 2 s are left, then aborted; the `DELETE` goes last with the secret already in hand (never looked up at quit). An aborted PUT whose body had already reached the relay may still be applied, but before the `DELETE`.
 2. The relay keeps the latest snapshot per session in memory. It never writes them to disk.
 3. The app loads the session list and the sessions that may need you, then listens to the relay's event stream and fetches what changed. Without the stream it polls every 3 s.
 4. M2: an action from the app (a tap on a choice, a message) is queued on the relay. The publishing lead long-polls its session's queue, runs each action through the topic's own RemoteActions (as a Telegram button or message would), posts the result, and pushes its snapshot at once; the app hears the result over the stream (or asks for it) and shows it on the card.
@@ -146,6 +147,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `steer` | `text` (≤ 4000) | A message to the lead, as Telegram text: a new turn when idle, a steer while it works. |
 | `order` | `child`, `text` (≤ 4000) | An order to a running child, as a reply to a message about it. |
 | `stop` | | Stops the lead's turn, as `/stop`. |
+| `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
 
 `status` goes `queued` → `picked` (Pi took it) → `done` \| `already` (settled elsewhere first: `message` says how, `already answered: answered in TUI: v1`) \| `rejected` (not done: no longer waiting, not running, not the paired user) \| `error`; or `expired` when Pi took it but answered nothing, or didn't take it, within 2 min.
 
@@ -319,8 +321,24 @@ Common instructions one tap away: chips above the message box. They add no power
 - **Placeholders:** `{child}`, `{session}` (the session's title), `{commit}` (the child's latest commit, short), filled at send time. An unknown one is refused in the editor and at send (`unknown placeholder {x}: use {child}, {session} or {commit}`); one the place has no value for says so (`{commit} isn't known here`); `{child}` only on a child's chip.
 - **Interaction:** a tap fills the message box (editable, sent with its Send); press and hold sends at once after a confirm (`Send “Status summary” to the lead?`, at most 256 characters with the chip and its recipient first). Settings › **Chips send immediately** makes a tap do that too (off by default). The outcome shows on the bar it was sent from (`Sent · waiting for Pi…`, `✓ sent to the lead`, or why not with Retry): a chip about the child, on the child's screen, too.
 - **Settings** (the ⚙︎ on the tabs): the chips in order, each with its target (`The lead`, `Order the child`, `The lead, about the child`), ↑ ↓ to reorder, Edit (label, target, text; Delete), **Add a quick action** (at most 12) and **Reset to defaults** (the send preference stays).
+- **A fresh device** (wo-18): one with no copy of its own changes nothing (chips or drafts) until Telegram's storage has answered once: Settings and the diff say `Waiting for Telegram storage…` with Retry, and the editor's Save is refused. A device with its own copy keeps editing (rv-48).
+- **Telegram's storage away** (rv-49): a read that doesn't answer in 5 s counts as failed. After a failed read, the banner (and an open editor) offers **Use on this device only**: changes stay on the device, never uploaded until a good read (Retry, or the next change, asks again), then merged by the newer `savedAt`. A refused Save keeps the editor open with its text.
 - **Storage:** `flock_chips`, `{ v: 1, savedAt, sendNow, chips: [{ id, label, text, target }] }`, on this device (`localStorage`) and in CloudStorage, through `synced.ts` (the drafts' too): **no CloudStorage write before a successful CloudStorage read** in this session. Until Telegram answers, changes stay on the device (a failed read says `Couldn't read from Telegram (…): changes stay on this device until it answers.` and is tried again at the next change); once it answers, the newer copy wins: Telegram's is kept on the device as well, or the device's goes up. A write failure (or a set over 4096 characters) is said (`Couldn't save to Telegram (…): kept on this device only.`); invalid chips are dropped.
 - **Sheets are modal:** while the compose sheet, a diff comment or the editor is open, the page behind it is `inert` (no Tab, no screen reader there).
+
+## Close a child (MA-5)
+
+Close a finished child from the phone, the TUI's own way. A new action kind, `close { child }` (the relay validates `child` as for `order`; redeploy it). Telegram gets nothing new besides the close's usual event line.
+
+| The Children list | The confirm (dark) | The result | The Feed |
+| --- | --- | --- | --- |
+| ![List](img/miniapp-ma5-1-list-light.jpg) | ![Confirm](img/miniapp-ma5-2-confirm-dark.jpg) | ![Result](img/miniapp-ma5-3-result-light.jpg) | ![Feed](img/miniapp-ma5-4-feed-light.jpg) |
+
+- **Pi:** the same path as `/flock → c` (`FlockHost.close`: the child's pane is killed; the watcher reports the close as any other, the registry has it closed, UC-1 marks it seen; the worktree is kept, its pruning stays with the lead or the TUI). Checked like every action: the paired user, the session publishing. A close that fails on the laptop (the pane is gone) is an `error` with why.
+- **Allowed** for children ready to close, done (merged or not), reported, idle, failed or interrupted, and (the lead's call, rv-49) **stalled**: a turn with no readable activity. **Refused:** a child in a turn with activity, asking (its pane says so, or the lead holds an open question of its), or waiting for a launch approval (`busy: ask the lead or stop it first`); one with a review running or fixing its findings (`a review is running`); a gate reviewer (it closes with its review).
+- **Checked live (rv-49):** not on the panel's copy (refreshed once per slow tick). At the close Pi reads the pane's `@pi-child-phase` from tmux and the child's activity file again; no phase (or not a word): refused (`can't tell what api is doing now: try again`). The kill is one tmux command that checks the phase first, `if-shell -F -t %N '#{==:#{@pi-child-phase},<phase>}' 'kill-pane -t %N'`, so a child that changed phase since the check isn't killed (`api changed just now: try again`). **Left open:** a stalled child whose activity resumes without a new phase (still `working`) between the read and the kill; a turn that starts in the few milliseconds between tmux's check and its kill can't publish a phase in between (the server runs both at once).
+- **App:** `Close <child>` on its screen (or why it can't be now), and `Close` on its row in the Children list. A confirm: `Close api? Its pane and session close; the worktree stays.`, with `⚠️ <branch> is not merged` whenever its branch isn't (rv-49: the snapshot's `merged`, whatever the state: reported, failed and interrupted children too), and `⚠️ api is stalled: closing ends its current turn.` for a stalled one. The outcome shows where it was tapped (the child's bar, or under its row), with Retry when it failed.
+- **The Feed:** `api ○ closed from the Mini App` (the TUI's close note says `closed from the Mini App` too); with open work, `api ⚠ closed from the Mini App with open work: …` (rv-49).
 
 ## Snapshot v1
 
@@ -358,6 +376,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 
 - `goal` is absent without a goal; `order`, `branch` and `commit` without one.
 - `state`: `starting`, `active`, `working`, `waiting`, `idle`, `stalled`, `asking`, `approval`, `reported`, `leadReading`, `nextQueued`, `parked`, `reportedLocal`, `ready`, `unmerged`, `interrupted` or `failed`, as on the panel.
+- `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - A review's `verdict` is `OK`, `OK with notes`, `BLOCK` or `unknown` once done, else its state: `starting`, `running`, `failed`, `lost`.
 - `feed`: the last 50 flock events, oldest first, each the Feed's own line (`kind` as in the Feed: `report`, `review`, `question`, `order`, …).
 - `needsYou`: what waits on you, at most 20: a child's question to you, a child's launch approval in its pane, and the TUI's launch approvals (`approval`), review decisions (`review`) and the lead's own question (`lead`).
@@ -414,7 +433,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 88 KB minified (30 KB gzip), `app.css` 30 KB (7 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 91 KB minified (31 KB gzip), `app.css` 30 KB (7 KB gzip).
 
 ### M3 views
 

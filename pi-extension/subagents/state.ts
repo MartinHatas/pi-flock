@@ -100,6 +100,8 @@ export interface RunningSubagent {
   mergedCheckedAt?: number;
   /** Closed by `/flock autoclose`; its close note says so. */
   autoClosed?: boolean;
+  /** MA-5: closed from the Mini App: its close note and Feed line say so. */
+  closedFrom?: "the Mini App";
   /**
    * A2-32: why autoclose holds this child's latest report. `lead-run`: the lead's run that took it
    * hasn't ended. `message`: the lead (or the user) sent the child something since; the next report decides.

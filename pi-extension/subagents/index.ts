@@ -16,10 +16,13 @@ import { branchError, createIntentWorktree, flockWorktrees, pruneFlockWorktree, 
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteDefaultBranch, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
+import { readPhase } from "./child-phase.ts";
 import {
   isTmuxAvailable,
   TMUX_SETUP_HINT,
   closeSurface,
+  closeSurfaceIf,
+  readPanePhase,
   focusSurface,
   markLeadPane,
   unmarkLeadPane,
@@ -61,6 +64,7 @@ import {
 import {
   CLOSE_ON_SHUTDOWN,
   live,
+  observeRunningSubagent,
   POLL_ABORT_KEY,
   runningSubagents,
   onWidgetRefresh,
@@ -105,6 +109,7 @@ import {
   FOCUS_KEYS,
   orderedChildRows,
   childWidgetState,
+  childRows,
   WIDGET_PHASE,
   dashboardView,
   panelStateAt,
@@ -273,6 +278,8 @@ const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
 /** TG-5: set by the extension (it needs its dashboard host): what the topic's input may do. */
 let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
+/** rv-49: the app's close found the pane moved on since its check (tmux's own condition refused the kill). */
+const MOVED = "moved";
 let miniAppSnapshot: ((ctx: ExtensionContext, secrets?: readonly string[]) => Snapshot) | undefined;
 /** TG-7 M2: set by the extension (it holds what waits on you): an open item's choices, and how a settled one ended. */
 let miniAppItems: { choices(ref: string): string[] | undefined; settled(ref: string): string | undefined } | undefined;
@@ -1368,10 +1375,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       else ctx.ui.notify(`${name} isn't waiting for the lead's next step.`, "info");
     },
     // The pane watcher sees the pane vanish and reports the close as usual.
-    close: (ctx, name) => {
+    // rv-49 `onlyIfPhase`: the app's close kills the pane only while its phase is still the one it checked.
+    close: (ctx, name, onlyIfPhase) => {
       const child = findChild(ctx, name);
-      if (!child) return;
-      try { closeSurface(child.surface); } catch { ctx.ui.notify(prefixed(QUACK.ghost, `Pane ${child.surface} is no longer available`), "warning"); }
+      if (!child) return `${name} isn't running`;
+      try {
+        if (onlyIfPhase === undefined) closeSurface(child.surface);
+        else if (!closeSurfaceIf(child.surface, onlyIfPhase)) return MOVED;
+        return undefined;
+      } catch {
+        const text = `Pane ${child.surface} is no longer available`;
+        ctx.ui.notify(prefixed(QUACK.ghost, text), "warning");
+        return text;
+      }
     },
     leftBehind: (name) => {
       const child = [...runningSubagents.values()].find((item) => item.name === name);
@@ -1571,6 +1587,33 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const failed = flockHost.message(ctx, child, "order", text, undefined, meta);
       if (failed) throw new Error(failed);
       ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${meta ? `${meta.comments} diff comment${meta.comments === 1 ? "" : "s"}` : oneLine(text).slice(0, 100)}`, "info");
+      return undefined;
+    },
+    // MA-5: the app's close, the TUI's own (dashboard `c`): refused while the child works, asks, waits for a launch
+    // approval, or has a review running. Its close note and Feed line say it came from the Mini App.
+    close: (name) => {
+      const child = [...runningSubagents.values()].find((item) => item.name === name && !item.review);
+      if (!child) return `${name} isn't running: nothing to close.`;
+      // rv-49: decided on what the child shows now, not on the slow tick's copy: its pane's phase read from tmux, its
+      // activity re-read from its file. Unknown: refused. The kill then runs only while that phase still holds (tmux
+      // checks it in the same command). Left open: activity resuming in a stalled turn between the read and the kill.
+      const published = readPanePhase(child.surface);
+      if (!published) return `can't tell what ${name} is doing now: try again`;
+      const phase = readPhase(published);
+      observeRunningSubagent(child);
+      const [row] = childRows([child], new Map([[child.surface, phase]]), Date.now());
+      // In a turn (unless it stalled: the lead's call, a stuck child is what you close), asking, a launch approval: busy.
+      // An open question in the lead's own record counts too, whatever the pane says.
+      if (["starting", "active", "working", "asking", "approval"].includes(row.state) || (phase === "working" && row.state !== "stalled") || child.questions?.size) return "busy: ask the lead or stop it first";
+      if (row.review && (row.review.phase === "reviewing" || row.review.phase === "fixing")) return "a review is running";
+      child.closedFrom = "the Mini App";
+      const failed = flockHost.close(ctx, name, published);
+      if (failed) {
+        delete child.closedFrom;
+        if (failed === MOVED) return `${name} changed just now: try again`;
+        throw new Error(failed);
+      }
+      ctx.ui.notify(`↪ from the Mini App → ${name}: closing`, "info");
       return undefined;
     },
     answer: (ref, value) => {

@@ -5,7 +5,7 @@ import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
-  actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
+  actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
@@ -638,6 +638,9 @@ function buildSheet(open: Sheet): HTMLElement {
       h("label", { class: open.chip ? "field-label" : "sr", for: "compose" }, open.chip ? "Text" : view.title),
       h("textarea", { id: "compose", rows: "4", maxlength: open.chip ? String(CHIP_TEXT_MAX + 50) : "4200", placeholder: view.placeholder, "aria-describedby": "compose-help" }),
       h("p", { id: "compose-help", class: "sheet-help" }, h("span", { class: "sheet-reason" }), h("span", { class: "sheet-count" })),
+      // rv-49: Telegram's storage failed or didn't answer: the way out, here (the page behind is out of reach).
+      (open.chip || open.draft) && h("p", { class: "sheet-storage", role: "status" }, h("span", {}, "Telegram storage didn't answer: this can't be saved yet. "),
+        h("button", { class: "link", "data-act": open.chip ? "chips-device-only" : "drafts-device-only", ...(open.draft ? { "data-key-ref": open.draft.key } : {}) }, "Use on this device only")),
       useBottomButtons() ? null : h("div", { class: "sheet-actions" },
         h("button", { class: "btn btn-quiet", "data-act": "sheet-cancel" }, "Cancel"),
         h("button", { class: "btn btn-primary", "data-act": "sheet-send" }, view.label)),
@@ -653,6 +656,8 @@ function syncSheet(): void {
   sheetRoot.querySelector(".sheet-reason")!.textContent = view.reason ?? "";
   const send = sheetRoot.querySelector<HTMLButtonElement>("[data-act=sheet-send]");
   if (send) send.disabled = !view.canSend;
+  const storage = sheetRoot.querySelector<HTMLElement>(".sheet-storage");
+  if (storage) storage.hidden = !(sheet.chip ? chipStore.stuck() : sheet.draft && drafts.stuck(sheet.draft.key));
   if (useBottomButtons()) {
     tg!.MainButton!.setParams({ text: view.label, is_active: view.canSend, is_visible: true });
     if (tg!.SecondaryButton && supports("7.10")) tg!.SecondaryButton.setParams({ text: "Cancel", is_visible: true, position: "left" });
@@ -662,13 +667,17 @@ function sendSheet(): void {
   if (!sheet || !sheetView(sheet).canSend) return;
   const { target, sessionId, key, card, draft, chip } = sheet;
   const text = sheet.text.trim();
-  closeSheet();
-  if (chip) return saveChip({ ...chip.chip, text }, chip.isNew);
-  if (target.kind === "comment") {
-    if (draft) drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()));
+  // rv-49: a comment or a quick action is saved first; refused (wo-18: Telegram's storage not read yet), the editor
+  // stays open with its text.
+  if (chip || target.kind === "comment") {
+    const refused = chip ? saveChip({ ...chip.chip, text }, chip.isNew)
+      : draft && target.kind === "comment" && !drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now())) ? "Waiting for Telegram storage: the comment wasn't saved." : undefined;
+    const saved = !refused;
+    if (!saved) return void (haptic("error"), showToast(refused));
     haptic("success");
-    return;
+    return closeSheet();
   }
+  closeSheet();
   if (target.kind === "steer") sendSteer(sessionId, key, text, `“${short(text)}”`);
   else if (target.kind === "order") void act(key, sessionId, { kind: "order", child: target.child, text }, `order to ${target.child}`);
   else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
@@ -728,15 +737,11 @@ async function useChip(el: HTMLElement, gesture: "tap" | "press"): Promise<void>
   if (body.kind === "order") void act(key, sessionId, body, `order to ${body.child}`);
   else sendSteer(sessionId, key, body.text, `“${said}”`);
 }
-/** The editor's Save: a new chip or the edited one (refused with why). */
-function saveChip(chip: Chip, isNew: boolean): void {
+/** The editor's Save: a new chip or the edited one; why not, when refused (the editor then stays open). */
+function saveChip(chip: Chip, isNew: boolean): string | undefined {
   const next = isNew ? addChip(chipStore.get(), chip, Date.now()) : updateChip(chipStore.get(), chip, Date.now());
-  if ("error" in next) {
-    haptic("error");
-    return showToast(next.error);
-  }
-  chipStore.set(next);
-  haptic("success");
+  if ("error" in next) return next.error;
+  return chipStore.set(next) ? undefined : "Waiting for Telegram storage: nothing saved yet.";
 }
 function openChipEditor(chip: Chip | undefined, opener: HTMLElement): void {
   const edit = chip ?? { id: `c${Date.now().toString(36)}`, label: "", text: "", target: "lead" as const };
@@ -746,26 +751,31 @@ function openChipEditor(chip: Chip | undefined, opener: HTMLElement): void {
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
-  const full = set.chips.length >= CHIPS_MAX;
+  // wo-18: a fresh device edits nothing until Telegram's storage has answered (read-only, with Retry).
+  const waiting = !chipStore.ready();
+  const full = set.chips.length >= CHIPS_MAX || waiting;
   return [
     header("Settings"),
-    note ? banner("warn", note, "chip-note") : null,
+    waiting ? h("div", { class: "banner banner-warn", role: "status", "data-key": "chips-waiting" }, h("span", {}, "Waiting for Telegram storage… The quick actions can't change until it answers. "),
+      h("button", { class: "link", "data-act": "chips-retry" }, "Retry"),
+      // rv-49: it failed or didn't answer: keep them on this device until it does.
+      chipStore.stuck() ? h("button", { class: "link", "data-act": "chips-device-only" }, "Use on this device only") : null) : note ? banner("warn", note, "chip-note") : null,
     h("section", { class: "card settings", "aria-labelledby": "qa-title", "data-key": "qa" },
       h("h2", { id: "qa-title" }, "Quick actions"),
       h("p", { class: "hint" }, "Chips above the message box: plain text to the lead or a child, through the same steer and order. A tap fills the message; press and hold sends after a confirm."),
-      h("button", { class: "switch-row", role: "switch", "aria-checked": String(set.sendNow), "data-act": "chips-send-now", "data-key": "send-now" },
+      h("button", { class: "switch-row", role: "switch", "aria-checked": String(set.sendNow), "data-act": "chips-send-now", "data-key": "send-now", disabled: waiting },
         h("span", {}, "Chips send immediately"), h("span", { class: `toggle${set.sendNow ? " on" : ""}`, "aria-hidden": "true" })),
       h("ol", { class: "chip-list", "data-key": "list" }, set.chips.map((chip, i) => h("li", { class: "chip-row", "data-key": chip.id },
         h("div", { class: "chip-row-main" },
           h("p", { class: "chip-row-label" }, chip.label, h("span", { class: "pill chip-target" }, TARGET_LABEL[chip.target])),
           h("p", { class: "hint chip-row-text" }, chip.text)),
         h("div", { class: "chip-row-actions" },
-          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "-1", disabled: i === 0, "aria-label": `Move ${chip.label} up` }, "↑"),
-          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "1", disabled: i === set.chips.length - 1, "aria-label": `Move ${chip.label} down` }, "↓"),
-          h("button", { class: "link", "data-act": "chip-edit", "data-chip": chip.id, "aria-label": `Edit ${chip.label}` }, "Edit"))))),
+          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "-1", disabled: i === 0 || waiting, "aria-label": `Move ${chip.label} up` }, "↑"),
+          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "1", disabled: i === set.chips.length - 1 || waiting, "aria-label": `Move ${chip.label} down` }, "↓"),
+          h("button", { class: "link", "data-act": "chip-edit", "data-chip": chip.id, disabled: waiting, "aria-label": `Edit ${chip.label}` }, "Edit"))))),
       h("div", { class: "row-actions" },
-        h("button", { class: "btn btn-primary", "data-act": "chip-edit", disabled: full }, full ? `At most ${CHIPS_MAX}` : "Add a quick action"),
-        h("button", { class: "btn btn-quiet", "data-act": "chips-reset" }, "Reset to defaults"))),
+        h("button", { class: "btn btn-primary", "data-act": "chip-edit", disabled: full }, waiting ? "Add a quick action" : full ? `At most ${CHIPS_MAX}` : "Add a quick action"),
+        h("button", { class: "btn btn-quiet", "data-act": "chips-reset", disabled: waiting }, "Reset to defaults"))),
   ].filter(Boolean) as HTMLElement[];
 }
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
@@ -937,13 +947,19 @@ function tabBar(active: Tab): HTMLElement {
 }
 
 function childRowView(id: string, row: ChildRow, at: number) {
-  return h("li", { "data-key": row.name }, h("button", { class: `row tone-${row.tone}`, "data-act": "open-child", "data-id": id, "data-child": row.name, "aria-label": `${row.name}: ${row.label}` },
+  // MA-5: a child that can be closed gets its Close here too (the outcome shows under its row).
+  const snap = state.sessions.get(id)?.data?.children.find((item) => item.name === row.name);
+  const closable = snap && !closeProblem(snap);
+  const closeKey = `${id}:close:${row.name}`;
+  return h("li", { "data-key": row.name, class: closable ? "closable" : "" }, h("button", { class: `row tone-${row.tone}`, "data-act": "open-child", "data-id": id, "data-child": row.name, "aria-label": `${row.name}: ${row.label}` },
     h("span", { class: "glyph", "aria-hidden": "true" }, row.emoji),
     h("span", { class: "row-main" },
       h("span", { class: "row-title" }, h("span", { class: "name" }, row.name), row.profile !== "repo" && pill(row.profile, "pill-dim")),
       h("span", { class: "row-label" }, row.label),
       (row.questions > 0 || row.review) && h("span", { class: "chips" }, row.questions > 0 && pill(`❓ ${row.questions}${row.toUser ? " → you" : ""}`, row.toUser ? "pill-needs" : "pill-question"), row.review && reviewPill(row.review))),
-    h("span", { class: "row-side" }, elapsed(row.elapsedSec, at), h("span", { class: "chevron" }, icon(ICONS.chevron)))));
+    h("span", { class: "row-side" }, elapsed(row.elapsedSec, at), h("span", { class: "chevron" }, icon(ICONS.chevron)))),
+    closable ? h("button", { class: "chip-btn row-close", "data-act": "close-child", "data-id": id, "data-child": row.name, disabled: !!actBlocked(!!summaryOf(id)?.online, state.network), "aria-label": `Close ${row.name}` }, "Close") : null,
+    actions.tracked.has(closeKey) ? h("div", { class: "row-outcome", "data-key": "outcome" }, pendingLine(closeKey)) : null);
 }
 const reviewPill = (review: ReviewChip) => pill(`🦉 ${review.text}`, `pill-review-${review.tone}`);
 
@@ -1123,6 +1139,13 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
       h("li", {}, h("span", { class: "hint mono" }, question.id), " ", question.toUser && pill("→ you", "pill-needs"), h("p", {}, question.text))))) : null,
     child.reviews.length ? h("section", { class: "card", "data-key": "reviews" }, h("h2", {}, "Reviews"), h("ul", { class: "list" }, child.reviews.map((review) =>
       h("li", { class: "review" }, h("span", { class: "mono hint" }, review.id), " ", reviewPill(review), review.model && h("span", { class: "hint model" }, review.model))))) : null,
+    // MA-5: Close, the TUI's own (its pane and session; the worktree stays); why not, when it can't be.
+    row ? (() => {
+      const problem = closeProblem(row);
+      return h("div", { class: "close-row", "data-key": "close" },
+        h("button", { class: "btn btn-quiet danger-text", "data-act": "close-child", "data-id": route.id, "data-child": route.child, disabled: !!problem || !!actBlocked(!!summaryOf(route.id)?.online, state.network) }, `Close ${route.child}`),
+        problem ? h("p", { class: "hint" }, `Can't close now: ${problem}.`) : h("p", { class: "hint" }, "Its pane and session close; the worktree stays."));
+    })() : null,
     h("h2", { class: "section-head", "data-key": "recent" }, "Recent events"),
     feedList(child.feed, "Nothing from this child yet", "cfeed", route.id),
   ];
@@ -1255,7 +1278,10 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
     older ? banner("warn", `🕰 ${older}`, "older") : null,
     set && !row?.canOrder ? banner("dim", `💤 ${route.child} isn't running: your comments go to the lead instead.`, "to-lead") : null,
     set && blocked ? banner("dim", `Sending is off: ${blocked}`, "send-off") : null,
-    drafts.note(dkey) || draftNotes.get(dkey) ? banner("warn", (draftNotes.get(dkey) ?? drafts.note(dkey))!, "draft-note") : null,
+    !drafts.ready(dkey) ? h("div", { class: "banner banner-warn", role: "status", "data-key": "drafts-waiting" }, h("span", {}, "Waiting for Telegram storage… Comments can't be saved until it answers. "),
+      h("button", { class: "link", "data-act": "drafts-retry", "data-key-ref": dkey }, "Retry"),
+      drafts.stuck(dkey) ? h("button", { class: "link", "data-act": "drafts-device-only", "data-key-ref": dkey }, "Use on this device only") : null)
+      : drafts.note(dkey) || draftNotes.get(dkey) ? banner("warn", (draftNotes.get(dkey) ?? drafts.note(dkey))!, "draft-note") : null,
     h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
       h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
       h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
@@ -1649,10 +1675,25 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
+  // MA-5: close a child, after a confirm (an unmerged branch warned); the outcome shows where it was tapped.
+  "close-child": async (el) => {
+    const id = el.dataset.id!;
+    const child = state.sessions.get(id)?.data?.children.find((item) => item.name === el.dataset.child);
+    if (!child) return;
+    const problem = closeProblem(child);
+    if (problem) return showToast(problem);
+    if (!(await confirmAsk(closeConfirmText(child)))) return;
+    await act(`${id}:close:${child.name}`, id, { kind: "close", child: child.name }, `close ${child.name}`);
+  },
+  // wo-18: Telegram's storage asked again (a fresh device waits for it before any edit).
+  "chips-retry": () => chipStore.retry(),
+  "drafts-retry": (el) => drafts.retry(el.dataset.keyRef!),
+  "chips-device-only": () => chipStore.useDeviceOnly(),
+  "drafts-device-only": (el) => drafts.useDeviceOnly(el.dataset.keyRef!),
   chip: (el) => useChip(el, "tap"),
   "chip-press": (el) => useChip(el, "press"),
   "chip-edit": (el) => openChipEditor(chipStore.get().chips.find((chip) => chip.id === el.dataset.chip), el),
-  "chip-move": (el) => chipStore.set(moveChip(chipStore.get(), el.dataset.chip!, Number(el.dataset.by) as -1 | 1, Date.now())),
+  "chip-move": (el) => void chipStore.set(moveChip(chipStore.get(), el.dataset.chip!, Number(el.dataset.by) as -1 | 1, Date.now())),
   "chip-delete": async (el) => {
     if (!(await confirmAsk("Delete this quick action?"))) return;
     closeSheet();
@@ -1662,7 +1703,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!(await confirmAsk("Reset the quick actions to the defaults? Your own go."))) return;
     chipStore.set(resetChips(chipStore.get(), Date.now()));
   },
-  "chips-send-now": () => chipStore.set({ ...chipStore.get(), sendNow: !chipStore.get().sendNow, savedAt: Date.now() }),
+  "chips-send-now": () => void chipStore.set({ ...chipStore.get(), sendNow: !chipStore.get().sendNow, savedAt: Date.now() }),
   comment: (el) => openComment(el),
   "comment-delete": async (el) => {
     const route = top();

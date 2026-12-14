@@ -56,6 +56,8 @@ export type SnapshotChild = {
   canOrder?: boolean;
   /** M3: when its latest report came (the event log's time: `fetch` a `report` by it). */
   reportAt?: number;
+  /** rv-49: a flock-worktree child's branch is merged into the default branch (false until checked); none outside a worktree. */
+  merged?: boolean;
 };
 export type FeedItem = { at: number; child?: string; kind: string; text: string };
 /**
@@ -132,6 +134,8 @@ export type ActionRequest = { id: string } & (
   | { kind: "steer"; text: string }
   | { kind: "order"; child: string; text: string }
   | { kind: "stop" }
+  // MA-5: close a child (its pane and session; the worktree stays), the TUI's own close.
+  | { kind: "close"; child: string }
   // M3: an artifact built on demand (docs/miniapp.md#artifacts-m3); `done`'s message is its artifact id.
   | { kind: "fetch"; what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }
   // MA-1: the lead's conversation, the items before `eventAt` when given ("Load earlier").
@@ -182,6 +186,8 @@ export function actionProblem(body: unknown): string | undefined {
       return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : text(body.text) ? undefined : `text must be 1-${ACTION_TEXT_MAX} characters`;
     case "stop":
       return undefined;
+    case "close":
+      return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : undefined;
     case "fetch":
       if (body.what === "conversation") return body.eventAt === undefined || (Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0) ? undefined : "eventAt must be a time";
       if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
@@ -202,6 +208,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "gate": return { id, kind: "gate", ref: body.ref as string, decision: body.decision as "review" | "skip" | "lead" };
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
+    case "close": return { id, kind: "close", child: body.child as string };
     case "fetch": return body.what === "conversation" ? { id, kind: "fetch", what: "conversation", ...(body.eventAt !== undefined ? { eventAt: body.eventAt as number } : {}) } : {
       id, kind: "fetch", what: body.what as "diff" | "report" | "timeline", child: body.child as string,
       ...(body.what === "diff" ? { commit: body.commit as string } : {}), ...(body.what === "report" ? { eventAt: body.eventAt as number } : {}),

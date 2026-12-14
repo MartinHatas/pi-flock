@@ -4,7 +4,7 @@ import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES,
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
-import { childRows, sortWidgetRows } from "./panel.ts";
+import { childRows, sortWidgetRows, worktreeMerged } from "./panel.ts";
 import { childReviews } from "./review.ts";
 import { redactSnapshot, redactText, redactThenCut, REDACTED } from "../telegram/snapshot-redact.ts";
 import type { RunningSubagent } from "./state.ts";
@@ -95,6 +95,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       canOrder: !reviewing,
       // M3: its latest report, to fetch.
       ...(reportAt(agent.name) ? { reportAt: reportAt(agent.name) } : {}),
+      // rv-49: its worktree's merge, whatever its state (the app's close warns on it).
+      ...(worktreeMerged(agent) !== undefined ? { merged: worktreeMerged(agent) } : {}),
     };
   });
   const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});

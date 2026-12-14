@@ -872,14 +872,14 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
  * orchestrator per turn via `.reports/`. Return a display-only note (no turn,
  * no repeated summary) for that exit; undefined for every other result.
  */
-export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent">, result: SubagentResult) {
+export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent"> & Partial<Pick<RunningSubagent, "closedFrom">>, result: SubagentResult) {
   const closed = running.persistent && !result.error &&
     (result.errorMessage === PANE_CLOSED || (result.exitCode === 0 && !result.errorMessage));
   if (!closed) return undefined;
   return {
     message: {
       customType: "subagent_result",
-      content: `Sub-agent "${running.name}" closed by the user`,
+      content: `Sub-agent "${running.name}" ${running.closedFrom ? `closed from ${running.closedFrom}` : "closed by the user"}`,
       display: true,
       details: {
         name: running.name,
@@ -889,6 +889,7 @@ export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" |
         sessionFile: result.sessionFile,
         ...(result.sessionId ? { sessionId: result.sessionId } : {}),
         closed: true,
+        ...(running.closedFrom ? { closedFrom: running.closedFrom } : {}),
       },
     },
     options: { triggerTurn: false },
@@ -1021,7 +1022,7 @@ export function closeNote(
   const maybe = undelivered.maybe.map(show);
   const closed = result.message.details?.closed;
   const sections = [
-    closed ? `Sub-agent "${running.name}" closed by the user with open work.` : result.message.content,
+    closed ? `Sub-agent "${running.name}" ${typeof result.message.details?.closedFrom === "string" ? `closed from ${result.message.details.closedFrom}` : "closed by the user"} with open work.` : result.message.content,
     ...(unreported.length ? [`Orders accepted but never reported:\n${unreported.map((line) => `- ${line}`).join("\n")}`] : []),
     ...(texts.length ? [`${texts.length} undelivered message(s):\n\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),
     ...(maybe.length ? [`${maybe.length} message(s) taken but not finished when it stopped; they may have been delivered already:\n\n${maybe.map((text, i) => `${i + 1}. ${text}`).join("\n\n")}`] : []),

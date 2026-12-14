@@ -694,3 +694,28 @@ export function conversationView(items: readonly ConversationItem[], now: number
 /** A session's segments, in order: the Lead first once there is a conversation. */
 export const sessionSegments = (recent: readonly ConversationItem[] | undefined): Segment[] => (recent?.length ? ["lead", "children", "goal", "feed"] : ["children", "goal", "feed", "lead"]);
 
+// ── MA-5: closing a child from the app ──
+
+/** In a turn, asking, or waiting for a launch approval. A stalled child closes (the lead's call: a stuck turn is what you close). */
+const BUSY_STATES = new Set<SnapshotChild["state"]>(["starting", "active", "working", "asking", "approval"]);
+/** Why a child can't be closed from the app (Pi checks again): it works, asks, waits for a launch approval, or is reviewed. */
+export function closeProblem(child: SnapshotChild): string | undefined {
+  if (!child.canOrder) return "a gate reviewer closes with its review";
+  if (BUSY_STATES.has(child.state)) return "busy: ask the lead or stop it first";
+  if (child.reviews.some((review) => review.verdict === "running" || review.verdict === "starting")) return "a review is running";
+  return undefined;
+}
+
+/** The close's confirm: what goes and what stays, and an unmerged branch warned (Telegram's 256 characters at most). */
+export function closeConfirmText(child: SnapshotChild): string {
+  const cut = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
+  const head = `Close ${cut(child.name, 80)}? Its pane and session close; the worktree stays.`;
+  // rv-49: the merge is its own fact (`merged`), whatever the state says (a reported or failed child's isn't checked there).
+  const warnings = [
+    ...(child.state === "stalled" ? [`⚠️ ${cut(child.name, 40)} is stalled: closing ends its current turn.`] : []),
+    ...(child.state === "unmerged" || child.merged === false ? [`⚠️ ${child.branch ? cut(child.branch, 60) : "its branch"} is not merged`] : []),
+  ];
+  // Telegram's confirm holds 256 characters: the question first, then the warnings as they fit.
+  return cut(warnings.length ? `${head}\n\n${warnings.join("\n")}` : head, 256);
+}
+

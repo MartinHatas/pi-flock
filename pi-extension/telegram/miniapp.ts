@@ -26,6 +26,9 @@ const KEEPALIVE_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** A quit's DELETE: one try, inside the quit's 8 s. */
 const DELETE_TIMEOUT_MS = 2_000;
+/** rv-49: a quit's whole budget (the lead waits 8 s at most), and what of it is kept for the DELETE. */
+const QUIT_MS = 6_000;
+const DELETE_RESERVE_MS = 2_000;
 /** M2: the relay holds Pi's action poll this long (s); the request gives it 10 s more. */
 const ACTIONS_WAIT_SEC = 25;
 const ACTIONS_BACKOFF_MAX_MS = 30_000;
@@ -147,6 +150,9 @@ export type PusherOptions = {
   secrets?: () => readonly (string | undefined)[];
   everyMs?: number;
   keepaliveMs?: number;
+  /** rv-49: a quit's budget and the part of it kept for the DELETE (tests shorten them). */
+  quitMs?: number;
+  deleteReserveMs?: number;
   /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
   /** rv-45 `secrets`: the door's own (the relay secret and `secrets`), for an artifact's redaction before its cuts. */
   actions?: { run(action: QueuedAction, signal?: AbortSignal, secrets?: readonly string[]): Outcome | Promise<Outcome>; waitSec?: number };
@@ -169,6 +175,15 @@ export class MiniAppPusher {
   private pushedOnce = false;
   /** M2: aborts the action poll under way; set while it runs. */
   private polling?: AbortController;
+  /** wo-18: bumped by stop(): a push started before it never goes out after it. */
+  private generation = 0;
+  /**
+   * rv-49: the PUT under way, if any (a skipped flush never replaces it): a quit waits for it, aborting it in time to
+   * keep the DELETE's share of the deadline.
+   */
+  private put?: { done: Promise<void>; abort: AbortController };
+  /** rv-49: the relay secret last used: a quit never looks it up anew (that has no deadline). */
+  private secretCache?: string;
 
   constructor(options: PusherOptions) {
     this.o = options;
@@ -182,7 +197,7 @@ export class MiniAppPusher {
   /** Publishing started: push now, then keep it online. */
   start(): void {
     clearInterval(this.keepalive);
-    this.keepalive = setInterval(() => void this.flush(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
+    this.keepalive = setInterval(() => this.push(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
     this.keepalive.unref?.();
     this.changed();
     if (this.o.actions && !this.polling) void this.pollActions((this.polling = new AbortController()));
@@ -190,6 +205,7 @@ export class MiniAppPusher {
 
   /** Off, a reload, a changed pairing: no more pushes (the relay shows it offline after 90 s), no more actions. */
   stop(): void {
+    this.generation++;
     clearInterval(this.keepalive);
     clearTimeout(this.trailing);
     this.keepalive = this.trailing = undefined;
@@ -259,7 +275,11 @@ export class MiniAppPusher {
       this.trailing.unref?.();
       return;
     }
-    void this.flush(false);
+    this.push(false);
+  }
+
+  private push(keepalive: boolean): void {
+    void this.flush(keepalive);
   }
 
   /**
@@ -270,9 +290,10 @@ export class MiniAppPusher {
     if (!this.o.active() || this.pushing) return;
     let body: string;
     let key: string;
+    const generation = this.generation;
     const secrets = await this.doorSecrets();
-    // Read while another flush may have started: only one at a time.
-    if (!this.o.active() || this.pushing) return;
+    // Read while another flush may have started (only one at a time), or the pusher stopped (a quit: nothing after it).
+    if (!this.o.active() || this.pushing || generation !== this.generation) return;
     try {
       const snapshot = this.o.build(secrets);
       if (!snapshot) return;
@@ -289,15 +310,24 @@ export class MiniAppPusher {
     }
     this.pushing = true;
     this.lastAt = Date.now();
+    const abort = new AbortController();
+    const sending = this.request("PUT", "", body, REQUEST_TIMEOUT_MS, abort.signal);
+    // The PUT itself, tracked until it settles (a quit waits for it, or aborts it).
+    const put = { done: sending.then(() => undefined, () => undefined), abort };
+    this.put = put;
+    void put.done.then(() => {
+      if (this.put === put) this.put = undefined;
+    });
     try {
-      await this.request("PUT", "", body, REQUEST_TIMEOUT_MS);
+      await sending;
       this.lastKey = key;
       this.lastBody = body;
       this.lastPushAt = Date.now();
       this.pushedOnce = true;
       this.ok();
     } catch (error) {
-      this.fail(`push failed: ${(error as Error).message}`);
+      // Aborted by a quit: not a failure to show.
+      if (!abort.signal.aborted) this.fail(`push failed: ${(error as Error).message}`);
     } finally {
       this.pushing = false;
     }
@@ -323,11 +353,32 @@ export class MiniAppPusher {
   }
 
   /** A real quit: stop, then DELETE this session from the relay (one try, at most 2 s) if it was ever pushed. */
+  /**
+   * rv-49: within one deadline (QUIT_MS, the lead waits 8 s): a push not sent yet is dropped (stop()); one on its way is
+   * waited for until the DELETE's share is all that is left, then aborted; the DELETE goes with the secret already in
+   * hand. Left open: a PUT whose body had reached the relay when it was aborted may still be applied, before the DELETE.
+   */
   async remove(): Promise<void> {
+    const started = Date.now();
+    const quitMs = this.o.quitMs ?? QUIT_MS;
+    const reserve = this.o.deleteReserveMs ?? DELETE_RESERVE_MS;
     this.stop();
-    if (!this.pushedOnce) return;
+    const put = this.put;
+    let aborted = false;
+    if (put) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([put.done.then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), quitMs - reserve)))]);
+      clearTimeout(timer);
+      if (!settled) {
+        put.abort.abort();
+        aborted = true;
+        await put.done;
+      }
+    }
+    // An aborted PUT may have landed all the same: DELETE.
+    if (!this.pushedOnce && !aborted) return;
     try {
-      await this.request("DELETE", "", undefined, DELETE_TIMEOUT_MS);
+      await this.request("DELETE", "", undefined, Math.max(1, Math.min(DELETE_TIMEOUT_MS, quitMs - (Date.now() - started))), undefined, true);
     } catch (error) {
       this.fail(`delete failed: ${(error as Error).message}`);
     }
@@ -340,14 +391,16 @@ export class MiniAppPusher {
   }
 
   /** One call to `<url>/api/v1/pi/sessions/<id><path>`: the reply's text on 200, "" on 204, else it throws (redacted). */
-  private async request(method: "PUT" | "DELETE" | "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  /** `cachedSecret` (rv-49, a quit): the secret already in hand only, never a lookup (which has no deadline). */
+  private async request(method: "PUT" | "DELETE" | "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, signal?: AbortSignal, cachedSecret = false): Promise<string> {
     const { url, sessionId, fetch = globalThis.fetch } = this.o;
     const problem = baseUrlProblem(url);
     if (problem) throw new Error(`flock.telegram.miniApp.url ${problem}`);
     // Node would log the request, the bearer included.
     if (debugLogsRequests()) throw new Error("refused while NODE_DEBUG logs undici/fetch requests");
-    const secret = await (this.o.secret ?? relaySecret)();
+    const secret = cachedSecret ? this.secretCache : await (this.o.secret ?? relaySecret)();
     if (!secret) throw new Error(RELAY_SECRET_HELP);
+    this.secretCache = secret;
     // rv-43: nothing reaches the relay unredacted: snapshots, results, whatever comes next.
     if (body) body = redactForRelay(body, await this.doorSecrets(secret));
     let status: number;

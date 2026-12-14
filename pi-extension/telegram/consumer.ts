@@ -25,6 +25,8 @@ export type RemoteAnswer = (
 export type RemoteActions = {
   /** Free text: a turn for the lead when idle, a steer while it works. `via`: as for RemoteAnswer (MA-1: its source). */
   steer(text: string, via?: "Mini App"): void;
+  /** MA-5: close a child the TUI's way (dashboard `c`); a reason when it can't be (busy, a review running). The app's only. */
+  close?(child: string): string | undefined;
   /** A reply to a message about `child`: an order to it; a reason when it can't go. `via`: as for RemoteAnswer. */
   order(child: string, text: string, via?: "Mini App"): string | undefined;
   /** An open item by its outbox ref; the first answer wins. */

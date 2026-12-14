@@ -68,7 +68,8 @@ export type FlockHost = {
   progress?(ctx: ExtensionContext): Promise<void>;
   focus(ctx: ExtensionContext, name: string): void;
   peek(ctx: ExtensionContext, name: string): Promise<void>;
-  close(ctx: ExtensionContext, name: string): void;
+  /** The pane's close; why it failed, if it did (MA-5: the app's close says so). */
+  close(ctx: ExtensionContext, name: string, onlyIfPhase?: string): string | undefined;
   /** RX-1: ask the lead for the next step of a child waiting for one; once per lead run. */
   askLead(ctx: ExtensionContext, name: string): void;
   /** What closing the child leaves behind: its flock-made worktree, branch and state, and how to clean up (UX-9). */

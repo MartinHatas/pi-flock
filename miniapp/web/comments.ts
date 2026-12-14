@@ -142,7 +142,7 @@ export type { CloudLike, LocalLike };
  */
 export class DraftStore {
   private readonly store: SyncedStore<DraftSet>;
-  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void }) {
+  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void; readTimeoutMs?: number }) {
     this.store = new SyncedStore({ ...o, codec: draftCodec });
   }
 
@@ -158,8 +158,24 @@ export class DraftStore {
     this.store.load(key);
   }
 
-  /** A change (none: cleared). */
-  set(key: string, set: DraftSet | undefined): void {
-    this.store.set(key, set);
+  /** A change (none: cleared); refused (false) on a fresh device until Telegram's storage has answered (wo-18). */
+  set(key: string, set: DraftSet | undefined): boolean {
+    return this.store.set(key, set);
+  }
+
+  /** May it be edited now (wo-18; synced.ts ready). */
+  ready(key: string): boolean {
+    return this.store.ready(key);
+  }
+
+  /** rv-49: Telegram's read failed or timed out: "this device only" is offered. */
+  stuck(key: string): boolean {
+    return this.store.stuck(key);
+  }
+  useDeviceOnly(key: string): void {
+    this.store.useDeviceOnly(key);
+  }
+  retry(key: string): void {
+    this.store.retry(key);
   }
 }
