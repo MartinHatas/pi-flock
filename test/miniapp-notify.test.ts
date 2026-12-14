@@ -111,7 +111,7 @@ describe("MA-12: stored on Pi, applied, in the snapshot, audited", () => {
     index.default(pi.api);
     pi.startSession();
     const notes: string[] = [];
-    const ctx: any = { ...pi.lead.ctx, hasUI: true, ui: { ...pi.lead.ctx.ui, notify: (text: string) => void notes.push(text), confirm: async () => true, setWidget() {}, setStatus() {} } };
+    const ctx: any = { ...pi.lead.ctx, sessionManager: { ...pi.lead.ctx.sessionManager, getSessionId: () => "s-1" }, hasUI: true, ui: { ...pi.lead.ctx.ui, notify: (text: string) => void notes.push(text), confirm: async () => true, setWidget() {}, setStatus() {} } };
     const remote = index.__test__.telegramRemote()!(ctx);
     const snap = () => index.__test__.miniAppSnapshot()!(ctx);
     const flock = pi.registeredCommands.find((command: any) => command.name === "flock");
@@ -129,13 +129,13 @@ describe("MA-12: stored on Pi, applied, in the snapshot, audited", () => {
     assert.equal(remote.notify!({ quiet: { ...PRAGUE, tz: "Mars/Base" } }).status, "rejected");
     const saved = entries.filter(([type]) => type === "flock-notify").map(([, data]) => data);
     assert.equal(saved.length, 2);
-    assert.deepEqual(saved.at(-1), { v: 1, kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
+    assert.deepEqual(saved.at(-1), { v: 1, session: "s-1", kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
     assert.deepEqual(snap().notify, { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
     assert.ok(notes.some((note) => /from the Mini App: notify events=off/.test(note)), "the TUI hears of it");
     // The round trip: what a resume reads from the branch.
     const branch = entries.map(([customType, data]) => ({ type: "custom", customType, data }));
-    assert.deepEqual(index.savedNotify(branch), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
-    assert.deepEqual(index.savedNotify([]), DEFAULT_NOTIFY);
+    assert.deepEqual(index.savedNotify(branch, "s-1"), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
+    assert.deepEqual(index.savedNotify([], "s-1"), DEFAULT_NOTIFY);
     // A hand-edited entry can't turn a decision off.
     assert.equal(parseNotify({ v: 1, kinds: { approval: "off", gate: "loud", events: "ring" }, quiet: { start: "x" } })!.kinds.approval, "ring");
     assert.deepEqual(parseNotify({ v: 1, kinds: { events: "ring" }, quiet: null }), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "ring" }, quiet: null });

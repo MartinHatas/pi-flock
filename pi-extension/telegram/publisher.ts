@@ -239,7 +239,14 @@ export class Publisher {
 
   /** MA-12: what a message of `kind` does now; a decision (approval, gate) is never off: silent at least. */
   private modeOf(kind: NotifyKind): NotifyMode {
-    const mode = this.o.mode?.(kind) ?? DEFAULT_NOTIFY.kinds[kind];
+    let mode: NotifyMode = DEFAULT_NOTIFY.kinds[kind];
+    try {
+      // rv-57: never a throw in the send path: broken settings are the defaults (logged).
+      const asked = this.o.mode?.(kind);
+      if (asked === "ring" || asked === "silent" || asked === "off") mode = asked;
+    } catch (error) {
+      logLine(this.o.dir, `notify settings unreadable (${kind}): ${(error as Error).message}; the default goes`);
+    }
     return mode === "off" && NEEDS_DECISION.has(kind) ? "silent" : mode;
   }
 

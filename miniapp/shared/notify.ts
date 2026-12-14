@@ -53,8 +53,9 @@ export function notifyOf(body: Record<string, unknown>): NotifyChange {
   return { type: body.type as NotifyKind, mode: body.mode as NotifyMode };
 }
 
-export function validTimeZone(tz: string): boolean {
-  if (!TZ_SHAPE.test(tz)) return false;
+export function validTimeZone(tz: unknown): boolean {
+  // rv-57: a string first (Intl takes a missing zone for the host's, and String(null) is a fine-looking "null").
+  if (typeof tz !== "string" || !TZ_SHAPE.test(tz)) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
     return true;
@@ -67,10 +68,12 @@ export function validTimeZone(tz: string): boolean {
 export function notifyChangeProblem(change: NotifyChange): string | undefined {
   if ("quiet" in change) {
     if (change.quiet === null) return undefined;
-    const { start, end, tz } = change.quiet;
-    if (!HHMM.test(start) || !HHMM.test(end)) return "quiet hours need HH:MM times";
+    // rv-57: stored data too: every field a string before any check (never a throw, never a default zone).
+    if (!isObject(change.quiet)) return "quiet hours need a start, an end and a time zone";
+    const { start, end, tz } = change.quiet as Record<string, unknown>;
+    if (typeof start !== "string" || typeof end !== "string" || !HHMM.test(start) || !HHMM.test(end)) return "quiet hours need HH:MM times";
     if (start === end) return "quiet hours need a start and an end that differ";
-    return validTimeZone(tz) ? undefined : `unknown time zone: ${tz.slice(0, 64)}`;
+    return validTimeZone(tz) ? undefined : `unknown time zone: ${String(tz).slice(0, 64)}`;
   }
   if (!has(NOTIFY_KINDS, change.type)) return `unknown kind: ${String(change.type).slice(0, 40)}`;
   if (!has(NOTIFY_MODES, change.mode)) return `unknown mode: ${String(change.mode).slice(0, 20)}`;

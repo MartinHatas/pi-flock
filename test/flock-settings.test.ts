@@ -288,7 +288,7 @@ describe("persistence across /reload", () => {
         screens.push(view.render(140).map(strip));
         for (let i = 0; i < 3; i++) view.handleInput(ESC);
       }),
-    }, sessionManager: manager ?? { getBranch: () => branch, getEntries: () => [], getSessionId: () => "s-1" } };
+    }, sessionManager: manager ?? { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "s-1" } };
     pi.fire("session_start", { type: "session_start", reason }, ctx);
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     const panel = async () => {

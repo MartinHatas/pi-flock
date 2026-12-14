@@ -949,6 +949,24 @@ export function notifyConfirmText(change: NotifyChange, session: string): string
 export function quietDraft(quiet: QuietHours | null | undefined, deviceTz: string | undefined): QuietHours {
   return quiet ? { ...quiet } : { start: "22:00", end: "07:30", tz: deviceTz || "UTC" };
 }
+/** A quiet-hours field as the app has it (an `<input type="time">` or the zone's `<select>`): DOM-free for tests. */
+export type QuietInput = { dataset: { quiet?: string; id?: string }; value: string };
+/**
+ * rv-57: the shown fields follow what they stand for (the draft, else the saved hours): the reconciler keeps a field's
+ * live value, so after Cancel (or a change from elsewhere) one would still show what was typed. The focused one is left
+ * alone (never under the user's fingers). The fields set.
+ */
+export function syncQuietInputs(inputs: Iterable<QuietInput>, shownFor: (id: string) => QuietHours | null | undefined, focused: unknown): QuietInput[] {
+  const changed: QuietInput[] = [];
+  for (const input of inputs) {
+    const field = input.dataset.quiet as keyof QuietHours | undefined;
+    const shown = input.dataset.id ? shownFor(input.dataset.id) : undefined;
+    if (!shown || !field || !(field in shown) || input === focused || input.value === shown[field]) continue;
+    input.value = shown[field];
+    changed.push(input);
+  }
+  return changed;
+}
 /** What was asked, for the pending line: `events off`, `quiet hours 22:00–07:30`, `quiet hours off`. */
 export const notifySaid = (change: NotifyChange) => ("quiet" in change ? `quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end}` : "off"}` : `${change.type} ${change.mode}`);
 

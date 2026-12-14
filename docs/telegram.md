@@ -238,7 +238,7 @@ While a session publishes (`/fl telegram on`), flock sends its topic:
 
 ### Notifications (MA-12)
 
-What the table above rings is the default; each session can change it from the Mini App ([Settings › Notifications](miniapp.md#notification-settings-ma-12)), stored on Pi as the session entry `flock-notify` `{ v: 1, kinds, quiet }` and read by the publisher at every send:
+What the table above rings is the default; each session can change it from the Mini App ([Settings › Notifications](miniapp.md#notification-settings-ma-12)), stored on Pi as the session entry `flock-notify` `{ v: 1, session, kinds, quiet }` (that session's latest across all its branches; a fork starts from the defaults) and read by the publisher at every send (settings it can't read are the defaults, never a failed send):
 
 | Kind | Messages | Default | May be off |
 | --- | --- | --- | --- |

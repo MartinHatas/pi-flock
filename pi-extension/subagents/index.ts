@@ -275,17 +275,25 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
   return saved;
 }
 
-/** MA-12: the latest `flock-notify` entry's settings on this branch, else the defaults (TG-4's). */
-export function savedNotify(branch: readonly any[]): NotifySettings {
+/**
+ * MA-12: the latest `flock-notify` entry of THIS session (rv-57: `session` saved with it; a fork's copies are another
+ * session's), from its whole history (getEntries: a preference, not a branch's state), else the defaults (TG-4's).
+ */
+export function savedNotify(entries: readonly any[], sessionId: string | undefined): NotifySettings {
   let found: NotifySettings | undefined;
-  for (const entry of branch) if (entry?.type === "custom" && entry.customType === NOTIFY_ENTRY) found = parseNotify(entry.data) ?? found;
+  for (const entry of entries) {
+    if (!sessionId || entry?.type !== "custom" || entry.customType !== NOTIFY_ENTRY || entry.data?.session !== sessionId) continue;
+    found = parseNotify(entry.data) ?? found;
+  }
   return found ?? DEFAULT_NOTIFY;
 }
+/** rv-57: the session's whole history (every branch), where Pi has it; else the branch. */
+const sessionHistory = (ctx: ExtensionContext) => (ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch()) as any[];
 /** MA-12: this session's, read from its branch once (a session start forgets it), kept with every change. */
 let notifyCache: { session: string; settings: NotifySettings } | undefined;
 function notifySettings(ctx: ExtensionContext): NotifySettings {
   const session = ctx.sessionManager.getSessionId?.() ?? "";
-  if (notifyCache?.session !== session) notifyCache = { session, settings: savedNotify(ctx.sessionManager.getBranch() as any[]) };
+  if (notifyCache?.session !== session) notifyCache = { session, settings: savedNotify(sessionHistory(ctx), ctx.sessionManager.getSessionId?.()) };
   return notifyCache.settings;
 }
 
@@ -602,7 +610,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // Review decisions and verdicts are read again from this session's reviews.json.
     forgetReviewStores();
     // Restore the settings saved in this session branch (/reload, resume); a new session gets config.json flock.defaults.
-    const saved = savedSettings(ctx.sessionManager.getBranch() as any[], ctx.sessionManager.getSessionId?.());
+    // rv-57: from the session's whole history: a reload on an older branch keeps the latest (as the running session did).
+    const saved = savedSettings(sessionHistory(ctx), ctx.sessionManager.getSessionId?.());
     const defaults = statusConfig.flockDefaults;
     autoClose = saved.autoclose ?? defaults.autoclose;
     reviewMode = saved.review ?? defaults.review;
@@ -1805,7 +1814,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const what = "quiet" in change ? "quiet hours" : change.type;
       if (notifySame(now, change)) return { status: "already", message: "quiet" in change ? `quiet hours are already ${change.quiet ? "so" : "off"}` : `${what} is already ${change.mode}` };
       const next = applyNotify(now, change);
-      pi.appendEntry(NOTIFY_ENTRY, { v: 1, kinds: next.kinds, quiet: next.quiet });
+      pi.appendEntry(NOTIFY_ENTRY, { v: 1, session: ctx.sessionManager.getSessionId?.(), kinds: next.kinds, quiet: next.quiet });
       notifyCache = { session: ctx.sessionManager.getSessionId?.() ?? "", settings: next };
       ctx.ui.notify(`↪ from the Mini App: ${notifyTarget(change)}`, "info");
       return { status: "done", message: "quiet" in change ? `✓ quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end} ${change.quiet.tz}` : "off"}` : `✓ ${change.type} ${change.mode}` };
