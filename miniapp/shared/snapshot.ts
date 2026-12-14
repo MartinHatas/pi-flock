@@ -100,8 +100,28 @@ export type Snapshot = {
   lead?: { busy: boolean; recent?: ConversationItem[] };
   /** MA-3: how the last SETTLED_MAX items settled (`✓ answered in TUI: v2`), by ref: a late Open in app says so. */
   settled?: Array<{ ref: string; text: string }>;
+  /** MA-6: the last REMOTE_MAX remote actions (Telegram, the Mini App), oldest first. */
+  remote?: RemoteEntry[];
 };
 export const SETTLED_MAX = 20;
+
+// ── MA-6: the audit trail (docs/miniapp.md#audit-trail-and-second-confirmation-ma-6) ──
+
+export type RemoteSurface = "telegram" | "miniapp";
+export type RemoteResult = "done" | "already" | "rejected" | "error" | "expired";
+/**
+ * One state-changing remote action, as Pi took it. `action`: its kind (`steer`, `order`, `answer`, `approve`, `decline`,
+ * `review`, `skip`, `lead-decides`, `stop`, `close`); `target`: the child it is about; `ref`: the item it settled (an
+ * outbox ref). `message`: Pi's reason when not done (redacted, ≤ 120); `excerpt`: a steer's, order's or answer's first
+ * 60 characters (redacted, then cut). No other user text.
+ */
+export type RemoteEntry = {
+  at: number; surface: RemoteSurface; action: string; target?: string; ref?: string; userId: number; result: RemoteResult;
+  message?: string; excerpt?: string;
+};
+export const REMOTE_MAX = 50;
+export const REMOTE_EXCERPT_MAX = 60;
+export const REMOTE_MESSAGE_MAX = 120;
 
 // ── MA-1: the lead conversation (docs/miniapp.md#lead-conversation-ma-1) ──
 

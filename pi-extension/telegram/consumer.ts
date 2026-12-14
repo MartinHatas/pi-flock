@@ -4,6 +4,7 @@ import { logLine, readJson } from "./files.ts";
 import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
+import { answerResult, readLine, type AuditInput } from "./remote-audit.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -41,6 +42,8 @@ export type RemoteActions = {
   detail(child: string, ts: number): string | undefined;
   /** TG-6: a report's diff (`sha`) from the child's checkout. */
   diff(child: string, sha: string, signal: AbortSignal): Promise<{ stat: string; diff?: string; note?: string } | { error: string }>;
+  /** MA-6: a state-changing remote action as taken (remote-audit.ts): one `remote` flock event. */
+  audit?(entry: AuditInput): void;
 };
 
 export type ConsumerOptions = {
@@ -60,6 +63,8 @@ export type ConsumerOptions = {
 
 const HELP = "Commands: /status · /stop · /children · /goal. Anything else you write goes to the lead; a reply to a message about a child goes to that child; a reply to a question answers it.";
 const PREFIX_KIND: Record<string, OutboxEntry["kind"]> = { q: "question", u: "lead", a: "approval", g: "gate" };
+/** MA-6: a gate button's audit action (`user`: the TG-4 label's alias for lead). */
+const GATE_ACTION: Record<string, string> = { review: "review", skip: "skip", lead: "lead-decides", user: "lead-decides" };
 const childOf = (entry: OutboxEntry) => (entry.kind === "question" ? entry.ref.slice(0, entry.ref.lastIndexOf("/")) : entry.kind === "event" ? entry.ref : undefined);
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -195,8 +200,10 @@ export class Consumer {
     // A reply to a question or to a message about a child is that, whatever it starts with (rv-36: `/tmp` is an answer).
     const replyTo = message.reply_to_message?.message_id;
     const entry = replyTo === undefined ? undefined : this.o.publisher.entryFor(replyTo);
+    const audit = (input: Omit<AuditInput, "surface" | "userId">) => this.o.actions.audit?.({ surface: "telegram", userId: pairing.userId, ...input });
     if (entry?.open && (entry.kind === "question" || entry.kind === "lead")) {
       const result = this.o.actions.answer(entry.ref, entry.kind === "question" ? { kind: "question", text } : { kind: "lead", text });
+      audit({ action: "answer", ref: entry.ref, ...(childOf(entry) ? { target: childOf(entry) } : {}), result: answerResult(result), text, ...(result === "already" ? { message: "already answered" } : result === "unknown" ? { message: "no longer waiting" } : {}) });
       if (result === "done" || result === "sent") {
         if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${oneLine(text).slice(0, 300)}` : `✓ answered in Telegram: ${oneLine(text).slice(0, 300)}`);
         return this.react(message.message_id, "👍");
@@ -206,11 +213,13 @@ export class Consumer {
     const child = entry && childOf(entry);
     if (child) {
       const problem = this.o.actions.order(child, text);
+      audit({ action: "order", target: child, result: problem ? "rejected" : "done", text, ...(problem ? { message: problem } : {}) });
       if (problem) return this.o.publisher.say(problem, message.message_id);
       return this.react(message.message_id, "👍");
     }
-    if (/^\/\w+(@\w+)?(\s|$)/.test(text)) return this.command(text, message.message_id);
+    if (/^\/\w+(@\w+)?(\s|$)/.test(text)) return this.command(text, message.message_id, pairing.userId);
     this.o.actions.steer(text);
+    audit({ action: "steer", result: "done", text });
     this.react(message.message_id, "👍");
   }
 
@@ -223,10 +232,14 @@ export class Consumer {
     if (extra) return this.eventButton(query.message, extra[1], extra[2], extra[3] === "less", answer);
     const match = /^([quag]):([0-9a-z]{1,16}):(\w+)$/.exec(query.data ?? "");
     const entry = match ? this.o.publisher.entry(match[2]) : undefined;
+    // MA-6: what the press would do (`decline`, `skip`, …), on the record whatever comes of it.
+    const kind = !match ? "button" : match[1] === "a" ? (match[3] === "n" ? "decline" : "approve") : match[1] === "g" ? GATE_ACTION[match[3]] ?? "gate" : "answer";
+    const audit = (result: AuditInput["result"], message?: string, text?: string) =>
+      this.o.actions.audit?.({ surface: "telegram", userId, action: kind, ...(entry ? { ref: entry.ref, ...(childOf(entry) ? { target: childOf(entry) } : {}) } : {}), result, ...(message ? { message } : {}), ...(text ? { text } : {}) });
     // rv-36: the press must come from the very message the key was sent with, in this chat.
     const same = !!entry && query.message?.message_id === entry.messageId && query.message?.chat.id === this.o.chatId;
-    if (!match || !entry || !same || entry.kind !== PREFIX_KIND[match[1]]) return void (await answer("no longer waiting", true));
-    if (!entry.open) return void (await answer(`already answered${entry.resolution ? `: ${entry.resolution}` : ""}`, true));
+    if (!match || !entry || !same || entry.kind !== PREFIX_KIND[match[1]]) return void (audit("expired", "no longer waiting"), await answer("no longer waiting", true));
+    if (!entry.open) return void (audit("already", "already answered"), await answer(`already answered${entry.resolution ? `: ${entry.resolution}` : ""}`, true));
     const [, prefix, , arg] = match;
     let value: RemoteAnswer;
     let said: string;
@@ -234,7 +247,7 @@ export class Consumer {
       if (arg === "reply") return void (await answer("reply to this message with your answer"));
       const index = Number(arg);
       const label = entry.options?.[index];
-      if (label === undefined) return void (await answer("no longer waiting", true));
+      if (label === undefined) return void (audit("expired", "no longer waiting"), await answer("no longer waiting", true));
       value = prefix === "q" ? { kind: "question", text: label } : { kind: "lead", text: label, index };
       said = label;
     } else if (prefix === "a") {
@@ -242,12 +255,13 @@ export class Consumer {
       said = arg === "y" ? "yes" : "no";
     } else {
       const action = arg === "user" ? "lead" : arg;
-      if (action !== "review" && action !== "skip" && action !== "lead") return void (await answer("no longer waiting", true));
+      if (action !== "review" && action !== "skip" && action !== "lead") return void (audit("expired", "no longer waiting"), await answer("no longer waiting", true));
       value = { kind: "gate", action };
       said = action === "lead" ? "lead decides" : action;
     }
     if (!this.live()) return;
     const result = this.o.actions.answer(entry.ref, value);
+    audit(answerResult(result), result === "already" ? "already answered" : result === "unknown" ? "no longer waiting" : undefined, value.kind === "question" || value.kind === "lead" ? said : undefined);
     if (result === "done" || result === "sent") {
       if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${said}` : `✓ answered in Telegram: ${said}`);
       return void (await answer(result === "sent" ? `sent to its pane: ${said}` : `✓ ${said}`));
@@ -281,9 +295,12 @@ export class Consumer {
     };
     const entry = this.o.publisher.entry(key);
     const same = !!entry && entry.kind === "event" && message?.message_id === entry.messageId && message?.chat.id === this.o.chatId;
-    if (!entry || !same || entry.event === undefined || !this.live()) return ack("no longer available", true);
+    // MA-6: a read: one line in telegram.log (never an event, never its content).
+    const read = (result: string) => logLine(this.o.dir, readLine("telegram", prefix === "d" ? "details" : "diff", entry?.ref, result));
+    if (!entry || !same || entry.event === undefined || !this.live()) return (read("expired"), ack("no longer available", true));
     if (prefix === "d") {
-      if (!entry.details) return ack("no longer available", true);
+      if (!entry.details) return (read("expired"), ack("no longer available", true));
+      read("done");
       if (less) {
         this.o.publisher.showEvent(key, undefined);
         return ack("less");
@@ -295,7 +312,8 @@ export class Consumer {
       this.o.publisher.showEvent(key, full);
       return ack("details");
     }
-    if (!entry.sha) return ack("no longer available", true);
+    if (!entry.sha) return (read("expired"), ack("no longer available", true));
+    read("done");
     // git is aborted when this consumer stops (off, reload, quit, a changed pairing).
     const result = await this.o.actions.diff(entry.ref, entry.sha, signal);
     if (!this.live()) return;
@@ -306,15 +324,21 @@ export class Consumer {
     return upload("the diff is on its way", () => this.o.publisher.document(diff, `${entry.ref}-${entry.sha!.slice(0, 7)}.diff`, result.stat, entry.messageId, signal));
   }
 
-  private async command(text: string, messageId: number): Promise<void> {
+  private async command(text: string, messageId: number, userId: number): Promise<void> {
     const name = text.slice(1).split(/[\s@]/)[0].toLowerCase();
     const { actions, publisher } = this.o;
+    // MA-6: `/stop` is an action (audited); `/status`, `/children` and `/goal` are reads (telegram.log).
+    if (name === "status" || name === "children" || name === "goal") logLine(this.o.dir, readLine("telegram", name, undefined, "done"));
     if (name === "status") {
       await this.o.refreshCard();
       if (!this.live()) return;
       return publisher.say(actions.status(), messageId);
     }
-    if (name === "stop") return publisher.say(actions.stop(), messageId);
+    if (name === "stop") {
+      const said = actions.stop();
+      actions.audit?.({ surface: "telegram", userId, action: "stop", result: "done" });
+      return publisher.say(said, messageId);
+    }
     if (name === "children") return publisher.say(actions.children(), messageId);
     if (name === "goal") return publisher.say(actions.goal(), messageId);
     publisher.say(HELP, messageId);

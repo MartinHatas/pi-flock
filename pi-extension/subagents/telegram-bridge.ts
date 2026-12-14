@@ -52,7 +52,8 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
  */
 export function eventMessage(event: FlockEvent, events: readonly FlockEvent[] = flockEvents()): string | undefined {
   const toYou = (e: FlockEvent) => e.kind === "question" && e.level === "warn";
-  if (toYou(event)) return;
+  // MA-6: the audit trail is the TUI's and the app's, never echoed to the topic it came from.
+  if (toYou(event) || event.kind === "remote") return;
   if (event.kind === "answer" && events.some((e) => toYou(e) && e.child === event.child && e.re === event.re)) return;
   return stripVTControlCharacters(`${event.text}${eventQuip(event, events)}`);
 }

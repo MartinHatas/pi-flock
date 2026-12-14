@@ -1,5 +1,6 @@
 import type { ActionResultStatus, Artifact, FetchSpec, QueuedAction } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
+import type { AuditInput } from "./remote-audit.ts";
 
 /**
  * TG-7 M2: a Mini App action, run through the same RemoteActions as the topic's buttons and text (TG-5): the first
@@ -21,6 +22,8 @@ export type ActionHost = {
   answered?: (ref: string, resolution: string) => void;
   /** M3: builds what a `fetch` asks for (miniapp-artifacts.ts), checked against Pi's own data; none: fetch is refused. */
   artifact?: (spec: FetchSpec, signal?: AbortSignal) => Promise<{ artifact: Artifact } | { error: string }>;
+  /** MA-6: a `fetch` (a read): one line in telegram.log, never an audit event. */
+  read?: (kind: string, target: string | undefined, result: string) => void;
 };
 /** M3 `artifact`: what to upload (the pusher answers `done` with its id once the relay has it). */
 export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact };
@@ -32,7 +35,43 @@ const short = (text: string) => oneLine(text).slice(0, 300);
 const VIA = "Mini App" as const;
 const GATE_WORD = { review: "review", skip: "skip", lead: "lead decides" } as const;
 
+/**
+ * MA-6: runs it (run below), then puts it on the record: every kind but `fetch` (a read: telegram.log) is one audit
+ * entry with its user, its action and what it was about, and how it went (gone: `expired`).
+ */
 export function runAction(action: QueuedAction, host: ActionHost, signal?: AbortSignal): ActionOutcome | Promise<ActionOutcome> {
+  const outcome = run(action, host, signal);
+  if (action.kind === "fetch") {
+    const what = `${action.what}${action.what === "conversation" ? "" : ` ${action.child}`}`;
+    void Promise.resolve(outcome).then((done) => host.read?.("fetch", what, done.status)).catch(() => {});
+    return outcome;
+  }
+  const done = outcome as ActionOutcome;
+  try {
+    host.remote.audit?.(auditOf(action, done, host));
+  } catch {} // The record's failure never changes what the action did.
+  return done;
+}
+
+function auditOf(action: Exclude<QueuedAction, { kind: "fetch" }>, outcome: ActionOutcome, host: ActionHost): AuditInput {
+  const result: AuditInput["result"] = outcome.status === "rejected" && outcome.message === NO_LONGER ? "expired" : outcome.status;
+  const base = { surface: "miniapp" as const, userId: action.userId, result, message: outcome.message };
+  const child = (ref: string) => (ref.includes("/") && !ref.startsWith("lead/") ? { target: ref.slice(0, ref.lastIndexOf("/")) } : {});
+  switch (action.kind) {
+    case "steer": return { ...base, action: "steer", text: action.text };
+    case "order": return { ...base, action: "order", target: action.child, text: action.text };
+    case "stop": return { ...base, action: "stop" };
+    case "close": return { ...base, action: "close", target: action.child };
+    case "approve": return { ...base, action: action.yes ? "approve" : "decline", ref: action.ref };
+    case "gate": return { ...base, action: action.decision === "lead" ? "lead-decides" : action.decision, ref: action.ref };
+    case "answer": {
+      const text = action.choice !== undefined ? host.choices(action.ref)?.[action.choice] : action.text;
+      return { ...base, action: "answer", ref: action.ref, ...child(action.ref), ...(text ? { text } : {}) };
+    }
+  }
+}
+
+function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal): ActionOutcome | Promise<ActionOutcome> {
   if (action.userId !== host.pairedUserId()) return { status: "rejected", message: "not the paired Telegram user" };
   if (!host.live()) return { status: "rejected", message: "this session no longer publishes to Telegram" };
   try {
@@ -105,4 +144,5 @@ const already = (host: ActionHost, ref: string): ActionOutcome => {
   return { status: "already", message: `already answered${how ? `: ${how.replace(/^[✓✗]\s*/, "")}` : ""}` };
 };
 /** Not open any more: settled (say how), else no longer waiting at all. */
-const gone = (host: ActionHost, ref: string): ActionOutcome => (host.settled(ref) ? already(host, ref) : { status: "rejected", message: "no longer waiting" });
+const NO_LONGER = "no longer waiting";
+const gone = (host: ActionHost, ref: string): ActionOutcome => (host.settled(ref) ? already(host, ref) : { status: "rejected", message: NO_LONGER });

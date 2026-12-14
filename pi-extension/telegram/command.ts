@@ -10,6 +10,7 @@ import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publish
 import { logLine } from "./files.ts";
 import { MiniAppPusher, newRelaySecret, urlHost, type ExecInput } from "./miniapp.ts";
 import { runAction } from "./miniapp-actions.ts";
+import { readLine } from "./remote-audit.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -170,6 +171,8 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
       ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal, secrets) => runAction(action, {
         remote: deps.remote!, pairedUserId: () => pairing.userId, live: () => session.publishing && binding.holds(),
         choices: (ref) => host.choices?.(ref), settled: (ref) => host.settled?.(ref), answered: (ref, resolution) => session.edits?.done(ref, resolution),
+        // MA-6: a fetch is a read: telegram.log only (never the relay, never its content).
+        read: (kind, target, result) => logLine(dir, readLine("miniapp", kind, target, result)),
         // rv-45: built with the door's own secrets, so nothing is cut before they are gone.
         ...(host.artifact ? { artifact: (spec, abort) => host.artifact!(spec, abort, secrets) } : {}),
       }, signal) } } : {}),

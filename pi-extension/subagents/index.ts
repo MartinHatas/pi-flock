@@ -135,6 +135,7 @@ import { onTelegramChange } from "../telegram/health.ts";
 import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
 import { NOT_OPEN } from "../telegram/publisher.ts";
+import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
@@ -1640,6 +1641,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         throw new Error(result.content[0].text);
       }
       return "sent";
+    },
+    // MA-6: the audit trail: a TUI-only `remote` event (never sent to the model), its line in the Feed.
+    audit: (input) => {
+      const entry = auditEntry(input);
+      recordEvent({ kind: "remote", level: entry.result === "error" ? "error" : entry.result === "done" || entry.result === "already" ? "info" : "warn", text: remoteLine(entry), remote: entry, ts: entry.at });
     },
     stop: () => {
       if (ctx.isIdle()) return "The lead is idle: nothing to stop.";

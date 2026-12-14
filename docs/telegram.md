@@ -291,6 +291,7 @@ While a session publishes, it reads its inbox (the poller files the paired user'
 - **Markers stay inert (rv-36).** Telegram text never passes for flock's own: a line opening with `[orchestrator` gets a full-width `［`, and `__SUBAGENT_DONE_` is broken with a zero-width space, on the way to the lead and to a child. A child also takes which questions an answer settles from the inbox's own `re`, never from text in its body.
 - **Off, reload, revoke (rv-36).** Receipts (👀/👍) never hold an action up; once the session stops reading (off, reload, quit, a changed pairing), no action of an update already read runs, and an `on` still waiting for Telegram when it stops starts nothing. A failed inbox read is logged and retried.
 - **What the lead reads:** your message as you wrote it, no `[via Telegram]` prefix: the channel doesn't change what you mean, its reply reaches the phone anyway, and the transcript stays the same as a typed one.
+- **On the record (MA-6).** Every message, reply, button press and `/stop` is one `remote` event in the lead's Feed (`💬 Telegram · answer api/q-2 · done`), a press on something settled or gone included (`already`, `expired`); a steer's, order's or answer's text only as a 60-character excerpt, redacted. `/status`, `/children`, `/goal`, ⓘ details and 🧾 diff are reads: one line in `telegram.log` each, no content ([miniapp.md](miniapp.md#the-audit-trail)).
 
 ## Extras (TG-6)
 
