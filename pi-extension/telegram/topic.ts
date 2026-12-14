@@ -8,7 +8,7 @@ import { Publisher } from "./publisher.ts";
 import { Consumer, type RemoteActions } from "./consumer.ts";
 import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, detachTopic, readTopics, registerTopic } from "./inbox.ts";
-import { cardKeyboard, menuButton, type MiniAppPusher } from "./miniapp.ts";
+import { cardKeyboard, focusAppUrl, menuButton, type AppFocus, type MiniAppPusher } from "./miniapp.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 
 /**
@@ -176,6 +176,8 @@ export class TopicSession {
     const { host, dir } = this.o;
     this.publisher = new Publisher({
       client: this.o.client, dir, chatId: this.o.chatId, thread: () => this.state!.threadId, sessionId: host.sessionId, ...this.o.publish,
+      // MA-3: with the Mini App configured, ringing messages open it at what they are about.
+      ...(this.o.miniApp ? { appUrl: (focus: AppFocus) => focusAppUrl(this.o.miniApp!.url, host.sessionId, focus) } : {}),
       onError: (what, error) => this.problem(what, error),
       onOk: () => telegramOk("topic"),
     });

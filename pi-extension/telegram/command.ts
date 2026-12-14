@@ -75,7 +75,7 @@ const edits = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?
 export const telegramOut = {
   // While off, settled questions are still edited; nothing new rings.
   questions: (open: OpenQuestion[], settled: (ref: string) => string) => edits()?.questions(open, settled, !!out()),
-  ask: (kind: AskKind, ref: string, text: string) => out()?.ask(kind, ref, text),
+  ask: (kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number }) => out()?.ask(kind, ref, text, about),
   /** rv-29: the lead's own question (ask_user_question). */
   lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),

@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
@@ -54,6 +54,8 @@ export type SnapshotInput = {
   waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[]; child?: string; commit?: string }>;
   /** M2: the lead is in a turn (the app's message steers it) or idle (it starts one). */
   busy?: boolean;
+  /** MA-3: how recent items settled, by ref (`✓ answered in TUI: v2`), oldest first: the last SETTLED_MAX go. */
+  settled?: ReadonlyArray<readonly [string, string]>;
   /** MA-1: the conversation (miniapp-conversation.ts), oldest first: its last RECENT_MAX go as `lead.recent`. */
   conversation?: readonly ConversationItem[];
   /** M2: the app may act (the session has Telegram input): needs-you items get their action descriptors. */
@@ -132,6 +134,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     feed: input.events.slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
     unread: input.unread,
     needsYou,
+    ...(input.settled?.length ? { settled: input.settled.slice(-SETTLED_MAX).map(([ref, how]) => ({ ref, text: text(how) })) } : {}),
     ...(input.busy !== undefined ? { lead: { busy: input.busy, ...(input.conversation?.length ? { recent: input.conversation.slice(-RECENT_MAX).map((item) => {
       // rv-45 5: a cut preview says so: the app shows the whole text from the conversation artifact.
       const whole = scrubBlock(item.text, input.secrets, Infinity);

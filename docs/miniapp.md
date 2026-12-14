@@ -9,6 +9,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Artifacts (M3)](#artifacts-m3)
 - [Lead conversation (MA-1)](#lead-conversation-ma-1)
 - [Diff comments (MA-2)](#diff-comments-ma-2)
+- [Open in app (MA-3)](#open-in-app-ma-3)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -285,6 +286,25 @@ Fix each comment or reply why not; tests green; report strict <branch>@<sha> of 
 - **After sending:** once the order is `done`, the drafts it carried go, as they were (one edited or added meanwhile stays); `already`, `rejected` or an error keeps them all, and the reason shows. rv-46: `done` means delivered: a delivery that fails on the laptop (the child's inbox can't be written) is an `error` with its reason, for every remote order, steer and answer. On the Pi side the order's event keeps `meta: { from: "diff", comments, commit }` (read back from the body) and reads `api ← you: order 4 (from diff, 2 comments)`, in the Feed and the child's timeline (`TimelineItem.meta`).
 - **Edge cases:** a child that isn't running gets `💤 api isn't running: your comments go to the lead instead`, and the send is a steer to the lead with the same body after `Ask api's replacement or handle:`; a diff that isn't the child's latest report warns `comments are on an older commit (79e94d4); the child is at def5678` once there is a draft on it, and again in the confirm (sending still works); offline, drafts save and sending says why it is off.
 
+## Open in app (MA-3)
+
+When the phone rings, one tap lands on exactly that card or view. Every ringing Telegram message (a child's or the lead's question, a launch approval, a review decision, the lead's reply) and every report line gets a `📲 Open in app` row: a `web_app` button (Telegram allows them in the private chat with the bot, topics included), only with `flock.telegram.miniApp.url` set and https. Its other buttons stay as they were; when the message is settled its whole keyboard goes, this button with it.
+
+| Opens | Settled already (dark) |
+| --- | --- |
+| ![Focused card](img/miniapp-ma3-1-focus-light.jpg) | ![Already answered](img/miniapp-ma3-2-settled-dark.jpg) |
+
+| The message | The URL | The app |
+| --- | --- | --- |
+| A question, an approval, a review decision | `?session=<id>&focus=<ref>` | Needs you, the card scrolled into view and outlined a moment (no smooth scroll or animation with reduced motion) |
+| A review decision whose held report is known | `…&focus=<ref>&view=report&child=<c>&eventAt=<t>` | its report view (Review / Skip there decide that very review) |
+| The lead's reply | `?session=<id>&focus=lead` | the session's Lead tab |
+| A report line | `?session=<id>&focus=report:<child>:<eventAt>` | the report |
+
+- **Settled meanwhile:** the snapshot's `settled` (the last 20: `{ ref, text }`, scrubbed) says how: a toast `already answered: answered in TUI: v2` (or `no longer waiting`) and the session opens.
+- **Checks:** `focus` is 1-160 characters without control characters; a report's child is 1-80 characters and its time a positive integer; the session id is required; anything else is ignored and the app opens as usual. Deep links are validated as before (`eventAt` is taken as `at`).
+- **Limits:** the URL is at most 512 characters (else the session alone); each row holds one button, so Telegram's 8 per row is never near.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -329,6 +349,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   - `needsYou[].since`: when it started waiting (ms): the question's event, or the dialog's opening.
   - `children[].canOrder`: the app may send it an order (a running child, not a gate reviewer).
   - `lead.busy`: the lead is in a turn, so a message steers it; idle, it starts a new turn.
+- MA-3, optional: `settled`, how the last 20 items settled, `{ ref, text }` (the text scrubbed as any; the ref as is).
 - MA-1, optional: `lead.recent`, the conversation's last 3 items, oldest first: `{ at, role: "lead" | "user", source?: "tui" | "telegram" | "miniapp", text, cut? }`, each text redacted, then cut at 1500 characters (`cut: true`), its lines kept ([Lead conversation](#lead-conversation-ma-1)).
 - M3, optional too: `children[].reportAt` (its latest report's event time, to fetch it) and, on a review decision, `needsYou[].child`, `commit` and `reportAt` (the commit up for review and its report).
 - What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential). rv-43: and every body Pi sends the relay (the snapshot, an action's result, any field to come) passes one door, `redactForRelay()` in the pusher's HTTP call, which cuts the bot token and the relay secret out by value and redacts every string, uncut, before the relay may cut it (`pi-extension/telegram/snapshot-redact.ts`):
@@ -376,7 +397,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 72 KB minified (25 KB gzip), `app.css` 27 KB (6 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 76 KB minified (27 KB gzip), `app.css` 27 KB (7 KB gzip).
 
 ### M3 views
 

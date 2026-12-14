@@ -307,16 +307,16 @@ describe("TG-6: which event lines get buttons", () => {
   it("reports, verdicts, failures and closes with more than their line; a report's diff only with its sha", () => {
     const base = { v: 1 as const, ts: 7, level: "info" as const, child: "api" };
     const full = "abc1234def5678abc1234def5678abc1234def56";
-    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done on order 3 · feat/x@abc1234", detail: "Status: done", commit: full }), { ts: 7, details: true, sha: full });
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done on order 3 · feat/x@abc1234", detail: "Status: done", commit: full }), { ts: 7, details: true, sha: full, report: true }, "MA-3: a report line opens its report");
     // TG-6b: never a sha scraped from the line: a branch can hold `@<hex>`, and the line shortens the commit.
-    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123", detail: "Status: done" }), { ts: 7, details: true });
-    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123x@cafe1234", detail: "Status: done", commit: "cafe1234" }), { ts: 7, details: true, sha: "cafe1234" });
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123", detail: "Status: done" }), { ts: 7, details: true, report: true });
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done · fix/v@beef123x@cafe1234", detail: "Status: done", commit: "cafe1234" }), { ts: 7, details: true, sha: "cafe1234", report: true });
     assert.equal(eventExtras({ ...base, kind: "report", text: "x", detail: "Status: done", commit: "--output=/tmp/x" })?.sha, undefined, "a commit that isn't hex");
     // The report event carries the parsed commit, whole.
     const event = messageEvent({ customType: "subagent_report", content: `Sub-agent "api": reported:\n\nStatus: done`, details: { name: "api", fields: { status: "done", branch: "fix/v@beef123", commit: full } } } as any);
     assert.equal(event?.commit, full);
     assert.match(event!.text, /@abc1234$/);
-    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done", detail: "Status: done" }), { ts: 7, details: true });
+    assert.deepEqual(eventExtras({ ...base, kind: "report", text: "api ✓ reported done", detail: "Status: done" }), { ts: 7, details: true, report: true });
     assert.deepEqual(eventExtras({ ...base, kind: "review", text: "api 🦉 changes requested", detail: "P1: x" }), { ts: 7, details: true });
     assert.equal(eventExtras({ ...base, kind: "close", text: "api ○ closed by you", detail: "api ○ closed by you" }), undefined, "nothing more than its line");
     assert.equal(eventExtras({ ...base, kind: "order", text: "→ api", detail: "do it" }), undefined);

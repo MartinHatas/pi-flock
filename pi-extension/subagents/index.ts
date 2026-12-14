@@ -134,7 +134,7 @@ import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
-import { RECENT_MAX } from "../../miniapp/shared/snapshot.ts";
+import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -412,7 +412,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     });
     setDialogTap({
-      open: (kind, ref, text, about) => { waitingOnYou.set(ref, { kind, text, since: Date.now(), ...about }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
+      open: (kind, ref, text, about) => {
+        waitingOnYou.set(ref, { kind, text, since: Date.now(), ...about });
+        // MA-3: a gate's held report, so its `📲 Open in app` opens that report (its buttons decide the review).
+        const held = kind === "gate" && about?.child && about.commit ? heldReportsOf(about.child).find((item) => item.sha.startsWith(about.commit!) || about.commit!.startsWith(item.sha)) : undefined;
+        telegramOut.ask(kind, ref, text, held ? { child: about!.child, reportAt: held.at } : undefined);
+        pushTopicState();
+        updateWidget();
+      },
       done: (ref, text) => { waitingOnYou.delete(ref); noteSettled(ref, text); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
@@ -457,6 +464,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
       conversation: conversationItems(ctx.sessionManager.getBranch() as any).slice(-RECENT_MAX),
+      // MA-3: how recent items settled, for the app's "already answered" when a message's Open in app comes late.
+      settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
     });
