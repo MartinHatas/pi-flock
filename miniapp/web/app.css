@@ -75,6 +75,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 /* ── Screens ── */
 .screen { max-width: 640px; margin: 0 auto; padding: 0 16px calc(var(--tabbar-h) + var(--pad-bottom) + 24px); animation: in 0.2s ease-out; }
 .screen.has-compose { padding-bottom: calc(96px + var(--pad-bottom)); }
+/* MA-4: the quick actions make the bar taller. */
+.screen.has-compose:has(.qa-chips) { padding-bottom: calc(144px + var(--pad-bottom)); }
 @keyframes in { from { opacity: 0; transform: translateY(4px); } }
 
 .head { padding: 20px 0 14px; }
@@ -449,3 +451,30 @@ ol.md-list { list-style: decimal; }
 @keyframes focus-flash { 0%, 40% { box-shadow: 0 0 0 6px var(--accent-soft); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { .focus-flash { animation: none; } }
 .toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--tabbar-h) + 16px + var(--pad-bottom)); z-index: 60; margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-size: 15px; text-align: center; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); }
+
+/* MA-4: quick actions: a scrollable row of chips above the message box; their editor in Settings. */
+.qa-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.qa-chips::-webkit-scrollbar { display: none; }
+.qa-chip { flex: none; min-height: 36px; padding: 6px 14px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 600; white-space: nowrap; -webkit-touch-callout: none; user-select: none; }
+.qa-chip:disabled { opacity: 0.5; }
+.settings h2 { margin: 0 0 4px; font-size: 17px; }
+.settings > .hint { margin: 0 0 12px; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; padding: 8px 0; font-size: 16px; color: var(--text); text-align: left; border-bottom: 1px solid var(--sep); }
+.toggle { position: relative; width: 50px; height: 30px; border-radius: 15px; background: var(--sep); transition: background 0.2s; }
+.toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 0.2s; }
+.toggle.on { background: var(--accent); }
+.toggle.on::after { transform: translateX(20px); }
+@media (prefers-reduced-motion: reduce) { .toggle, .toggle::after { transition: none; } }
+.chip-list { list-style: none; margin: 8px 0 12px; padding: 0; }
+.chip-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--sep); }
+.chip-row-main { flex: 1; min-width: 0; }
+.chip-row-label { margin: 0 0 2px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip-target { font-size: 11px; font-weight: 600; background: var(--bg); color: var(--hint); }
+.chip-row-text { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip-row-actions { display: flex; align-items: center; gap: 2px; }
+.chip-row-actions .icon-btn { width: 44px; height: 44px; font-size: 18px; }
+.chip-row-actions .icon-btn:disabled { opacity: 0.3; }
+.chip-row-actions .link { min-height: 44px; padding: 0 8px; }
+.chip-form { display: grid; gap: 6px; margin-bottom: 6px; }
+.field-label { font-size: 13px; font-weight: 600; color: var(--hint); }
+.field { width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--sep); background: var(--bg); color: var(--text); font: inherit; }

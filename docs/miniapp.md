@@ -10,6 +10,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Lead conversation (MA-1)](#lead-conversation-ma-1)
 - [Diff comments (MA-2)](#diff-comments-ma-2)
 - [Open in app (MA-3)](#open-in-app-ma-3)
+- [Quick actions (MA-4)](#quick-actions-ma-4)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -305,6 +306,21 @@ When the phone rings, one tap lands on exactly that card or view. Every ringing 
 - **Checks:** `focus` is 1-160 characters without control characters; a report's child is 1-80 characters and its time a positive integer; the session id is required; anything else is ignored and the app opens as usual. Deep links are validated as before (`eventAt` is taken as `at`).
 - **Limits:** the URL is at most 512 characters (else the session alone); each row holds one button, so Telegram's 8 per row is never near.
 
+## Quick actions (MA-4)
+
+Common instructions one tap away: chips above the message box. They add no powers: each sends plain text through the existing `steer` or `order` actions (the same RemoteActions path, `inert()`, the source marker, delivery errors), and every policy decision stays the lead's. The Feed and the Lead conversation show them like any other message from the app. No relay change.
+
+| Lead | A child (dark) | Settings | The editor |
+| --- | --- | --- | --- |
+| ![Lead](img/miniapp-ma4-1-lead-light.jpg) | ![Child](img/miniapp-ma4-2-child-dark.jpg) | ![Settings](img/miniapp-ma4-3-settings-light.jpg) | ![Editor](img/miniapp-ma4-4-editor-light.jpg) |
+
+- **Where:** a horizontally scrolling row above the session's message box (chips sent to the lead: a steer while it works, a new turn when idle) and above a child's (chips that order the child, or steer the lead about it).
+- **Defaults:** the session's `Merge on green`, `Push + release`, `Pause after this order`, `Status summary`; a child's `Merge {child} on green` and `Send findings to {child}` (both to the lead). Labels are at most 24 characters (so "Pause after current order" became "Pause after this order").
+- **Placeholders:** `{child}`, `{session}` (the session's title), `{commit}` (the child's latest commit, short), filled at send time. An unknown one is refused in the editor and at send (`unknown placeholder {x}: use {child}, {session} or {commit}`); one the place has no value for says so (`{commit} isn't known here`); `{child}` only on a child's chip.
+- **Interaction:** a tap fills the message box (editable, sent with its Send); press and hold sends at once after a confirm (`Send “Status summary” to the lead?`). Settings › **Chips send immediately** makes a tap do that too (off by default).
+- **Settings** (the ⚙︎ on the tabs): the chips in order, each with its target (`The lead`, `Order the child`, `The lead, about the child`), ↑ ↓ to reorder, Edit (label, target, text; Delete), **Add a quick action** (at most 12) and **Reset to defaults** (the send preference stays).
+- **Storage:** `flock_chips`, `{ v: 1, savedAt, sendNow, chips: [{ id, label, text, target }] }`, on this device (`localStorage`) and in CloudStorage; a CloudStorage failure (or a set over its 4096 characters) is said (`Couldn't save to Telegram (…): kept on this device only.`); on load the newer copy wins; invalid chips are dropped.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -397,7 +413,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 77 KB minified (27 KB gzip), `app.css` 27 KB (7 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 87 KB minified (30 KB gzip), `app.css` 30 KB (7 KB gzip).
 
 ### M3 views
 
@@ -423,6 +439,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/main.ts` | Its entry point (env). |
 | `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
 | `miniapp/shared/diff-order.ts` | MA-2: the diff-comments order body (`diffOrderBody`, the 4000 cap, `leadFallback`) and Pi's read of it (`diffOrderMeta`). |
+| `miniapp/web/chips.ts` | MA-4: quick actions: defaults, placeholders, routing, the editor's limits, `ChipStore`. |
 | `miniapp/web/comments.ts` | MA-2: line numbers from hunk headers, the quote's context, drafts (24 h, CloudStorage), the older-commit warning, the confirm. |
 | `pi-extension/subagents/miniapp-conversation.ts` | MA-1: `conversationItems` (the branch's user messages with their source, the lead's final texts), `conversationArtifact`, the source marker. |
 | `pi-extension/subagents/miniapp-artifacts.ts` | M3: `buildArtifact` (checked against Pi's own records), `parseUnifiedDiff`, `parseNumstat`, `reportSections`, the timeline. |

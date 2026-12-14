@@ -3,6 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
+import { addChip, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
@@ -138,6 +139,7 @@ const ICONS = {
   send: "M4 12l16-8-6 16-2.5-6.5z",
   stop: "M7 7h10v10H7z",
   chevron: "M9 6l6 6-6 6",
+  settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z|M12 2v3|M12 19v3|M2 12h3|M19 12h3|M4.9 4.9l2.1 2.1|M17 17l2.1 2.1|M4.9 19.1L7 17|M17 7l2.1-2.1",
 };
 
 const keyOf = (node: Node) => (node instanceof Element ? node.getAttribute("data-key") : null);
@@ -231,7 +233,7 @@ async function refresh(): Promise<void> {
   const route = top();
   const wanted = new Set((state.list.data ?? []).filter((row) => row.online || row.needsYou > 0).map((row) => row.sessionId));
   if (cardFocus) wanted.add(cardFocus.sessionId);
-  if (route.view !== "tabs") wanted.add(route.id);
+  if (route.view !== "tabs" && route.view !== "settings") wanted.add(route.id);
   await Promise.all([...wanted].map(loadSession));
   state.refreshing = false;
   afterLoad();
@@ -548,7 +550,7 @@ function go(route: Route): void {
   state.stack.push(route);
   state.placed = true;
   haptic("selection");
-  if (route.view !== "tabs" && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
+  if (route.view !== "tabs" && route.view !== "settings" && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
   savePrefs();
   render(true);
   window.scrollTo(0, 0);
@@ -573,10 +575,19 @@ function replace(route: Route): void {
 
 // ── Compose sheet ──
 /** MA-2 `quote`: a comment's line with ±2 around it; `draft`: where it is kept. */
-type Sheet = { target: ComposeTarget; sessionId: string; key: string; text: string; opener?: HTMLElement; card?: NeedsCard; context?: string; quote?: NumberedLine[]; draft?: { key: string; child: string; t: NumberedLine["t"]; s: string } };
+type Sheet = { target: ComposeTarget; sessionId: string; key: string; text: string; opener?: HTMLElement; card?: NeedsCard; context?: string; quote?: NumberedLine[]; draft?: { key: string; child: string; t: NumberedLine["t"]; s: string };
+  /** MA-4: the quick-action editor (Settings): the chip as edited. */
+  chip?: { chip: Chip; isNew: boolean } };
 let sheet: Sheet | undefined;
 const sessionBusy = (id: string) => !!state.sessions.get(id)?.data?.lead?.busy;
-const sheetView = (open: Sheet) => composeView(open.target, open.text, { busy: sessionBusy(open.sessionId), online: !!summaryOf(open.sessionId)?.online, network: state.network });
+const sheetView = (open: Sheet) => {
+  if (open.chip) {
+    // MA-4: the editor: saved here, no connection needed.
+    const problem = validateChip({ ...open.chip.chip, text: open.text });
+    return { title: open.chip.isNew ? "New quick action" : "Edit quick action", label: "Save", placeholder: "What it says (it can use {child}, {session}, {commit})", canSend: !problem, ...(problem && open.text ? { reason: problem } : {}), count: `${[...open.text].length}/${CHIP_TEXT_MAX}`, over: [...open.text].length > CHIP_TEXT_MAX };
+  }
+  return composeView(open.target, open.text, { busy: sessionBusy(open.sessionId), online: !!summaryOf(open.sessionId)?.online, network: state.network });
+};
 const useBottomButtons = () => !!tg?.MainButton && supports("6.1");
 
 function openSheet(open: Sheet): void {
@@ -586,7 +597,11 @@ function openSheet(open: Sheet): void {
   document.body.classList.add("sheet-open");
   const area = sheetRoot.querySelector("textarea")!;
   area.value = open.text;
-  area.focus();
+  if (open.chip) {
+    sheetRoot.querySelector<HTMLInputElement>("#chip-label")!.value = open.chip.chip.label;
+    sheetRoot.querySelector<HTMLSelectElement>("#chip-target")!.value = open.chip.chip.target;
+  }
+  (open.chip ? sheetRoot.querySelector<HTMLInputElement>("#chip-label")! : area).focus();
   syncSheet();
   tg?.BackButton?.show();
 }
@@ -612,13 +627,19 @@ function buildSheet(open: Sheet): HTMLElement {
       open.quote && open.target.kind === "comment" && h("div", { class: "sheet-quote dhunks", "aria-label": "The line and its context" }, open.quote.map((line) =>
         h("div", { class: `dl ${line.t === "+" ? "add" : line.t === "-" ? "del" : "ctx"}${line.anchor === (open.target as { anchor: string }).anchor ? " target" : ""}` },
           h("span", { class: "dnum-static" }, String(line.line)), h("span", { class: "dsign", "aria-hidden": "true" }, line.t), h("span", { class: "dtext" }, line.s)))),
-      h("label", { class: "sr", for: "compose" }, view.title),
-      h("textarea", { id: "compose", rows: "4", maxlength: "4200", placeholder: view.placeholder, "aria-describedby": "compose-help" }),
+      open.chip && h("div", { class: "chip-form" },
+        h("label", { class: "field-label", for: "chip-label" }, `Label (at most ${CHIP_LABEL_MAX})`),
+        h("input", { id: "chip-label", class: "field", "data-field": "label", maxlength: String(CHIP_LABEL_MAX), autocomplete: "off" }),
+        h("label", { class: "field-label", for: "chip-target" }, "Sends to"),
+        h("select", { id: "chip-target", class: "field", "data-field": "target" }, CHIP_TARGETS.map((target) => h("option", { value: target }, TARGET_LABEL[target])))),
+      h("label", { class: open.chip ? "field-label" : "sr", for: "compose" }, open.chip ? "Text" : view.title),
+      h("textarea", { id: "compose", rows: "4", maxlength: open.chip ? String(CHIP_TEXT_MAX + 50) : "4200", placeholder: view.placeholder, "aria-describedby": "compose-help" }),
       h("p", { id: "compose-help", class: "sheet-help" }, h("span", { class: "sheet-reason" }), h("span", { class: "sheet-count" })),
       useBottomButtons() ? null : h("div", { class: "sheet-actions" },
         h("button", { class: "btn btn-quiet", "data-act": "sheet-cancel" }, "Cancel"),
         h("button", { class: "btn btn-primary", "data-act": "sheet-send" }, view.label)),
-      open.target.kind === "comment" && open.target.editing && h("button", { class: "link sheet-delete", "data-act": "comment-delete", "data-file": open.target.file, "data-anchor": open.target.anchor }, "Delete comment")));
+      open.target.kind === "comment" && open.target.editing && h("button", { class: "link sheet-delete", "data-act": "comment-delete", "data-file": open.target.file, "data-anchor": open.target.anchor }, "Delete comment"),
+      open.chip && !open.chip.isNew && h("button", { class: "link sheet-delete", "data-act": "chip-delete", "data-chip": open.chip.chip.id }, "Delete quick action")));
 }
 /** The sheet's count, reason and send button (Telegram's MainButton when it has one). */
 function syncSheet(): void {
@@ -636,32 +657,132 @@ function syncSheet(): void {
 }
 function sendSheet(): void {
   if (!sheet || !sheetView(sheet).canSend) return;
-  const { target, sessionId, key, card, draft } = sheet;
+  const { target, sessionId, key, card, draft, chip } = sheet;
   const text = sheet.text.trim();
   closeSheet();
+  if (chip) return saveChip({ ...chip.chip, text }, chip.isNew);
   if (target.kind === "comment") {
     if (draft) drafts.set(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()));
     haptic("success");
     return;
   }
-  if (target.kind === "steer") {
-    void act(key, sessionId, { kind: "steer", text }, `“${short(text)}”`);
-    // rv-45: at once as a grey bubble, tied to its action; the stored message replaces it.
-    const id = actions.tracked.get(key)?.id;
-    if (id) state.outbox.set(sessionId, [...(state.outbox.get(sessionId) ?? []).filter((sent) => outgoing(sent).status !== "failed" && outgoing(sent).status !== "rejected"), { id, key, text, status: "sending", at: Date.now() }]);
-    leadToBottom = true;
-  }
+  if (target.kind === "steer") sendSteer(sessionId, key, text, `“${short(text)}”`);
   else if (target.kind === "order") void act(key, sessionId, { kind: "order", child: target.child, text }, `order to ${target.child}`);
   else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
 }
 const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
+/** A steer or new turn from the app (the compose sheet, a quick action). */
+function sendSteer(sessionId: string, key: string, text: string, said: string): void {
+  void act(key, sessionId, { kind: "steer", text }, said);
+  // rv-45: at once as a grey bubble, tied to its action; the stored message replaces it.
+  const id = actions.tracked.get(key)?.id;
+  if (id) state.outbox.set(sessionId, [...(state.outbox.get(sessionId) ?? []).filter((sent) => outgoing(sent).status !== "failed" && outgoing(sent).status !== "rejected"), { id, key, text, status: "sending", at: Date.now() }]);
+  leadToBottom = true;
+}
+
+// ── MA-4: quick actions (chips.ts): plain text through the existing steer and order, nothing more ──
+const chipStore = new ChipStore({
+  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+  local: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return undefined;
+    }
+  })(),
+  now: Date.now,
+  changed: () => render(),
+});
+chipStore.load();
+/** What a chip's placeholders become here: the session's title, the child, its latest commit. */
+function chipContext(sessionId: string, child?: string) {
+  const snapshot = state.sessions.get(sessionId)?.data;
+  const commit = child ? snapshot?.children.find((row) => row.name === child)?.commit : undefined;
+  return { session: snapshot?.title ?? summaryOf(sessionId)?.title ?? "this session", ...(child ? { child } : {}), ...(commit ? { commit } : {}) };
+}
+/** A chip tapped (fills the compose box) or pressed (sends after a confirm; a tap too with `chips send immediately`). */
+async function useChip(el: HTMLElement, gesture: "tap" | "press"): Promise<void> {
+  const chip = chipStore.get().chips.find((item) => item.id === el.dataset.chip);
+  const sessionId = el.dataset.id!;
+  if (!chip) return;
+  const child = el.dataset.child || undefined;
+  const built = chipAction(chip, chipContext(sessionId, child));
+  if ("error" in built) {
+    haptic("error");
+    return showToast(built.error);
+  }
+  const { body, said } = built;
+  const key = body.kind === "order" ? `${sessionId}:order:${body.child}` : `${sessionId}:steer`;
+  if (chipGesture(gesture, chipStore.get().sendNow) === "fill") {
+    haptic("selection");
+    return openSheet({ target: body.kind === "order" ? { kind: "order", child: body.child } : { kind: "steer" }, sessionId, key, text: body.text, opener: el });
+  }
+  const to = body.kind === "order" ? body.child : "the lead";
+  if (!(await confirmAsk(`Send “${said}” to ${to}?\n\n${short(body.text.replace(/\s+/g, " "))}`))) return;
+  if (body.kind === "order") void act(key, sessionId, body, `order to ${body.child}`);
+  else sendSteer(sessionId, key, body.text, `“${said}”`);
+  haptic("success");
+}
+/** The editor's Save: a new chip or the edited one (refused with why). */
+function saveChip(chip: Chip, isNew: boolean): void {
+  const next = isNew ? addChip(chipStore.get(), chip, Date.now()) : updateChip(chipStore.get(), chip, Date.now());
+  if ("error" in next) {
+    haptic("error");
+    return showToast(next.error);
+  }
+  chipStore.set(next);
+  haptic("success");
+}
+function openChipEditor(chip: Chip | undefined, opener: HTMLElement): void {
+  const edit = chip ?? { id: `c${Date.now().toString(36)}`, label: "", text: "", target: "lead" as const };
+  openSheet({ target: { kind: "steer" }, sessionId: "", key: "chip-edit", text: edit.text, opener, chip: { chip: { ...edit }, isNew: !chip } });
+}
+
+function settingsScreen(): HTMLElement[] {
+  const set = chipStore.get();
+  const note = chipStore.note();
+  const full = set.chips.length >= CHIPS_MAX;
+  return [
+    header("Settings"),
+    note ? banner("warn", note, "chip-note") : null,
+    h("section", { class: "card settings", "aria-labelledby": "qa-title", "data-key": "qa" },
+      h("h2", { id: "qa-title" }, "Quick actions"),
+      h("p", { class: "hint" }, "Chips above the message box: plain text to the lead or a child, through the same steer and order. A tap fills the message; press and hold sends after a confirm."),
+      h("button", { class: "switch-row", role: "switch", "aria-checked": String(set.sendNow), "data-act": "chips-send-now", "data-key": "send-now" },
+        h("span", {}, "Chips send immediately"), h("span", { class: `toggle${set.sendNow ? " on" : ""}`, "aria-hidden": "true" })),
+      h("ol", { class: "chip-list", "data-key": "list" }, set.chips.map((chip, i) => h("li", { class: "chip-row", "data-key": chip.id },
+        h("div", { class: "chip-row-main" },
+          h("p", { class: "chip-row-label" }, chip.label, h("span", { class: "pill chip-target" }, TARGET_LABEL[chip.target])),
+          h("p", { class: "hint chip-row-text" }, chip.text)),
+        h("div", { class: "chip-row-actions" },
+          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "-1", disabled: i === 0, "aria-label": `Move ${chip.label} up` }, "↑"),
+          h("button", { class: "icon-btn", "data-act": "chip-move", "data-chip": chip.id, "data-by": "1", disabled: i === set.chips.length - 1, "aria-label": `Move ${chip.label} down` }, "↓"),
+          h("button", { class: "link", "data-act": "chip-edit", "data-chip": chip.id, "aria-label": `Edit ${chip.label}` }, "Edit"))))),
+      h("div", { class: "row-actions" },
+        h("button", { class: "btn btn-primary", "data-act": "chip-edit", disabled: full }, full ? `At most ${CHIPS_MAX}` : "Add a quick action"),
+        h("button", { class: "btn btn-quiet", "data-act": "chips-reset" }, "Reset to defaults"))),
+  ].filter(Boolean) as HTMLElement[];
+}
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
 tg?.MainButton?.onClick(() => (sheet ? sendSheet() : void runBottom(bottom.main?.act, bottom.gateKey)));
 tg?.SecondaryButton?.onClick(() => (sheet ? closeSheet() : void runBottom(bottom.secondary?.act, bottom.gateKey)));
 sheetRoot.addEventListener("input", (event) => {
-  if (!sheet || !(event.target instanceof HTMLTextAreaElement)) return;
+  if (!sheet) return;
+  const field = (event.target as HTMLElement).dataset?.field;
+  // MA-4: the editor's label and target.
+  if (sheet.chip && (field === "label" || field === "target")) {
+    sheet.chip.chip = { ...sheet.chip.chip, [field]: (event.target as HTMLInputElement).value };
+    return syncSheet();
+  }
+  if (!(event.target instanceof HTMLTextAreaElement)) return;
   sheet.text = event.target.value;
   syncSheet();
+});
+sheetRoot.addEventListener("change", (event) => {
+  if (sheet?.chip && (event.target as HTMLElement).dataset?.field === "target") {
+    sheet.chip.chip = { ...sheet.chip.chip, target: (event.target as HTMLSelectElement).value as Chip["target"] };
+    syncSheet();
+  }
 });
 sheetRoot.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeSheet();
@@ -681,6 +802,8 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean } = {}) {
   return h("header", { class: "head", "data-key": "head" },
     h("div", { class: "head-row" },
       h("h1", { tabindex: "-1" }, title),
+      // MA-4: Settings (quick actions), from the tabs.
+      opts.refresh && h("button", { class: "icon-btn", "data-act": "open-settings", "aria-label": "Settings" }, icon(ICONS.settings)),
       opts.refresh && h("button", { class: `icon-btn${state.refreshing ? " spinning" : ""}`, "data-act": "refresh", "aria-label": "Refresh" }, icon(ICONS.refresh))),
     sub && h("p", { class: "sub" }, sub));
 }
@@ -830,9 +953,17 @@ function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } 
   const blocked = actBlocked(!!summaryOf(id)?.online, state.network);
   const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network });
   const stopKey = `${id}:stop`;
+  // MA-4: quick actions above it: the session's (to the lead) or this child's.
+  const scope = target.kind === "order" ? "child" : "session";
+  const child = target.kind === "order" ? target.child : undefined;
+  const chips = chipsFor(chipStore.get(), scope);
+  const chipCtx = chipContext(id, child);
   return h("div", { class: "composebar", "data-key": "composebar" },
     pendingLine(actions.tracked.has(key) ? key : stopKey),
     blocked && h("p", { class: "blocked" }, blocked),
+    chips.length ? h("div", { class: "qa-chips", role: "toolbar", "aria-label": "Quick actions", "data-key": "chips" }, chips.map((chip) =>
+      h("button", { class: "qa-chip", "data-act": "chip", "data-longpress": "chip-press", "data-chip": chip.id, "data-id": id, "data-child": child, disabled: !!blocked, "data-key": chip.id,
+        "aria-label": `${chipLabel(chip, chipCtx)}: ${chipStore.get().sendNow ? "sends after a confirm" : "fills the message; press and hold to send"}` }, chipLabel(chip, chipCtx)))) : null,
     h("div", { class: "composebar-row" },
       h("button", { class: "compose-open", "data-act": "compose", "data-id": id, "data-target": JSON.stringify(target), disabled: !!blocked, "aria-label": view.title },
         h("span", { class: "compose-label" }, target.kind === "order" ? `Order ${target.child}…` : sessionBusy(id) ? "Steer the lead…" : "Message the lead…"),
@@ -1345,9 +1476,9 @@ function renderStatus(): void {
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
-    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : diffScreen(route);
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : diffScreen(route);
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
-    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : `d-${route.id}-${route.child}-${route.commit}`;
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null,
     state.toast ? h("p", { class: "toast", role: "status", "aria-live": "polite", "data-key": "toast" }, state.toast) : null);
@@ -1362,7 +1493,7 @@ function render(moved = false): void {
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (sheet) syncSheet();
   else syncBottom();
   renderStatus();
@@ -1511,6 +1642,21 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-send": () => sendSheet(),
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),
+  "open-settings": () => go({ view: "settings" }),
+  chip: (el) => useChip(el, "tap"),
+  "chip-press": (el) => useChip(el, "press"),
+  "chip-edit": (el) => openChipEditor(chipStore.get().chips.find((chip) => chip.id === el.dataset.chip), el),
+  "chip-move": (el) => chipStore.set(moveChip(chipStore.get(), el.dataset.chip!, Number(el.dataset.by) as -1 | 1, Date.now())),
+  "chip-delete": async (el) => {
+    if (!(await confirmAsk("Delete this quick action?"))) return;
+    closeSheet();
+    chipStore.set(removeChip(chipStore.get(), el.dataset.chip!, Date.now()));
+  },
+  "chips-reset": async () => {
+    if (!(await confirmAsk("Reset the quick actions to the defaults? Your own go."))) return;
+    chipStore.set(resetChips(chipStore.get(), Date.now()));
+  },
+  "chips-send-now": () => chipStore.set({ ...chipStore.get(), sendNow: !chipStore.get().sendNow, savedAt: Date.now() }),
   comment: (el) => openComment(el),
   "comment-delete": async (el) => {
     const route = top();
@@ -1539,13 +1685,16 @@ sheetRoot.addEventListener("click", onActivate);
 let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | undefined;
 let pressed = false;
 root.addEventListener("pointerdown", (event) => {
-  const line = (event.target as Element).closest<HTMLElement>(".dl[data-anchor]");
-  if (!line || (event.target as Element).closest("button")) return;
+  // MA-4: a quick action's chip too (press and hold sends it).
+  const chip = (event.target as Element).closest<HTMLElement>("[data-longpress]");
+  const line = chip ? undefined : (event.target as Element).closest<HTMLElement>(".dl[data-anchor]");
+  if (chip?.matches(":disabled") || (!chip && (!line || (event.target as Element).closest("button")))) return;
   clearTimeout(press?.timer);
   press = { x: event.clientX, y: event.clientY, timer: setTimeout(() => {
     press = undefined;
     pressed = true;
-    openComment(line);
+    if (chip) void handlers[chip.dataset.longpress!]?.(chip);
+    else openComment(line!);
   }, 500) };
 });
 const unpress = () => {
