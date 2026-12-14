@@ -42,6 +42,11 @@ export interface SubagentActivityState {
   toolStartedAt?: number;
   /** Tail of the latest assistant text, one line, ≤ LAST_TEXT_MAX_LENGTH chars. */
   lastText?: string;
+  /**
+   * rv-56: a longer tail of the same line (≤ LAST_TEXT_TAIL_LENGTH, `…` first when cut): the Mini App redacts it before it
+   * cuts its own line, so a secret the 120-character tail would split is whole here.
+   */
+  lastTextTail?: string;
 }
 
 export type ActivityReadResult =
@@ -97,16 +102,24 @@ const KNOWN_EVENTS = new Set<SubagentActivityEvent>([
 ]);
 const MAX_ACTIVITY_STRING_LENGTH = 200;
 const LAST_TEXT_MAX_LENGTH = 120;
+const LAST_TEXT_TAIL_LENGTH = 512;
 const LAST_TEXT_THROTTLE_MS = 1000;
 
 /** Last line of the message's last text block, control chars stripped, tail-truncated. */
-export function assistantSnippet(message: unknown): string | undefined {
+export function assistantSnippet(message: unknown, max = LAST_TEXT_MAX_LENGTH): string | undefined {
   const content = (message as { content?: unknown } | null | undefined)?.content;
   if (!Array.isArray(content)) return undefined;
   const text = content.findLast((part) => part?.type === "text" && typeof part.text === "string")?.text as string | undefined;
   const line = text?.split(/\r?\n/).map(oneLine).filter(Boolean).at(-1);
   if (!line) return undefined;
-  return line.length <= LAST_TEXT_MAX_LENGTH ? line : `…${line.slice(-(LAST_TEXT_MAX_LENGTH - 1))}`;
+  return line.length <= max ? line : `…${line.slice(-(max - 1))}`;
+}
+/** rv-56: both tails at once: the panel's, and the longer one the Mini App redacts before it cuts. */
+function setLastText(current: SubagentActivityState, message: unknown): void {
+  const short = assistantSnippet(message);
+  if (!short) return;
+  current.lastText = short;
+  current.lastTextTail = assistantSnippet(message, LAST_TEXT_TAIL_LENGTH);
 }
 
 export function getSubagentActivityFile(artifactDir: string, runningChildId: string): string {
@@ -135,12 +148,12 @@ function validateBoolean(object: Record<string, unknown>, fieldName: string): st
   return typeof object[fieldName] === "boolean" ? null : `${fieldName} must be a boolean`;
 }
 
-function validateOptionalActivityString(object: Record<string, unknown>, fieldName: string): string | null {
+function validateOptionalActivityString(object: Record<string, unknown>, fieldName: string, max = MAX_ACTIVITY_STRING_LENGTH): string | null {
   const value = object[fieldName];
   if (value == null) return null;
   if (typeof value !== "string") return `${fieldName} must be a string when present`;
   if (/\r|\n/.test(value)) return `${fieldName} must not contain newlines`;
-  return value.length <= MAX_ACTIVITY_STRING_LENGTH ? null : `${fieldName} is too long`;
+  return value.length <= max ? null : `${fieldName} is too long`;
 }
 
 function invalidActivity(error: string): ActivityReadResult {
@@ -178,6 +191,7 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
     validateOptionalFiniteNumber(object, "toolStartedAt"),
     validateOptionalActivityString(object, "toolName"),
     validateOptionalActivityString(object, "lastText"),
+    validateOptionalActivityString(object, "lastTextTail", LAST_TEXT_TAIL_LENGTH),
   ].find((error) => error != null);
   if (validationError) return invalidActivity(validationError);
 
@@ -377,7 +391,7 @@ export function createSubagentActivityRecorder(params: {
 
   function markDone(latestEvent: SubagentActivityEvent): void {
     record(latestEvent, (current) => {
-      current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
+      setLastText(current, latestMessage);
       current.phase = "done";
       clearActiveState(current);
       delete current.waitingSince;
@@ -410,7 +424,7 @@ export function createSubagentActivityRecorder(params: {
     },
     agentEndWaiting() {
       record("agent_end", (current, observedAt) => {
-        current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
+        setLastText(current, latestMessage);
         clearActiveState(current);
         current.phase = "waiting";
         current.waitingSince = observedAt;
@@ -451,7 +465,7 @@ export function createSubagentActivityRecorder(params: {
       record("message_update", (current, observedAt) => {
         if (observedAt - lastTextAt >= LAST_TEXT_THROTTLE_MS) {
           lastTextAt = observedAt;
-          current.lastText = assistantSnippet(latestMessage) ?? current.lastText;
+          setLastText(current, latestMessage);
         }
         current.agentActive = true;
         current.turnActive = true;

@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, type ChildActivity, type PaneArtifact, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -23,7 +23,9 @@ export type Route =
   // MA-6: what was done remotely, the last 24 h.
   | { view: "remote" }
   // MA-8: the "New child" form: a launch request to that session's lead.
-  | { view: "launch"; id: string };
+  | { view: "launch"; id: string }
+  // MA-11: Peek: a child's pane, fetched on request.
+  | { view: "peek"; id: string; child: string };
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 
@@ -566,10 +568,10 @@ export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?
 }
 
 /** A fetch on its way: queued → picked → building → ready (step 0-3), or why not. */
-export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline" | "conversation", message?: string): { text: string; done: boolean; error: boolean; step: number } {
+export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline" | "conversation" | "pane", message?: string): { text: string; done: boolean; error: boolean; step: number } {
   if (status === "sending" || status === "queued") return { text: "Asking Pi…", done: false, error: false, step: 0 };
   if (status === "picked") return { text: "Pi took it…", done: false, error: false, step: 1 };
-  if (status === "building") return { text: `Building the ${what}…`, done: false, error: false, step: 2 };
+  if (status === "building") return { text: what === "pane" ? "Capturing the pane…" : `Building the ${what}…`, done: false, error: false, step: 2 };
   if (status === "done") return { text: "Ready", done: true, error: false, step: 3 };
   const fallback: Partial<Record<Pending["status"], string>> = { expired: "Pi didn't answer in time.", unknown: "The relay lost it: try again.", failed: "Couldn't ask Pi.", error: "Pi couldn't build it." };
   return { text: message || fallback[status] || "Not available.", done: true, error: true, step: 3 };
@@ -942,4 +944,34 @@ export function goalConfirmText(goal: NonNullable<Snapshot["goal"]>, session: st
 /** rv-55: a goal action as the app sends it: the revision it was seen at; an accept or reject also the check's text (its first 80). */
 export function goalBody(goal: NonNullable<Snapshot["goal"]>, op: GoalOp, check?: number): { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string } {
   return { kind: "goal", op, rev: goal.rev ?? "", ...(check !== undefined ? { check, checkText: (goal.checks[check]?.text ?? "").slice(0, 80) } : {}) };
+}
+
+// ── MA-11: live activity and Peek ──
+
+/** `42 s`, `3 min`, `2 h`: how long, short (the activity line's clock). */
+export function shortSpan(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec} s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} min`;
+  return `${Math.floor(sec / 3600)} h`;
+}
+/** A child's activity as a line: `Running bash · 42 s`, `Writing · <its words>`, `idle · 3 min`; the time counted here. */
+export function activityLine(activity: ChildActivity | undefined, now: number): { text: string; since?: number; elapsed?: string } | undefined {
+  if (!activity) return undefined;
+  const text = activity.tool ? `Running ${activity.tool}` : activity.line ? `Writing · ${activity.line}` : "idle";
+  return { text, ...(activity.since ? { since: activity.since, elapsed: shortSpan(now - activity.since) } : {}) };
+}
+
+type PeekShown = { lines: string[]; captured: string; truncated: boolean; banner: string };
+export type PeekView = { state: "loading" } | { state: "error"; text: string } | ({ state: "shown" } & PeekShown) | ({ state: "expired"; note: string } & PeekShown);
+/**
+ * The Peek view: loading, why it failed, or the pane with when it was captured and the warning that stays. rv-56: a
+ * capture that expired while shown stays, marked: only a tap captures again.
+ */
+export function peekView(artifact: PaneArtifact | undefined, error: string | undefined, now: number, expired?: PaneArtifact): PeekView {
+  if (error) return { state: "error", text: error };
+  const pane = artifact ?? expired;
+  if (!pane) return { state: "loading" };
+  const shown = { lines: pane.lines, captured: `captured ${shortSpan(now - pane.at)} ago`, truncated: !!pane.truncated, banner: "May contain sensitive output: redacted, not stored." };
+  return artifact ? { state: "shown", ...shown } : { state: "expired", ...shown, note: "expired: tap Refresh" };
 }

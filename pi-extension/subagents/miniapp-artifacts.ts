@@ -32,6 +32,8 @@ export type ArtifactSource = {
   diff?: typeof reportDiff;
   /** MA-1: the lead's session branch (its conversation); none: a `conversation` is refused. */
   branch?: () => Parameters<typeof conversationArtifact>[0];
+  /** MA-11: Peek: the child's pane, captured now (miniapp-pane.ts panePeek); none: a `pane` is refused. */
+  pane?: (child: string, secrets: readonly (string | undefined)[]) => Promise<Built>;
 };
 export type Built = { artifact: Artifact } | { error: string };
 
@@ -50,6 +52,8 @@ const GIT_MAX_BYTES = 1_500_000;
 export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, options: { maxBytes?: number; signal?: AbortSignal; secrets?: readonly (string | undefined)[] } = {}): Promise<Built> {
   const secrets = options.secrets ?? [];
   if (spec.what === "conversation") return src.branch ? { artifact: conversationArtifact(src.branch(), { ...(spec.eventAt ? { before: spec.eventAt } : {}), secrets }) } : { error: "this Pi can't show its conversation" };
+  // MA-11: a running child's pane only (panePeek refuses the rest), on request.
+  if (spec.what === "pane") return src.pane ? src.pane(spec.child, secrets) : { error: "this Pi can't show a child's pane" };
   if (!src.known(spec.child)) return { error: `unknown child: ${spec.child}` };
   const mine = src.events.filter((event) => event.child === spec.child);
   const held = src.held?.(spec.child) ?? [];

@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { ACTIVITY_LINE_MAX, type ChildActivity, FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { LaunchOptions } from "../../miniapp/shared/launch.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
 import { childRows, sortWidgetRows, worktreeMerged } from "./panel.ts";
 import { childReviews } from "./review.ts";
-import { redactSnapshot, redactText, redactThenCut, REDACTED } from "../telegram/snapshot-redact.ts";
+import { redactSnapshot, redactText, redactThenCut, REDACTED, stripTerminal } from "../telegram/snapshot-redact.ts";
 import type { RunningSubagent } from "./state.ts";
+import type { SubagentActivityState } from "./activity.ts";
 
 /**
  * TG-7: the Mini App's Snapshot v1 of the lead's flock, from what the panel and the Feed show (docs/miniapp.md). Every
@@ -31,7 +31,8 @@ const NEEDS_MAX = 20;
 export function scrub(text: string, secrets: readonly string[] = [], max = TEXT_MAX): string {
   // rv-47: cut before it came here (a Feed line, a label): its last partial word goes, so no part of a secret is left.
   const whole = /…\s*$/.test(text) ? text.replace(/\S*…\s*$/, "…") : text;
-  let line = stripVTControlCharacters(whole).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  // rv-56: whole terminal sequences go, their payloads with them (a title, an OSC 52 clipboard), not just their bytes.
+  let line = stripTerminal(whole.replace(/\r/g, "\n")).replace(/\s+/g, " ").trim();
   for (const secret of secrets) if (secret.length >= 8) line = line.split(secret).join(REDACTED);
   line = redactText(line);
   return line.length <= max ? line : `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
@@ -39,7 +40,7 @@ export function scrub(text: string, secrets: readonly string[] = [], max = TEXT_
 
 /** MA-1: as `scrub`, but its lines kept (a message's Markdown): control characters other than newlines and tabs go. */
 export function scrubBlock(text: string, secrets: readonly (string | undefined)[] = [], max = TEXT_MAX): string {
-  return redactThenCut(stripVTControlCharacters(text).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, "").trim(), secrets, max);
+  return redactThenCut(stripTerminal(text.replace(/\r\n?/g, "\n")).trim(), secrets, max);
 }
 
 export type SnapshotInput = {
@@ -72,6 +73,8 @@ export type SnapshotInput = {
   pi?: PiInfo;
   /** MA-8: what the app may ask the lead to launch (miniapp-launch.ts launchBlock: no paths). */
   launch?: LaunchOptions;
+  /** MA-11: Peek may be asked for (flock on and `flock.telegram.miniApp.peek` not off). */
+  peek?: boolean;
 };
 
 /**
@@ -79,6 +82,32 @@ export type SnapshotInput = {
  * stay on one revision). A goal action from the app names the revision it was seen at; another is refused.
  */
 export const goalRev = (goal: Pick<Goal, "objective" | "criteria" | "status">) => createHash("sha256").update(JSON.stringify([goal.objective, goal.criteria, goal.status])).digest("hex").slice(0, 12);
+/**
+ * MA-11: a child's activity for the app: the tool it runs and since when; else (its turn active) a line of what it
+ * writes, plain, redacted with the door's secrets and cut to ACTIVITY_LINE_MAX; else since when it waits. Only what
+ * changes the line pushes (and pushes stay throttled to one per 2 s).
+ */
+export function snapshotActivity(activity: SubagentActivityState | undefined, secrets: readonly string[] = []): ChildActivity | undefined {
+  if (!activity) return undefined;
+  if (activity.toolActive && activity.toolName) return { tool: scrub(activity.toolName, secrets, 40), ...(activity.toolStartedAt ? { since: activity.toolStartedAt } : {}) };
+  if (activity.phase === "active") {
+    const line = activityTail(activity.lastTextTail ?? activity.lastText, secrets);
+    return { ...(line ? { line } : {}), ...(activity.activeSince ? { since: activity.activeSince } : {}) };
+  }
+  return activity.waitingSince ? { since: activity.waitingSince } : undefined;
+}
+/**
+ * rv-56: what a child writes, as the app may show it: redacted whole (the door's secrets by value, then the patterns)
+ * BEFORE it is cut to its last ACTIVITY_LINE_MAX. A tail cut upstream (`…` first) loses its leading partial word first:
+ * a secret split by that cut leaves no part behind.
+ */
+export function activityTail(raw: string | undefined, secrets: readonly string[] = []): string {
+  if (!raw) return "";
+  const whole = raw.startsWith("…") ? raw.slice(1).replace(/^\S*\s*/, "") : raw;
+  const line = scrub(whole, secrets, Infinity);
+  if (!line) return "";
+  return line.length <= ACTIVITY_LINE_MAX ? (raw.startsWith("…") ? `…${line}` : line) : `…${line.slice(-(ACTIVITY_LINE_MAX - 1))}`;
+}
 /** rv-55: a check's text as the app shows it (its first 80): what an accept or reject names. */
 export const checkSeen = (criterion: string) => scrub(criterion).slice(0, 80);
 
@@ -111,6 +140,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       ...(reportAt(agent.name) ? { reportAt: reportAt(agent.name) } : {}),
       // rv-49: its worktree's merge, whatever its state (the app's close warns on it).
       ...(worktreeMerged(agent) !== undefined ? { merged: worktreeMerged(agent) } : {}),
+      // MA-11: what it does now (its activity file, as the panel reads it).
+      ...((activity) => (activity ? { activity } : {}))(snapshotActivity(agent.activity, input.secrets)),
     };
   });
   const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});
@@ -165,6 +196,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     ...(remote.length ? { remote } : {}),
     // MA-8: only where the app may act; redacted with the rest below (labels are `…/<basename>`, keys hashes).
     ...(input.actions && input.launch ? { launch: input.launch } : {}),
+    // MA-11: Peek may be asked for (flock on, actions on, not switched off).
+    ...(input.actions && input.peek ? { peek: true as const } : {}),
     // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).
     ...(input.pi ? { pi: {
       version: text(input.pi.version, 40), proto: input.pi.proto,

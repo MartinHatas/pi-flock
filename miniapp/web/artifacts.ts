@@ -8,12 +8,17 @@ import type { Artifact } from "../shared/snapshot.ts";
 
 type What = Artifact["kind"];
 // MA-1: a conversation page doesn't change (new turns come with the snapshot's `lead.recent`).
-const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000, conversation: 30 * 60_000 };
+// MA-11: a pane is a moment: kept as a timeline is (a minute), then fetched anew; never stored anywhere else.
+const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000, conversation: 30 * 60_000, pane: 60_000 };
 
 export class ArtifactStore {
   private readonly entries = new Map<string, { artifact: Artifact; what: What; at: number }>();
   private readonly errors = new Map<string, string>();
   private readonly refetched = new Set<string>();
+  /** rv-56: pane captures a tap asked for (Open, Refresh, Try again): the only way one starts, never a redraw. */
+  private readonly asked = new Set<string>();
+  /** rv-56: the last pane capture that expired, still shown (marked) until Refresh; in memory, one at most. */
+  private lastPane?: { key: string; artifact: Artifact };
   private readonly now: () => number;
   private readonly max: number;
 
@@ -29,7 +34,32 @@ export class ArtifactStore {
   /** Expired entries go. */
   prune(): void {
     const now = this.now();
-    for (const [key, entry] of this.entries) if (now - entry.at >= KEEP_MS[entry.what]) this.entries.delete(key);
+    for (const [key, entry] of this.entries) {
+      if (now - entry.at < KEEP_MS[entry.what]) continue;
+      this.entries.delete(key);
+      if (entry.what === "pane") this.lastPane = { key, artifact: entry.artifact };
+    }
+  }
+
+  /** rv-56: a tap asks for a pane capture (Open). */
+  ask(key: string): void {
+    this.asked.add(key);
+  }
+
+  /** rv-56: may a view start this fetch now: any other artifact, yes; a pane, once per tap. */
+  take(key: string, what: What): boolean {
+    return what !== "pane" || this.asked.delete(key);
+  }
+
+  /** rv-56: a tap asked for this capture and it hasn't started yet. */
+  wants(key: string): boolean {
+    return this.asked.has(key);
+  }
+
+  /** rv-56: the pane capture that expired while shown (Refresh takes it away). */
+  expired(key: string): Artifact | undefined {
+    this.prune();
+    return this.lastPane?.key === key && !this.entries.has(key) ? this.lastPane.artifact : undefined;
   }
 
   get(key: string, what: What): Artifact | undefined {
@@ -42,10 +72,18 @@ export class ArtifactStore {
     return this.errors.get(key);
   }
 
-  /** Try again: the error and the one-refetch mark go, so the view asks Pi afresh. */
+  /** MA-11: forgotten (Peek's Refresh: the view asks Pi for a new capture). */
+  drop(key: string): void {
+    this.entries.delete(key);
+    if (this.lastPane?.key === key) this.lastPane = undefined;
+    this.retry(key);
+  }
+
+  /** Try again: the error and the one-refetch mark go, so the view asks Pi afresh (a tap: a pane may be captured). */
   retry(key: string): void {
     this.errors.delete(key);
     this.refetched.delete(key);
+    this.asked.add(key);
   }
 
   /**
@@ -63,6 +101,8 @@ export class ArtifactStore {
     if (found === "gone") {
       if (!this.refetched.has(key)) {
         this.refetched.add(key);
+        // rv-56: the relay lost what the tap asked for: asking again is still that tap.
+        if (what === "pane") this.asked.add(key);
         return "refetch";
       }
       this.errors.set(key, "The relay no longer has it (it keeps them 10 min).");
