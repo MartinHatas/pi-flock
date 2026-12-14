@@ -57,7 +57,7 @@ export type TopicHost = {
   /** TG-7 M2: how a needs-you item ended, by its ref, once it is no longer open. */
   settled?(ref: string): string | undefined;
   /** TG-7 M3: builds what a Mini App `fetch` asks for, checked against this session's own data (miniapp-artifacts.ts). */
-  artifact?(spec: { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }, signal?: AbortSignal): Promise<{ artifact: import("../../miniapp/shared/snapshot.ts").Artifact } | { error: string }>;
+  artifact?(spec: import("../../miniapp/shared/snapshot.ts").FetchSpec, signal?: AbortSignal, secrets?: readonly string[]): Promise<{ artifact: import("../../miniapp/shared/snapshot.ts").Artifact } | { error: string }>;
 };
 
 /** `<ticket> · <cwd basename>`, or the basename; at most 128 characters. */

@@ -65,6 +65,20 @@ export function redactText(text: string): string {
   return out;
 }
 
+/**
+ * rv-45: `text` without the known secrets (by value, as the door cuts them) and credentials, then cut at `max`
+ * characters: a cut never leaves part of either behind.
+ */
+export function redactThenCut(text: string, secrets: readonly (string | undefined)[] = [], max = Infinity): string {
+  let out = text;
+  for (const secret of secrets) if (secret && secret.length >= 8) out = out.split(secret).join(REDACTED);
+  out = redactText(out);
+  return out.length <= max ? out : `${out.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/** rv-45: a body's size as the relay gets it: serialized, through the door with the same secrets (UTF-8 bytes). */
+export const relayBytes = (value: unknown, secrets: readonly (string | undefined)[] = []) => Buffer.byteLength(redactForRelay(JSON.stringify(value), secrets));
+
 /** Keys whose strings are Pi's own ids, sent as they are: the relay keys on `sessionId`, the app sends `ref` back. */
 const KEEP_KEYS = new Set(["sessionId", "ref"]);
 

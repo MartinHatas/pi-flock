@@ -196,6 +196,41 @@ describe("Mini App artifacts on the Pi side (M3)", () => {
     assert.ok(artifact.stat.some((row) => row.file === "wide.txt" && row.added === 12_000));
   });
 
+  it("rv-45 3: every kind is redacted with the upload's own secrets before any cut, and stays within budget as sent", async () => {
+    // A configured secret no pattern knows; 8 characters that become a 12-byte `‹redacted›` at the door.
+    const secret = "qzvwmkpd";
+    const secrets = ["relay-secret-value", secret];
+    const sent = (artifact: object) => redactForRelay(JSON.stringify(artifact), secrets);
+    const budget = 950_000;
+    // Diff: a line cut at 2000 with the secret across the cut; ~700 kB of lines that grow past the budget once redacted.
+    writeFileSync(join(repo, "cut.txt"), `${"x".repeat(1_995)}${secret}\n`);
+    writeFileSync(join(repo, "many.txt"), Array.from({ length: 8_000 }, () => `${secret} `.repeat(10)).join("\n") + "\n");
+    git("add", ".");
+    git("commit", "-qm", "secrets");
+    const head = git("rev-parse", "HEAD");
+    const reviews = () => [{ id: "rv-9", child: "api", sha: head } as any];
+    const diff = await buildArtifact({ what: "diff", child: "api", commit: head }, source({ reviews }), { secrets });
+    assert.ok(Buffer.byteLength(sent((diff as any).artifact)) <= budget, "diff within budget");
+    assert.ok(!sent((diff as any).artifact).includes(secret.slice(0, 5)), "diff: no prefix");
+    const line = parseUnifiedDiff(["diff --git a/a b/a", "@@ -0,0 +1 @@", `+${"x".repeat(1_995)}${secret}`].join("\n"), { secrets });
+    assert.ok(!JSON.stringify(line).includes(secret.slice(0, 5)), "diff line: redacted before its cut");
+    // Report: a huge body is cut to fit, the secret gone first.
+    const body = `Status: done\nChanges: ${`${secret} and more `.repeat(70_000)}\nBranch/commit: feat/x@${sha}`;
+    const report = await buildArtifact({ what: "report", child: "api", eventAt: T + 9_000 }, source({ events: [ev({ kind: "report", re: "wo-9", text: "api ✓ reported", detail: body, commit: sha }, T + 9_000)] }), { secrets });
+    const reportSent = sent((report as any).artifact);
+    assert.ok(Buffer.byteLength(reportSent) <= budget, `report ${Buffer.byteLength(reportSent)}`);
+    assert.ok(!reportSent.includes(secret.slice(0, 5)), "report: no prefix");
+    assert.equal((report as any).artifact.truncated, true);
+    // Timeline: many events; the oldest go.
+    const events = Array.from({ length: 12_000 }, (_, i) => ev({ kind: "order", re: `wo-${i}`, text: `api ← you: order ${i} · ${`${secret} `.repeat(10)}` }, T + i));
+    const timeline = await buildArtifact({ what: "timeline", child: "api" }, source({ events }), { secrets });
+    const timelineSent = sent((timeline as any).artifact);
+    assert.ok(Buffer.byteLength(timelineSent) <= budget, `timeline ${Buffer.byteLength(timelineSent)}`);
+    assert.ok(!timelineSent.includes(secret.slice(0, 5)));
+    assert.equal((timeline as any).artifact.truncated, true);
+    assert.equal((timeline as any).artifact.items.at(-1).id, "wo-11999", "the newest kept");
+  });
+
   it("rv-44 8: an ambiguous short sha is refused; a report's short sha resolves to the full one", async () => {
     // Shares 9 characters, never the 10th (the repo's sha changes with the commit time).
     const twin = `${sha.slice(0, 9)}${sha[9] === "0" ? "1" : "0"}${"0".repeat(30)}`;
@@ -351,6 +386,25 @@ describe("Mini App fetch and quit (rv-44 4)", () => {
     });
     return { pusher, calls, built: () => built };
   }
+
+  it("rv-45 3: an action runs with the upload's own secrets (the relay secret and the configured ones)", async () => {
+    const got: unknown[] = [];
+    let served = false;
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "GET" && !served) return (served = true), Response.json({ actions: [{ id: "f-0000000002", kind: "fetch", what: "conversation", userId: 42, queuedAt: 0, ageMs: 0 }] });
+      if (init?.method === "GET") return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ actions: [] })), 100));
+      return new Response(null, { status: 204 });
+    };
+    const pusher = new MiniAppPusher({
+      url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => undefined, secret: async () => "relay-secret-value", fetch: fetch as typeof globalThis.fetch,
+      secrets: () => ["bot-token-value-1", undefined],
+      actions: { waitSec: 1, run: async (_action, _signal, secrets) => (got.push(secrets), { status: "rejected" as const, message: "x" }) },
+    });
+    pusher.start();
+    await until(() => got.length === 1, 3_000, "the run");
+    pusher.stop();
+    assert.deepEqual(got[0], ["relay-secret-value", "bot-token-value-1"]);
+  });
 
   it("a quit while Pi says `building`: the build never starts, nothing is uploaded", async () => {
     const run = setup((pusher) => pusher.stop(), async () => ({ status: "done", message: "", artifact: { kind: "timeline", child: "api", items: [] } }));

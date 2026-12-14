@@ -167,10 +167,11 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
       url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: () => host.snapshot!(), secret: app.secret, fetch: app.fetch,
       everyMs: app.everyMs, keepaliveMs: app.keepaliveMs, log: (line) => logLine(dir, redact(line, found.token)), secrets: () => [found.token],
       // M2: the app's actions, through the topic's own RemoteActions and fences (lead sessions with input only).
-      ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal) => runAction(action, {
+      ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal, secrets) => runAction(action, {
         remote: deps.remote!, pairedUserId: () => pairing.userId, live: () => session.publishing && binding.holds(),
         choices: (ref) => host.choices?.(ref), settled: (ref) => host.settled?.(ref), answered: (ref, resolution) => session.edits?.done(ref, resolution),
-        ...(host.artifact ? { artifact: (spec, abort) => host.artifact!(spec, abort) } : {}),
+        // rv-45: built with the door's own secrets, so nothing is cut before they are gone.
+        ...(host.artifact ? { artifact: (spec, abort) => host.artifact!(spec, abort, secrets) } : {}),
       }, signal) } } : {}),
     }),
   } : undefined;

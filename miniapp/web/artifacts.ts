@@ -7,7 +7,8 @@ import type { Artifact } from "../shared/snapshot.ts";
  */
 
 type What = Artifact["kind"];
-const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000 };
+// MA-1: a conversation page doesn't change (new turns come with the snapshot's `lead.recent`).
+const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000, conversation: 30 * 60_000 };
 
 export class ArtifactStore {
   private readonly entries = new Map<string, { artifact: Artifact; what: What; at: number }>();

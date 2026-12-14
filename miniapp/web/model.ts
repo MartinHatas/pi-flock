@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -9,10 +9,11 @@ import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type DiffArtifact, ty
 export type Tab = "needs" | "sessions" | "feed";
 export const TABS: readonly Tab[] = ["needs", "sessions", "feed"];
 /** A session screen's segments. */
-export type Segment = "children" | "goal" | "feed";
+export type Segment = "lead" | "children" | "goal" | "feed";
 export type Route =
   | { view: "tabs"; tab: Tab; feedSession?: string }
-  | { view: "session"; id: string; seg: Segment; feedChild?: string }
+  // rv-45 `auto`: opened, not chosen: the segment is decided once its snapshot is in (openingSegment).
+  | { view: "session"; id: string; seg: Segment; feedChild?: string; auto?: true }
   | { view: "child"; id: string; child: string; seg?: ChildSegment }
   // M3: a report's diff, and a report.
   | { view: "diff"; id: string; child: string; commit: string }
@@ -159,7 +160,7 @@ export function startRoutes(search: string, startParam?: string): Route[] {
   const query = new URLSearchParams(search);
   const id = query.get("session") ?? (startParam?.startsWith("s_") ? startParam.slice(2) : undefined);
   if (!id) return [{ view: "tabs", tab: "sessions" }];
-  const routes: Route[] = [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children" }];
+  const routes: Route[] = [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children", auto: true }];
   // M3: `&child=<name>&view=diff&commit=<hex>` | `view=report&at=<ms>` | `view=timeline`.
   const child = query.get("child");
   if (!child) return routes;
@@ -193,7 +194,7 @@ export function openingRoutes(deepLink: Route[], needs: number, remembered: Reme
   if (deepLink.length > 1) return deepLink;
   const tab = initialTab(needs, remembered);
   const session = tab !== "needs" && remembered?.session && sessions.includes(remembered.session) ? remembered.session : undefined;
-  return session ? [{ view: "tabs", tab }, { view: "session", id: session, seg: "children" }] : [{ view: "tabs", tab }];
+  return session ? [{ view: "tabs", tab }, { view: "session", id: session, seg: "children", auto: true }] : [{ view: "tabs", tab }];
 }
 
 const NEEDS_LABEL: Record<NeedsYou["kind"], { icon: string; label: string }> = {
@@ -485,7 +486,7 @@ export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?
 }
 
 /** A fetch on its way: queued → picked → building → ready (step 0-3), or why not. */
-export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline", message?: string): { text: string; done: boolean; error: boolean; step: number } {
+export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline" | "conversation", message?: string): { text: string; done: boolean; error: boolean; step: number } {
   if (status === "sending" || status === "queued") return { text: "Asking Pi…", done: false, error: false, step: 0 };
   if (status === "picked") return { text: "Pi took it…", done: false, error: false, step: 1 };
   if (status === "building") return { text: `Building the ${what}…`, done: false, error: false, step: 2 };
@@ -509,3 +510,128 @@ export function gateForView(cards: readonly NeedsCard[], sessionId: string, view
     return view.at === undefined || card.reportAt === undefined || card.reportAt === view.at;
   });
 }
+
+// ── MA-1: the session's Lead segment ──
+
+const itemKey = (item: ConversationItem) => `${item.role}:${item.at}`;
+
+/** rv-45 5: each once by its key, oldest first; a cut preview gives way to the whole text, never the other way. */
+function mergeItems(known: readonly ConversationItem[], incoming: readonly ConversationItem[]): { items: ConversationItem[]; fresh: ConversationItem[] } {
+  const byKey = new Map(known.map((item) => [itemKey(item), item]));
+  const fresh: ConversationItem[] = [];
+  for (const item of incoming) {
+    const have = byKey.get(itemKey(item));
+    if (!have) fresh.push(item);
+    if (!have || (have.cut && !item.cut)) byKey.set(itemKey(item), item);
+  }
+  return { items: [...byKey.values()].sort((a, b) => a.at - b.at), fresh };
+}
+const newestAt = (items: readonly ConversationItem[]) => items.reduce((max, item) => Math.max(max, item.at), 0);
+
+/**
+ * The fetched conversation with the snapshot's last RECENT_MAX: each once, oldest first. `added`: lead replies new
+ * here (a soft haptic). `gap`: a full `recent` none of which we have, all newer than what we have: turns in between
+ * may be missing.
+ */
+export function mergeConversation(known: readonly ConversationItem[], recent: readonly ConversationItem[] | undefined): { items: ConversationItem[]; added: number; gap: boolean } {
+  const { items, fresh } = mergeItems(known, recent ?? []);
+  const gap = known.length > 0 && fresh.length >= RECENT_MAX && fresh[0].at > newestAt(known);
+  return { items, added: fresh.filter((item) => item.role === "lead").length, gap };
+}
+
+/**
+ * rv-45 4: a session's conversation in the app: what was fetched and came with snapshots. `more`: earlier items exist
+ * before the first. `gap`: turns may be missing after `since` (what we had before a reconnect); `cursor`: the next page
+ * to fetch for it (none: the latest), moving back until a page meets `since`.
+ */
+export type ConversationState = { items: ConversationItem[]; more: boolean; gap?: { since: number; cursor?: number } };
+
+/** A fetched page (`before`: what it was asked before; none: the latest) joins the state. */
+export function conversationPage(state: ConversationState | undefined, page: ConversationArtifact, before?: number): ConversationState {
+  if (!state) return { items: page.items, more: !!page.truncated };
+  const { items } = mergeItems(state.items, page.items);
+  if (state.gap && before === state.gap.cursor) {
+    const meets = !page.truncated || !page.items.length || page.items[0].at <= state.gap.since;
+    return { items, more: state.more, ...(meets ? {} : { gap: { since: state.gap.since, cursor: page.items[0].at } }) };
+  }
+  // A page from before our first item says whether there is more; any other (the latest, a whole reply) doesn't.
+  const first = state.items[0]?.at;
+  return { ...state, items, ...(before !== undefined && (first === undefined || before <= first) ? { more: !!page.truncated } : {}) };
+}
+
+/** A snapshot's `recent` joins the state (previews); a full window none of which we had opens a gap. */
+export function conversationRecent(state: ConversationState | undefined, recent: readonly ConversationItem[] | undefined): { state?: ConversationState; added: number } {
+  if (!state) return { added: 0 };
+  const merged = mergeConversation(state.items, recent);
+  const gap = state.gap ?? (merged.gap ? { since: newestAt(state.items) } : undefined);
+  return { state: { items: merged.items, more: state.more, ...(gap ? { gap } : {}) }, added: merged.added };
+}
+
+/** The page to fetch next to fill a gap (`before` none: the latest), if there is one; a failed one is asked again. */
+export const conversationNext = (state: ConversationState | undefined): { before: number | undefined } | undefined => (state?.gap ? { before: state.gap.cursor } : undefined);
+
+/** rv-45 6: the Lead badge: lead replies (by key) newer than the last seen, kept across updates until Lead is opened. */
+export function unseenReplies(unseen: ReadonlySet<string>, recent: readonly ConversationItem[] | undefined, seenAt: number): Set<string> {
+  return new Set([...unseen, ...(recent ?? []).filter((item) => item.role === "lead" && item.at > seenAt).map(itemKey)]);
+}
+
+/** A message I sent from the app (a steer or a new turn), by its action. `at`: when sent (the phone's clock). */
+export type Outgoing = { id: string; text: string; status: Pending["status"]; message?: string; at?: number };
+export type OutboxBubble = { key: string; text: string; state: "sending" | "sent" | "error"; note?: string };
+const sameText = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+/** Allowed between the phone's clock and Pi's when matching a sent message to the stored one. */
+const OUTBOX_SKEW_MS = 5 * 60_000;
+/**
+ * The grey bubbles of messages on their way: sending, then sent (waiting for the lead to take it), until the stored
+ * message (the app's, the same text, one each) replaces it; an action that failed shows why.
+ */
+export function outboxView(outbox: readonly Outgoing[], items: readonly ConversationItem[]): OutboxBubble[] {
+  const taken = new Set<ConversationItem>();
+  return outbox.flatMap((sent): OutboxBubble[] => {
+    const real = items.find((item) => !taken.has(item) && item.role === "user" && item.source === "miniapp" && sameText(item.text, sent.text) && (sent.at === undefined || item.at >= sent.at - OUTBOX_SKEW_MS));
+    if (real) return taken.add(real), [];
+    const failed = ["rejected", "error", "expired", "failed", "unknown"].includes(sent.status);
+    const state = failed ? "error" : sent.status === "done" || sent.status === "already" ? "sent" : "sending";
+    return [{ key: `out:${sent.id}`, text: sent.text, state, ...(failed ? { note: sent.message || "Not sent." } : {}) }];
+  });
+}
+
+/** Opening a session: Children when something there waits on you, else the Lead conversation. */
+export const openingSegment = (snapshot: Pick<Snapshot, "needsYou">): Segment => (snapshot.needsYou.length ? "children" : "lead");
+
+const SOURCE_TAG: Record<NonNullable<ConversationItem["source"]>, string> = { tui: "TUI", telegram: "Telegram", miniapp: "App" };
+/** A new group after this long; a time stamp above one after GROUP_STAMP_MS (or on a new day). */
+const GROUP_MS = 5 * 60_000;
+const GROUP_STAMP_MS = 10 * 60_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayOf = (at: number) => new Date(at).toDateString();
+/** `09:30` today, `Yesterday 09:30`, else `14 Dec 09:30` (local time). */
+export function stampText(at: number, now: number): string {
+  const date = new Date(at);
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  if (dayOf(at) === dayOf(now)) return time;
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return dayOf(at) === yesterday.toDateString() ? `Yesterday ${time}` : `${date.getDate()} ${MONTHS[date.getMonth()]} ${time}`;
+}
+
+export type ConversationGroup = { key: string; side: "left" | "right"; tag?: string; stamp?: string; bubbles: Array<{ key: string; at: number; blocks: Block[] }> };
+/** Chat bubbles: the lead on the left, me on the right with where I sent it from; one group per sender run. */
+export function conversationView(items: readonly ConversationItem[], now: number): ConversationGroup[] {
+  const groups: ConversationGroup[] = [];
+  let last: ConversationItem | undefined;
+  for (const item of items) {
+    const stamp = !last || item.at - last.at >= GROUP_STAMP_MS || dayOf(item.at) !== dayOf(last.at);
+    const joins = last && !stamp && last.role === item.role && last.source === item.source && item.at - last.at <= GROUP_MS;
+    const bubble = { key: itemKey(item), at: item.at, blocks: markdown(item.text) };
+    if (joins) groups.at(-1)!.bubbles.push(bubble);
+    else groups.push({ key: `g:${itemKey(item)}`, side: item.role === "lead" ? "left" : "right", ...(item.role === "user" && item.source ? { tag: SOURCE_TAG[item.source] } : {}), ...(stamp ? { stamp: stampText(item.at, now) } : {}), bubbles: [bubble] });
+    last = item;
+  }
+  return groups;
+}
+
+
+/** A session's segments, in order: the Lead first once there is a conversation. */
+export const sessionSegments = (recent: readonly ConversationItem[] | undefined): Segment[] => (recent?.length ? ["lead", "children", "goal", "feed"] : ["children", "goal", "feed", "lead"]);
+

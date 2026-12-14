@@ -1,9 +1,10 @@
-import type { ActionEvent, Artifact, DiffArtifact, ReportArtifact, SessionEvent, SessionSummary, Snapshot, TimelineArtifact } from "../shared/snapshot.ts";
+import type { ActionEvent, Artifact, ConversationArtifact, ConversationItem, DiffArtifact, ReportArtifact, SessionEvent, SessionSummary, Snapshot, TimelineArtifact } from "../shared/snapshot.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import {
   actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
 
@@ -43,10 +44,10 @@ const SSE_RETRY_MS = 15_000;
 const SETTLED_SHOW_MS = 6_000;
 const PREFS_KEY = "flock_ui";
 
-const haptic = (kind: "success" | "error" | "warning" | "selection" | "light") => {
+const haptic = (kind: "success" | "error" | "warning" | "selection" | "light" | "soft") => {
   try {
     if (kind === "selection") tg?.HapticFeedback?.selectionChanged();
-    else if (kind === "light") tg?.HapticFeedback?.impactOccurred("light");
+    else if (kind === "light" || kind === "soft") tg?.HapticFeedback?.impactOccurred(kind);
     else tg?.HapticFeedback?.notificationOccurred(kind);
   } catch {}
 };
@@ -72,7 +73,17 @@ const state = {
   seenNeeds: undefined as Set<string> | undefined,
   prefs: undefined as Remembered | undefined,
   prefsLoaded: false,
+  /** MA-1: each session's conversation as fetched (pages) and grown from its snapshots' `lead.recent` (model.ts). */
+  conversation: new Map<string, ConversationState>(),
+  /** MA-1: the newest lead reply seen in the Lead segment (or there when first loaded). */
+  leadSeen: new Map<string, number>(),
+  /** rv-45 6: lead replies (by key) not seen in the Lead segment yet: its badge. */
+  unseen: new Map<string, Set<string>>(),
+  /** rv-45: my messages on their way from the app (grey bubbles until the stored one replaces them), by session. */
+  outbox: new Map<string, Array<Outgoing & { key: string; at: number }>>(),
 };
+/** MA-1: scroll the Lead segment to its newest message after the next render (opened, or a reply came in). */
+let leadToBottom = false;
 const top = () => state.stack.at(-1)!;
 const summaryOf = (id: string) => state.list.data?.find((row) => row.sessionId === id);
 const loadedSessions = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data }));
@@ -229,7 +240,69 @@ function afterLoad(): void {
   const { grew, keys } = needsGrew(state.seenNeeds, all);
   if (grew) haptic("warning");
   state.seenNeeds = keys;
+  for (const [id, loaded] of state.sessions) leadNews(id, loaded.data?.lead?.recent);
   render();
+}
+
+// ── MA-1: the lead conversation ──
+const conversationKey = (sessionId: string, before?: number) => specKey(sessionId, { what: "conversation", child: "", ...(before ? { eventAt: before } : {}) });
+/** Asks Pi for the conversation: the latest page, or the one before `before` (Load earlier, a gap, a whole reply). */
+function fetchConversation(sessionId: string, before?: number): void {
+  const key = conversationKey(sessionId, before);
+  if (actions.tracked.has(key)) return;
+  store.retry(key);
+  void actions.send(key, sessionId, fetchBody({ what: "conversation", child: "", ...(before ? { eventAt: before } : {}) }), "conversation");
+}
+/** rv-45 4: what the conversation still needs: its first page, else the next page of a gap (from its cursor). */
+function syncConversation(sessionId: string): void {
+  const known = state.conversation.get(sessionId);
+  if (!known) return fetchConversation(sessionId);
+  const next = conversationNext(known);
+  if (next) fetchConversation(sessionId, next.before);
+}
+/** A fetched page (asked `before`) joins what we have; a gap pages on back until it meets what we had. */
+function addConversation(sessionId: string, page: ConversationArtifact, before: number | undefined): void {
+  const first = !state.conversation.has(sessionId);
+  const next = conversationPage(state.conversation.get(sessionId), page, before);
+  state.conversation.set(sessionId, next);
+  // The first page, in the open segment: the newest messages in view.
+  if (first && leadOpen(sessionId)) leadToBottom = true;
+  if (conversationNext(next)) setTimeout(() => syncConversation(sessionId), 0);
+}
+const newestLead = (items: readonly ConversationItem[] | undefined) => (items ?? []).reduce((max, item) => (item.role === "lead" ? Math.max(max, item.at) : max), 0);
+const leadOpen = (sessionId: string) => {
+  const route = top();
+  return route.view === "session" && route.id === sessionId && route.seg === "lead";
+};
+/** Seen in the open Lead segment: no badge, and new replies count from the newest. */
+function leadSeenNow(sessionId: string, recent: readonly ConversationItem[] | undefined): void {
+  state.leadSeen.set(sessionId, Math.max(state.leadSeen.get(sessionId) ?? 0, newestLead(recent)));
+  state.unseen.delete(sessionId);
+}
+/**
+ * A snapshot came in: its recent turns join the conversation (a gap pages back for what was missed); a new reply in
+ * the open Lead segment is appended with a soft haptic, else it is counted, by key, on the segment's badge.
+ */
+function leadNews(sessionId: string, recent: readonly ConversationItem[] | undefined): void {
+  if (!recent?.length) return;
+  const known = state.conversation.get(sessionId);
+  const merged = conversationRecent(known, recent);
+  if (merged.state) {
+    // Anything new (mine too) in the open segment: the newest in view.
+    if (merged.state.items.length > known!.items.length && leadOpen(sessionId)) leadToBottom = true;
+    state.conversation.set(sessionId, merged.state);
+    if (conversationNext(merged.state)) syncConversation(sessionId);
+  }
+  const seen = state.leadSeen.get(sessionId);
+  if (seen === undefined) return void state.leadSeen.set(sessionId, newestLead(recent));
+  if (leadOpen(sessionId)) {
+    if (newestLead(recent) > seen) {
+      haptic("soft");
+      leadToBottom = true;
+    }
+    return leadSeenNow(sessionId, recent);
+  }
+  state.unseen.set(sessionId, unseenReplies(state.unseen.get(sessionId) ?? new Set(), recent, seen));
 }
 
 const debounced = new Map<string, ReturnType<typeof setTimeout>>();
@@ -255,7 +328,7 @@ const actions = new ActionClient({
   onChange: (key, before, now) => {
     // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
     if (key.startsWith("fetch:")) {
-      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what);
+      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what, (now.body as { eventAt?: number }).eventAt);
       else if (now.status === "rejected" || now.status === "error") haptic("error");
       return render();
     }
@@ -280,14 +353,19 @@ const actions = new ActionClient({
 const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard) => actions.send(key, sessionId, body, said, card);
 
 // ── M3: artifacts, fetched on demand ──
-type Spec = { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number };
+type Spec = { what: "diff" | "report" | "timeline" | "conversation"; child: string; commit?: string; eventAt?: number };
 const specKey = (sessionId: string, spec: Spec) => `fetch:${sessionId}|${spec.what}|${spec.child}|${spec.commit ?? ""}|${spec.eventAt ?? ""}`;
 /** Fetched artifacts (artifacts.ts): kept a while, pruned and capped; failed downloads are errors to retry. */
 const store = new ArtifactStore();
 
+/** A fetch's body: MA-1's conversation has no child (`eventAt`: the items before it). */
+const fetchBody = (spec: Spec): ActionBody => (spec.what === "conversation" ? { kind: "fetch", what: "conversation", ...(spec.eventAt ? { eventAt: spec.eventAt } : {}) } : { kind: "fetch", ...spec, what: spec.what });
+
 /** The fetch is done: its artifact from the relay; a failed download is an error (Try again), a 404 asks Pi again once. */
-async function loadArtifact(key: string, sessionId: string, artifactId: string, what: Spec["what"]): Promise<void> {
+async function loadArtifact(key: string, sessionId: string, artifactId: string, what: Spec["what"], before?: number): Promise<void> {
   await store.download(key, what, () => api<Artifact>(`sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`));
+  const page = what === "conversation" ? store.get(key, "conversation") as ConversationArtifact | undefined : undefined;
+  if (page) addConversation(sessionId, page, before);
   // Settled either way: a new fetch (refetch, Try again) starts from a fresh action.
   actions.drop(key);
   render();
@@ -301,7 +379,7 @@ function artifactFor<T extends Artifact>(sessionId: string, spec: Spec): { artif
   if (!actions.tracked.has(key) && !store.error(key) && summaryOf(sessionId)?.online && state.network) {
     // Not from inside a render: right after it.
     setTimeout(() => {
-      if (!actions.tracked.has(key) && !store.error(key)) void actions.send(key, sessionId, { kind: "fetch", ...spec }, spec.what);
+      if (!actions.tracked.has(key) && !store.error(key)) void actions.send(key, sessionId, fetchBody(spec), spec.what);
     }, 0);
   }
   return { key };
@@ -492,7 +570,13 @@ function sendSheet(): void {
   const { target, sessionId, key, card } = sheet;
   const text = sheet.text.trim();
   closeSheet();
-  if (target.kind === "steer") void act(key, sessionId, { kind: "steer", text }, `“${short(text)}”`);
+  if (target.kind === "steer") {
+    void act(key, sessionId, { kind: "steer", text }, `“${short(text)}”`);
+    // rv-45: at once as a grey bubble, tied to its action; the stored message replaces it.
+    const id = actions.tracked.get(key)?.id;
+    if (id) state.outbox.set(sessionId, [...(state.outbox.get(sessionId) ?? []).filter((sent) => outgoing(sent).status !== "failed" && outgoing(sent).status !== "rejected"), { id, key, text, status: "sending", at: Date.now() }]);
+    leadToBottom = true;
+  }
   else if (target.kind === "order") void act(key, sessionId, { kind: "order", child: target.child, text }, `order to ${target.child}`);
   else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
 }
@@ -690,6 +774,12 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     if (loaded?.error === "network") return [header("Session"), emptyState("📡", "Can't reach the relay", "Retrying every few seconds.", h("button", { class: "btn btn-primary", "data-act": "refresh" }, "Retry"))];
     return [header("Session"), skeleton(4)];
   }
+  // rv-45: opened (not chosen): Children when something there waits on you, else the Lead conversation.
+  if (route.auto) {
+    route.seg = openingSegment(snapshot);
+    delete route.auto;
+    if (route.seg === "lead") leadToBottom = true;
+  }
   const online = summaryOf(route.id)?.online ?? true;
   const view = sessionView(snapshot, online, Date.now());
   const seg = (name: Segment, label: string, badge?: number) => h("button", {
@@ -699,6 +789,7 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
   const filter = route.feedChild && names.includes(route.feedChild) ? route.feedChild : undefined;
   const needs = needsList(route.id);
   const panel = (() => {
+    if (route.seg === "lead") return leadPanel(route.id, snapshot);
     if (route.seg === "goal") {
       if (!view.goal) return emptyState("🥅", "No goal", "In the lead: /fl goal set <objective>.");
       const pct = view.goal.total ? Math.round((view.goal.done / view.goal.total) * 100) : 0;
@@ -724,10 +815,76 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
   return [
     header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt)]),
     networkBanner()!, offlineBanner(route.id)!,
-    h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, seg("children", "Children"), seg("goal", "Goal"), seg("feed", "Feed", view.unread || undefined)),
+    h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
+      ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
+      : name === "children" ? seg("children", "Children") : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
     h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `seg-${route.seg}`, "data-key": `panel-${route.seg}` }, panel),
     composeBar(route.id, { kind: "steer" }, { stop: true }),
   ].filter(Boolean) as HTMLElement[];
+}
+
+/** An outbox entry with its action's state: the tracked one, or sent once its action was let go. */
+function outgoing(sent: Outgoing & { key: string }): Outgoing {
+  const tracked = actions.tracked.get(sent.key);
+  if (tracked?.id === sent.id) return { ...sent, status: tracked.status, ...(tracked.message ? { message: tracked.message } : {}) };
+  return { ...sent, status: ["rejected", "error", "expired", "failed", "unknown"].includes(sent.status) ? sent.status : "done" };
+}
+/** Sent ones wait this long for the stored message, failed ones show this long. */
+const OUTBOX_KEEP_MS = 10 * 60_000;
+const OUTBOX_ERROR_MS = 2 * 60_000;
+
+/**
+ * MA-1: the lead conversation as chat bubbles (the lead left, me right with where I sent it from), the snapshot's last
+ * turns at once and the rest once fetched; "Load earlier" fetches the page before. The compose bar stays below.
+ * rv-45: a cut preview offers its whole text; a gap after a reconnect is paged back; my messages on their way show grey.
+ */
+function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLElement[] {
+  const recent = snapshot.lead?.recent;
+  leadSeenNow(sessionId, recent);
+  const known = state.conversation.get(sessionId);
+  const latestKey = conversationKey(sessionId);
+  if (!known && !actions.tracked.has(latestKey) && !store.error(latestKey) && summaryOf(sessionId)?.online && state.network) setTimeout(() => !state.conversation.has(sessionId) && syncConversation(sessionId), 0);
+  const items = known ? mergeConversation(known.items, recent).items : mergeConversation([], recent).items;
+  const now = Date.now();
+  const list = (state.outbox.get(sessionId) ?? []).map((sent) => ({ ...outgoing(sent), key: sent.key, at: sent.at }));
+  const bubbles = outboxView(list, items);
+  // The replaced ones go, and those kept too long.
+  state.outbox.set(sessionId, list.filter((sent) => bubbles.some((bubble) => bubble.key === `out:${sent.id}`) && now - sent.at < (bubbles.find((bubble) => bubble.key === `out:${sent.id}`)!.state === "error" ? OUTBOX_ERROR_MS : OUTBOX_KEEP_MS)));
+  const shown = bubbles.filter((bubble) => state.outbox.get(sessionId)!.some((sent) => `out:${sent.id}` === bubble.key));
+  const earliest = items[0]?.at;
+  const gapKey = known?.gap ? conversationKey(sessionId, known.gap.cursor) : "";
+  const earlierKey = earliest ? conversationKey(sessionId, earliest) : "";
+  const keys = [latestKey, earlierKey, gapKey].filter(Boolean);
+  const loading = (key: string) => actions.tracked.has(key) && !pendingView(actions.tracked.get(key)!).settled;
+  const lost = keys.map((key) => actions.tracked.get(key)).find((item) => item && pendingView(item).settled && item.status !== "done");
+  const failed = keys.map((key) => store.error(key)).find(Boolean) ?? (lost ? fetchProgress(lost.status, "conversation", lost.message).text : undefined);
+  const retry = (cls: string) => h("button", { class: cls, "data-act": "lead-retry", "data-id": sessionId, "data-at": earliest }, "Try again");
+  if (!items.length && !shown.length) {
+    if (failed) return emptyState("🙈", "Couldn't load the conversation", failed, retry("btn btn-primary"));
+    if (loading(latestKey) || (!known && summaryOf(sessionId)?.online && state.network)) return h("div", { "data-key": "lead-loading" }, h("p", { class: "hint lead-note", role: "status" }, "Loading the conversation…"), skeleton(3));
+    return emptyState("💬", "No conversation yet", "Message the lead below: its replies show up here.");
+  }
+  const head = known?.more
+    ? h("button", { class: "link lead-earlier", "data-act": "lead-earlier", "data-id": sessionId, "data-at": earliest, disabled: loading(earlierKey) }, loading(earlierKey) ? "Loading…" : "Load earlier")
+    : !known && loading(latestKey) ? h("p", { class: "hint lead-note", role: "status" }, "Loading earlier messages…") : null;
+  const full = (at: number) => conversationKey(sessionId, at + 1);
+  return [
+    h("div", { class: "lead-top", "data-key": "lead-top" }, head,
+      known?.gap && h("p", { class: "hint lead-note", role: "status" }, "Catching up on messages missed while away…"),
+      failed && h("p", { class: "hint lead-note", role: "status" }, `Couldn't load the conversation: ${failed} `, retry("link"))),
+    h("ol", { class: "chat", "aria-label": "Conversation with the lead", "data-key": "chat" }, conversationView(items, now).map((group) =>
+      h("li", { class: `chat-group chat-${group.side}`, "data-key": group.key },
+        group.stamp && h("p", { class: "chat-stamp" }, h("time", {}, group.stamp)),
+        group.bubbles.map((bubble) => {
+          const cut = items.find((item) => `${item.role}:${item.at}` === bubble.key)?.cut;
+          return h("div", { class: "bubble md", "data-key": bubble.key }, blocksView(bubble.blocks),
+            cut && h("button", { class: "link bubble-more", "data-act": "lead-full", "data-id": sessionId, "data-at": bubble.at, disabled: loading(full(bubble.at)) }, loading(full(bubble.at)) ? "Loading…" : "Show full reply"));
+        }),
+        h("p", { class: "chat-meta" }, group.side === "left" ? "Lead" : ["You", group.tag && h("span", { class: "chat-tag" }, ` · ${group.tag}`)]))),
+      shown.map((bubble) => h("li", { class: `chat-group chat-right chat-out chat-${bubble.state}`, "data-key": bubble.key },
+        h("div", { class: "bubble" }, h("p", { class: "md-p" }, bubble.text)),
+        h("p", { class: "chat-meta", role: "status" }, bubble.state === "sending" ? "Sending…" : bubble.state === "sent" ? "Sent · the lead gets it next" : `Not sent: ${bubble.note}`)))),
+  ];
 }
 
 function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
@@ -1006,6 +1163,10 @@ function render(moved = false): void {
   // CSSOM, not a style attribute (the CSP allows no inline styles).
   document.documentElement.style.setProperty("--diff-size", `${diffPrefs.size}px`);
   if (moved) root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+  if (leadToBottom && route.view === "session" && route.seg === "lead") {
+    leadToBottom = false;
+    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+  }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
   document.title = route.view === "tabs" ? "Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
@@ -1020,7 +1181,23 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   tab: (el) => replace({ view: "tabs", tab: el.dataset.tab as Tab }),
   seg: (el) => {
     const route = top();
-    if (route.view === "session") replace({ ...route, seg: el.dataset.seg as Segment });
+    if (route.view !== "session") return;
+    if (el.dataset.seg === "lead") leadToBottom = true;
+    replace({ ...route, seg: el.dataset.seg as Segment });
+  },
+  "lead-earlier": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at)),
+  // rv-45 5: a cut preview's whole text: the page before just after it holds it.
+  "lead-full": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at) + 1),
+  "lead-retry": (el) => {
+    const id = el.dataset.id!;
+    // rv-45 4: the failed page again, from where it was (the first, Load earlier's, or the gap's cursor).
+    const gap = state.conversation.get(id)?.gap;
+    for (const key of [conversationKey(id), ...(el.dataset.at ? [conversationKey(id, Number(el.dataset.at))] : []), ...(gap ? [conversationKey(id, gap.cursor)] : [])]) {
+      actions.drop(key);
+      store.retry(key);
+    }
+    syncConversation(id);
+    render();
   },
   "feed-child": (el) => {
     const route = top();
@@ -1030,7 +1207,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const route = top();
     if (route.view === "tabs") replace({ ...route, feedSession: el.dataset.id || undefined });
   },
-  "open-session": (el) => go({ view: "session", id: el.dataset.id!, seg: "children" }),
+  "open-session": (el) => go({ view: "session", id: el.dataset.id!, seg: "children", auto: true }),
   "open-child": (el) => go({ view: "child", id: el.dataset.id!, child: el.dataset.child! }),
   refresh: () => {
     haptic("light");

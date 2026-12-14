@@ -110,7 +110,7 @@ describe("M3 web view-model", () => {
 
   it("deep links: ?session&child&view=diff&commit, view=report&at, view=timeline", () => {
     assert.deepEqual(startRoutes("?session=s1&child=api&view=diff&commit=abc1234"), [
-      { view: "tabs", tab: "sessions" }, { view: "session", id: "s1", seg: "children" }, { view: "child", id: "s1", child: "api" }, { view: "diff", id: "s1", child: "api", commit: "abc1234" },
+      { view: "tabs", tab: "sessions" }, { view: "session", id: "s1", seg: "children", auto: true }, { view: "child", id: "s1", child: "api" }, { view: "diff", id: "s1", child: "api", commit: "abc1234" },
     ]);
     assert.deepEqual(startRoutes(`?session=s1&child=api&view=report&at=${T}`).at(-1), { view: "report", id: "s1", child: "api", at: T });
     assert.deepEqual(startRoutes("?session=s1&child=api&view=timeline").at(-1), { view: "child", id: "s1", child: "api", seg: "timeline" });

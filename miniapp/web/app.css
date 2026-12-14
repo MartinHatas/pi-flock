@@ -341,6 +341,31 @@ ol.md-list { list-style: decimal; }
 .md-pre code { background: none; padding: 0; }
 .report a { color: var(--link); text-decoration: none; font-weight: 500; }
 
+/* MA-1: the Lead segment: the lead's replies on the left (surface), mine on the right (accent tint), with a stamp
+   above a group after a pause, and who / where below it. */
+.lead-top { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 4px 0 8px; }
+.lead-earlier { min-height: 44px; padding: 0 16px; }
+.lead-note { text-align: center; margin: 4px 0; }
+.chat { list-style: none; margin: 0; padding: 0 0 8px; display: flex; flex-direction: column; gap: 10px; }
+.chat-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chat-left { align-items: flex-start; }
+.chat-right { align-items: flex-end; }
+.chat-stamp { align-self: center; margin: 10px 0 2px; color: var(--hint); font-size: 12px; font-weight: 600; }
+.bubble { max-width: 86%; min-width: 0; padding: 8px 12px; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.chat-left .bubble { border-bottom-left-radius: 6px; }
+.chat-right .bubble { background: var(--accent-soft); border-bottom-right-radius: 6px; }
+.bubble > :last-child { margin-bottom: 0; }
+.bubble .md-p, .bubble .md-list { font-size: 15px; }
+.bubble code { font: 0.9em ui-monospace, "SF Mono", Menlo, monospace; background: var(--bg); border-radius: 5px; padding: 1px 4px; }
+.chat-right .bubble code, .chat-right .md-pre { background: var(--surface); }
+.bubble a { color: var(--link); text-decoration: none; font-weight: 500; }
+.chat-meta { margin: 0 6px; color: var(--hint); font-size: 12px; }
+/* rv-45: a message on its way (grey until the stored one replaces it), one that failed, a cut preview's whole text. */
+.chat-out .bubble { background: var(--ready-bg); color: var(--hint); }
+.chat-error .bubble { background: var(--danger-soft); color: var(--text); }
+.chat-error .chat-meta { color: var(--danger); }
+.bubble-more { display: block; min-height: 32px; margin-top: 4px; padding: 0; font-size: 14px; }
+
 .chip-btn { min-height: 34px; padding: 6px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 600; }
 .chip-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
 .chip-btn:disabled { opacity: 0.4; }

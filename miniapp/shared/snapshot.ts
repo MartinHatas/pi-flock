@@ -91,9 +91,27 @@ export type Snapshot = {
   /** Children with events newer than the user last looked at them. */
   unread: number;
   needsYou: NeedsYou[];
-  /** M2: the lead is in a turn (`steer` goes into it) or idle (`steer` starts a new turn); absent in M1 snapshots. */
-  lead?: { busy: boolean };
+  /**
+   * M2: the lead is in a turn (`steer` goes into it) or idle (`steer` starts a new turn); absent in M1 snapshots.
+   * MA-1 `recent`: the conversation's last RECENT_MAX items (the Lead segment opens on them at once).
+   */
+  lead?: { busy: boolean; recent?: ConversationItem[] };
 };
+
+// ── MA-1: the lead conversation (docs/miniapp.md#lead-conversation-ma-1) ──
+
+/**
+ * A user message (`source`: typed in the TUI, sent from Telegram or from the app) or the lead's final text of a turn
+ * (never a tool call, its thinking or the text between tool calls). Redacted, then cut.
+ */
+export type ConversationItem = { at: number; role: "lead" | "user"; source?: "tui" | "telegram" | "miniapp"; text: string; cut?: true };
+/** The snapshot's `lead.recent`: this many items, each at most RECENT_TEXT_MAX characters. */
+export const RECENT_MAX = 3;
+export const RECENT_TEXT_MAX = 1500;
+/** The `conversation` artifact: the last this many items (before `eventAt`, when asked), each ≤ 8000 characters, ≤ 64 KB. */
+export const CONVERSATION_ITEMS = 20;
+export const CONVERSATION_TEXT_MAX = 8000;
+export const CONVERSATION_MAX_BYTES = 64_000;
 
 export type Counts = { children: number; working: number; asking: number; reported: number; done: number; failed: number };
 /** One row of `GET /api/v1/app/sessions`. `online`: pushed within 90 s. `needsYou`: how many things wait on you. */
@@ -113,8 +131,12 @@ export type ActionRequest = { id: string } & (
   | { kind: "stop" }
   // M3: an artifact built on demand (docs/miniapp.md#artifacts-m3); `done`'s message is its artifact id.
   | { kind: "fetch"; what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }
+  // MA-1: the lead's conversation, the items before `eventAt` when given ("Load earlier").
+  | { kind: "fetch"; what: "conversation"; child?: undefined; commit?: undefined; eventAt?: number }
 );
 export type ActionKind = ActionRequest["kind"];
+/** What a `fetch` asks for: a child's diff, report or timeline (M3), the lead's conversation (MA-1). */
+export type FetchSpec = Extract<ActionRequest, { kind: "fetch" }> extends infer A ? (A extends unknown ? Omit<A, "id" | "kind"> : never) : never;
 /**
  * What Pi gets: the request plus the Telegram user id the relay verified, when it was queued (relay clock) and, rv-43,
  * how old it was when handed out (`ageMs`), so Pi keeps the deadline on its own clock.
@@ -158,10 +180,11 @@ export function actionProblem(body: unknown): string | undefined {
     case "stop":
       return undefined;
     case "fetch":
+      if (body.what === "conversation") return body.eventAt === undefined || (Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0) ? undefined : "eventAt must be a time";
       if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
       if (body.what === "diff") return typeof body.commit === "string" && /^[0-9a-f]{7,40}$/i.test(body.commit) ? undefined : "a diff needs a hex commit";
       if (body.what === "report") return Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0 ? undefined : "a report needs eventAt";
-      return body.what === "timeline" ? undefined : "what must be diff, report or timeline";
+      return body.what === "timeline" ? undefined : "what must be diff, report, timeline or conversation";
     default:
       return "unknown kind";
   }
@@ -176,7 +199,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "gate": return { id, kind: "gate", ref: body.ref as string, decision: body.decision as "review" | "skip" | "lead" };
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
-    case "fetch": return {
+    case "fetch": return body.what === "conversation" ? { id, kind: "fetch", what: "conversation", ...(body.eventAt !== undefined ? { eventAt: body.eventAt as number } : {}) } : {
       id, kind: "fetch", what: body.what as "diff" | "report" | "timeline", child: body.child as string,
       ...(body.what === "diff" ? { commit: body.commit as string } : {}), ...(body.what === "report" ? { eventAt: body.eventAt as number } : {}),
     };
@@ -200,7 +223,8 @@ export type DiffArtifact = {
   files: DiffFile[]; truncated?: boolean; note?: string;
 };
 /** A report's sections (`Status`, `Changes`, … and its `#` headings), as written; the app renders a safe markdown subset. */
-export type ReportArtifact = { kind: "report"; child: string; at: number; title: string; status: string; sections: Array<{ heading: string; text: string }>; re?: string; branch?: string; commit?: string };
+/** rv-45 `truncated`: its longest sections were cut to fit the relay's limit. */
+export type ReportArtifact = { kind: "report"; child: string; at: number; title: string; status: string; sections: Array<{ heading: string; text: string }>; re?: string; branch?: string; commit?: string; truncated?: true };
 /**
  * A child's history, oldest first. `fixes`: the review an order fixes (`rv-N`); `commit`: a report's or review's commit
  * (`fetch` its diff); a report's `at` is its event's time (`fetch` the report).
@@ -209,8 +233,11 @@ export type TimelineItem = {
   at: number; kind: "order" | "report" | "review" | "question" | "answer" | "note"; id?: string; title: string;
   status?: string; verdict?: string; p0?: number; p1?: number; fixes?: string; commit?: string;
 };
-export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[] };
-export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact;
+/** rv-45 `truncated`: its oldest items were left out to fit the relay's limit. */
+export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[]; truncated?: true };
+/** MA-1: the conversation, oldest first; `truncated`: earlier items exist (fetch them with `eventAt` = the first's `at`). */
+export type ConversationArtifact = { kind: "conversation"; items: ConversationItem[]; truncated?: boolean };
+export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact | ConversationArtifact;
 
 /** Children per tone family, for the session cards. */
 export function snapshotCounts(snapshot: Pick<Snapshot, "children">): Counts {

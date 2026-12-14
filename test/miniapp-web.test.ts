@@ -104,8 +104,8 @@ describe("Mini App web (TG-7)", () => {
     assert.equal(needsGrew(new Set(["a"]), [card("a"), card("b")]).grew, true);
     assert.equal(needsGrew(new Set(["a", "b"]), [card("b")]).grew, false);
     assert.equal(needsGrew(new Set(["a"]), [card("a"), card("c", false)]).grew, false, "an offline session's item can't be acted on");
-    assert.deepEqual(startRoutes("?session=lead-1"), [{ view: "tabs", tab: "sessions" }, { view: "session", id: "lead-1", seg: "children" }]);
-    assert.deepEqual(startRoutes("", "s_lead-2"), [{ view: "tabs", tab: "sessions" }, { view: "session", id: "lead-2", seg: "children" }]);
+    assert.deepEqual(startRoutes("?session=lead-1"), [{ view: "tabs", tab: "sessions" }, { view: "session", id: "lead-1", seg: "children", auto: true }]);
+    assert.deepEqual(startRoutes("", "s_lead-2"), [{ view: "tabs", tab: "sessions" }, { view: "session", id: "lead-2", seg: "children", auto: true }]);
     assert.deepEqual(startRoutes(""), [{ view: "tabs", tab: "sessions" }]);
   });
 
@@ -125,7 +125,7 @@ describe("Mini App web (TG-7)", () => {
     assert.equal(initialTab(0, { tab: "feed" }), "feed");
     assert.equal(initialTab(0, { tab: "needs" }), "sessions");
     assert.equal(initialTab(0, undefined), "sessions");
-    assert.deepEqual(openingRoutes([{ view: "tabs", tab: "sessions" }], 0, { tab: "feed", session: "lead-1" }, ["lead-1"]), [{ view: "tabs", tab: "feed" }, { view: "session", id: "lead-1", seg: "children" }]);
+    assert.deepEqual(openingRoutes([{ view: "tabs", tab: "sessions" }], 0, { tab: "feed", session: "lead-1" }, ["lead-1"]), [{ view: "tabs", tab: "feed" }, { view: "session", id: "lead-1", seg: "children", auto: true }]);
     assert.deepEqual(openingRoutes([{ view: "tabs", tab: "sessions" }], 0, { session: "gone" }, ["lead-1"]), [{ view: "tabs", tab: "sessions" }], "a remembered session that ended");
     assert.deepEqual(openingRoutes([{ view: "tabs", tab: "sessions" }], 3, { tab: "feed", session: "lead-1" }, ["lead-1"]), [{ view: "tabs", tab: "needs" }], "needs you first");
     const deep = startRoutes("?session=lead-9");

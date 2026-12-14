@@ -1,10 +1,11 @@
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
+import { conversationArtifact } from "./miniapp-conversation.ts";
 import { reportDiff, type ReportDiff } from "./report-diff.ts";
 import type { ReviewRecord } from "./review.ts";
 import type { OrderRecord } from "./state.ts";
-import { ARTIFACT_MAX_BYTES, type Artifact, type DiffArtifact, type DiffFile, type ReportArtifact, type TimelineArtifact, type TimelineItem } from "../../miniapp/shared/snapshot.ts";
-import { REDACTED, redactForRelay, redactText } from "../telegram/snapshot-redact.ts";
+import { ARTIFACT_MAX_BYTES, type Artifact, type FetchSpec, type DiffArtifact, type DiffFile, type ReportArtifact, type TimelineArtifact, type TimelineItem } from "../../miniapp/shared/snapshot.ts";
+import { REDACTED, redactForRelay, redactThenCut, relayBytes } from "../telegram/snapshot-redact.ts";
 
 /**
  * TG-7 M3: the artifacts a Mini App `fetch` asks for, built on the laptop: a report's diff (report-diff.ts: hardened
@@ -13,7 +14,7 @@ import { REDACTED, redactForRelay, redactText } from "../telegram/snapshot-redac
  * reports (or reviews), a report one of its events. Redaction is the relay door's (redactForRelay), on every string.
  */
 
-export type FetchSpec = { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number };
+export type { FetchSpec };
 export type ArtifactSource = {
   /** The lead's flock event log, oldest first. */
   events: readonly FlockEvent[];
@@ -29,6 +30,8 @@ export type ArtifactSource = {
    */
   held?: (child: string) => ReadonlyArray<{ sha: string; re?: string; branch?: string; at: number; text: string }>;
   diff?: typeof reportDiff;
+  /** MA-1: the lead's session branch (its conversation); none: a `conversation` is refused. */
+  branch?: () => Parameters<typeof conversationArtifact>[0];
 };
 export type Built = { artifact: Artifact } | { error: string };
 
@@ -40,17 +43,23 @@ const DIFF_MAX_LINES = 30_000;
 const LINE_MAX = 2_000;
 const GIT_MAX_BYTES = 1_500_000;
 
-export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, options: { maxBytes?: number; signal?: AbortSignal } = {}): Promise<Built> {
+/**
+ * `secrets` (rv-45): the upload's own (the relay secret, the bot token): every kind is redacted with them before any
+ * cut, and measured with them as the relay gets it.
+ */
+export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, options: { maxBytes?: number; signal?: AbortSignal; secrets?: readonly (string | undefined)[] } = {}): Promise<Built> {
+  const secrets = options.secrets ?? [];
+  if (spec.what === "conversation") return src.branch ? { artifact: conversationArtifact(src.branch(), { ...(spec.eventAt ? { before: spec.eventAt } : {}), secrets }) } : { error: "this Pi can't show its conversation" };
   if (!src.known(spec.child)) return { error: `unknown child: ${spec.child}` };
   const mine = src.events.filter((event) => event.child === spec.child);
   const held = src.held?.(spec.child) ?? [];
-  if (spec.what === "timeline") return { artifact: timelineArtifact(spec.child, mine, src.reviews(spec.child), src.orders(spec.child)) };
+  if (spec.what === "timeline") return { artifact: fitTimeline(redacted(timelineArtifact(spec.child, mine, src.reviews(spec.child), src.orders(spec.child)), secrets), secrets) };
   if (spec.what === "report") {
     const event = mine.find((item) => item.kind === "report" && item.ts === spec.eventAt);
-    if (event) return { artifact: reportArtifact(spec.child, event) };
+    if (event) return { artifact: fitReport(redacted(reportArtifact(spec.child, event), secrets), secrets) };
     // rv-44: a report the gate holds, by when it was held; it stays undelivered to the lead.
     const waiting = held.find((item) => item.at === spec.eventAt);
-    if (waiting) return { artifact: reportArtifact(spec.child, { v: 1, ts: waiting.at, kind: "report", level: "info", child: spec.child, text: `${spec.child} reported${waiting.re ? ` on ${waiting.re}` : ""} · held for your review decision`, detail: waiting.text, commit: waiting.sha, ...(waiting.re ? { re: waiting.re } : {}) }) };
+    if (waiting) return { artifact: fitReport(redacted(reportArtifact(spec.child, { v: 1, ts: waiting.at, kind: "report", level: "info", child: spec.child, text: `${spec.child} reported${waiting.re ? ` on ${waiting.re}` : ""} · held for your review decision`, detail: waiting.text, commit: waiting.sha, ...(waiting.re ? { re: waiting.re } : {}) }), secrets), secrets) };
     return { error: "report unknown: it is no longer in the session's event log" };
   }
   // Only a commit of its own reports, reviews or held reports, and then Pi's own sha, never the app's text.
@@ -66,7 +75,27 @@ export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, option
   if (!cwd) return { error: `checkout is gone: ${spec.child} has none on record` };
   const result = await (src.diff ?? reportDiff)(cwd, commit, { maxBytes: options.maxBytes ?? GIT_MAX_BYTES, signal: options.signal });
   if ("error" in result) return { error: /is gone/.test(result.error) ? `checkout is gone: ${result.error}` : /isn't a commit/.test(result.error) ? `commit unknown: ${result.error}` : result.error };
-  return { artifact: diffArtifact(spec.child, commit, result) };
+  return { artifact: diffArtifact(spec.child, commit, result, secrets) };
+}
+
+/** rv-45: every string as the door will make it (the upload's secrets by value, credentials), before anything is cut. */
+const redacted = <T>(artifact: T, secrets: readonly (string | undefined)[]): T => JSON.parse(redactForRelay(JSON.stringify(artifact), secrets)) as T;
+
+/** rv-45: a report over the budget as sent: its longest section halved (already redacted), until it fits. */
+function fitReport(artifact: ReportArtifact, secrets: readonly (string | undefined)[]): ReportArtifact {
+  while (relayBytes(artifact, secrets) > ARTIFACT_BUDGET_BYTES) {
+    const longest = artifact.sections.reduce((max, section, i, all) => (section.text.length > all[max].text.length ? i : max), 0);
+    const section = artifact.sections[longest];
+    if (!section || section.text.length < 2) break;
+    artifact = { ...artifact, truncated: true, sections: artifact.sections.map((item, i) => (i === longest ? { ...item, text: `${item.text.slice(0, Math.floor(item.text.length / 2)).replace(/[\uD800-\uDBFF]$/, "")}…` } : item)) };
+  }
+  return artifact;
+}
+
+/** rv-45: a timeline over the budget as sent: its oldest items go (a tenth at a time). */
+function fitTimeline(artifact: TimelineArtifact, secrets: readonly (string | undefined)[]): TimelineArtifact {
+  while (artifact.items.length && relayBytes(artifact, secrets) > ARTIFACT_BUDGET_BYTES) artifact = { ...artifact, truncated: true, items: artifact.items.slice(Math.ceil(artifact.items.length / 10)) };
+  return artifact;
 }
 
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
@@ -88,7 +117,7 @@ export function parseNumstat(text: string): DiffArtifact["stat"] {
 }
 
 /** `git diff` as files, hunks and lines (`+`, `-`, ` `); headers other than the hunk's are left out. Capped by lines and bytes. */
-export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxBytes = DIFF_BUDGET_BYTES } = {}): DiffFile[] {
+export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxBytes = DIFF_BUDGET_BYTES, secrets = [] as readonly (string | undefined)[] } = {}): DiffFile[] {
   const files: DiffFile[] = [];
   let file: DiffFile | undefined;
   let hunk: DiffFile["hunks"][number] | undefined;
@@ -134,8 +163,8 @@ export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxB
     const keyLine = inKey;
     if (inKey && !opens && PRIVATE_KEY_END.test(content)) inKey = false;
     // Redacted whole before it is cut, so a cut never leaves half a secret; the door redacts it again.
-    const redacted = keyLine ? keyLineText(content) : redactText(content);
-    const s = redacted.length > LINE_MAX ? `${redacted.slice(0, LINE_MAX)}…` : redacted;
+    // rv-45: the upload's secrets too, by value.
+    const s = keyLine ? keyLineText(content) : redactThenCut(content, secrets, LINE_MAX + 1);
     hunk.lines.push({ t, s });
     lines++;
     bytes += Buffer.byteLength(s) + 16;
@@ -143,15 +172,15 @@ export function parseUnifiedDiff(text: string, { maxLines = DIFF_MAX_LINES, maxB
   return files;
 }
 
-function diffArtifact(child: string, commit: string, result: Exclude<ReportDiff, { error: string }>): DiffArtifact {
+function diffArtifact(child: string, commit: string, result: Exclude<ReportDiff, { error: string }>, secrets: readonly (string | undefined)[]): DiffArtifact {
   const stat = parseNumstat(result.numstat ?? "");
   const base = result.base ?? "";
   if (result.diff === undefined) return { kind: "diff", child, commit, base, stat, files: [], truncated: true, note: "diff too large (stat only)" };
-  const files = parseUnifiedDiff(result.diff);
+  const files = parseUnifiedDiff(result.diff, { secrets });
   const truncated = files.some((file) => file.truncated);
   const artifact: DiffArtifact = { kind: "diff", child, commit, base, stat, files, ...(truncated ? { truncated: true, note: "diff too large: the first lines only" } : {}) };
   // rv-44: measured as the relay gets it (serialized, redacted, UTF-8), not in characters; too big: the stat only.
-  if (Buffer.byteLength(redactForRelay(JSON.stringify(artifact))) > ARTIFACT_BUDGET_BYTES) return { kind: "diff", child, commit, base, stat, files: [], truncated: true, note: "diff too large (stat only)" };
+  if (relayBytes(artifact, secrets) > ARTIFACT_BUDGET_BYTES) return { kind: "diff", child, commit, base, stat, files: [], truncated: true, note: "diff too large (stat only)" };
   return artifact;
 }
 

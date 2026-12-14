@@ -1,4 +1,4 @@
-import type { ActionResultStatus, Artifact, QueuedAction } from "../../miniapp/shared/snapshot.ts";
+import type { ActionResultStatus, Artifact, FetchSpec, QueuedAction } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
 
 /**
@@ -20,7 +20,7 @@ export type ActionHost = {
   /** A child's question answered here: its Telegram message is settled too (as TG-5 does for its own answers). */
   answered?: (ref: string, resolution: string) => void;
   /** M3: builds what a `fetch` asks for (miniapp-artifacts.ts), checked against Pi's own data; none: fetch is refused. */
-  artifact?: (spec: { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }, signal?: AbortSignal) => Promise<{ artifact: Artifact } | { error: string }>;
+  artifact?: (spec: FetchSpec, signal?: AbortSignal) => Promise<{ artifact: Artifact } | { error: string }>;
 };
 /** M3 `artifact`: what to upload (the pusher answers `done` with its id once the relay has it). */
 export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact };
@@ -40,7 +40,8 @@ export function runAction(action: QueuedAction, host: ActionHost, signal?: Abort
       case "fetch":
         return fetchArtifact(action, host, signal);
       case "steer":
-        host.remote.steer(inert(action.text.trim()));
+        // MA-1: `via`, so the Lead segment shows it as sent from the app.
+        host.remote.steer(inert(action.text.trim()), VIA);
         return { status: "done", message: "✓ sent to the lead" };
       case "order": {
         const problem = host.remote.order(action.child, inert(action.text.trim()), VIA);
@@ -73,7 +74,8 @@ async function fetchArtifact(action: Extract<QueuedAction, { kind: "fetch" }>, h
   if (!host.artifact) return { status: "rejected", message: "this Pi can't build artifacts" };
   const { what, child, commit, eventAt } = action;
   try {
-    const built = await host.artifact({ what, child, ...(commit ? { commit } : {}), ...(eventAt ? { eventAt } : {}) }, signal);
+    const spec = (what === "conversation" ? { what, ...(eventAt ? { eventAt } : {}) } : { what, child, ...(commit ? { commit } : {}), ...(eventAt ? { eventAt } : {}) }) as FetchSpec;
+    const built = await host.artifact(spec, signal);
     // Off, a reload or a revoke while it was built: nothing goes.
     if (signal?.aborted || !host.live()) return { status: "rejected", message: "this session stopped publishing to Telegram" };
     return "error" in built ? { status: "rejected", message: built.error } : { status: "done", message: "", artifact: built.artifact };

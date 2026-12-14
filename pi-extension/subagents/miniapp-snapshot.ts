@@ -1,12 +1,12 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type NeedsYou, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
 import { childRows, sortWidgetRows } from "./panel.ts";
 import { childReviews } from "./review.ts";
-import { redactSnapshot, redactText, REDACTED } from "../telegram/snapshot-redact.ts";
+import { redactSnapshot, redactText, redactThenCut, REDACTED } from "../telegram/snapshot-redact.ts";
 import type { RunningSubagent } from "./state.ts";
 
 /**
@@ -33,6 +33,11 @@ export function scrub(text: string, secrets: readonly string[] = [], max = TEXT_
   return line.length <= max ? line : `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
+/** MA-1: as `scrub`, but its lines kept (a message's Markdown): control characters other than newlines and tabs go. */
+export function scrubBlock(text: string, secrets: readonly (string | undefined)[] = [], max = TEXT_MAX): string {
+  return redactThenCut(stripVTControlCharacters(text).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, "").trim(), secrets, max);
+}
+
 export type SnapshotInput = {
   sessionId: string;
   /** The topic's title. */
@@ -49,6 +54,8 @@ export type SnapshotInput = {
   waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[]; child?: string; commit?: string }>;
   /** M2: the lead is in a turn (the app's message steers it) or idle (it starts one). */
   busy?: boolean;
+  /** MA-1: the conversation (miniapp-conversation.ts), oldest first: its last RECENT_MAX go as `lead.recent`. */
+  conversation?: readonly ConversationItem[];
   /** M2: the app may act (the session has Telegram input): needs-you items get their action descriptors. */
   actions?: boolean;
   /** rv-44: reports the review gate holds (not delivered yet), by child and sha, and when held: a pending review's report. */
@@ -125,7 +132,11 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     feed: input.events.slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
     unread: input.unread,
     needsYou,
-    ...(input.busy !== undefined ? { lead: { busy: input.busy } } : {}),
+    ...(input.busy !== undefined ? { lead: { busy: input.busy, ...(input.conversation?.length ? { recent: input.conversation.slice(-RECENT_MAX).map((item) => {
+      // rv-45 5: a cut preview says so: the app shows the whole text from the conversation artifact.
+      const whole = scrubBlock(item.text, input.secrets, Infinity);
+      return whole.length > RECENT_TEXT_MAX ? { ...item, text: scrubBlock(item.text, input.secrets, RECENT_TEXT_MAX), cut: true as const } : { ...item, text: whole };
+    }) } : {}) } } : {}),
   };
   // rv-40: every string again, whatever field it came from.
   snapshot = redactSnapshot(snapshot);

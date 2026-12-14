@@ -1,12 +1,13 @@
 # Telegram Mini App
 
-Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, each one's goal, switches, children and Feed, and a child's questions, reviews, order and branch. M2 acts: answer questions, approve launches, decide reviews, message the lead and order a child, with the TUI's own once-only paths (the first answer wins). It opens from the bot chat's **Flock** menu button and from the `📊 dashboard` button on each topic's pinned card. M3 brings rich views, built on the laptop on demand: a report's **diff**, the **report** itself and a child's **timeline**, with Telegram's BottomButton and SecondaryButton for the context action (decide a review from its report).
+Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, each one's goal, switches, children and Feed, and a child's questions, reviews, order and branch. M2 acts: answer questions, approve launches, decide reviews, message the lead and order a child, with the TUI's own once-only paths (the first answer wins). It opens from the bot chat's **Flock** menu button and from the `📊 dashboard` button on each topic's pinned card. M3 brings rich views, built on the laptop on demand: a report's **diff**, the **report** itself and a child's **timeline**, with Telegram's BottomButton and SecondaryButton for the context action (decide a review from its report). MA-1 shows the **lead conversation**: what the lead said and what you said to it, from anywhere, with the reply box below.
 
 - [How it works](#how-it-works)
 - [Setup](#setup)
 - [Relay API v1](#relay-api-v1)
 - [Actions (M2)](#actions-m2)
 - [Artifacts (M3)](#artifacts-m3)
+- [Lead conversation (MA-1)](#lead-conversation-ma-1)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -227,6 +228,34 @@ Shared types in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts) (`
   { "at": 1797…, "kind": "note", "title": "api ○ closed by you" } ] }        // kind: order | report | review | question | answer | note
 ```
 
+## Lead conversation (MA-1)
+
+Steering from the phone shouldn't be blind: a session's **Lead** segment shows the conversation with its lead, as chat bubbles, with the compose box below. It is built from the lead's session branch on the laptop; nothing new is stored on the relay.
+
+- **What it holds:** your messages, each with where you sent it (`TUI`, `Telegram`, `App`), and the lead's **completed reply of each turn** (an assistant message with `stopReason: "stop"`, its text only). Never tool calls or their output, thinking, the text between tool calls, an aborted or failed attempt, one Pi omitted from the model's context (a retried attempt: Pi's `context_edit` with no replacement), flock's own messages (reports, notes), or the system prompt. A context edit that replaces a message's content is shown as replaced.
+- **Only what you said (rv-45):** a user message goes only when a `flock-message-source` session entry vouches for it: `{ v: 1, source: "tui" | "telegram" | "miniapp", digest }`, a sha256 prefix of the text (not the text again), left at input time. The TUI's comes from Pi's `input` event (`source: "interactive"`), which sees the text as typed, before skill and template expansion; Telegram's and the app's from their `steer`. The stored message with the same digest gets that source, once. Anything else never leaves Pi: a `/skill:…` or prompt template's expansion (stored as the expanded text, so its digest doesn't match), flock's own prompts and other extensions' messages (`sendUserMessage`, no marker), injected messages, and history from before this version.
+- **The snapshot's last 3** (`lead.recent`, see [Snapshot v1](#snapshot-v1)): the segment opens on them at once; each text is redacted, then cut at 1500 characters (newlines kept), with `cut: true` when it was. The snapshot is pushed when a turn settles, so a reply reaches the app in about 2 s.
+- **The rest on demand:** a `fetch` action with `"what": "conversation"` (no child; `eventAt`: the items before that time, for `Load earlier`, a gap or a whole reply) builds a `conversation` artifact, as in [Artifacts (M3)](#artifacts-m3): the last 20 items, each redacted then cut at 8000 characters, at most 64 KB serialized as the relay gets it (the oldest go first); `truncated: true` when earlier ones exist.
+- **Redacted with the upload's own secrets (rv-45, every artifact kind):** the pusher hands the action the secrets its door cuts out by value (the relay secret, the bot token); the builder redacts with them before any cut, and measures the body as it will be sent. A report over the budget has its longest sections halved (`truncated: true`), a timeline drops its oldest items (`truncated: true`), a diff falls back to its stat.
+
+```jsonc
+{ "id": "<uuid>", "kind": "fetch", "what": "conversation", "eventAt": <ms> }    // eventAt optional
+
+{ "kind": "conversation", "truncated": true, "items": [
+  { "at": 1797…, "role": "user", "source": "telegram", "text": "yes, go" },
+  { "at": 1797…, "role": "lead", "text": "Launched `api` with order wo-3. …" } ] }   // source: tui | telegram | miniapp (user only)
+```
+
+| Lead | A reply arrives | Badge | Dark |
+| --- | --- | --- | --- |
+| ![Lead](img/miniapp-ma1-1-lead-light.jpg) | ![Reply](img/miniapp-ma1-2-reply-light.jpg) | ![Badge](img/miniapp-ma1-3-badge-light.jpg) | ![Dark](img/miniapp-ma1-4-lead-dark.jpg) |
+
+- **The segment:** first among the session's segments once there is a conversation (else last). A session opens on **Children** when something there waits on you, else on **Lead**. The lead's bubbles on the left, yours on the right with `You · Telegram`; a time stamp above a group after 10 min (or on a new day); the Markdown subset of the report view. It opens at the newest message; `Load earlier` fetches the 20 before.
+- **New replies** come with the snapshot: in the open segment they are appended (scrolled into view) with a soft haptic; elsewhere the segment's badge counts them by id (kept across updates, cleared when Lead is opened; in memory). A cut preview shows `Show full reply`, which fetches the page holding its whole text; a fetched text always wins over a preview.
+- **Missed turns (rv-45):** when the snapshot's last 3 are all newer than what the app has (it was away), it pages back from the latest until a page meets what it had (`Catching up on messages missed while away…`); a failed page is asked again from the same cursor by `Try again`.
+- **Compose:** the session's compose bar: `Steer the lead…` (`Steer`) while it works, `Message the lead…` (`Start a turn`) when idle. What you send shows at once as a grey bubble (`Sending…`, then `Sent · the lead gets it next`), tied to its action, until the stored message replaces it; a failed send turns it red with why (`Not sent: …`).
+- **Empty and errors:** `No conversation yet`; a failed fetch says why, with `Try again`. Fetched pages are kept in the app for 30 min.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -256,7 +285,8 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
     "since": 1797169990000,                       // M2: when it started waiting
     "action": { "ref": "api/q-2", "kind": "answer", "choices": ["v1", "v2"], "allowText": true }   // M2
   }],
-  "lead": { "busy": true }                        // M2
+  "lead": { "busy": true,                         // M2
+            "recent": [{ "at": 1797169990000, "role": "lead", "text": "Tests pass; lint is clean." }] }   // MA-1
 }
 ```
 
@@ -270,6 +300,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   - `needsYou[].since`: when it started waiting (ms): the question's event, or the dialog's opening.
   - `children[].canOrder`: the app may send it an order (a running child, not a gate reviewer).
   - `lead.busy`: the lead is in a turn, so a message steers it; idle, it starts a new turn.
+- MA-1, optional: `lead.recent`, the conversation's last 3 items, oldest first: `{ at, role: "lead" | "user", source?: "tui" | "telegram" | "miniapp", text, cut? }`, each text redacted, then cut at 1500 characters (`cut: true`), its lines kept ([Lead conversation](#lead-conversation-ma-1)).
 - M3, optional too: `children[].reportAt` (its latest report's event time, to fetch it) and, on a review decision, `needsYou[].child`, `commit` and `reportAt` (the commit up for review and its report).
 - What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential). rv-43: and every body Pi sends the relay (the snapshot, an action's result, any field to come) passes one door, `redactForRelay()` in the pusher's HTTP call, which cuts the bot token and the relay secret out by value and redacts every string, uncut, before the relay may cut it (`pi-extension/telegram/snapshot-redact.ts`):
   - **Assignments:** `NAME=value`, `NAME: value`, `"name": "value"`, `--name value` where NAME contains KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD, AUTH, CREDENTIAL, PRIVATE, SESSION, COOKIE or BEARER (any case): the value becomes `‹redacted›`. Code that only says where a secret comes from stays: a call (`getToken()`, `this.vault.read()`) or a dotted identifier path (`process.env.API_TOKEN`, `config.token`) with no random-looking part; a quoted value or a bare one (`API_KEY=abcdefghijklmnop`) is still redacted.
@@ -294,12 +325,13 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | An action replayed or doubled (M2) | The app's `id` is the idempotency key: the same id is queued once, and its first result counts; the app's Retry of a POST whose answer was lost sends the same id and body. An action past its 2 min is neither handed out by the relay nor run by Pi (its own clock, a 5 s margin): it expires instead of running late. |
 | Too many actions, or huge ones (M2) | 30 a minute per user, texts ≤ 4000, bodies ≤ 16 KB; only while the session is online (`409` otherwise). |
 | An action does more than the TUI would (M2) | It goes through the same RemoteActions as Telegram's input, with TG-5's fences: only while publishing, only under the session's pairing, the first answer wins, nothing runs after `off`, a reload, a quit or a revoke, and the user's text is made inert (`[orchestrator …` and `__SUBAGENT_DONE_` can't pass for flock's own). |
+| What the conversation could leak (MA-1) | Only messages vouched for as yours at input time (never a skill's or template's expansion, flock's prompts or injected text) and the lead's completed replies: no tool calls, tool output, thinking, failed or aborted attempts, or system prompt, and no file contents beyond what the lead wrote in its reply. Each text is redacted with the upload's own secrets, then cut, and passes `redactForRelay()` on the way out; a source marker holds a digest, not the text. |
 | What an artifact could leak (M3) | Built only for this session's own children, commits of their own reports and reports in its own log (Pi never runs git on a sha the app made up), with the hardened git; uploaded through `redactForRelay()` like every body (credentials redacted per diff line, local paths reduced); kept 10 min in memory, 20 MB at most, read with initData only. |
 | Destructive taps (M2) | Declining a launch, skipping a review and stopping the lead ask first (`showConfirm`). |
 
 ## The app
 
-Calm and native: Telegram's theme (light and dark, live), one accent (the theme's button colour), a short type scale, 44 px targets, the flock's state colours only next to a word. Bottom tabs **Needs you** · **Sessions** · **Feed**; a session opens with segments **Children** · **Goal** · **Feed**.
+Calm and native: Telegram's theme (light and dark, live), one accent (the theme's button colour), a short type scale, 44 px targets, the flock's state colours only next to a word. Bottom tabs **Needs you** · **Sessions** · **Feed**; a session opens with segments **Children** · **Goal** · **Feed**, and **Lead** (MA-1: first once there is a conversation).
 
 | Needs you | Answered | Compose |
 | --- | --- | --- |
@@ -315,7 +347,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 55 KB minified (19 KB gzip), `app.css` 24 KB (6 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 64 KB minified (22 KB gzip), `app.css` 26 KB (6 KB gzip).
 
 ### M3 views
 
@@ -340,6 +372,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/server.ts` | The relay: routes, auth, store, limits, SSE, static files, headers, log. |
 | `miniapp/relay/main.ts` | Its entry point (env). |
 | `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
+| `pi-extension/subagents/miniapp-conversation.ts` | MA-1: `conversationItems` (the branch's user messages with their source, the lead's final texts), `conversationArtifact`, the source marker. |
 | `pi-extension/subagents/miniapp-artifacts.ts` | M3: `buildArtifact` (checked against Pi's own records), `parseUnifiedDiff`, `parseNumstat`, `reportSections`, the timeline. |
 | `miniapp/build.mjs` | esbuild: `dist/web/` and `dist/relay.mjs` (Node ≥ 20). `npm run build:miniapp`. |
 | `pi-extension/subagents/miniapp-snapshot.ts` | Builds the Snapshot from the panel's rows, the goal and the event log, and scrubs it. |
