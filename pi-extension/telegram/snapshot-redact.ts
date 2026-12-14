@@ -15,8 +15,23 @@ import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
  */
 
 export const REDACTED = "‹redacted›";
+
+/**
+ * rv-56: text a terminal would interpret, made plain, its payloads gone with their sequences (Node's
+ * stripVTControlCharacters leaves an OSC's text, a title or an OSC 52 clipboard payload): OSC (`ESC ]`, C1 `\x9d`) to
+ * BEL or ST; DCS, SOS, PM and APC (`ESC P X ^ _`, C1 `\x90 \x98 \x9e \x9f`) to ST (one unterminated runs to the
+ * line's end); CSI (`ESC [`, C1 `\x9b`); the other escapes; then every C0 and C1 control but tab and newline. Linear.
+ */
+const STRING_SEQUENCE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?/g;
+const CSI = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?/g;
+const ESCAPE = /\x1b[ -/]*[0-~]?/g;
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+export const stripTerminal = (text: string) => text.replace(STRING_SEQUENCE, "").replace(CSI, "").replace(ESCAPE, "").replace(CONTROLS, "");
 const NAMES = "KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|AUTH|CREDENTIAL|PRIVATE|SESSION|COOKIE|BEARER";
 const NAME = String.raw`[A-Za-z0-9_.-]*(?:${NAMES})[A-Za-z0-9_.-]*`;
+/** rv-56: an identifier run, and a secret word within one (searched lazily, inside the run only). */
+const RUN = "[A-Za-z0-9_.-]+";
+const NAME_IN_RUN = String.raw`[A-Za-z0-9_.-]*?(?:${NAMES})`;
 /**
  * A value: quoted (to its closing quote, escapes such as `\"`, `\'` and `\\` included, or to the end when cut), else
  * up to a separator; an auth scheme goes with it.
@@ -37,8 +52,11 @@ const looksRandom = (run: string) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /
 const RULES: Array<[RegExp, string | ((match: string, ...groups: string[]) => string)]> = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, `${REDACTED} private key`],
   // scheme://user:pass@host
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
-  [new RegExp(String.raw`(["']?)(${NAME})\1(\s*[:=]\s*)(${VALUE})`, "gi"), (_match, quote, name, sep, value) => `${quote}${name}${quote}${sep}${quoted(value)}`],
+  // rv-56: one try per scheme-like run (none just before it), not one per word boundary: linear.
+  [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
+  // rv-56: linear: one try per identifier run (it starts after none), the run taken whole (a lookahead and its
+  // backreference: no backtracking into it), a secret word somewhere in it; was quadratic on a long run of letters.
+  [new RegExp(String.raw`(?<![A-Za-z0-9_.-])(["']?)(?=${NAME_IN_RUN})(?=(${RUN}))\2\1(\s*[:=]\s*)(${VALUE})`, "gi"), (_match, quote, name, sep, value) => `${quote}${name}${quote}${sep}${quoted(value)}`],
   [new RegExp(String.raw`(?<![\w-])(--?${NAME})\s+(?!-)(${VALUE})`, "gi"), (_match, flag, value) => `${flag} ${quoted(value)}`],
   [/\bBearer\s+[^\s,;]+/gi, `Bearer ${REDACTED}`],
   [/\bsk-[A-Za-z0-9_-]{8,}/g, REDACTED],

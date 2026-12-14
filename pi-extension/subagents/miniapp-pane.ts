@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
 import type { PaneArtifact } from "../../miniapp/shared/snapshot.ts";
-import { redactThenCut, relayBytes } from "../telegram/snapshot-redact.ts";
+import { redactThenCut, relayBytes, stripTerminal } from "../telegram/snapshot-redact.ts";
 
 /**
  * MA-11: Peek: a child's pane, its last PANE_LINES lines, captured when the app asks (never polled), plain, redacted
@@ -22,7 +21,8 @@ export const capturePane = (args: string[]) => new Promise<string>((resolve, rej
 
 /** The artifact: plain lines (trailing blanks dropped), redacted as a whole (a key over several lines too), then fitted. */
 export function paneArtifact(child: string, text: string, at: number, secrets: readonly (string | undefined)[]): PaneArtifact {
-  const plain = stripVTControlCharacters(text).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, "");
+  // rv-56: whole terminal sequences go (an OSC title or clipboard payload, a DCS or APC string), then the controls.
+  const plain = stripTerminal(text.replace(/\r\n?/g, "\n"));
   const lines = redactThenCut(plain, secrets).split("\n");
   while (lines.length && !lines.at(-1)!.trim()) lines.pop();
   let artifact: PaneArtifact = { kind: "pane", child, at, lines };

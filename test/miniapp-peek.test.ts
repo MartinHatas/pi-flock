@@ -21,11 +21,11 @@ const activity = (over: Record<string, unknown> = {}) => ({ version: 1, runningC
 describe("MA-11: the snapshot's activity", () => {
   it("a tool and since it started; a line of what it writes (plain, redacted, ≤ 200); idle since; none without activity", () => {
     assert.deepEqual(snapshotActivity(activity({ toolActive: true, toolName: "bash", toolStartedAt: NOW - 42_000, activeScope: "tool" })), { tool: "bash", since: NOW - 42_000 });
-    const writing = snapshotActivity(activity({ activeScope: "streaming", activeSince: NOW - 5_000, lastText: `\x1b[31mDone\x1b[0m: wrote /Users/mahatas/secret-repo/src/x.ts with token=${FAKE.github} ${"x".repeat(400)}` }), ["my-own-secret-value"])!;
+    const writing = snapshotActivity(activity({ activeScope: "streaming", activeSince: NOW - 5_000, lastText: `${"x ".repeat(200)}\x1b[31mDone\x1b[0m: wrote /Users/mahatas/secret-repo/src/x.ts with token=${FAKE.github}` }), ["my-own-secret-value"])!;
     assert.equal(writing.since, NOW - 5_000);
     assert.ok(writing.line!.length <= 200, String(writing.line!.length));
     assert.ok(!writing.line!.includes("\x1b") && !writing.line!.includes(FAKE.github) && !writing.line!.includes("/Users/mahatas"), writing.line);
-    assert.match(writing.line!, /^Done: wrote …\/x\.ts with token=‹redacted›/);
+    assert.match(writing.line!, /^…[x ]+Done: wrote …\/x\.ts with token=‹redacted›$/);
     assert.deepEqual(snapshotActivity(activity({ phase: "waiting", agentActive: false, turnActive: false, waitingSince: NOW - 180_000 })), { since: NOW - 180_000 });
     assert.equal(snapshotActivity(undefined), undefined);
     // In the built snapshot, per child.

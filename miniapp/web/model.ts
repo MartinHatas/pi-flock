@@ -962,10 +962,16 @@ export function activityLine(activity: ChildActivity | undefined, now: number): 
   return { text, ...(activity.since ? { since: activity.since, elapsed: shortSpan(now - activity.since) } : {}) };
 }
 
-export type PeekView = { state: "loading" } | { state: "error"; text: string } | { state: "shown"; lines: string[]; captured: string; truncated: boolean; banner: string };
-/** The Peek view: loading, why it failed, or the pane with when it was captured and the warning that stays. */
-export function peekView(artifact: PaneArtifact | undefined, error: string | undefined, now: number): PeekView {
+type PeekShown = { lines: string[]; captured: string; truncated: boolean; banner: string };
+export type PeekView = { state: "loading" } | { state: "error"; text: string } | ({ state: "shown" } & PeekShown) | ({ state: "expired"; note: string } & PeekShown);
+/**
+ * The Peek view: loading, why it failed, or the pane with when it was captured and the warning that stays. rv-56: a
+ * capture that expired while shown stays, marked: only a tap captures again.
+ */
+export function peekView(artifact: PaneArtifact | undefined, error: string | undefined, now: number, expired?: PaneArtifact): PeekView {
   if (error) return { state: "error", text: error };
-  if (!artifact) return { state: "loading" };
-  return { state: "shown", lines: artifact.lines, captured: `captured ${shortSpan(now - artifact.at)} ago`, truncated: !!artifact.truncated, banner: "May contain sensitive output: redacted, not stored." };
+  const pane = artifact ?? expired;
+  if (!pane) return { state: "loading" };
+  const shown = { lines: pane.lines, captured: `captured ${shortSpan(now - pane.at)} ago`, truncated: !!pane.truncated, banner: "May contain sensitive output: redacted, not stored." };
+  return artifact ? { state: "shown", ...shown } : { state: "expired", ...shown, note: "expired: tap Refresh" };
 }

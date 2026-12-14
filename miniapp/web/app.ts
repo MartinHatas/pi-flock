@@ -492,7 +492,8 @@ function artifactFor<T extends Artifact>(sessionId: string, spec: Spec): { artif
   const key = specKey(sessionId, spec);
   const artifact = store.get(key, spec.what) as T | undefined;
   if (artifact) return { artifact, key };
-  if (!actions.tracked.has(key) && !store.error(key) && summaryOf(sessionId)?.online && state.network) {
+  // rv-56: a pane only when a tap asked for it (store.take), never because the view redrew.
+  if (!actions.tracked.has(key) && !store.error(key) && summaryOf(sessionId)?.online && state.network && store.take(key, spec.what)) {
     // Not from inside a render: right after it.
     setTimeout(() => {
       if (!actions.tracked.has(key) && !store.error(key)) void actions.send(key, sessionId, fetchBody(spec), spec.what);
@@ -1702,13 +1703,19 @@ const diffPrefs = { wrap: false, size: 12 };
 // ── MA-11: Peek (model.ts peekView): a child's pane as captured on request; text size and wrap as in the diff ──
 function peekScreen(route: Extract<Route, { view: "peek" }>): HTMLElement[] {
   const spec: Spec = { what: "pane", child: route.child };
+  const asked = store.wants(specKey(route.id, spec));
   const { artifact, key } = artifactFor<PaneArtifact>(route.id, spec);
+  const expired = artifact || actions.tracked.has(key) ? undefined : store.expired(key) as PaneArtifact | undefined;
   const banner = h("div", { class: "banner banner-warn", role: "note", "data-key": "sensitive" }, "⚠️ May contain sensitive output (what a tool printed): redacted, not stored.");
-  if (!artifact) return [header(`Peek · ${route.child}`), (networkBanner(route.id) ?? offlineBanner(route.id))!, banner, fetching(route.id, spec, key, 6)].filter(Boolean) as HTMLElement[];
-  const view = peekView(artifact, undefined, Date.now());
-  if (view.state !== "shown") return [header(`Peek · ${route.child}`)];
+  const pane = artifact ?? expired;
+  // rv-56: nothing asked (back here without a tap: history, a reload): a capture waits for one.
+  const idle = !pane && !asked && !actions.tracked.has(key) && !store.error(key);
+  if (idle) return [header(`Peek · ${route.child}`), banner, emptyState("👁", "Not captured", "A capture is taken only when you ask.", h("button", { class: "btn btn-primary", "data-act": "peek-refresh" }, "Capture now"))];
+  if (!pane) return [header(`Peek · ${route.child}`), (networkBanner(route.id) ?? offlineBanner(route.id))!, banner, fetching(route.id, spec, key, 6)].filter(Boolean) as HTMLElement[];
+  const view = peekView(artifact, undefined, Date.now(), expired);
+  if (view.state !== "shown" && view.state !== "expired") return [header(`Peek · ${route.child}`)];
   return [
-    header(`Peek · ${route.child}`, ["captured ", h("span", { "data-ago": String(artifact.at) }, ago(artifact.at, Date.now())), view.truncated ? " · its oldest lines left out" : ""]),
+    header(`Peek · ${route.child}`, ["captured ", h("span", { "data-ago": String(pane.at) }, ago(pane.at, Date.now())), view.truncated ? " · its oldest lines left out" : "", view.state === "expired" ? ` · ${view.note}` : ""]),
     (networkBanner(route.id) ?? offlineBanner(route.id))!,
     banner,
     h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
@@ -1716,7 +1723,7 @@ function peekScreen(route: Extract<Route, { view: "peek" }>): HTMLElement[] {
       h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
       h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
       h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "1", "aria-label": "Larger text", disabled: diffPrefs.size >= 18 }, "A+")),
-    h("pre", { class: `card pane-view mono${diffPrefs.wrap ? " wrap" : ""}`, "aria-label": `${route.child}'s pane`, "data-key": `pane-${artifact.at}` }, view.lines.length ? view.lines.join("\n") : "(empty)"),
+    h("pre", { class: `card pane-view mono${diffPrefs.wrap ? " wrap" : ""}${view.state === "expired" ? " expired" : ""}`, "aria-label": `${route.child}'s pane`, "data-key": `pane-${pane.at}` }, view.lines.length ? view.lines.join("\n") : "(empty)"),
   ].filter(Boolean) as HTMLElement[];
 }
 
@@ -2157,7 +2164,10 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
-  "open-peek": (el) => go({ view: "peek", id: el.dataset.id!, child: el.dataset.child! }),
+  "open-peek": (el) => {
+    store.ask(specKey(el.dataset.id!, { what: "pane", child: el.dataset.child! }));
+    go({ view: "peek", id: el.dataset.id!, child: el.dataset.child! });
+  },
   // MA-11: a new capture: the one shown goes, the view asks Pi again (never on its own).
   "peek-refresh": () => {
     const route = top();

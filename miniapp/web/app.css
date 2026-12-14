@@ -574,3 +574,4 @@ ol.md-list { list-style: decimal; }
 .activity-line { margin: 4px 0 0; font-size: 14px; color: var(--sub); overflow-wrap: anywhere; }
 .pane-view { margin: 0; padding: 12px; font-size: var(--diff-size, 12px); line-height: 1.4; overflow-x: auto; white-space: pre; }
 .pane-view.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pane-view.expired { opacity: .55; }
