@@ -158,3 +158,158 @@ describe("MA-9: the app's Settings › Flock", () => {
     assert.match(settingConfirmText("telegram", "off", "x".repeat(300)), /⚠️ This session stops publishing/);
   });
 });
+
+describe("rv-54: telegram off lands whole; a stopped session takes no actions; Retry asks again; any rounds show", () => {
+  type Log = string[];
+  /** A relay double: PUTs (optionally held), result POSTs (optionally failing), and what each PUT carried. */
+  function relayDouble(opts: { holdPut?: (n: number) => boolean; resultFails?: boolean; hangFinal?: boolean }) {
+    const log: Log = [];
+    const bodies: any[] = [];
+    let puts = 0;
+    let served = false;
+    const held: Array<() => void> = [];
+    const fetch = (async (url: string | URL, init?: RequestInit) => {
+      const path = String(url);
+      if (path.includes("/actions?wait=")) {
+        if (served) return new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ actions: [] }), { status: 200 })), 50));
+        served = true;
+        // The setting arrives while a snapshot PUT is still on its way.
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return new Response(JSON.stringify({ actions: [action({ kind: "setting", name: "telegram", value: "off" })] }), { status: 200 });
+      }
+      if (path.includes("/result")) {
+        log.push("result");
+        return new Response(null, { status: opts.resultFails ? 500 : 204 });
+      }
+      const n = ++puts;
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      log.push(`PUT ${n} sent${body.accepting === false ? " (final)" : ""}`);
+      if (opts.holdPut?.(n) || (opts.hangFinal && body.accepting === false)) {
+        await new Promise<void>((resolve, reject) => {
+          held.push(resolve);
+          init?.signal?.addEventListener("abort", () => (log.push(`PUT ${n} aborted`), reject(new Error("aborted"))));
+        });
+      }
+      log.push(`PUT ${n} landed`);
+      return new Response(null, { status: 204 });
+    }) as typeof globalThis.fetch;
+    return { log, bodies, fetch, release: () => held.splice(0).forEach((resolve) => resolve()) };
+  }
+  const final = (snapshot: any) => ({ ...snapshot, switches: { ...snapshot.switches, telegram: "off" }, accepting: false });
+  function pusherWith(relay: ReturnType<typeof relayDouble>, log: Log, quitMs?: number) {
+    let n = 0;
+    return new MiniAppPusher({
+      url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => fixtureSnapshot("lead-1", { unread: n++ }), secret: async () => "relay-secret-for-tests-0123456789", fetch: relay.fetch,
+      everyMs: 0, keepaliveMs: 60_000, ...(quitMs ? { quitMs, deleteReserveMs: 0 } : {}),
+      actions: { run: () => ({ status: "done", message: "✓ telegram off", after: () => void log.push("after"), final }), waitSec: 1 },
+    });
+  }
+
+  it("1+2: the result acked, the PUT on its way landed, then the final snapshot (off, accepting:false), then `after`", async () => {
+    const relay = relayDouble({ holdPut: (n) => n === 1 });
+    const pusher = pusherWith(relay, relay.log);
+    pusher.start();
+    await until(() => relay.log.includes("result"), 3_000, "the result");
+    setTimeout(() => relay.release(), 100);
+    await until(() => relay.log.includes("after"), 3_000, "after");
+    pusher.stop();
+    const tail = relay.log.slice(relay.log.indexOf("result"));
+    assert.ok(tail.indexOf("PUT 1 landed") < tail.findIndex((line) => line.endsWith("(final)")), relay.log.join(" | "));
+    assert.deepEqual(tail.slice(-3), [tail.at(-3)!, tail.at(-2)!, "after"]);
+    assert.match(tail.at(-3)!, /\(final\)$/);
+    assert.match(tail.at(-2)!, /landed$/);
+    const last = relay.bodies.at(-1);
+    assert.deepEqual([last.switches.telegram, last.accepting], ["off", false]);
+  });
+
+  it("1: bounded: a relay that hangs the final PUT still gets `after` within the deadline; a result that wasn't acked runs nothing", async () => {
+    const hung = relayDouble({ hangFinal: true });
+    const pusher = pusherWith(hung, hung.log, 400);
+    const started = Date.now();
+    pusher.start();
+    await until(() => hung.log.includes("after"), 3_000, "after");
+    pusher.stop();
+    assert.ok(Date.now() - started < 1_500, `${Date.now() - started} ms`);
+    assert.ok(hung.log.some((line) => /aborted$/.test(line)), hung.log.join(" | "));
+    const failing = relayDouble({ resultFails: true });
+    const other = pusherWith(failing, failing.log);
+    other.start();
+    await until(() => failing.log.includes("result"), 3_000, "the result");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    other.stop();
+    assert.ok(!failing.log.includes("after"), "not acked: telegram stays on (the action then expires in the app)");
+  });
+
+  it("2: Pi's telegram off: the final state it hands the pusher says off and takes no actions", async () => {
+    const pi = createMockExtensionApi();
+    pi.api.getActiveTools = () => ["subagent"];
+    const index = await import("../pi-extension/subagents/index.ts");
+    index.default(pi.api);
+    pi.startSession();
+    const ctx: any = { ...pi.lead.ctx, hasUI: true };
+    const off = index.__test__.telegramRemote()!(ctx).setting!("telegram", "off");
+    const snap = index.__test__.miniAppSnapshot()!(ctx);
+    const last = off.final!(snap);
+    assert.deepEqual([last.switches.telegram, last.accepting], ["off", false]);
+    pi.fire("session_shutdown", { reason: "reload" });
+  });
+
+  it("2: the relay refuses actions (409) while the session's snapshot takes none; a later one taking them again lifts it", async () => {
+    const { createHash } = await import("node:crypto");
+    const { createRelay } = await import("../miniapp/relay/server.ts");
+    const { BOT_ID, initData, publicKey, T0 } = await import("./miniapp-fixtures.ts");
+    const SECRET = "s3cr3t-relay-token";
+    const relay = createRelay({ secretSha256: createHash("sha256").update(SECRET).digest("hex"), botId: BOT_ID, allowedUserId: USER, publicKey, now: () => T0, log: () => {}, sweepMs: 60_000 });
+    await new Promise<void>((resolve) => relay.server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(relay.server.address() as import("node:net").AddressInfo).port}`;
+    try {
+      const put = (body: object) => fetch(`${base}/api/v1/pi/sessions/lead-1`, { method: "PUT", headers: { authorization: `Bearer ${SECRET}` }, body: JSON.stringify(body) });
+      const act = (id: string) => fetch(`${base}/api/v1/app/sessions/lead-1/actions`, { method: "POST", headers: { "x-telegram-init-data": initData({ authDate: Math.floor(T0 / 1000) - 60 }), "content-type": "application/json" }, body: JSON.stringify({ id, kind: "stop" }) });
+      assert.equal((await put({ ...fixtureSnapshot("lead-1"), accepting: false })).status, 204);
+      const refused = await act("00000000-0000-4000-8000-000000000001");
+      assert.equal(refused.status, 409);
+      assert.deepEqual(await refused.json(), { error: "this session stopped publishing" });
+      assert.equal((await put(fixtureSnapshot("lead-1", { unread: 3 }))).status, 204);
+      assert.equal((await act("00000000-0000-4000-8000-000000000002")).status, 202);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("2: the app: a session that stopped publishing is read-only, says how to turn it on, and never offers On", async () => {
+    const { actBlocked, composeView } = await import("../miniapp/web/model.ts");
+    const stopped = fixtureSnapshot("s1", { accepting: false, switches: { flock: true, autospawn: false, autoclose: true, review: "ask", telegram: "off", rounds: "2", emoji: true } } as any);
+    const rows = flockSettingsView(stopped);
+    assert.ok(rows.every((row) => row.disabled === "Publishing is off: turn it on in the TUI with /fl telegram on"), JSON.stringify(rows.map((row) => row.disabled)));
+    assert.equal(rows.find((row) => row.name === "telegram")!.value, "off");
+    assert.equal(actBlocked(true, true, false), "Publishing is off: turn it on in the TUI with /fl telegram on");
+    assert.equal(composeView({ kind: "steer" }, "hi", { online: true, network: true, accepting: false }).canSend, false);
+    // An online snapshot that says off (no publisher to serve it): the same.
+    const off = flockSettingsView(fixtureSnapshot("s1", { switches: { flock: true, autospawn: false, autoclose: true, review: "ask", telegram: "off" } }));
+    assert.equal(off.find((row) => row.name === "telegram")!.disabled, "Publishing is off: turn it on in the TUI with /fl telegram on");
+  });
+
+  it("3: Retry of a setting asks its first confirm again, warning and all (a confirm, no second factor)", async () => {
+    const { retryCheck } = await import("../miniapp/web/guard.ts");
+    const asked: string[] = [];
+    const original = { confirm: settingConfirmText("review", "off", "TG-7"), reason: "review off" };
+    const passed = await retryCheck({ kind: "setting", name: "review", value: "off" }, { said: "review off", guard: original }, {
+      confirm: async (text) => (asked.push(text), true), guard: async () => { throw new Error("no second factor for settings"); },
+    });
+    assert.equal(passed, true);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /^Try again\? Set review to off for TG-7\?[\s\S]*⚠️ Done work reaches the lead unreviewed\.$/);
+    assert.equal(await retryCheck({ kind: "setting", name: "review", value: "off" }, { said: "review off", guard: original }, { confirm: async () => false, guard: async () => true }), false);
+    // Other kinds keep the guard.
+    let guarded = "";
+    await retryCheck({ kind: "stop" }, { said: "stop" }, { confirm: async () => true, guard: async (kind) => ((guarded = kind), true) });
+    assert.equal(guarded, "stop");
+  });
+
+  it("4: a cap set in the TUI beyond the app's choices (rounds 10) still shows", () => {
+    const row = flockSettingsView(fixtureSnapshot("s1", { switches: { flock: true, autospawn: false, autoclose: true, review: "ask", telegram: "on", rounds: "10" } as any })).find((item) => item.name === "rounds")!;
+    assert.equal(row.value, "10");
+    assert.equal(row.current, "now 10 (set in the TUI)");
+  });
+});

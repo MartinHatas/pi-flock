@@ -1710,9 +1710,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         : name === "rounds" ? roundsText(reviewGate.maxRounds) : name === "emoji" ? onOff(emojiOn()) : onOff(telegramIndicator() !== "off");
       if (current() === value) return { status: "already", message: `${name} is already ${value}` };
       if (name === "telegram") {
-        return value === "off"
-          ? { status: "done", message: "✓ telegram off: this session stops publishing (its live updates and actions stop)", after: () => void flockHost.telegram(ctx, "off") }
-          : { status: "done", message: "✓ telegram on", after: () => void flockHost.telegram(ctx, "on") };
+        // rv-54: on is the TUI's (no publisher serves the app while it's off). Off: the last snapshot says off and takes no actions.
+        if (value === "on") return { status: "rejected", message: "Publishing is turned on in the TUI: /fl telegram on" };
+        return {
+          status: "done", message: "✓ telegram off: this session stops publishing (its live updates and actions stop)",
+          final: (snapshot) => ({ ...snapshot, switches: { ...snapshot.switches, telegram: "off" }, accepting: false }),
+          after: () => void flockHost.telegram(ctx, "off"),
+        };
       }
       // The setter's own words are the reason when it refuses (flock mode off, …).
       const said: string[] = [];

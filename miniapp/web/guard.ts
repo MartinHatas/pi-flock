@@ -149,3 +149,12 @@ export async function secondFactor(kind: string, texts: { confirm: string; reaso
   if (risky) return HOLD_KINDS.has(kind) ? ((await deps.hold(texts.reason)) ? "hold" : false) : "confirm";
   return (await deps.confirm(texts.confirm)) ? "confirm" : false;
 }
+
+/**
+ * rv-54: what a failed action's Retry asks, as the policy is now: a setting its first confirm again (warning and all;
+ * a confirm only, as the first time), every other kind the guard (rv-50).
+ */
+export async function retryCheck(body: { kind: string; child?: string; yes?: boolean }, tracked: { said: string; guard?: GuardTexts }, deps: { confirm(text: string): Promise<boolean>; guard(kind: string, confirm: string, reason: string): Promise<boolean> }): Promise<boolean> {
+  const texts = retryTexts(body, tracked.said, tracked.guard);
+  return body.kind === "setting" ? deps.confirm(texts.confirm) : deps.guard(guardKind(body), texts.confirm, texts.reason);
+}

@@ -435,6 +435,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const stored = sessions.get(sessionId);
     if (!stored) return json(res, 404, { error: "not found" });
     if (now() - stored.receivedAt > ONLINE_MS) return json(res, 409, { error: "the session is offline" });
+    // rv-54: its last snapshot said publishing ended (telegram off): nobody takes actions there.
+    if (stored.snapshot.accepting === false) return json(res, 409, { error: "this session stopped publishing" });
     const raw = await readBody(req, ACTION_BODY_MAX);
     if (raw === undefined) return tooLarge(req, res);
     const body = parse(raw);

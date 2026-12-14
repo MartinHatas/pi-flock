@@ -279,17 +279,22 @@ export type NeedsCard = {
 };
 
 /** Why acting is off right now (both are explained on the card or the compose bar), or undefined. */
-export function actBlocked(online: boolean, network: boolean): string | undefined {
+/** rv-54: a session that stopped publishing (telegram off) takes no actions; it is turned back on in the TUI. */
+export const PUBLISHING_OFF = "Publishing is off: turn it on in the TUI with /fl telegram on";
+export function actBlocked(online: boolean, network: boolean, accepting = true): string | undefined {
   if (!network) return "No connection to the relay: actions are off until it's back.";
   if (!online) return "Pi is offline: actions are off until the session is back.";
+  if (!accepting) return PUBLISHING_OFF;
   return undefined;
 }
+/** rv-54: it takes actions: not its last snapshot before publishing ended, nor one that says publishing is off. */
+export const takesActions = (snapshot: Pick<Snapshot, "accepting" | "switches"> | undefined) => !snapshot || (snapshot.accepting !== false && snapshot.switches?.telegram !== "off");
 
 /** Every needs-you item of every session, oldest waiting first; offline sessions' items are listed but can't be acted on. */
 export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, now: number, network = true): NeedsCard[] {
   const cards = sessions.flatMap(({ summary, snapshot }) => (snapshot?.needsYou ?? []).map((item, i) => {
     const { icon, label } = NEEDS_LABEL[item.kind] ?? { icon: "🙋", label: "Needs you" };
-    const blocked = item.action ? actBlocked(summary.online, network) : undefined;
+    const blocked = item.action ? actBlocked(summary.online, network, takesActions(snapshot)) : undefined;
     return {
       key: `${summary.sessionId}:${item.action?.ref ?? `${item.kind}-${i}`}`, sessionId: summary.sessionId, session: summary.title, online: summary.online, icon, label,
       // A dialog's text opens with its own emoji (`🛂 Launch …`); the card shows the kind's already.
@@ -352,10 +357,10 @@ export type ComposeTarget = { kind: "steer" } | { kind: "order"; child: string }
 export type ComposeView = { title: string; label: string; placeholder: string; canSend: boolean; reason?: string; count: string; over: boolean };
 
 /** The compose sheet: its title and button by target (steer vs new turn from `busy`), and whether it may send. */
-export function composeView(target: ComposeTarget, text: string, { busy, online, network }: { busy?: boolean; online: boolean; network: boolean }): ComposeView {
+export function composeView(target: ComposeTarget, text: string, { busy, online, network, accepting = true }: { busy?: boolean; online: boolean; network: boolean; accepting?: boolean }): ComposeView {
   const trimmed = text.trim();
   const over = text.length > ACTION_TEXT_MAX;
-  const reason = (target.kind === "comment" ? undefined : actBlocked(online, network)) ?? (over ? `At most ${ACTION_TEXT_MAX} characters.` : undefined);
+  const reason = (target.kind === "comment" ? undefined : actBlocked(online, network, accepting)) ?? (over ? `At most ${ACTION_TEXT_MAX} characters.` : undefined);
   const base = { canSend: !reason && trimmed.length > 0, ...(reason ? { reason } : {}), count: `${text.length}/${ACTION_TEXT_MAX}`, over };
   if (target.kind === "order") return { title: `Order ${target.child}`, label: "Send order", placeholder: `What should ${target.child} do next?`, ...base };
   if (target.kind === "answer") return { title: "Your answer", label: "Send answer", placeholder: "Type your answer", ...base };
@@ -851,7 +856,8 @@ export function healthView(input: {
 
 // ── MA-9: Settings › Flock (a session's switches, as its snapshot says) ──
 
-export type FlockSettingRow = { name: SettingName; label: string; kind: "toggle" | "choice"; value?: string; options: readonly string[]; disabled?: string; hint: string };
+/** rv-54 `current`: a value set in the TUI beyond the app's choices (`now 10 (set in the TUI)`). */
+export type FlockSettingRow = { name: SettingName; label: string; kind: "toggle" | "choice"; value?: string; options: readonly string[]; disabled?: string; hint: string; current?: string };
 const SETTING_TEXT: Record<SettingName, { label: string; hint: string }> = {
   autospawn: { label: "Autospawn", hint: "Launches skip the approval preview (the app's launch requests still ask)." },
   autoclose: { label: "Autoclose", hint: "A child closes once it reports done." },
@@ -861,8 +867,10 @@ const SETTING_TEXT: Record<SettingName, { label: string; hint: string }> = {
   telegram: { label: "Telegram publishing", hint: "This session's topic and this app's live view of it." },
 };
 /** The rows, each with the snapshot's value (undefined: an older Pi doesn't say: shown as unknown, never guessed). */
-export function flockSettingsView(snapshot: Pick<Snapshot, "switches">): FlockSettingRow[] {
+export function flockSettingsView(snapshot: Pick<Snapshot, "switches" | "accepting">): FlockSettingRow[] {
   const sw = snapshot.switches;
+  // rv-54: publishing off (or its last snapshot): read-only, and never an On (no publisher would take it).
+  const stopped = takesActions(snapshot) ? undefined : PUBLISHING_OFF;
   const onOff = (on: boolean | undefined) => (on === undefined ? undefined : on ? "on" : "off");
   const needsFlock = sw.flock ? undefined : "flock is off in this session: /fl on in the lead first";
   const value: Record<SettingName, string | undefined> = {
@@ -872,7 +880,8 @@ export function flockSettingsView(snapshot: Pick<Snapshot, "switches">): FlockSe
   return (Object.keys(SETTING_VALUES) as SettingName[]).map((name) => ({
     name, ...SETTING_TEXT[name], kind: SETTING_VALUES[name].length === 2 && SETTING_VALUES[name][0] === "on" ? "toggle" : "choice",
     value: value[name], options: SETTING_VALUES[name],
-    ...(needsFlock && (name === "autospawn" || name === "review" || name === "rounds") ? { disabled: needsFlock } : {}),
+    ...(value[name] !== undefined && !(SETTING_VALUES[name] as readonly string[]).includes(value[name]!) ? { current: `now ${value[name]} (set in the TUI)` } : {}),
+    ...(stopped ? { disabled: stopped } : needsFlock && (name === "autospawn" || name === "review" || name === "rounds") ? { disabled: needsFlock } : {}),
   }));
 }
 

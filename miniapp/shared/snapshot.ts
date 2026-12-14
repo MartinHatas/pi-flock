@@ -108,6 +108,8 @@ export type Snapshot = {
   pi?: PiInfo;
   /** MA-8: what the app may ask the lead to launch (profiles, keyed dirs, templates); only where the app may act. */
   launch?: LaunchOptions;
+  /** rv-54: the last snapshot before publishing ended (telegram off): it takes no actions (the relay answers 409). */
+  accepting?: false;
 } & RelayStamp;
 /**
  * MA-7: pi-flock's version and its Telegram poller proto (TG-2c); the lead's model id and context use (whole percent),
