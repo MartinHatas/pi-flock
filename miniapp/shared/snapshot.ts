@@ -67,6 +67,8 @@ export type SnapshotChild = {
   activity?: ChildActivity;
   /** MA-13: the TUI has unread events of it (DX-3's flag: no count); absent when it has none. */
   unread?: true;
+  /** rv-58: its newest event's time while unread: a later one is new unread, seen again (the app's dwell re-arms). */
+  unreadAt?: number;
 };
 /**
  * MA-11: a child's activity: the tool it runs (since it started), else a line of what it writes (plain, redacted, ≤ 200,

@@ -3,7 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
-import { SeenDwell } from "./seen.ts";
+import { SeenDwell, seenTarget } from "./seen.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
 import type { NotifyChange, NotifyKind, NotifyMode, QuietHours } from "../shared/notify.ts";
@@ -31,7 +31,9 @@ type BottomButton = {
   showProgress?(leaveActive?: boolean): void; hideProgress?(): void;
 };
 type WebApp = {
-  initData: string; initDataUnsafe?: { start_param?: string }; platform: string; colorScheme?: string; themeParams?: Record<string, string>;
+  initData: string; initDataUnsafe?: { start_param?: string }; platform: string;
+  /** Bot API 8.0: the Mini App is active (not behind another Mini App tab or the chat); older clients: undefined. */
+  isActive?: boolean; colorScheme?: string; themeParams?: Record<string, string>;
   safeAreaInset?: Record<string, number>; contentSafeAreaInset?: Record<string, number>;
   ready(): void; expand(): void; isVersionAtLeast?(version: string): boolean; requestFullscreen?(): void;
   setHeaderColor?(color: string): void; setBackgroundColor?(color: string): void; setBottomBarColor?(color: string): void;
@@ -469,7 +471,14 @@ const actions = new ActionClient({
 /** `texts` (MA-7): what its guard asked, kept with it so Retry asks the same. */
 const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, texts?: GuardTexts) => actions.send(key, sessionId, body, said, card, texts);
 /** MA-13: a child shown for 1.5 s is marked seen (seen.ts), as the TUI's dashboard does. */
-const seenDwell = new SeenDwell({ send: (sessionId, child) => void act(`${sessionId}:seen:${child}`, sessionId, { kind: "seen", child }, `seen ${child}`) });
+/** rv-58: Telegram has the app active: its `deactivated`/`activated` events, and `isActive` where the client has it. */
+let tgActive = true;
+const telegramActive = () => tgActive && tg?.isActive !== false;
+const seenDwell = new SeenDwell({
+  send: (sessionId, child) => void act(`${sessionId}:seen:${child}`, sessionId, { kind: "seen", child }, `seen ${child}`),
+  // rv-58: checked right before the POST: still active in Telegram, visible, and the session able to act.
+  may: (sessionId) => telegramActive() && document.visibilityState === "visible" && !blockedFor(sessionId),
+});
 
 // ── M3: artifacts, fetched on demand ──
 type Spec = { what: "diff" | "report" | "timeline" | "conversation" | "pane"; child: string; commit?: string; eventAt?: number };
@@ -2109,8 +2118,11 @@ function render(moved = false): void {
   document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "peek" ? `Peek ${route.child} · Flock` : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (route.view === "launch") syncLaunchForm(route.id);
   // MA-13: a child on screen (the app in view, its session able to act) for 1.5 s is seen, as in the TUI.
-  const shownChild = route.view === "child" && !state.denied && document.visibilityState === "visible" && !blockedFor(route.id) ? { sessionId: route.id, child: route.child } : undefined;
-  seenDwell.show(shownChild, !!shownChild && !!state.sessions.get(shownChild.sessionId)?.data?.children.find((child) => child.name === shownChild.child)?.unread);
+  // rv-58: only while Telegram has the app active (another Mini App tab deactivates it, the document stays visible).
+  const shownChild = state.denied ? undefined : seenTarget(route, { visible: document.visibilityState === "visible", active: telegramActive(), blocked: blockedFor });
+  const shownRow = shownChild && state.sessions.get(shownChild.sessionId)?.data?.children.find((child) => child.name === shownChild.child);
+  // rv-58: its newest event's time, so a newer one is seen again; an older Pi's plain flag counts as 0.
+  seenDwell.show(shownChild, shownRow?.unread ? shownRow.unreadAt ?? 0 : undefined);
   // rv-57: quiet hours' live fields as the draft or the saved hours say (Cancel, a change from elsewhere).
   if (route.view === "settings") syncQuietInputs(root.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-quiet]"), (id) => quietDrafts.get(id) ?? state.sessions.get(id)?.data?.notify?.quiet, document.activeElement);
   if (sheet) syncSheet();
@@ -2478,7 +2490,15 @@ applyInsets();
 tg?.onEvent?.("themeChanged", applyTheme);
 tg?.onEvent?.("safeAreaChanged", applyInsets);
 tg?.onEvent?.("contentSafeAreaChanged", applyInsets);
-tg?.onEvent?.("activated", () => void refresh());
+// rv-58: Telegram's own activity (Bot API 8.0): a deactivated app (another Mini App tab, the chat in front) sees nothing.
+tg?.onEvent?.("activated", () => {
+  tgActive = true;
+  void refresh();
+});
+tg?.onEvent?.("deactivated", () => {
+  tgActive = false;
+  render();
+});
 tg?.BackButton?.onClick(back);
 document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? void refresh() : render()));
 window.addEventListener("online", () => void refresh());

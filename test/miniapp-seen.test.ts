@@ -52,7 +52,7 @@ describe("MA-13: the relay checks a seen action's shape", () => {
 describe("MA-13: the snapshot says which children the TUI has unread", () => {
   it("children[].unread: true for those in the TUI's unread list, absent otherwise", () => {
     const agents = flock();
-    const built = at(() => buildSnapshot({ sessionId: "lead-1", title: "t", cwd: "/r", now: NOW, panel: { flockOn: true, autoSpawn: false }, agents, phases: PHASES, events: [], unread: 1, unreadChildren: [agents[1].name], waiting: [] }));
+    const built = at(() => buildSnapshot({ sessionId: "lead-1", title: "t", cwd: "/r", now: NOW, panel: { flockOn: true, autoSpawn: false }, agents, phases: PHASES, events: [], unread: 1, unreadAt: { [agents[1].name]: NOW - 1_000 }, waiting: [] }));
     assert.equal(built.children.find((child) => child.name === agents[1].name)!.unread, true);
     assert.ok(built.children.filter((child) => child.name !== agents[1].name).every((child) => child.unread === undefined));
     assert.equal(built.unread, 1);
@@ -148,38 +148,38 @@ describe("MA-13: the app", () => {
   it("no seen before 1.5 s; one after; none on a swipe past; none when nothing is unread", () => {
     assert.equal(SEEN_DWELL_MS, 1500);
     const { seen, sent, advance } = dwell();
-    seen.show(api, true);
+    seen.show(api, 100);
     advance(1_499);
     assert.deepEqual(sent, []);
-    seen.show(api, true); // a redraw meanwhile: the same visit
+    seen.show(api, 100); // a redraw meanwhile: the same visit
     advance(1);
     assert.deepEqual(sent, ["s1/api"]);
-    seen.show(api, true);
+    seen.show(api, 100);
     advance(5_000);
     assert.deepEqual(sent, ["s1/api"], "once per visit");
     // A swipe past: another child for 1 s, then away.
-    seen.show({ sessionId: "s1", child: "web" }, true);
+    seen.show({ sessionId: "s1", child: "web" }, 100);
     advance(1_000);
-    seen.show(undefined, false);
+    seen.show(undefined, undefined);
     advance(5_000);
     assert.deepEqual(sent, ["s1/api"]);
     // Nothing unread: nothing sent.
-    seen.show({ sessionId: "s1", child: "db" }, false);
+    seen.show({ sessionId: "s1", child: "db" }, undefined);
     advance(5_000);
     assert.deepEqual(sent, ["s1/api"]);
   });
 
   it("new unread while it is open: seen again after another 1.5 s; hidden (undefined) stops the count", () => {
     const { seen, sent, advance } = dwell();
-    seen.show(api, true);
+    seen.show(api, 100);
     advance(1_500);
-    seen.show(api, false); // the snapshot says seen
-    seen.show(api, true); // a new event while it is open
+    seen.show(api, undefined); // the snapshot says seen
+    seen.show(api, 100); // a new event while it is open
     advance(1_000);
-    seen.show(undefined, true); // the app hidden
+    seen.show(undefined, 100); // the app hidden
     advance(5_000);
     assert.deepEqual(sent, ["s1/api"]);
-    seen.show(api, true);
+    seen.show(api, 100);
     advance(1_500);
     assert.deepEqual(sent, ["s1/api", "s1/api"]);
   });

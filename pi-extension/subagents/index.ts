@@ -127,7 +127,7 @@ import { registerFooter } from "./footer.ts";
 import { abortReviews, childReviews, forgetReviewStores, heldReportsOf, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
-import { flockEvents, hasUnread, loadEvents, markAllSeen, markSeen, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
+import { flockEvents, hasUnread, loadEvents, markAllSeen, markSeen, newestEvent, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
 import { childCheckout, eventExtras, eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText, topicStateFor } from "./telegram-bridge.ts";
 import { reportDiff } from "./report-diff.ts";
@@ -554,7 +554,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       sessionId: ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`, title: topicTitle(goal?.ticket, cwd), cwd, now: Date.now(),
       // MA-9: rounds and emoji too: the app shows what is, never what it asked for.
       panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal, rounds: roundsText(reviewGate.maxRounds), emoji: emojiOn() },
-      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length, unreadChildren: unreadChildren(),
+      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length, unreadAt: Object.fromEntries(unreadChildren().map((child) => [child, newestEvent(child) ?? 0])),
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
       conversation: conversationItems(ctx.sessionManager.getBranch() as any).slice(-RECENT_MAX),
       // MA-3: how recent items settled, for the app's "already answered" when a message's Open in app comes late.

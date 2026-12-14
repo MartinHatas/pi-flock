@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Mini App (rv-58): a child is marked seen only while Telegram has the app active (`deactivated`/`activated`, `isActive`), checked again right before the action is sent (visible, active, the session able to act); the snapshot's `children[].unreadAt` (the newest event's time) lets a newer unread during the same visit be seen again after the dwell.
 - Mini App (MA-13): unread synced with the TUI. The snapshot's `children[].unread` (the TUI's flag) and the session list's `unread` show as a dot on a child's row, the Children tab's count and `• N unread` on the session card. A child's screen in view for 1.5 s sends a new action `seen {child}` (never on a swipe past); **Mark all seen** sends `seen {all: true}`. Pi marks them the TUI's way (the dashboard's `markSeen`, `M`'s `markAllSeen`), the panel's `• N unread` drops and the snapshot follows; audited as `seen`. Redeploy the relay.
 - Tests: `test/approval.test.ts`'s attention and autospawn tests are event-driven (they wait for the dialog to open or close and for the tmux calls to land, not a clock); tmux calls' timeouts are one object (`TMUX_TIMEOUT`) the tests raise, as a loaded machine started the fake tmux after its 2 s.
 
