@@ -130,16 +130,29 @@ describe("relay API", () => {
     assert.equal((await pi("PUT", "..", snapshot(".."))).status, 404);
   });
 
-  it("rate limits: Pi PUT 2/s per session, app GET 10/s per user (429)", async () => {
+  it("rate limits: Pi PUT 2/s per session; app GETs a token bucket per user (burst 30, 10/s), 429 with Retry-After", async () => {
     const puts = [];
     for (let i = 0; i < 3; i++) puts.push((await pi("PUT", "lead-1", snapshot("lead-1"))).status);
     assert.deepEqual(puts, [204, 204, 429]);
     assert.equal((await pi("PUT", "lead-2", snapshot("lead-2"))).status, 204, "per session");
+    // wo-2: opening the app with many sessions is a burst: 30 at once go, the 31st waits.
     const gets = [];
-    for (let i = 0; i < 11; i++) gets.push((await app("sessions")).status);
-    assert.deepEqual(gets, [...Array(10).fill(200), 429]);
+    for (let i = 0; i < 31; i++) gets.push((await app("sessions")).status);
+    assert.deepEqual(gets, [...Array(30).fill(200), 429]);
+    const refused = await app("sessions/lead-1");
+    assert.equal(refused.status, 429, "details and the list share the bucket");
+    assert.equal(refused.headers.get("retry-after"), "1");
+    // 10 a second come back: 100 ms is one more, a second is ten more (never past 30).
+    clock += 100;
+    assert.deepEqual([(await app("sessions")).status, (await app("sessions")).status], [200, 429]);
     clock += 1_000;
-    assert.equal((await app("sessions")).status, 200);
+    const refilled = [];
+    for (let i = 0; i < 11; i++) refilled.push((await app("sessions")).status);
+    assert.deepEqual(refilled, [...Array(10).fill(200), 429]);
+    clock += 60_000;
+    const full = [];
+    for (let i = 0; i < 31; i++) full.push((await app("sessions")).status);
+    assert.deepEqual(full, [...Array(30).fill(200), 429], "a full bucket holds 30, not more");
     assert.equal((await pi("PUT", "lead-1", snapshot("lead-1"))).status, 204);
   });
 

@@ -110,7 +110,7 @@ The base is the relay's origin. Every response carries the [security headers](#s
 
 ### Mini App → relay
 
-`X-Telegram-Init-Data: <Telegram.WebApp.initData>`. At most 10 requests per second per user, else `429`.
+`X-Telegram-Init-Data: <Telegram.WebApp.initData>`. Per user, a bucket of 30 requests refilled 10 a second, else `429` with `Retry-After: 1`. The app reads kindly: identical reads in flight share one request, at most 3 session details at a time, only the sessions on screen (the rest when shown), and a `429` is asked again after its `Retry-After` for up to 10 s before it shows as an error.
 
 | Request | Response |
 | --- | --- |
@@ -462,7 +462,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | A stolen secret or initData in logs | The relay logs method, path template, status and time only (`PUT /api/v1/pi/sessions/:sessionId 204 2ms`): no session id, header, query or body. Pi logs push failures to `telegram.log` redacted, and refuses to push while `NODE_DEBUG` logs fetch requests. |
 | The secret goes elsewhere | `https` only (loopback aside), no redirects followed. |
 | Script injection in the app | The app renders every text as a text node (no `innerHTML`). `Content-Security-Policy: default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org` (Telegram Web shows Mini Apps in a frame; the `<style>` it may inject there is refused, which only costs cosmetics), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
-| Too much on the relay | 256 KB per snapshot, 2 `PUT`s per second per session, 10 app requests per second per user, 4 streams per user, offline sessions dropped after 24 h, nothing on disk. The container runs as `node`, read-only root filesystem, no capabilities. |
+| Too much on the relay | 256 KB per snapshot, 2 `PUT`s per second per session, app requests per user: a bucket of 30, refilled 10 a second, 4 streams per user, offline sessions dropped after 24 h, nothing on disk. The container runs as `node`, read-only root filesystem, no capabilities. |
 | What a snapshot could leak | See [Snapshot v1](#snapshot-v1): basename cwd, scrubbed one-line texts, no bodies. |
 | Someone with your unlocked phone (MA-6) | Decline, stop and close need a confirm and then biometrics (or a 1.5 s hold without them); approvals and answers too with **Require biometrics for approvals**. A check on the phone only: it raises the bar for a casual tap, never for a request made outside the app, which the initData and the pairing below decide. Every remote action, refused ones included, is a `remote` event in the lead's Feed and on the app's Remote actions screen. |
 | Someone acts as you (M2) | An action needs initData at most **1 h** old (a stolen or cached one stops working soon), verified as above, for `FLOCK_ALLOWED_USER_ID`. The relay passes the verified `userId` with the action, and Pi runs it only when that is the user its pairing was made with and the pairing still holds; else `rejected`. |
