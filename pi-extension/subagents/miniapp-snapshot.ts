@@ -147,7 +147,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       flock: input.panel.flockOn, autospawn: input.panel.autoSpawn, autoclose: !!input.panel.autoClose, review: input.panel.reviewMode ?? "off", telegram: input.panel.telegram ?? "off",
       ...(input.panel.rounds ? { rounds: input.panel.rounds } : {}), ...(input.panel.emoji !== undefined ? { emoji: input.panel.emoji } : {}),
     },
-    ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })) } } : {}),
+    ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })), ...(goal.ticket ? { ticket: text(goal.ticket, 40) } : {}) } } : {}),
     children,
     // MA-6: the audit trail goes as `remote`, not in the Feed.
     feed: input.events.filter((event) => event.kind !== "remote").slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),

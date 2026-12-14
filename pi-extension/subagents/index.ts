@@ -1701,6 +1701,39 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
       return { label: resolved.dir.path };
     },
+    // MA-10: the goal from the app, through `/fl goal`'s own handler (runGoal: its entry, its notice), checked against the
+    // goal as it is: `already` when it is so, `rejected` with why. The phone's confirm is the confirmation: the TUI's own
+    // dialog (complete) isn't raised in the lead's pane. Completing with checks unaccepted is allowed, as in the TUI.
+    goalAction: async (op, check) => {
+      const goal = readGoal(ctx);
+      if (!goal) return { status: "rejected", message: "no goal" };
+      if (goal.status === "complete") return op === "complete" ? { status: "already", message: "the goal is already complete" } : { status: "rejected", message: "the goal is complete" };
+      let command: "check" | "uncheck" | "pause" | "resume" | "complete";
+      let text = "";
+      if (op === "accept" || op === "reject") {
+        const total = goal.criteria.length;
+        if (check === undefined || check < 0 || check >= total) return { status: "rejected", message: `check ${(check ?? 0) + 1} doesn't exist: the goal has ${total} check${total === 1 ? "" : "s"}` };
+        const accepted = Boolean(goal.accepted?.[check]);
+        if (op === "accept" && accepted) return { status: "already", message: `check ${check + 1} is already accepted` };
+        if (op === "reject" && !accepted) return { status: "already", message: `check ${check + 1} isn't accepted` };
+        command = op === "accept" ? "check" : "uncheck";
+        text = String(check + 1);
+      } else if (op === "pause") {
+        if (goal.status === "paused") return { status: "already", message: "the goal is already paused" };
+        command = "pause";
+      } else if (op === "resume") {
+        if (goal.status === "active") return { status: "already", message: "the goal is already active" };
+        command = "resume";
+      } else command = "complete";
+      const confirmed = Object.create(ctx, { ui: { value: Object.create(ctx.ui, { confirm: { value: async () => true } }) } }) as ExtensionContext;
+      ctx.ui.notify(`↪ from the Mini App: goal ${op}${check !== undefined ? ` ${check + 1}` : ""}`, "info");
+      await flockHost.goal(confirmed, command, text);
+      const after = readGoal(ctx);
+      const held = op === "accept" ? !!after?.accepted?.[check!] : op === "reject" ? !after?.accepted?.[check!]
+        : after?.status === (op === "pause" ? "paused" : op === "resume" ? "active" : "complete");
+      if (!held) return { status: "rejected", message: "the goal didn't change: see the lead's pane" };
+      return { status: "done", message: op === "accept" ? `✓ check ${check! + 1} accepted` : op === "reject" ? `✓ check ${check! + 1} rejected` : op === "pause" ? "✓ goal paused" : op === "resume" ? "✓ goal resumed" : "✓ goal complete" };
+    },
     // MA-9: one switch from the app, through `/fl`'s own setter (its notice in the TUI, its saved settings), then read back:
     // done only when it holds; refused with the setter's own reason. Telegram off waits for the result to be posted.
     setting: (name, value) => {

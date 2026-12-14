@@ -907,3 +907,34 @@ export function settingConfirmText(name: SettingName, value: string, session: st
   const text = SETTING_WARNS[key] ? `${head}\n\n${tail}` : `${head}${tail ? ` ${tail}` : ""}`;
   return text.length <= 256 ? text : text.slice(0, 256);
 }
+
+// ── MA-10: the goal's controls (the snapshot's goal; changed through the lead's /fl goal) ──
+
+export type GoalControls = {
+  /** Per check: what a tap does (`accept` an open one, `reject` an accepted one); none on a complete goal. */
+  checks: Array<{ index: number; text: string; accepted: boolean; op?: "accept" | "reject" }>;
+  pause?: "pause" | "resume"; complete: boolean;
+  /** Why nothing can be done now (offline, no relay, publishing off). */
+  blocked?: string;
+};
+export function goalControls(snapshot: Pick<Snapshot, "goal">, blocked: string | undefined): GoalControls | undefined {
+  const goal = snapshot.goal;
+  if (!goal) return undefined;
+  const open = goal.status !== "complete";
+  return {
+    checks: goal.checks.map((check, index) => ({ index, text: check.text, accepted: check.accepted, ...(open ? { op: check.accepted ? "reject" as const : "accept" as const } : {}) })),
+    ...(open ? { pause: goal.status === "paused" ? "resume" as const : "pause" as const } : {}),
+    complete: open,
+    ...(blocked ? { blocked } : {}),
+  };
+}
+/** Complete's confirm: how many checks are still open (the TUI lets it close all the same), and that it counts as you. */
+export function goalConfirmText(goal: NonNullable<Snapshot["goal"]>, session: string): string {
+  const open = goal.checks.filter((check) => !check.accepted).length;
+  const total = goal.checks.length;
+  const state = !total ? "It has no checks." : open ? `${open} of ${total} check${total === 1 ? "" : "s"} ${open === 1 ? "isn't" : "aren't"} accepted yet.` : `Its ${total} check${total === 1 ? " is" : "s are"} accepted.`;
+  const tail = ` ${state} Only you close a goal: this counts as you.`;
+  const room = 256 - tail.length - "Complete the goal of ?".length;
+  const where = session.length > room ? `${session.slice(0, Math.max(8, room) - 1)}…` : session;
+  return `Complete the goal of ${where}?${tail}`;
+}

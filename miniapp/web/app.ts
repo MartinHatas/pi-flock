@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, BUILD_ID, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, BUILD_ID, type GoalOp, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
@@ -9,7 +9,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -1074,6 +1074,9 @@ function launchTracksView(id: string, snapshot: Snapshot): HTMLElement | null {
   }));
 }
 
+/** MA-10: an action's place: a check's row (accept or reject), the status (pause or resume), complete. */
+const goalActionKey = (id: string, op: string, check?: number) => `${id}:goal:${check !== undefined ? `check:${check}` : op === "resume" ? "pause" : op}`;
+
 // ── MA-9: Settings › Flock (model.ts flockSettingsView: the values are the snapshot's, never what was asked) ──
 function flockSettingsCards(): HTMLElement[] {
   return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot).map(({ summary, snapshot }) => {
@@ -1433,14 +1436,35 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     if (route.seg === "goal") {
       if (!view.goal) return emptyState("🥅", "No goal", "In the lead: /fl goal set <objective>.");
       const pct = view.goal.total ? Math.round((view.goal.done / view.goal.total) * 100) : 0;
+      // MA-10: the controls (accept/reject each check, pause or resume, complete), read-only when the session can't act.
+      const controls = goalControls(snapshot, blockedFor(route.id));
+      // One key per place (a check's row; pause/resume; complete): its outcome stays put when the op there flips.
+      const goalKey = (op: string, check?: number) => goalActionKey(route.id, op, check);
+      const goalButton = (op: string, label: string, aria: string, check?: number, cls = "chip-btn") => h("button", {
+        class: cls, "data-act": "goal-op", "data-id": route.id, "data-op": op, ...(check !== undefined ? { "data-check": String(check) } : {}),
+        disabled: !!controls?.blocked, "aria-label": aria, "data-key": `${op}${check ?? ""}`,
+      }, label);
       return h("div", { class: "stack" },
         h("section", { class: "card goal", "aria-label": "Goal" },
           h("div", { class: "goal-top" }, h("p", { class: "goal-text" }, view.goal.objective), pill(view.goal.status, `pill-goal-${view.goal.status}`)),
+          snapshot.goal?.ticket ? h("p", { class: "hint goal-ticket" }, `Ticket ${snapshot.goal.ticket}`) : null,
+          controls && (controls.pause || controls.complete) ? h("div", { class: "row-actions goal-actions", "data-key": "goal-actions" },
+            controls.pause ? goalButton(controls.pause, controls.pause === "pause" ? "Pause" : "Resume", controls.pause === "pause" ? "Pause the goal" : "Resume the goal", undefined, "btn btn-quiet") : null,
+            controls.complete ? goalButton("complete", "Complete…", "Complete the goal", undefined, "btn btn-primary") : null) : null,
+          controls?.blocked ? h("p", { class: "hint", "data-key": "goal-blocked" }, controls.blocked) : null,
+          ["pause", "complete"].map((op) => (actions.tracked.has(goalKey(op)) ? h("div", { "data-key": `out-${op}` }, pendingLine(goalKey(op))) : null)),
           h("div", { class: "progress-row" },
             h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": view.goal.total, "aria-valuenow": view.goal.done, "aria-label": "Checks accepted" }, h("div", { class: "progress-bar", "data-pct": pct })),
             h("span", { class: "hint" }, `${view.goal.done}/${view.goal.total} checks`)),
-          view.goal.checks.length ? h("ul", { class: "checks" }, view.goal.checks.map((check, i) => h("li", { class: check.accepted ? "accepted" : "", "data-key": `k${i}` },
-            h("span", { class: "check-mark", "aria-hidden": "true" }, check.accepted ? "✓" : ""), h("span", { class: "sr" }, check.accepted ? "accepted: " : "open: "), check.text))) : null),
+          view.goal.checks.length ? h("ul", { class: "checks" }, view.goal.checks.map((check, i) => {
+            const op = controls?.checks[i]?.op;
+            const key = goalKey("accept", i);
+            return h("li", { class: `${check.accepted ? "accepted" : ""}${op ? " with-op" : ""}`, "data-key": `k${i}` },
+              h("span", { class: "check-mark", "aria-hidden": "true" }, check.accepted ? "✓" : ""), h("span", { class: "sr" }, check.accepted ? "accepted: " : "open: "),
+              h("span", { class: "check-text" }, check.text),
+              op ? goalButton(op, op === "accept" ? "✓ Accept" : "✗ Reject", `${op === "accept" ? "Accept" : "Reject"} check ${i + 1}`, i, `chip-btn check-op${op === "reject" ? " danger-text" : ""}`) : null,
+              actions.tracked.has(key) ? h("div", { class: "check-outcome", "data-key": "out" }, pendingLine(key)) : null);
+          })) : null),
         h("section", { class: "card", "aria-label": "Switches" }, h("h2", {}, "Switches"), h("ul", { class: "switches" }, view.switches.map((item) => h("li", { class: `switch ${item.on ? "on" : "off"}${item.value === "error" ? " error" : ""}` },
           h("span", { class: "switch-dot", "aria-hidden": "true" }), h("span", {}, item.name), h("span", { class: "switch-value" }, item.value && item.name === "review" ? item.value : item.on ? "on" : "off"))))));
     }
@@ -2107,6 +2131,22 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
   setting: (el) => changeSetting(el),
+  // MA-10: a goal op (complete asks first; Retry asks it again).
+  "goal-op": async (el) => {
+    const id = el.dataset.id!;
+    const op = el.dataset.op as GoalOp;
+    const check = el.dataset.check !== undefined ? Number(el.dataset.check) : undefined;
+    const goal = state.sessions.get(id)?.data?.goal;
+    if (!goal || blockedFor(id)) return;
+    const key = goalActionKey(id, op, check);
+    const said = op === "accept" || op === "reject" ? `${op} check ${check! + 1}` : `${op} the goal`;
+    if (op === "complete") {
+      const confirm = goalConfirmText(goal, summaryOf(id)?.title ?? id);
+      if (!(await confirmAsk(confirm))) return;
+      return act(key, id, { kind: "goal", op }, said, undefined, { confirm, reason: "Complete the goal" });
+    }
+    return act(key, id, { kind: "goal", op, ...(check !== undefined ? { check } : {}) }, said);
+  },
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
   "launch-worktree": () => editLaunch((draft) => {

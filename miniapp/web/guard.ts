@@ -156,5 +156,8 @@ export async function secondFactor(kind: string, texts: { confirm: string; reaso
  */
 export async function retryCheck(body: { kind: string; child?: string; yes?: boolean }, tracked: { said: string; guard?: GuardTexts }, deps: { confirm(text: string): Promise<boolean>; guard(kind: string, confirm: string, reason: string): Promise<boolean> }): Promise<boolean> {
   const texts = retryTexts(body, tracked.said, tracked.guard);
-  return body.kind === "setting" ? deps.confirm(texts.confirm) : deps.guard(guardKind(body), texts.confirm, texts.reason);
+  if (body.kind === "setting") return deps.confirm(texts.confirm);
+  // MA-10: a goal op asks again only what it asked (complete's confirm); the others asked nothing.
+  if (body.kind === "goal") return tracked.guard ? deps.confirm(texts.confirm) : true;
+  return deps.guard(guardKind(body), texts.confirm, texts.reason);
 }
