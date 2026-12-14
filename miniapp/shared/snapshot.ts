@@ -1,3 +1,4 @@
+import { launchProblem, type LaunchOptions, type LaunchRequest } from "./launch.ts";
 /**
  * TG-7: the Mini App's data, shared by the Pi side (pi-extension/telegram/miniapp.ts builds and pushes it), the relay
  * (miniapp/relay stores and serves it) and the web app (miniapp/web renders it). docs/miniapp.md documents it.
@@ -104,6 +105,8 @@ export type Snapshot = {
   remote?: RemoteEntry[];
   /** MA-7: the Pi it came from. */
   pi?: PiInfo;
+  /** MA-8: what the app may ask the lead to launch (profiles, keyed dirs, templates); only where the app may act. */
+  launch?: LaunchOptions;
 } & RelayStamp;
 /**
  * MA-7: pi-flock's version and its Telegram poller proto (TG-2c); the lead's model id and context use (whole percent),
@@ -176,6 +179,8 @@ export type ActionRequest = { id: string } & (
   | { kind: "fetch"; what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }
   // MA-1: the lead's conversation, the items before `eventAt` when given ("Load earlier").
   | { kind: "fetch"; what: "conversation"; child?: undefined; commit?: undefined; eventAt?: number }
+  // MA-8: ask the lead to launch a child (shared/launch.ts): the lead decides and launches, never the app.
+  | ({ kind: "launch-request" } & LaunchRequest)
 );
 export type ActionKind = ActionRequest["kind"];
 /** What a `fetch` asks for: a child's diff, report or timeline (M3), the lead's conversation (MA-1). */
@@ -224,6 +229,8 @@ export function actionProblem(body: unknown): string | undefined {
       return undefined;
     case "close":
       return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : undefined;
+    case "launch-request":
+      return launchProblem(body);
     case "fetch":
       if (body.what === "conversation") return body.eventAt === undefined || (Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0) ? undefined : "eventAt must be a time";
       if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
@@ -245,6 +252,10 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
+    case "launch-request": return {
+      id, kind: "launch-request", profile: body.profile as string, cwdKey: body.cwdKey as string, worktree: body.worktree as boolean,
+      ...(body.name !== undefined ? { name: body.name as string } : {}), task: body.task as string,
+    };
     case "fetch": return body.what === "conversation" ? { id, kind: "fetch", what: "conversation", ...(body.eventAt !== undefined ? { eventAt: body.eventAt as number } : {}) } : {
       id, kind: "fetch", what: body.what as "diff" | "report" | "timeline", child: body.child as string,
       ...(body.what === "diff" ? { commit: body.commit as string } : {}), ...(body.what === "report" ? { eventAt: body.eventAt as number } : {}),

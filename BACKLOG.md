@@ -269,7 +269,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-5 | Close a child from the phone: `Close` on ready/done children, warns when the branch isn't merged, worktree kept | done (f81056c) | S, Now; same path as `/flock → c`; spec docs/miniapp.md#close-a-child-ma-5; relay: new action kind `close` (redeploy) |
 | MA-6 | Audit trail and a second confirmation: every remote action in the Feed and a "Remote actions (24 h)" screen; biometrics for risky actions | done (444c202) | M, Now; biometrics client-side only |
 | MA-7 | Health and freshness: I know whether what I see is live (last push, model, context %, Health screen, stale banner) | done (42c2e0d) | S, Now; new snapshot block `pi {version, proto, model, contextPct}` |
-| MA-8 | Launch a child from the phone: a form (profile allowlist, recent cwd, worktree, task) sent through the lead's approval | todo | L, Next; depends on MA-6 (biometrics); through the lead, no direct launch |
+| MA-8 | Launch a child from the phone: a form (profile allowlist, recent cwd, worktree, task) sent through the lead's approval | review | L, Next; depends on MA-6 (biometrics); through the lead, no direct launch |
 | MA-9 | Switches and review gate in Settings: autospawn, autoclose, review mode, rounds, emoji, publishing, each a confirmed action | todo | S, Next |
 | MA-10 | Goal management: accept/reject checks, pause/resume, complete, as action `goal {op}` | todo | S, Next; same path as `/fl goal` |
 | MA-11 | Live child activity: the current tool line with its duration, plus `Peek` at the last ~60 pane lines | todo | M, Next; Peek is an on-request artifact (M3) |

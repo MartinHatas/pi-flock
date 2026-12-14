@@ -21,7 +21,9 @@ export type Route =
   // MA-4: the app's settings (quick actions).
   | { view: "settings" }
   // MA-6: what was done remotely, the last 24 h.
-  | { view: "remote" };
+  | { view: "remote" }
+  // MA-8: the "New child" form: a launch request to that session's lead.
+  | { view: "launch"; id: string };
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 

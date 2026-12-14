@@ -20,13 +20,13 @@ export type BiometricLike = {
 };
 
 export const RISKY = new Set(["decline", "stop", "close", "launch"]);
-/** Risky and destructive: without biometrics, a hold as well as the confirm (not a single tap). */
-export const HOLD_KINDS = new Set(["close", "stop"]);
+/** Risky and destructive (MA-8: or starting work): without biometrics, a hold as well as the confirm (not a single tap). */
+export const HOLD_KINDS = new Set(["close", "stop", "launch"]);
 export const HOLD_MS = 1_500;
 const APPROVALS = new Set(["approve", "answer"]);
 
 /** What a body asks for, in these terms: a launch declined is `decline`. */
-export const guardKind = (body: { kind: string; yes?: boolean }) => (body.kind === "approve" && body.yes === false ? "decline" : body.kind);
+export const guardKind = (body: { kind: string; yes?: boolean }) => (body.kind === "approve" && body.yes === false ? "decline" : body.kind === "launch-request" ? "launch" : body.kind);
 
 export type GuardDeps = {
   bio?: BiometricLike;
@@ -102,7 +102,7 @@ export type GuardTexts = { confirm: string; reason: string };
  */
 export function retryTexts(body: { kind: string; child?: string; yes?: boolean }, said: string, original?: GuardTexts): GuardTexts {
   const kind = guardKind(body);
-  const reason = original?.reason ?? (kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : `Send ${kind}`);
+  const reason = original?.reason ?? (kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : kind === "launch" ? "Ask the lead to launch" : `Send ${kind}`);
   // rv-51: Telegram's confirm holds 256 characters: one that wouldn't fit with the prefix goes as it was, never cut again
   // (a close confirm leaves room for it: model.ts closeConfirmText).
   const prefixed = original ? `Try again? ${original.confirm}` : `Try again: ${said}?`;

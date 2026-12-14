@@ -136,6 +136,7 @@ import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
 import { NOT_OPEN } from "../telegram/publisher.ts";
 import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
+import { launchBlock, launchDirs, launchMessage, launchProfiles, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
@@ -282,6 +283,23 @@ let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
 /** rv-49: the app's close found the pane moved on since its check (tmux's own condition refused the kill). */
 const MOVED = "moved";
+/**
+ * MA-8: what the app may ask for: the allowlisted profiles, and the session's recent dirs (the lead's, its children's
+ * source checkouts, the closed ones' from the registry), keyed.
+ */
+function launchChoices(ctx: ExtensionContext): LaunchChoices {
+  const sessionDir = ctx.sessionManager.getSessionDir?.();
+  const sessionId = ctx.sessionManager.getSessionId?.();
+  const registry = sessionDir && sessionId ? readNameRegistry(getArtifactDir(sessionDir, sessionId)) : {};
+  const closed = Object.values(registry).slice(-20).map((entry) => {
+    const loadout = typeof entry.sessionFile === "string" ? readSubagentLoadout(entry.sessionFile) : null;
+    return loadout?.sourceCwd ?? loadout?.cwd;
+  });
+  return {
+    profiles: launchProfiles(discoverAgentDefinitions(), statusConfig.telegramMiniAppLaunchProfiles),
+    dirs: launchDirs([ctx.cwd ?? process.cwd(), ...[...runningSubagents.values()].filter((child) => !child.review).map((child) => child.sourceCwd ?? child.cwd), ...closed.reverse()]),
+  };
+}
 /** MA-7: this Pi for the app's Health: pi-flock's version and proto, the lead's model and context use (unknown: left out). */
 function piInfo(ctx: ExtensionContext): PiInfo {
   const info: PiInfo = { version: PACKAGE_VERSION, proto: POLLER_PROTO };
@@ -504,6 +522,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       pi: piInfo(ctx),
+      ...(telegramRemote ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET, ...doorSecrets].filter((secret): secret is string => !!secret),
     });
@@ -1654,6 +1673,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         throw new Error(result.content[0].text);
       }
       return "sent";
+    },
+    // MA-8: the app asks the lead to launch a child: checked against this session's own lists, then the operator's
+    // message to the lead (marked as from the app, as a steer); the lead decides and calls `subagent` itself.
+    launchRequest: (request) => {
+      const resolved = resolveLaunch(request, launchChoices(ctx));
+      if ("error" in resolved) return { error: resolved.error };
+      if (request.name) {
+        const taken = takenNameError(request.name, registryNames(ctx));
+        if (taken) return { error: taken };
+      }
+      const text = launchMessage(request, resolved);
+      pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(text, "miniapp"));
+      pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
+      ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
+      return { label: resolved.dir.path };
     },
     // MA-6: the audit trail: a TUI-only `remote` event (never sent to the model), its line in the Feed.
     audit: (input) => {

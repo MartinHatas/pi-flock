@@ -62,6 +62,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "order": return { action: "order", target: action.child, text: action.text };
     case "stop": return { action: "stop" };
     case "close": return { action: "close", target: action.child };
+    // MA-8: the profile (and, once resolved, the dir's basename); never the task.
+    case "launch-request": return { action: "launch-request", target: action.profile };
     case "approve": return { action: action.yes ? "approve" : "decline", ref: action.ref };
     case "gate": return { action: action.decision === "lead" ? "lead-decides" : action.decision, ref: action.ref };
     case "answer": return { action: "answer", ref: action.ref, ...child(action.ref), ...(action.text ? { text: action.text } : {}) };
@@ -86,6 +88,14 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
       case "stop":
         // rv-50: an idle lead: `already`, with why.
         return host.remote.stop();
+      case "launch-request": {
+        // MA-8: through the lead: a message it decides on (its policy, its approval dialog); never a launch from here.
+        if (!host.remote.launchRequest) return { status: "rejected", message: "this Pi can't take launch requests from the app" };
+        const sent = host.remote.launchRequest({ profile: action.profile, cwdKey: action.cwdKey, worktree: action.worktree, ...(action.name ? { name: action.name } : {}), task: inert(action.task) });
+        if (sent.error !== undefined) return { status: "rejected", message: sent.error };
+        set?.({ target: `${action.profile} in ${sent.label}` });
+        return { status: "done", message: "✓ sent to the lead: it decides and launches" };
+      }
       case "close": {
         // MA-5: refused with why (busy, a review running); a close that fails on the laptop is an error (thrown).
         const problem = host.remote.close ? host.remote.close(action.child) : "this Pi can't close children from the app";

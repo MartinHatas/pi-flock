@@ -536,3 +536,16 @@ ol.md-list { list-style: decimal; }
 .health-row dd { margin: 0; overflow-wrap: anywhere; }
 .health-row.warn dd { color: var(--question); }
 .health-hint { display: block; margin-top: 2px; font-size: 12px; }
+
+/* MA-8: the "New child" form and its requests on the session. */
+.launch-form { display: grid; gap: 12px; }
+.launch-field { display: grid; gap: 6px; }
+.launch-field .hint { margin: 0; font-size: 12px; }
+.launch-form select.field { min-height: 44px; }
+.launch-text { min-height: 64px; resize: vertical; font: inherit; }
+.launch-problem { color: var(--question); flex: 1; }
+.launch-count.over { color: var(--failed); font-weight: 700; }
+.launch-send { width: 100%; }
+.launch-tracks { margin-bottom: 12px; }
+.launch-track { display: grid; gap: 6px; }
+.launch-track-title { margin: 0; font-weight: 600; }

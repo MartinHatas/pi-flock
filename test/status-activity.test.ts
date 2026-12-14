@@ -90,6 +90,13 @@ describe("status.ts", () => {
     assert.throws(() => parse("https://x"), /flock\.telegram\.miniApp must be an object/);
   });
 
+  it("reads flock.telegram.miniApp.launchProfiles: the profiles the app may ask the lead to launch (MA-8)", () => {
+    const parse = (miniApp: unknown) => parseStatusConfig({ status: { enabled: true }, flock: { telegram: { miniApp } } });
+    assert.equal(parse({}).telegramMiniAppLaunchProfiles, undefined);
+    assert.deepEqual(parse({ launchProfiles: [" repo", "worker"] }).telegramMiniAppLaunchProfiles, ["repo", "worker"]);
+    for (const bad of ["repo", [""], [3]]) assert.throws(() => parse({ launchProfiles: bad }), /flock\.telegram\.miniApp\.launchProfiles must be a list of profile names/, JSON.stringify(bad));
+  });
+
   it("reads worktrees.branchPattern: a regex a named worktree branch must match; none by default (JB-1)", () => {
     const parse = (worktrees: unknown) => parseStatusConfig({ status: { enabled: true }, worktrees });
     assert.equal(parseStatusConfig({ status: { enabled: true } }).branchPattern, undefined);
