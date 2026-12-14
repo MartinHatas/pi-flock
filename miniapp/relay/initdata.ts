@@ -15,6 +15,8 @@ export const TELEGRAM_PUBLIC_KEY_HEX = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8
 export const INIT_DATA_MAX_AGE_SEC = 24 * 60 * 60;
 /** M2: an action needs initData at most this old (an hour-old open app still reads; it acts only when fresh). */
 export const ACTION_MAX_AGE_SEC = 60 * 60;
+/** rv-55: closing the goal (`goal complete`) needs a sign-in at most this old: the operator, just now. */
+export const CLOSE_GOAL_MAX_AGE_SEC = 10 * 60;
 /** A header longer than this is no initData. */
 const INIT_DATA_MAX_BYTES = 8 * 1024;
 /** auth_date this far ahead of the relay's clock still counts (clock skew). */

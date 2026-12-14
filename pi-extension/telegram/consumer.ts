@@ -6,7 +6,7 @@ import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
 import { answerResult, audited, readLine, type AuditInput } from "./remote-audit.ts";
 import type { LaunchRequest } from "../../miniapp/shared/launch.ts";
-import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
+import type { GoalOp, Snapshot } from "../../miniapp/shared/snapshot.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -55,6 +55,11 @@ export type RemoteActions = {
    * MA-9: one of the lead's switches (SETTING_VALUES), through `/fl`'s own setter, read back. `after`: what must wait for
    * the result to be posted (telegram off stops the pusher). The app's only.
    */
+  /**
+   * MA-10: the goal from the app, checked against it as it is, through `/fl goal`'s own handler (the phone's confirm is
+   * the confirmation). `check`: 0-based, for accept and reject. The app's only.
+   */
+  goalAction?(request: { op: GoalOp; rev: string; check?: number; checkText?: string }): Promise<{ status: "done" | "already" | "rejected"; message: string }>;
   setting?(name: string, value: string): { status: "done" | "already" | "rejected"; message: string; after?: () => void; final?: (snapshot: Snapshot) => Snapshot };
 };
 

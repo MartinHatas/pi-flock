@@ -139,7 +139,7 @@ import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
 import { launchBlock, launchDirs, launchMessage, launchProfiles, PendingLaunches, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
 /** rv-53: the app's launch requests delivered to the lead, until a launch takes them. */
 const pendingLaunches = new PendingLaunches();
-import { buildSnapshot } from "./miniapp-snapshot.ts";
+import { buildSnapshot, checkSeen, goalRev } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
@@ -1700,6 +1700,43 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
       ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
       return { label: resolved.dir.path };
+    },
+    // MA-10: the goal from the app, through `/fl goal`'s own handler (runGoal: its entry, its notice), checked against the
+    // goal as it is: `already` when it is so, `rejected` with why. The phone's confirm is the confirmation: the TUI's own
+    // dialog (complete) isn't raised in the lead's pane. Completing with checks unaccepted is allowed, as in the TUI.
+    goalAction: async ({ op, rev, check, checkText }) => {
+      const goal = readGoal(ctx);
+      if (!goal) return { status: "rejected", message: "no goal" };
+      // rv-55: what the operator saw: the goal's revision, and the check's text at that index; else nothing is done.
+      const changed = { status: "rejected" as const, message: "the goal changed since you looked: reopen it" };
+      if (goalRev(goal) !== rev) return changed;
+      if ((op === "accept" || op === "reject") && check !== undefined && goal.criteria[check] !== undefined && checkSeen(goal.criteria[check]) !== (checkText ?? "").slice(0, 80)) return changed;
+      if (goal.status === "complete") return op === "complete" ? { status: "already", message: "the goal is already complete" } : { status: "rejected", message: "the goal is complete" };
+      let command: "check" | "uncheck" | "pause" | "resume" | "complete";
+      let text = "";
+      if (op === "accept" || op === "reject") {
+        const total = goal.criteria.length;
+        if (check === undefined || check < 0 || check >= total) return { status: "rejected", message: `check ${(check ?? 0) + 1} doesn't exist: the goal has ${total} check${total === 1 ? "" : "s"}` };
+        const accepted = Boolean(goal.accepted?.[check]);
+        if (op === "accept" && accepted) return { status: "already", message: `check ${check + 1} is already accepted` };
+        if (op === "reject" && !accepted) return { status: "already", message: `check ${check + 1} isn't accepted` };
+        command = op === "accept" ? "check" : "uncheck";
+        text = String(check + 1);
+      } else if (op === "pause") {
+        if (goal.status === "paused") return { status: "already", message: "the goal is already paused" };
+        command = "pause";
+      } else if (op === "resume") {
+        if (goal.status === "active") return { status: "already", message: "the goal is already active" };
+        command = "resume";
+      } else command = "complete";
+      const confirmed = Object.create(ctx, { ui: { value: Object.create(ctx.ui, { confirm: { value: async () => true } }) } }) as ExtensionContext;
+      ctx.ui.notify(`↪ from the Mini App: goal ${op}${check !== undefined ? ` ${check + 1}` : ""}`, "info");
+      await flockHost.goal(confirmed, command, text);
+      const after = readGoal(ctx);
+      const held = op === "accept" ? !!after?.accepted?.[check!] : op === "reject" ? !after?.accepted?.[check!]
+        : after?.status === (op === "pause" ? "paused" : op === "resume" ? "active" : "complete");
+      if (!held) return { status: "rejected", message: "the goal didn't change: see the lead's pane" };
+      return { status: "done", message: op === "accept" ? `✓ check ${check! + 1} accepted` : op === "reject" ? `✓ check ${check! + 1} rejected` : op === "pause" ? "✓ goal paused" : op === "resume" ? "✓ goal resumed" : "✓ goal complete" };
     },
     // MA-9: one switch from the app, through `/fl`'s own setter (its notice in the TUI, its saved settings), then read back:
     // done only when it holds; refused with the setter's own reason. Telegram off waits for the result to be posted.

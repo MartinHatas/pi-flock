@@ -19,14 +19,16 @@ export type BiometricLike = {
   authenticate(params: { reason?: string }, cb?: (ok: boolean, token?: string) => void): void;
 };
 
-export const RISKY = new Set(["decline", "stop", "close", "launch"]);
+/** rv-55 `goal-complete`: closing the goal (the relay also wants a sign-in at most 10 min old). */
+export const RISKY = new Set(["decline", "stop", "close", "launch", "goal-complete"]);
 /** Risky and destructive (MA-8: or starting work): without biometrics, a hold as well as the confirm (not a single tap). */
-export const HOLD_KINDS = new Set(["close", "stop", "launch"]);
+export const HOLD_KINDS = new Set(["close", "stop", "launch", "goal-complete"]);
 export const HOLD_MS = 1_500;
 const APPROVALS = new Set(["approve", "answer"]);
 
 /** What a body asks for, in these terms: a launch declined is `decline`. */
-export const guardKind = (body: { kind: string; yes?: boolean }) => (body.kind === "approve" && body.yes === false ? "decline" : body.kind === "launch-request" ? "launch" : body.kind);
+export const guardKind = (body: { kind: string; yes?: boolean; op?: string }) =>
+  body.kind === "approve" && body.yes === false ? "decline" : body.kind === "launch-request" ? "launch" : body.kind === "goal" && body.op === "complete" ? "goal-complete" : body.kind;
 
 export type GuardDeps = {
   bio?: BiometricLike;
@@ -154,7 +156,16 @@ export async function secondFactor(kind: string, texts: { confirm: string; reaso
  * rv-54: what a failed action's Retry asks, as the policy is now: a setting its first confirm again (warning and all;
  * a confirm only, as the first time), every other kind the guard (rv-50).
  */
-export async function retryCheck(body: { kind: string; child?: string; yes?: boolean }, tracked: { said: string; guard?: GuardTexts }, deps: { confirm(text: string): Promise<boolean>; guard(kind: string, confirm: string, reason: string): Promise<boolean> }): Promise<boolean> {
+export async function retryCheck(
+  body: { kind: string; child?: string; yes?: boolean; op?: string }, tracked: { said: string; guard?: GuardTexts },
+  deps: { confirm(text: string): Promise<boolean>; guard(kind: string, confirm: string, reason: string): Promise<boolean>; blocked?: () => string | undefined },
+): Promise<boolean> {
+  // rv-55: never while the session can't act (offline, publishing off), checked again once the operator has said yes.
+  if (deps.blocked?.()) return false;
   const texts = retryTexts(body, tracked.said, tracked.guard);
-  return body.kind === "setting" ? deps.confirm(texts.confirm) : deps.guard(guardKind(body), texts.confirm, texts.reason);
+  const asked = body.kind === "setting" ? await deps.confirm(texts.confirm)
+    // MA-10: a goal op asks again what it asked: complete its guard (rv-55: risky), the others nothing.
+    : body.kind === "goal" ? (body.op === "complete" ? await deps.guard(guardKind(body), texts.confirm, texts.reason) : true)
+    : await deps.guard(guardKind(body), texts.confirm, texts.reason);
+  return asked && !deps.blocked?.();
 }

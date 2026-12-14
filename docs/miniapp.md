@@ -16,6 +16,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Health and freshness (MA-7)](#health-and-freshness-ma-7)
 - [Launch a child (MA-8)](#launch-a-child-ma-8)
 - [Switches and the review gate (MA-9)](#switches-and-the-review-gate-ma-9)
+- [Goal management (MA-10)](#goal-management-ma-10)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -152,6 +153,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `order` | `child`, `text` (≤ 4000) | An order to a running child, as a reply to a message about it. |
 | `stop` | | Stops the lead's turn, as `/stop`. |
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
+| `goal` | `op` (`accept`, `reject`, `pause`, `resume`, `complete`), `rev` (the goal's revision as seen, 12 hex), `check` (0-based index) and `checkText` (its text as seen, ≤ 80), for accept and reject only; `complete` only with initData at most 10 min old (else `401 {"error": "sign in again"}`) | MA-10: the goal through `/fl goal`'s own handler, checked against it as it is ([Goal management](#goal-management-ma-10)). |
 | `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
 | `launch-request` | `profile` (an agent name), `cwdKey` (12 hex), `worktree` (boolean), `name?` (lowercase, ≤ 48), `task` (1–8000 characters) | MA-8: asks the lead to launch a child; checked against the session's own lists and sent to the lead as the operator's message; `done` is "sent to the lead", never "launched" ([Launch a child](#launch-a-child-ma-8)). |
 
@@ -454,6 +456,23 @@ How the flock runs, from the phone: Settings › Flock, one card per online sess
 - **A value set in the TUI beyond the app's choices** (`/fl review rounds 10`) shows as `now 10 (set in the TUI)`.
 - **Audit:** a `remote` entry `setting` with target `<name>=<value>` (`📲 Mini App · setting review=off · done`).
 
+## Goal management (MA-10)
+
+The session goal, run from the phone as with `/fl goal`: the Goal segment's controls.
+
+| The Goal segment | Complete's confirm | A result (dark) | Complete (dark) |
+| --- | --- | --- | --- |
+| ![Goal](img/miniapp-ma10-1-goal-light.jpg) | ![Confirm](img/miniapp-ma10-2-complete-confirm-light.jpg) | ![Result](img/miniapp-ma10-3-result-dark.jpg) | ![Complete](img/miniapp-ma10-4-complete-done-dark.jpg) |
+
+- **What:** each check's **✓ Accept** (an open one) or **✗ Reject** (an accepted one); **Pause** or **Resume**; **Complete…**. The goal's ticket shows under it (the snapshot's goal gains `ticket`). A complete goal has no controls (only the TUI reopens it).
+- **A new action, `goal { op, check? }`:** `op` is `accept`, `reject`, `pause`, `resume` or `complete`; `check` is the check's index (0-based), for accept and reject only. The relay checks the shape; Pi checks it against the goal as it is and runs `/fl goal`'s own handler (`runGoal`: `check <n>`, `uncheck <n>`, `pause`, `resume`, `complete`, with its saved entry and its notice in the TUI), then reads it back and pushes the snapshot at once.
+  - `already`: the goal is already paused (active, complete), the check already accepted (not accepted);
+  - `rejected`: `no goal`, `the goal is complete` (any op but complete), `check 4 doesn't exist: the goal has 3 checks`.
+- **Bound to what you saw** (rv-55): the snapshot's goal carries `rev`, a hash of its objective, its checks' text and its status (not which are accepted, so two accepts in a row stay on one revision). Every `goal` action names the `rev` it was seen at, and an accept or reject also the check's text (its first 80); Pi refuses a mismatch before touching the goal: `the goal changed since you looked: reopen it` (a goal replaced, a check edited, a status changed). A Retry keeps the first `rev`, so a stale Retry is refused too.
+- **Complete** asks first, saying how many checks are still open: `Complete the goal of TG-7 · pi-flock? 1 of 4 checks isn't accepted yet. Only you close a goal: this counts as you.` The TUI's rule is mirrored exactly: open checks don't block it (`/fl goal complete` only asks). The phone's confirmation stands in for the TUI's own dialog, which isn't raised in the lead's pane. Why that is safe (rv-55): a request the relay takes is signed by Telegram for the paired account, so it **is** the operator; a client-side "confirmed" flag could only be forged by that same account, so it would prove nothing more. What does add assurance: complete is a [risky action](#the-second-confirmation) (the confirm, then biometrics, or a 1.5 s hold without them); the relay takes `goal complete` only from a sign-in at most 10 min old (Telegram's signed `auth_date`, checked server-side: older is `401 {"error": "sign in again"}`: close and reopen the app); and it names the revision the operator saw. Retry passes the same guard again; the other ops ask nothing, as in the TUI. Retry is refused while the session can't act, checked again after the confirmation.
+- **Where it shows:** the outcome under the check's row, or under Pause/Resume and Complete, with Retry. Read-only (the reason shown) when the session is offline, the relay unreachable, or publishing off.
+- **Audit:** a `remote` entry `goal` with target `<op>` or `<op> #<n>`, the check's number as `/fl goal` shows it (`📲 Mini App · goal accept #3 · done`).
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -466,7 +485,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   "cwd": "pi-flock",                    // basename only
   "updatedAt": 1797170000000,           // when Pi built it (ms), on a 15 s step
   "switches": { "flock": true, "autospawn": false, "autoclose": true, "review": "ask", "telegram": "on", "rounds": "1", "emoji": true },   // MA-9: rounds, emoji
-  "goal": { "objective": "Ship v2", "status": "active", "checks": [{ "text": "tests pass", "accepted": true }] },
+  "goal": { "objective": "Ship v2", "status": "active", "checks": [{ "text": "tests pass", "accepted": true }], "ticket": "ABC-1234", "rev": "4f2a9c1e88d0" },   // MA-10: ticket; rv-55: rev
   "children": [{
     "name": "api", "profile": "repo",
     "state": "asking",                  // the panel's state (CHILD_STATES has its emoji and tone)

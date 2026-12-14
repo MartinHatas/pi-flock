@@ -7,7 +7,8 @@ import {
   ACTION_EXPIRE_MS, ACTION_ID, actionOf, BUILD_ID, actionProblem, ARTIFACT_MAX_BYTES, ARTIFACT_TTL_MS, ARTIFACTS_TOTAL_BYTES, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
   type ActionEvent, type ActionStatus, type QueuedAction, type SessionEvent, type SessionSummary, type Snapshot,
 } from "../shared/snapshot.ts";
-import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
+import { ACTION_MAX_AGE_SEC, CLOSE_GOAL_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
+const isGoalComplete = (body: unknown) => !!body && typeof body === "object" && (body as { kind?: unknown }).kind === "goal" && (body as { op?: unknown }).op === "complete";
 
 /**
  * TG-7: the relay between Pi (behind a filter that only lets it call out) and the Mini App on the phone. Pi PUTs
@@ -442,6 +443,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const body = parse(raw);
     const problem = actionProblem(body);
     if (problem) return json(res, 400, { error: problem });
+    // rv-55: closing the goal takes the operator, just now: a sign-in at most 10 min old (Telegram's signed auth_date).
+    if (isGoalComplete(body) && appUser(req, CLOSE_GOAL_MAX_AGE_SEC) === undefined) return json(res, 401, { error: "sign in again" });
     const request = actionOf(body as Record<string, unknown>);
     let list = actions.get(sessionId);
     if (!list) actions.set(sessionId, (list = new Map()));

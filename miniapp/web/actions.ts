@@ -24,6 +24,7 @@ export type ActionClientOptions = {
   onNetwork?: (ok: boolean) => void;
 };
 
+export const SIGN_IN_AGAIN = "Closing the goal needs a sign-in from the last 10 min: close and reopen the app, then try again.";
 const WHY: Record<number, string> = {
   401: "Your Telegram sign-in is over an hour old: close and reopen the app to act.",
   409: "Pi is offline: not sent.",
@@ -140,7 +141,9 @@ export class ActionClient {
       return this.update(tracked.key, tracked.id, reply.status ?? "queued", reply.message);
     }
     const error = ((await response.json().catch(() => ({}))) as { error?: string }).error;
-    this.update(tracked.key, tracked.id, "failed", WHY[response.status] ?? (error ? `Not sent: ${error}` : `Not sent (HTTP ${response.status})`));
+    // rv-55: closing the goal wants a sign-in from the last 10 min (the relay says "sign in again").
+    const why = response.status === 401 && error === "sign in again" ? SIGN_IN_AGAIN : WHY[response.status];
+    this.update(tracked.key, tracked.id, "failed", why ?? (error ? `Not sent: ${error}` : `Not sent (HTTP ${response.status})`));
   }
 
   private update(key: string, id: string, status: Pending["status"], message?: string): void {

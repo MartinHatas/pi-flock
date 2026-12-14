@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -906,4 +906,40 @@ export function settingConfirmText(name: SettingName, value: string, session: st
     : name === "telegram" ? `Turn Telegram publishing ${value} for ${where}?` : `Set ${name === "rounds" ? "review rounds" : name} to ${value} for ${where}?`;
   const text = SETTING_WARNS[key] ? `${head}\n\n${tail}` : `${head}${tail ? ` ${tail}` : ""}`;
   return text.length <= 256 ? text : text.slice(0, 256);
+}
+
+// ── MA-10: the goal's controls (the snapshot's goal; changed through the lead's /fl goal) ──
+
+export type GoalControls = {
+  /** Per check: what a tap does (`accept` an open one, `reject` an accepted one); none on a complete goal. */
+  checks: Array<{ index: number; text: string; accepted: boolean; op?: "accept" | "reject" }>;
+  pause?: "pause" | "resume"; complete: boolean;
+  /** Why nothing can be done now (offline, no relay, publishing off). */
+  blocked?: string;
+};
+export function goalControls(snapshot: Pick<Snapshot, "goal">, blocked: string | undefined): GoalControls | undefined {
+  const goal = snapshot.goal;
+  if (!goal) return undefined;
+  const open = goal.status !== "complete";
+  return {
+    checks: goal.checks.map((check, index) => ({ index, text: check.text, accepted: check.accepted, ...(open ? { op: check.accepted ? "reject" as const : "accept" as const } : {}) })),
+    ...(open ? { pause: goal.status === "paused" ? "resume" as const : "pause" as const } : {}),
+    complete: open,
+    ...(blocked ? { blocked } : {}),
+  };
+}
+/** Complete's confirm: how many checks are still open (the TUI lets it close all the same), and that it counts as you. */
+export function goalConfirmText(goal: NonNullable<Snapshot["goal"]>, session: string): string {
+  const open = goal.checks.filter((check) => !check.accepted).length;
+  const total = goal.checks.length;
+  const state = !total ? "It has no checks." : open ? `${open} of ${total} check${total === 1 ? "" : "s"} ${open === 1 ? "isn't" : "aren't"} accepted yet.` : `Its ${total} check${total === 1 ? " is" : "s are"} accepted.`;
+  const tail = ` ${state} Only you close a goal: this counts as you.`;
+  const room = 256 - tail.length - "Complete the goal of ?".length;
+  const where = session.length > room ? `${session.slice(0, Math.max(8, room) - 1)}…` : session;
+  return `Complete the goal of ${where}?${tail}`;
+}
+
+/** rv-55: a goal action as the app sends it: the revision it was seen at; an accept or reject also the check's text (its first 80). */
+export function goalBody(goal: NonNullable<Snapshot["goal"]>, op: GoalOp, check?: number): { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string } {
+  return { kind: "goal", op, rev: goal.rev ?? "", ...(check !== undefined ? { check, checkText: (goal.checks[check]?.text ?? "").slice(0, 80) } : {}) };
 }

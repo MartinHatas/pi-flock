@@ -559,3 +559,13 @@ ol.md-list { list-style: decimal; }
 .setting-label { margin: 0; font-size: 16px; }
 .setting-hint { margin: 0 0 4px; font-size: 12px; }
 .setting-choice .filter-row { flex-wrap: wrap; overflow-x: visible; }
+
+/* MA-10: the goal's controls. */
+.goal-actions { margin-top: 10px; }
+.goal-ticket { margin: 4px 0 0; font-size: 12px; }
+.checks li.with-op { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; }
+.checks li.with-op .check-outcome { grid-column: 1 / -1; }
+.check-op { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+.check-op.danger-text { color: var(--failed); background: var(--failed-bg); }
+.checks li:not(.with-op):has(.check-outcome) { flex-wrap: wrap; }
+.checks li .check-outcome { flex-basis: 100%; }

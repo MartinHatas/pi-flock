@@ -49,9 +49,13 @@ export function runAction(action: QueuedAction, host: ActionHost, signal?: Abort
     return outcome;
   }
   return audited(host.remote.audit?.bind(host.remote), { surface: "miniapp", userId: action.userId, ...about(action) }, (note, set) => {
-    const outcome = refused ?? (run(action, host, signal, set) as ActionOutcome);
-    note(outcome.status === "rejected" && (outcome.message === NO_LONGER || /^expired\b/.test(outcome.message)) ? "expired" : outcome.status, outcome.message);
-    return outcome;
+    const settle = (outcome: ActionOutcome) => {
+      note(outcome.status === "rejected" && (outcome.message === NO_LONGER || /^expired\b/.test(outcome.message)) ? "expired" : outcome.status, outcome.message);
+      return outcome;
+    };
+    // MA-10: a goal op runs the handler's async path; the rest are sync.
+    const outcome = refused ?? run(action, host, signal, set);
+    return outcome instanceof Promise ? outcome.then(settle) : settle(outcome);
   });
 }
 
@@ -64,6 +68,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "stop": return { action: "stop" };
     case "close": return { action: "close", target: action.child };
     case "setting": return { action: "setting", target: `${action.name}=${action.value}` };
+    // MA-10: the op, and the check by its number (1-based, as /fl goal shows it).
+    case "goal": return { action: "goal", target: action.check !== undefined ? `${action.op} #${action.check + 1}` : action.op };
     // MA-8: the profile (and, once resolved, the dir's basename); never the task.
     case "launch-request": return { action: "launch-request", target: action.profile };
     case "approve": return { action: action.yes ? "approve" : "decline", ref: action.ref };
@@ -90,6 +96,11 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
       case "stop":
         // rv-50: an idle lead: `already`, with why.
         return host.remote.stop();
+      case "goal": {
+        if (!host.remote.goalAction) return { status: "rejected", message: "this Pi can't change the goal from the app" };
+        // Async (the handler's own); a throw there is an error, never a lost action.
+        return host.remote.goalAction({ op: action.op, rev: action.rev, ...(action.check !== undefined ? { check: action.check, checkText: action.checkText ?? "" } : {}) }).then(({ status, message }) => ({ status, message }), (error) => ({ status: "error" as const, message: oneLine((error as Error).message) }));
+      }
       case "setting": {
         // MA-9: the allowlist here too (never trust the relay); then `/fl`'s own setter.
         if (!settingAllowed(action.name, action.value)) return { status: "rejected", message: `${action.name}=${action.value} isn't a setting the app may change` };

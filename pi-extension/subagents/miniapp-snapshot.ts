@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
@@ -73,6 +74,14 @@ export type SnapshotInput = {
   launch?: LaunchOptions;
 };
 
+/**
+ * rv-55: a goal's revision: its objective, its checks' text and its status (not which are accepted: two accepts in a row
+ * stay on one revision). A goal action from the app names the revision it was seen at; another is refused.
+ */
+export const goalRev = (goal: Pick<Goal, "objective" | "criteria" | "status">) => createHash("sha256").update(JSON.stringify([goal.objective, goal.criteria, goal.status])).digest("hex").slice(0, 12);
+/** rv-55: a check's text as the app shows it (its first 80): what an accept or reject names. */
+export const checkSeen = (criterion: string) => scrub(criterion).slice(0, 80);
+
 /** The Snapshot, built at `now` cut to SNAPSHOT_CLOCK_MS (its `updatedAt`), at most SNAPSHOT_MAX_BYTES. */
 export function buildSnapshot(input: SnapshotInput): Snapshot {
   const now = Math.floor(input.now / SNAPSHOT_CLOCK_MS) * SNAPSHOT_CLOCK_MS;
@@ -147,7 +156,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       flock: input.panel.flockOn, autospawn: input.panel.autoSpawn, autoclose: !!input.panel.autoClose, review: input.panel.reviewMode ?? "off", telegram: input.panel.telegram ?? "off",
       ...(input.panel.rounds ? { rounds: input.panel.rounds } : {}), ...(input.panel.emoji !== undefined ? { emoji: input.panel.emoji } : {}),
     },
-    ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })) } } : {}),
+    ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })), ...(goal.ticket ? { ticket: text(goal.ticket, 40) } : {}), rev: goalRev(goal) } } : {}),
     children,
     // MA-6: the audit trail goes as `remote`, not in the Feed.
     feed: input.events.filter((event) => event.kind !== "remote").slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
