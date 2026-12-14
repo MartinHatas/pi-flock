@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
 - Mini App (MA-1): a session's **Lead** segment shows the conversation with the lead as chat bubbles: your messages with where you sent them (TUI, Telegram, app) and the lead's final reply of each turn (no tool calls, output or thinking), redacted. The snapshot carries the last 3 (`lead.recent`) so it opens at once; `Load earlier` fetches 20 more (`fetch` `what: "conversation"`). New replies are appended with a soft haptic, or counted on the segment's badge. Only messages vouched for at input time go (a `flock-message-source` digest from Pi's `input` event, or a Telegram or app steer): never a skill's or template's expansion, flock's own prompts or injected text; only completed replies (no aborted, failed or retried attempts). Every artifact is redacted with the upload's own secrets before its cuts and measured as sent. Missed turns are paged back after a reconnect; a cut preview offers `Show full reply`; the badge counts unseen replies by id; what you send shows at once as a grey bubble until it lands (red with why if it fails); a session opens on Lead unless something there waits on you. Redeploy the relay (it validates the new fetch kind).
 
 ## [0.10.0] - 2026-12-14
