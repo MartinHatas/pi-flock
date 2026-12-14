@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { OrderMeta } from "../../miniapp/shared/snapshot.ts";
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -233,17 +234,19 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
  * path (ids, envelope, orders.json, inbox, question tracking), then a display-only
  * note so the lead's model sees it on its next turn.
  */
-export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true; from?: "miniapp" }) {
-  const result = handleSubagentSteer(params);
+/** `meta` (MA-2): an order made of diff comments in the Mini App, kept on its event. */
+export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true; from?: "miniapp"; meta?: OrderMeta }) {
+  const { meta, ...send } = params;
+  const result = handleSubagentSteer(send);
   const details = result.details as { error?: string; name?: string; messageId?: string; seq?: number };
   if (details.error) return result;
-  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message, seq: details.seq });
+  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message, seq: details.seq, ...(meta ? { meta } : {}) });
   return result;
 }
 
 /** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn; `full` keeps the whole text for the dashboard timeline. */
 /** `seq`: the report it answers (RX-1), so a lead reload can tell. */
-export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number }) {
+export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number; meta?: OrderMeta }) {
   const { name, kind, id, re, reopened, seq } = note;
   const firstLine = note.text.trim().split("\n")[0];
   const message = {
@@ -253,7 +256,7 @@ export function noteUserMessage(note: { name: string; kind: MessageKind; id: str
     details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(note.text.trim() !== firstLine ? { full: note.text.trim() } : {}), ...(seq !== undefined ? { seq } : {}) },
   };
   live.pi?.sendMessage(message, { triggerTurn: false });
-  recordMessage(message);
+  recordMessage(message, note.meta ? { meta: note.meta } : {});
   // DX-3: the user's own send is nothing new to them.
   markSeen(name);
 }

@@ -421,6 +421,22 @@ ol.md-list { list-style: decimal; }
 .wrap .dtext { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dl.add { background: rgba(40, 167, 69, 0.12); background: color-mix(in srgb, var(--done) 14%, transparent); }
 .dl.del { background: rgba(215, 58, 73, 0.12); background: color-mix(in srgb, var(--failed) 14%, transparent); }
+/* MA-2: each line's number is its Comment button; a commented line is marked, its comment shown under it. */
+.dl { -webkit-touch-callout: none; }
+.dnum { flex: none; min-width: 3.2em; padding: 0 6px 0 4px; text-align: right; color: var(--hint); font: inherit; background: none; border: 0; cursor: pointer; user-select: none; }
+.dnum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dl.commented .dnum { color: var(--accent); font-weight: 700; }
+.dl.commented { box-shadow: inset 3px 0 0 var(--accent); }
+.dcomment { position: relative; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: start; margin: 2px 8px 6px 3.2em; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft); font: 14px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; white-space: normal; max-width: calc(100vw - 4.5em); }
+.dcomment-dot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--accent); }
+.dcomment-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.dcomment-actions { grid-column: 2; display: flex; gap: 16px; }
+.dcomment-actions .link { min-height: 32px; padding: 0; font-size: 14px; }
+.link.danger { color: var(--danger); }
+.sheet-quote { margin: 0 0 10px; padding: 6px 0; border-radius: 10px; background: var(--bg); max-height: 9.5em; }
+.dnum-static { flex: none; min-width: 3.2em; padding: 0 6px 0 4px; text-align: right; color: var(--hint); }
+.sheet-quote .dl.target { box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
+.sheet-delete { display: block; margin: 10px auto 0; min-height: 44px; color: var(--danger); }
 .dl.add .dsign { color: var(--done); }
 .dl.del .dsign { color: var(--failed); }
 .dnote { padding: 12px; }

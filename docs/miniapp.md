@@ -8,6 +8,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Actions (M2)](#actions-m2)
 - [Artifacts (M3)](#artifacts-m3)
 - [Lead conversation (MA-1)](#lead-conversation-ma-1)
+- [Diff comments (MA-2)](#diff-comments-ma-2)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -256,6 +257,34 @@ Steering from the phone shouldn't be blind: a session's **Lead** segment shows t
 - **Compose:** the session's compose bar: `Steer the lead…` (`Steer`) while it works, `Message the lead…` (`Start a turn`) when idle. What you send shows at once as a grey bubble (`Sending…`, then `Sent · the lead gets it next`), tied to its action, until the stored message replaces it; a failed send turns it red with why (`Not sent: …`).
 - **Empty and errors:** `No conversation yet`; a failed fetch says why, with `Try again`. Fetched pages are kept in the app for 30 min.
 
+## Diff comments (MA-2)
+
+Reviewing on the phone shouldn't end in "and now?": comment on a diff's lines, then send them to the child as **one** fix order. No relay change: it is M2's `order` action (the same RemoteActions path, the first answer wins, `inert()`), with a body the app writes.
+
+| A comment | The sheet | Confirm (dark) | Sent | Older commit (dark) |
+| --- | --- | --- | --- | --- |
+| ![Comment](img/miniapp-ma2-1-comment-light.jpg) | ![Sheet](img/miniapp-ma2-2-sheet-light.jpg) | ![Confirm](img/miniapp-ma2-3-confirm-dark.jpg) | ![Sent](img/miniapp-ma2-4-sent-light.jpg) | ![Older](img/miniapp-ma2-5-older-dark.jpg) |
+
+- **Commenting:** each diff line's number is a button (`Comment on src/odds.ts line 6`: a tap, the keyboard or a screen reader); a long press on the line does the same. The sheet shows the line with ±2 lines of its hunk around it, a text box and `Save comment`. Line numbers come from the hunk headers: the new file's for `+` and context lines, the old file's for `-` lines.
+- **Drafts:** kept per (session, child, commit) and shown under their line with a dot, `Edit` and `Delete`; the line's number turns blue. Each change is written on this device (`localStorage`) and to CloudStorage (`dc_<hash>`); a CloudStorage write or clear that fails says so (`Couldn't save to Telegram (…): kept on this device only.`), and on load the newer copy wins (a clear is remembered on the device, so a copy Telegram failed to clear never comes back). A set over CloudStorage's 4096 characters stays on the device only, with a warning. Drafts go 24 h after the last change, checked before they are shown or sent, and their keys are removed. Saving needs no connection.
+- **Sending:** the MainButton reads `Send N comments` (the report link moves to the SecondaryButton); a confirm names the child, the short commit, N and the first two (and the older commit, if it is). While the send is on its way the MainButton reads `Sending N comments…` and nothing else is sent. One `order` goes to the child, with this body (the quoted code is the diff artifact's, which Pi redacted before it left: nothing new leaves the laptop):
+
+```
+Goal: Address review comments on 79e94d4 (from the Mini App).
+## Context
+Review comments on the diff of 79e94d4d…; quoted lines and notes are the reviewer's, as written.
+1. `src/odds.ts:6` (+)
+   > if (parts.some((part) => !Number.isFinite(part) || part <= 1)) throw …
+   Note:
+   > NaN slips through Number(): parse with a regex and reject empty parts too
+## Acceptance
+Fix each comment or reply why not; tests green; report strict <branch>@<sha> of the commit with your fixes (not the reviewed 79e94d4).
+```
+
+  rv-46: the `Goal:` line is the child's scoped goal, with the short sha only (no branch, so the review gate's RB-2 never reads an `rv-N` in it); everything the reviewer wrote is quoted (`   > ` on every line), so no note or quoted line can pass for a section (`## Acceptance`, `Goal:`), and work-order parsers skip lines inside fences and quotes. Acceptance asks for the commit with the fixes, which is what the review gate checks. Over the action's 4000 characters it is refused (`too long: send fewer comments or shorten them`), never split. The kind is `(+)`, `(-)` or `(ctx)`.
+- **After sending:** once the order is `done`, the drafts it carried go, as they were (one edited or added meanwhile stays); `already`, `rejected` or an error keeps them all, and the reason shows. rv-46: `done` means delivered: a delivery that fails on the laptop (the child's inbox can't be written) is an `error` with its reason, for every remote order, steer and answer. On the Pi side the order's event keeps `meta: { from: "diff", comments, commit }` (read back from the body) and reads `api ← you: order 4 (from diff, 2 comments)`, in the Feed and the child's timeline (`TimelineItem.meta`).
+- **Edge cases:** a child that isn't running gets `💤 api isn't running: your comments go to the lead instead`, and the send is a steer to the lead with the same body after `Ask api's replacement or handle:`; a diff that isn't the child's latest report warns `comments are on an older commit (79e94d4); the child is at def5678` once there is a draft on it, and again in the confirm (sending still works); offline, drafts save and sending says why it is off.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -347,7 +376,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 64 KB minified (22 KB gzip), `app.css` 26 KB (6 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 72 KB minified (25 KB gzip), `app.css` 27 KB (6 KB gzip).
 
 ### M3 views
 
@@ -372,6 +401,8 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/server.ts` | The relay: routes, auth, store, limits, SSE, static files, headers, log. |
 | `miniapp/relay/main.ts` | Its entry point (env). |
 | `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
+| `miniapp/shared/diff-order.ts` | MA-2: the diff-comments order body (`diffOrderBody`, the 4000 cap, `leadFallback`) and Pi's read of it (`diffOrderMeta`). |
+| `miniapp/web/comments.ts` | MA-2: line numbers from hunk headers, the quote's context, drafts (24 h, CloudStorage), the older-commit warning, the confirm. |
 | `pi-extension/subagents/miniapp-conversation.ts` | MA-1: `conversationItems` (the branch's user messages with their source, the lead's final texts), `conversationArtifact`, the source marker. |
 | `pi-extension/subagents/miniapp-artifacts.ts` | M3: `buildArtifact` (checked against Pi's own records), `parseUnifiedDiff`, `parseNumstat`, `reportSections`, the timeline. |
 | `miniapp/build.mjs` | esbuild: `dist/web/` and `dist/relay.mjs` (Node ≥ 20). `npm run build:miniapp`. |

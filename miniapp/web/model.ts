@@ -278,17 +278,19 @@ export function hapticFor(before: Pending["status"], after: Pending["status"]): 
 }
 
 /** What a compose sheet sends: a steer for the lead, an order for a child, a free-text answer. */
-export type ComposeTarget = { kind: "steer" } | { kind: "order"; child: string } | { kind: "answer"; ref: string; prompt: string };
+/** MA-2 `comment`: a draft comment on a diff line (saved here, sent later as one order: no connection needed). */
+export type ComposeTarget = { kind: "steer" } | { kind: "order"; child: string } | { kind: "answer"; ref: string; prompt: string } | { kind: "comment"; file: string; anchor: string; line: number; editing: boolean };
 export type ComposeView = { title: string; label: string; placeholder: string; canSend: boolean; reason?: string; count: string; over: boolean };
 
 /** The compose sheet: its title and button by target (steer vs new turn from `busy`), and whether it may send. */
 export function composeView(target: ComposeTarget, text: string, { busy, online, network }: { busy?: boolean; online: boolean; network: boolean }): ComposeView {
   const trimmed = text.trim();
   const over = text.length > ACTION_TEXT_MAX;
-  const reason = actBlocked(online, network) ?? (over ? `At most ${ACTION_TEXT_MAX} characters.` : undefined);
+  const reason = (target.kind === "comment" ? undefined : actBlocked(online, network)) ?? (over ? `At most ${ACTION_TEXT_MAX} characters.` : undefined);
   const base = { canSend: !reason && trimmed.length > 0, ...(reason ? { reason } : {}), count: `${text.length}/${ACTION_TEXT_MAX}`, over };
   if (target.kind === "order") return { title: `Order ${target.child}`, label: "Send order", placeholder: `What should ${target.child} do next?`, ...base };
   if (target.kind === "answer") return { title: "Your answer", label: "Send answer", placeholder: "Type your answer", ...base };
+  if (target.kind === "comment") return { title: `${target.editing ? "Edit comment" : "Comment"} · ${target.file.split("/").at(-1)}:${target.line}`, label: "Save comment", placeholder: "What should change here?", ...base };
   return busy
     ? { title: "Steer the lead", label: "Steer", placeholder: "The lead is working: this goes into its current turn", ...base }
     : { title: "Message the lead", label: "Start a turn", placeholder: "The lead is idle: this starts a new turn", ...base };
@@ -472,7 +474,9 @@ export function timelineView(timeline: TimelineArtifact, now: number): TimelineR
 
 /** Telegram's BottomButton (`main`) and SecondaryButton for a view: the contextual action, the alternative; none elsewhere. */
 export type BottomButtons = { main?: { text: string; act: string }; secondary?: { text: string; act: string } };
-export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?: string }; commit?: string; reportAt?: number; fromReport?: boolean }): BottomButtons {
+/** MA-2 `comments`: drafts on this diff: the MainButton sends them, the report link moves to the SecondaryButton. */
+/** rv-46 `sending`: those comments are on their way: no second send until it settles. */
+export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?: string }; commit?: string; reportAt?: number; fromReport?: boolean; comments?: number; sending?: boolean }): BottomButtons {
   if (route.view === "report") {
     if (ctx.gate) return { main: { text: "🦉 Review", act: "gate-review" }, secondary: { text: "Skip", act: "gate-skip" } };
     return ctx.commit ? { main: { text: "View diff", act: "open-diff" } } : {};
@@ -480,6 +484,8 @@ export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?
   if (route.view === "diff") {
     const main = ctx.fromReport ? { text: "Back to report", act: "back" } : ctx.reportAt ? { text: "Open report", act: "open-report" } : undefined;
     const secondary = ctx.gate && !ctx.fromReport ? { text: "🦉 Review", act: "gate-review" } : undefined;
+    const n = `${ctx.comments} comment${ctx.comments === 1 ? "" : "s"}`;
+    if (ctx.comments) return { main: ctx.sending ? { text: `Sending ${n}…`, act: "sending" } : { text: `Send ${n}`, act: "send-comments" }, ...(secondary ?? main ? { secondary: secondary ?? main! } : {}) };
     return { ...(main ? { main } : {}), ...(secondary ? { secondary } : {}) };
   }
   return {};

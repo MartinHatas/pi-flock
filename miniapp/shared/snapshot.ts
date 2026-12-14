@@ -232,7 +232,11 @@ export type ReportArtifact = { kind: "report"; child: string; at: number; title:
 export type TimelineItem = {
   at: number; kind: "order" | "report" | "review" | "question" | "answer" | "note"; id?: string; title: string;
   status?: string; verdict?: string; p0?: number; p1?: number; fixes?: string; commit?: string;
+  /** MA-2: an order made of diff comments in the Mini App. */
+  meta?: OrderMeta;
 };
+/** MA-2: an order made of diff comments: how many, on which commit. */
+export type OrderMeta = { from: "diff"; comments: number; commit: string };
 /** rv-45 `truncated`: its oldest items were left out to fit the relay's limit. */
 export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[]; truncated?: true };
 /** MA-1: the conversation, oldest first; `truncated`: earlier items exist (fetch them with `eventAt` = the first's `at`). */

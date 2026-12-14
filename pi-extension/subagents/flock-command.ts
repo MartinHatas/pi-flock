@@ -1,4 +1,5 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import type { OrderMeta } from "../../miniapp/shared/snapshot.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GOAL_COMMANDS, type Goal, type GoalCommand } from "./goal.ts";
 import { answerable, cancelTargets, dashboardPlace, HOME, orderLine, showDashboard, type DashboardDeps, type DashboardPick, type DashboardPlace, type DashboardQuestion, type DashboardTab, type DashboardView } from "./flock-dashboard.ts";
@@ -57,7 +58,9 @@ export type FlockHost = {
   /** Live dashboard data; called on every dashboard render. */
   dashboard(ctx: ExtensionContext): DashboardView;
   /** Send through the subagent_message path and leave the lead a note. */
-  message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string): void;
+  /** `meta` (MA-2): an order made of diff comments in the Mini App. */
+  /** The delivery error's text when it wasn't delivered (rv-46), else undefined. */
+  message(ctx: ExtensionContext, name: string, kind: UserMessageKind, text: string, re?: string, meta?: OrderMeta): string | undefined;
   /** Reopen a closed child with `order` as its next order, through the subagent_message reopen path. */
   reopen(ctx: ExtensionContext, name: string, order: string): Promise<void>;
   profiles(): FlockProfile[];
