@@ -204,6 +204,11 @@ describe("rv-55: a goal action is bound to what the operator saw; complete is ri
       assert.deepEqual(await stale.json(), { error: "sign in again" });
       assert.equal((await act({ op: "complete" }, 9 * 60)).status, 202);
       assert.equal((await act({ op: "pause" }, 30 * 60)).status, 202, "a pause keeps the hour");
+      // The app says what to do.
+      const { ActionClient, SIGN_IN_AGAIN } = await import("../miniapp/web/actions.ts");
+      const client = new ActionClient({ base, fetch, headers: () => ({ "x-telegram-init-data": initData({ authDate: Math.floor(T0 / 1000) - 11 * 60 }) }), uuid: () => "00000000-0000-4000-8000-0000000000aa", onChange: () => {} });
+      await client.send("k", "lead-1", { kind: "goal", op: "complete", rev: "0123456789ab" }, "complete the goal");
+      assert.deepEqual([client.tracked.get("k")!.status, client.tracked.get("k")!.message], ["failed", SIGN_IN_AGAIN]);
     } finally {
       await relay.close();
     }
