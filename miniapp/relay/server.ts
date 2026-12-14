@@ -422,7 +422,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (!list) actions.set(sessionId, (list = new Map()));
     const known = list.get(request.id);
     if (known) expireIfDue(sessionId, known);
-    if (known) return json(res, 202, { id: request.id, status: known.status });
+    if (known) return json(res, 202, { id: request.id, status: known.status, ...(known.message ? { message: known.message } : {}) });
     list.set(request.id, { action: { ...request, userId: user, queuedAt: now() }, status: "queued", at: now() });
     wake(sessionId);
     json(res, 202, { id: request.id, status: "queued" });

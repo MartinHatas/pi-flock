@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ConversationItem } from "../miniapp/shared/snapshot.ts";
 import type { ConversationArtifact } from "../miniapp/shared/snapshot.ts";
-import { composeView, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies, type ConversationState } from "../miniapp/web/model.ts";
+import type { Pending } from "../miniapp/web/model.ts";
+import { composeView, conversationNext, fullReplyView, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies, type ConversationState } from "../miniapp/web/model.ts";
 
 const T = new Date(2026, 11, 14, 9, 30).getTime();
 const MIN = 60_000;
@@ -91,6 +92,19 @@ describe("MA-1 web: the Lead segment", () => {
     state = conversationRecent(state, [{ ...lead(T + MIN, `${long.slice(0, 1499)}…`), cut: true }]).state!;
     assert.equal(state.items[1].text, long, "the preview doesn't replace the whole text");
     assert.equal(mergeConversation([lead(T, long)], [{ ...lead(T, "short…"), cut: true }]).items[0].text, long);
+  });
+
+  it("full-reply: Show full reply says how its fetch went: loading until its page is downloaded (rv-52), else why it failed", () => {
+    const pending = (status: Pending["status"], message?: string): Pending => ({ id: "a", key: "k", said: "conversation", status, at: T, ...(message ? { message } : {}) });
+    assert.deepEqual(fullReplyView(undefined, undefined), { label: "Show full reply", loading: false });
+    // rv-52: done is Pi's part; the page is still downloading (its entry goes once that settles).
+    for (const status of ["sending", "queued", "picked", "building", "done"] as const) assert.deepEqual(fullReplyView(pending(status), undefined), { label: "Loading…", loading: true }, status);
+    // Pi never took it (its action poll was down while the relay restarted): the relay expired it after 2 min.
+    assert.deepEqual(fullReplyView(pending("expired"), undefined), { label: "Try again", loading: false, failed: "Pi didn't answer in time." });
+    assert.deepEqual(fullReplyView(pending("rejected", "this Pi can't show its conversation"), undefined), { label: "Try again", loading: false, failed: "this Pi can't show its conversation" });
+    assert.equal(fullReplyView(pending("failed"), undefined).label, "Try again", "a lost POST: Try again sends the same id (actions.ts askAgain)");
+    // Built, but the download failed (released already): the store's error.
+    assert.deepEqual(fullReplyView(undefined, "Couldn't download it (HTTP 429)."), { label: "Try again", loading: false, failed: "Couldn't download it (HTTP 429)." });
   });
 
   it("rv-45 6: unseen replies are counted by id across updates: a message of mine pushing one out of the window keeps 2", () => {

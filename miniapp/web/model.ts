@@ -631,6 +631,16 @@ export function conversationRecent(state: ConversationState | undefined, recent:
 /** The page to fetch next to fill a gap (`before` none: the latest), if there is one; a failed one is asked again. */
 export const conversationNext = (state: ConversationState | undefined): { before: number | undefined } | undefined => (state?.gap ? { before: state.gap.cursor } : undefined);
 
+/**
+ * A cut preview's "Show full reply": its fetch on the way (rv-52: done too, its artifact still downloading), or why it
+ * failed (shown with it, the tap asks again).
+ */
+export function fullReplyView(pending: Pending | undefined, error: string | undefined): { label: string; loading: boolean; failed?: string } {
+  if (pending && (!pendingView(pending).settled || pending.status === "done")) return { label: "Loading…", loading: true };
+  const failed = error ?? (pending ? fetchProgress(pending.status, "conversation", pending.message).text : undefined);
+  return failed ? { label: "Try again", loading: false, failed } : { label: "Show full reply", loading: false };
+}
+
 /** rv-45 6: the Lead badge: lead replies (by key) newer than the last seen, kept across updates until Lead is opened. */
 export function unseenReplies(unseen: ReadonlySet<string>, recent: readonly ConversationItem[] | undefined, seenAt: number): Set<string> {
   return new Set([...unseen, ...(recent ?? []).filter((item) => item.role === "lead" && item.at > seenAt).map(itemKey)]);

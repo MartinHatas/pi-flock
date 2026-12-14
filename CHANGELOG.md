@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App: "Show full reply" works after a relay restart. Pi's action poll no longer stops for good on a `404`: Traefik answers it while the relay container restarts, so Pi kept pushing (the session looked online) but took no action again until it was reloaded; it now asks again, backing off to every 30 s, and logs `the relay takes actions again`. In the app, a full-reply fetch that failed (expired, rejected, a failed download) says why under the preview with `Try again`, and the tap asks afresh (it did nothing before: the settled fetch still blocked it). rv-52, for every artifact fetch (diff, report, timeline, conversation pages): a tap while Pi is done but the artifact still downloads sends nothing (the button stays `Loading…`), a download only clears its own fetch, and a fetch whose POST answer was lost is retried with its own id; the relay's `202` for a known id now carries its `message` (a done fetch's artifact id). Redeploy the relay for the app.
+
 ## [0.13.0] - 2026-12-14
 
 - Mini App (rv-51): a relay that times out, answers `5xx` or sends no JSON is "relay unreachable", never "Pi offline"; a close's Retry confirm keeps its warnings whole (the names give way); Pi back after the 90 s mark is a change, not a keepalive (relay: by the last PUT's time; the app: a keepalive for a session listed offline refetches); one stream attempt at a time under repeated Retry.
