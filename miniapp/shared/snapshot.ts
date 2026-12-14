@@ -104,7 +104,7 @@ export type Snapshot = {
  * A user message (`source`: typed in the TUI, sent from Telegram or from the app) or the lead's final text of a turn
  * (never a tool call, its thinking or the text between tool calls). Redacted, then cut.
  */
-export type ConversationItem = { at: number; role: "lead" | "user"; source?: "tui" | "telegram" | "miniapp"; text: string };
+export type ConversationItem = { at: number; role: "lead" | "user"; source?: "tui" | "telegram" | "miniapp"; text: string; cut?: true };
 /** The snapshot's `lead.recent`: this many items, each at most RECENT_TEXT_MAX characters. */
 export const RECENT_MAX = 3;
 export const RECENT_TEXT_MAX = 1500;
@@ -223,7 +223,8 @@ export type DiffArtifact = {
   files: DiffFile[]; truncated?: boolean; note?: string;
 };
 /** A report's sections (`Status`, `Changes`, … and its `#` headings), as written; the app renders a safe markdown subset. */
-export type ReportArtifact = { kind: "report"; child: string; at: number; title: string; status: string; sections: Array<{ heading: string; text: string }>; re?: string; branch?: string; commit?: string };
+/** rv-45 `truncated`: its longest sections were cut to fit the relay's limit. */
+export type ReportArtifact = { kind: "report"; child: string; at: number; title: string; status: string; sections: Array<{ heading: string; text: string }>; re?: string; branch?: string; commit?: string; truncated?: true };
 /**
  * A child's history, oldest first. `fixes`: the review an order fixes (`rv-N`); `commit`: a report's or review's commit
  * (`fetch` its diff); a report's `at` is its event's time (`fetch` the report).
@@ -232,7 +233,8 @@ export type TimelineItem = {
   at: number; kind: "order" | "report" | "review" | "question" | "answer" | "note"; id?: string; title: string;
   status?: string; verdict?: string; p0?: number; p1?: number; fixes?: string; commit?: string;
 };
-export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[] };
+/** rv-45 `truncated`: its oldest items were left out to fit the relay's limit. */
+export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[]; truncated?: true };
 /** MA-1: the conversation, oldest first; `truncated`: earlier items exist (fetch them with `eventAt` = the first's `at`). */
 export type ConversationArtifact = { kind: "conversation"; items: ConversationItem[]; truncated?: boolean };
 export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact | ConversationArtifact;

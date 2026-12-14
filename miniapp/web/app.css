@@ -360,6 +360,11 @@ ol.md-list { list-style: decimal; }
 .chat-right .bubble code, .chat-right .md-pre { background: var(--surface); }
 .bubble a { color: var(--link); text-decoration: none; font-weight: 500; }
 .chat-meta { margin: 0 6px; color: var(--hint); font-size: 12px; }
+/* rv-45: a message on its way (grey until the stored one replaces it), one that failed, a cut preview's whole text. */
+.chat-out .bubble { background: var(--ready-bg); color: var(--hint); }
+.chat-error .bubble { background: var(--danger-soft); color: var(--text); }
+.chat-error .chat-meta { color: var(--danger); }
+.bubble-more { display: block; min-height: 32px; margin-top: 4px; padding: 0; font-size: 14px; }
 
 .chip-btn { min-height: 34px; padding: 6px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 600; }
 .chip-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }

@@ -115,7 +115,8 @@ export type PusherOptions = {
   everyMs?: number;
   keepaliveMs?: number;
   /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
-  actions?: { run(action: QueuedAction, signal?: AbortSignal): Outcome | Promise<Outcome>; waitSec?: number };
+  /** rv-45 `secrets`: the door's own (the relay secret and `secrets`), for an artifact's redaction before its cuts. */
+  actions?: { run(action: QueuedAction, signal?: AbortSignal, secrets?: readonly string[]): Outcome | Promise<Outcome>; waitSec?: number };
 };
 
 export class MiniAppPusher {
@@ -193,7 +194,7 @@ export class MiniAppPusher {
           if (!late && !stopped() && action.kind === "fetch") await this.result(action.id, { status: "building", message: "" });
           // rv-44: checked again after each wait: a quit during the progress POST or the build runs and uploads nothing.
           let outcome: Outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
-            : stopped() ? STOPPED : await this.o.actions!.run(action, signal);
+            : stopped() ? STOPPED : await this.o.actions!.run(action, signal, await this.doorSecrets());
           if (outcome.artifact) outcome = stopped() ? STOPPED : await this.upload(outcome.artifact, signal);
           await this.result(action.id, outcome);
           if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();
@@ -296,6 +297,12 @@ export class MiniAppPusher {
     }
   }
 
+  /** rv-45: what the door cuts out by value: the relay secret and the configured secrets (the bot token). */
+  private async doorSecrets(secret?: string): Promise<string[]> {
+    const relay = secret ?? (await (this.o.secret ?? relaySecret)().catch(() => undefined));
+    return [relay, ...(this.o.secrets?.() ?? [])].filter((item): item is string => !!item);
+  }
+
   /** One call to `<url>/api/v1/pi/sessions/<id><path>`: the reply's text on 200, "" on 204, else it throws (redacted). */
   private async request(method: "PUT" | "DELETE" | "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<string> {
     const { url, sessionId, fetch = globalThis.fetch } = this.o;
@@ -306,7 +313,7 @@ export class MiniAppPusher {
     const secret = await (this.o.secret ?? relaySecret)();
     if (!secret) throw new Error(RELAY_SECRET_HELP);
     // rv-43: nothing reaches the relay unredacted: snapshots, results, whatever comes next.
-    if (body) body = redactForRelay(body, [secret, ...(this.o.secrets?.() ?? [])]);
+    if (body) body = redactForRelay(body, await this.doorSecrets(secret));
     let status: number;
     let text = "";
     try {

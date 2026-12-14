@@ -17,12 +17,13 @@ let n = 0;
 const entry = (message: Record<string, unknown>) => ({ type: "message", id: `e${++n}`, parentId: null, timestamp: new Date(message.timestamp as number).toISOString(), message });
 const user = (at: number, content: unknown) => entry({ role: "user", content, timestamp: at });
 const lead = (at: number, content: unknown[], stopReason = "stop") => entry({ role: "assistant", content, stopReason, timestamp: at, api: "x", provider: "x", model: "x", usage: {} });
-const marker = (text: string, source: "telegram" | "miniapp") => ({ type: "custom", id: `e${++n}`, parentId: null, timestamp: "", customType: MESSAGE_SOURCE_ENTRY, data: sourceMarker(text, source) });
+const marker = (text: string, source: "tui" | "telegram" | "miniapp") => ({ type: "custom", id: `e${++n}`, parentId: null, timestamp: "", customType: MESSAGE_SOURCE_ENTRY, data: sourceMarker(text, source) });
 const text = (value: string) => ({ type: "text", text: value });
 
 /** One turn of each kind: typed in the TUI, from Telegram (steered mid-run), from the app; tools and thinking between. */
 function branch() {
   return [
+    marker("look at the api tests", "tui"),
     user(T, "look at the api tests"),
     lead(T + 1_000, [{ type: "thinking", thinking: "SECRET PLAN" }, text("Checking the tests first."), { type: "toolCall", id: "t1", name: "bash", arguments: { command: "cat ~/.env" } }], "toolUse"),
     entry({ role: "toolResult", toolCallId: "t1", toolName: "bash", content: [text("API_KEY=abcdefghijklmnop")], isError: false, timestamp: T + 2_000 }),
@@ -52,9 +53,54 @@ describe("lead conversation (MA-1)", () => {
     for (const hidden of ["SECRET PLAN", "Checking the tests", "cat ~/.env", "abcdefghijklmnop", "orchestrator info"]) assert.ok(!all.includes(hidden), hidden);
   });
 
-  it("a marker labels only the message it was made for: the same text typed later is the TUI's", () => {
-    const items = conversationItems([marker("hi", "telegram"), user(T, "hi"), user(T + 1, "hi")] as any);
-    assert.deepEqual(items.map((item) => item.source), ["telegram", "tui"]);
+  it("a marker labels only the message it was made for, once: the same text again, unmarked, isn't the operator's", () => {
+    const items = conversationItems([marker("hi", "telegram"), user(T, "hi"), user(T + 1, "hi"), marker("hi", "tui"), user(T + 2, "hi")] as any);
+    assert.deepEqual(items.map((item) => [item.source, item.at]), [["telegram", T], ["tui", T + 2]]);
+  });
+
+  it("rv-45 1: only what the operator typed or sent leaves Pi: skill and template expansions, flock's prompts and injected messages don't", () => {
+    const skill = "---\nname: deploy\n---\n# Deploy\nRun ./scripts/deploy.sh with PROD_DB_URL from ~/.secrets";
+    const items = conversationItems([
+      marker("check the logs", "tui"), user(T, "check the logs"),
+      // `/skill:deploy now` as typed; Pi stores SKILL.md's contents.
+      marker("/skill:deploy now", "tui"), user(T + 1, `<skill name="deploy">\n${skill}\n</skill>\n\nnow`),
+      marker("/review api", "tui"), user(T + 2, "You are a code reviewer. Review the api diff in detail…"),
+      user(T + 3, 'Use subagent with agent: "repo", name: "api", task: "Goal: x"'),
+      user(T + 4, "[injected by an extension] context"),
+      marker("ship it", "telegram"), user(T + 5, "ship it"),
+      marker("and tag it", "miniapp"), user(T + 6, [text("and tag it"), { type: "image", data: "x", mimeType: "image/png" }]),
+    ] as any);
+    assert.deepEqual(items.map((item) => [item.source, item.text]), [["tui", "check the logs"], ["telegram", "ship it"], ["miniapp", "and tag it"]]);
+    assert.ok(!JSON.stringify(items).includes("deploy.sh"));
+  });
+
+  it("rv-45 2: only a completed reply goes: aborted and failed attempts don't, a retried one shows once, an omitted one never", () => {
+    const failed = lead(T + 1, [text("Half an ans")], "error");
+    const omitted = lead(T + 4, [text("too long for the context")]);
+    const items = conversationItems([
+      marker("go", "tui"), user(T, "go"),
+      failed, lead(T + 2, [text("The whole answer.")]),
+      marker("again", "tui"), user(T + 3, "again"), lead(T + 3, [text("Partial befo")], "aborted"),
+      omitted, { type: "context_edit", id: "x1", parentId: null, timestamp: "", targetId: omitted.id, replacement: null },
+      lead(T + 5, [text("Length cut")], "length"),
+      lead(T + 6, [text("Final.")]),
+    ] as any);
+    assert.deepEqual(items.map((item) => item.text), ["go", "The whole answer.", "again", "Final."]);
+  });
+
+  it("rv-45 1: the lead marks what is typed in the TUI (Pi's `input`, before expansion), never what an extension sends", async () => {
+    const { createMockExtensionApi } = await import("./helpers.ts");
+    const subagents = (await import("../pi-extension/subagents/index.ts")).default;
+    const pi = createMockExtensionApi();
+    const entries: Array<[string, unknown]> = [];
+    pi.api.appendEntry = (type: string, data: unknown) => void entries.push([type, data]);
+    subagents(pi.api);
+    pi.startSession();
+    await Promise.all(pi.fire("input", { type: "input", text: "/skill:deploy now", source: "interactive" }, pi.lead.ctx));
+    await Promise.all(pi.fire("input", { type: "input", text: "Use subagent with agent: x", source: "extension" }, pi.lead.ctx));
+    await Promise.all(pi.fire("input", { type: "input", text: "via rpc", source: "rpc" }, pi.lead.ctx));
+    assert.deepEqual(entries.filter(([type]) => type === MESSAGE_SOURCE_ENTRY).map(([, data]) => data), [sourceMarker("/skill:deploy now", "tui")]);
+    pi.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, pi.lead.ctx);
   });
 
   it("snapshot: lead.recent is the last 3, oldest first, redacted, then cut at 1500 (multi-line kept); valid for the relay", () => {
@@ -71,12 +117,13 @@ describe("lead conversation (MA-1)", () => {
     assert.ok(!JSON.stringify(recent).includes(FAKE.openai.slice(0, 12)));
     assert.match(recent[2].text, /^line one\nline two red\n/, "newlines kept, ANSI gone");
     assert.ok(recent[2].text.length <= 1500, String(recent[2].text.length));
+    assert.deepEqual([recent[0].cut, recent[2].cut], [undefined, true], "rv-45 5: a cut preview says so");
     assert.ok(!recent[2].text.includes(FAKE.openai.slice(0, 8)), "redacted before the cut: no half key");
     assert.equal(buildSnapshot({ sessionId: "lead-1", title: "t", cwd: "/x", now: T, panel: { flockOn: true, autoSpawn: false }, agents: [], phases: new Map(), events: [], unread: 0, waiting: [], busy: true }).lead!.recent, undefined, "none: no field");
   });
 
   it("artifact: the last 20 items, earlier ones paged by `before`, each cut at 8000 after redaction, a secret redacted", () => {
-    const many = Array.from({ length: 30 }, (_, i) => (i % 2 ? lead(T + i * 1_000, [text(`reply ${i}`)]) : user(T + i * 1_000, `ask ${i}`)));
+    const many = Array.from({ length: 30 }, (_, i) => (i % 2 ? [lead(T + i * 1_000, [text(`reply ${i}`)])] : [marker(`ask ${i}`, "tui"), user(T + i * 1_000, `ask ${i}`)])).flat();
     const latest = conversationArtifact([...many, lead(T + 40_000, [text(`${"x".repeat(9_000)} password=hunter2-long-one`)])] as any);
     assert.equal(latest.kind, "conversation");
     assert.equal(latest.items.length, 20);
@@ -117,6 +164,17 @@ describe("lead conversation (MA-1)", () => {
     };
     const outcome = await runAction({ id: "abcdefgh-1", kind: "fetch", what: "conversation", eventAt: T, userId: 42, queuedAt: 0 } as QueuedAction, host);
     assert.deepEqual(outcome, { status: "rejected", message: `asked {"what":"conversation","eventAt":${T}}` });
+  });
+
+  it("rv-45 3: the upload's own secrets are cut before the 8000 cut, and the body as sent stays within 64 KB", async () => {
+    const secret = "plainsecretvalue-xyz";
+    const branch = [lead(T, [text(`${"x".repeat(7_992)}${secret}`)]), ...Array.from({ length: 19 }, (_, i) => lead(T + i + 1, [text(`${i} ${"qzvwmkpd ".repeat(880)}`)]))];
+    const src = { events: [], known: () => false, checkout: () => undefined, reviews: () => [], orders: () => undefined, branch: () => branch as any };
+    const built = await buildArtifact({ what: "conversation" }, src, { secrets: [secret, "qzvwmkpd"] });
+    const items = (built as any).artifact;
+    const sent = redactForRelay(JSON.stringify(items), [secret, "qzvwmkpd"]);
+    assert.ok(!sent.includes(secret.slice(0, 6)), "no prefix left at the cut");
+    assert.ok(Buffer.byteLength(sent) <= CONVERSATION_MAX_BYTES, String(Buffer.byteLength(sent)));
   });
 
   it("a steer from the app or Telegram says where it came from (the marker), the TUI's path unchanged", () => {

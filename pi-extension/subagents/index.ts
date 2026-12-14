@@ -293,7 +293,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
     snapshot: () => miniAppSnapshot?.(ctx),
     // TG-7 M3: a diff, report or timeline for the Mini App, from this session's own records only.
-    artifact: (spec, signal) => {
+    artifact: (spec, signal, secrets) => {
       const sessionDir = ctx.sessionManager.getSessionDir?.();
       const registryDir = sessionDir ? getArtifactDir(sessionDir, sessionId) : undefined;
       const running = (child: string) => [...runningSubagents.values()].find((item) => item.name === child && !item.review);
@@ -318,7 +318,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
           const sessionFile = live?.sessionFile ?? (registryDir ? readNameRegistry(registryDir)[child]?.sessionFile : undefined);
           return live ? childOrders(live) : typeof sessionFile === "string" ? childOrders({ sessionFile }) : undefined;
         },
-      }, { signal });
+      }, { signal, secrets });
     },
     choices: (ref) => miniAppItems?.choices(ref),
     settled: (ref) => miniAppItems?.settled(ref),
@@ -422,6 +422,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       reply = undefined;
       // MA-1: the reply reaches the Mini App's Lead segment now, not at the next keepalive.
       telegramOut.snapshot();
+    });
+    // rv-45 1: what the operator types in the TUI, as typed (before skill and template expansion): only a stored user
+    // message with this digest goes to the Mini App. An extension's messages (flock's own prompts) get none; Telegram's
+    // and the app's steers leave theirs in `steer`.
+    pi.on("input", (event) => {
+      if (event.source === "interactive" && event.text.trim()) pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(event.text, "tui"));
     });
   }
   registerGoal(pi, isOrchestrating);
