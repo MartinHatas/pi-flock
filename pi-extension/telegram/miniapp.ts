@@ -96,7 +96,7 @@ export const menuButton = (url: string) => ({ type: "web_app", text: "Flock", we
  * MA-3: what a ringing message opens in the app: a needs-you item by its ref (a gate's held report too, when known: the
  * report view decides it), the Lead tab, or a report.
  */
-export type AppFocus = { ref: string; child?: string; at?: number } | { lead: true } | { report: { child: string; at: number } };
+export type AppFocus = { ref: string; child?: string; at?: number; commit?: string } | { lead: true } | { report: { child: string; at: number } };
 export const OPEN_IN_APP = "📲 Open in app";
 /** A button's URL stays under this; a longer focus falls back to the session alone. */
 export const FOCUS_URL_MAX = 512;
@@ -116,6 +116,8 @@ export function focusAppUrl(url: string, sessionId: string, focus: AppFocus): st
       params.set("view", "report");
       params.set("child", focus.child);
       params.set("eventAt", String(focus.at));
+      // rv-47: settled by the time it is opened, the app finds that commit's delivered report.
+      if (focus.commit) params.set("commit", focus.commit);
     }
   }
   const full = `${url}/?${params.toString().replace(/\+/g, "%20")}`;
@@ -135,7 +137,8 @@ export type PusherOptions = {
   sessionId: string;
   /** Publishing now (TG-3 `on`): nothing goes otherwise. */
   active: () => boolean;
-  build: () => Snapshot | undefined;
+  /** rv-47 `secrets`: the door's own, for the builder to redact with before its cuts. */
+  build: (secrets: readonly string[]) => Snapshot | undefined;
   secret?: () => Promise<string | undefined>;
   fetch?: typeof globalThis.fetch;
   /** telegram.log, redacted already. */
@@ -267,8 +270,11 @@ export class MiniAppPusher {
     if (!this.o.active() || this.pushing) return;
     let body: string;
     let key: string;
+    const secrets = await this.doorSecrets();
+    // Read while another flush may have started: only one at a time.
+    if (!this.o.active() || this.pushing) return;
     try {
-      const snapshot = this.o.build();
+      const snapshot = this.o.build(secrets);
       if (!snapshot) return;
       key = snapshotKey(snapshot);
       if (key === this.lastKey) {

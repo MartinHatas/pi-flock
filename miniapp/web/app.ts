@@ -65,10 +65,11 @@ const deepLink = startRoutes(location.search, tg?.initDataUnsafe?.start_param);
 /** MA-3: a Telegram message's `📲 Open in app` for a card: found (scrolled to, highlighted) once the data is in. */
 let cardFocus = (() => {
   const focus = focusFrom(location.search);
-  return focus?.kind === "card" && !new URLSearchParams(location.search).get("child") ? focus : undefined;
+  return focus?.kind === "card" ? focus : undefined;
 })();
 const state = {
-  stack: deepLink as Route[],
+  // rv-47: a review's link waits on its session (settled since, its held report is gone) before it opens anything.
+  stack: (cardFocus?.report ? [{ view: "tabs", tab: "sessions" }, { view: "session", id: cardFocus.sessionId, seg: "children", auto: true }] : deepLink) as Route[],
   /** The opening route was decided (deep link, or once data and prefs are in). */
   placed: deepLink.length > 1 || !!cardFocus,
   /** MA-3: a short note at the bottom (a focused card that already settled). */
@@ -263,7 +264,13 @@ function landFocus(): void {
   if (!cardFocus) return;
   const outcome = focusOutcome(cardFocus, cards(), state.sessions.get(cardFocus.sessionId)?.data);
   if (!outcome) return;
+  const session = cardFocus.sessionId;
   cardFocus = undefined;
+  if ("report" in outcome) {
+    if (outcome.toast) showToast(outcome.toast);
+    state.stack = [{ view: "tabs", tab: "sessions" }, { view: "session", id: session, seg: "children", auto: true }, { view: "report", id: session, child: outcome.report.child, at: outcome.report.at }];
+    return render(true);
+  }
   if ("toast" in outcome) {
     showToast(outcome.toast);
     state.stack = [{ view: "tabs", tab: "sessions" }, { view: "session", id: outcome.session, seg: "children", auto: true }];

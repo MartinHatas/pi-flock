@@ -51,7 +51,8 @@ export type TopicHost = {
   saved(): TopicState | undefined;
   save(state: TopicState): void;
   /** TG-7: the Mini App's snapshot of this session (index.ts); none in tests that don't push. */
-  snapshot?(): Snapshot | undefined;
+  /** rv-47 `secrets`: the door's own (the relay secret, the bot token), redacted before any cut. */
+  snapshot?(secrets?: readonly string[]): Snapshot | undefined;
   /** TG-7 M2: an open needs-you item's choice labels as asked, by its ref (miniapp-actions.ts). */
   choices?(ref: string): string[] | undefined;
   /** TG-7 M2: how a needs-you item ended, by its ref, once it is no longer open. */

@@ -27,7 +27,9 @@ const NEEDS_MAX = 20;
  * it is cut, so a cut never leaves a credential's first half behind.
  */
 export function scrub(text: string, secrets: readonly string[] = [], max = TEXT_MAX): string {
-  let line = stripVTControlCharacters(text).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  // rv-47: cut before it came here (a Feed line, a label): its last partial word goes, so no part of a secret is left.
+  const whole = /…\s*$/.test(text) ? text.replace(/\S*…\s*$/, "…") : text;
+  let line = stripVTControlCharacters(whole).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   for (const secret of secrets) if (secret.length >= 8) line = line.split(secret).join(REDACTED);
   line = redactText(line);
   return line.length <= max ? line : `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;

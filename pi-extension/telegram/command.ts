@@ -75,7 +75,7 @@ const edits = () => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?
 export const telegramOut = {
   // While off, settled questions are still edited; nothing new rings.
   questions: (open: OpenQuestion[], settled: (ref: string) => string) => edits()?.questions(open, settled, !!out()),
-  ask: (kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number }) => out()?.ask(kind, ref, text, about),
+  ask: (kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number; commit?: string }) => out()?.ask(kind, ref, text, about),
   /** rv-29: the lead's own question (ask_user_question). */
   lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
@@ -164,7 +164,7 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   const miniApp = app && host.snapshot ? {
     url: app.url,
     pusher: new MiniAppPusher({
-      url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: () => host.snapshot!(), secret: app.secret, fetch: app.fetch,
+      url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: (secrets) => host.snapshot!(secrets), secret: app.secret, fetch: app.fetch,
       everyMs: app.everyMs, keepaliveMs: app.keepaliveMs, log: (line) => logLine(dir, redact(line, found.token)), secrets: () => [found.token],
       // M2: the app's actions, through the topic's own RemoteActions and fences (lead sessions with input only).
       ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal, secrets) => runAction(action, {

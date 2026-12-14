@@ -41,7 +41,8 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
     if (remote) return `✓ answered in ${remote}${paneAnswers.has(ref) ? `: ${paneAnswers.get(ref)}` : ""}`;
     return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
   }
-  const text = oneLine(answer.detail ?? "").slice(0, 300);
+  // rv-47: whole: Telegram's edit and the app's snapshot cut it (the snapshot after redacting it).
+  const text = oneLine(answer.detail ?? "");
   return `${/ ← lead: /.test(answer.text) ? "✓ answered by the lead" : "✓ answered in TUI"}${text ? `: ${text}` : ""}`;
 }
 
@@ -61,7 +62,8 @@ export function leadAnswerText(result: { details?: { status?: string; picked?: A
   const details = result?.details;
   if (isError || !details?.status) return "✗ no longer waiting";
   if (details.status !== "answered") return "✗ cancelled in TUI";
-  const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
+  // rv-47: whole, as settledText.
+  const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · "));
   return `✓ answered in ${details.via === "telegram" ? "Telegram" : details.via === "miniapp" ? "the Mini App" : "TUI"}${answer ? `: ${answer}` : ""}`;
 }
 

@@ -215,7 +215,7 @@ function liveChildCwds(): string[] {
 }
 
 /** Entrypoint seam for tests; every other helper is imported from its own module. */
-export const __test__ = { liveChildCwds, telegramRemote: () => telegramRemote };
+export const __test__ = { liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
 function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {
@@ -273,7 +273,7 @@ const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
 /** TG-5: set by the extension (it needs its dashboard host): what the topic's input may do. */
 let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
-let miniAppSnapshot: ((ctx: ExtensionContext) => Snapshot) | undefined;
+let miniAppSnapshot: ((ctx: ExtensionContext, secrets?: readonly string[]) => Snapshot) | undefined;
 /** TG-7 M2: set by the extension (it holds what waits on you): an open item's choices, and how a settled one ended. */
 let miniAppItems: { choices(ref: string): string[] | undefined; settled(ref: string): string | undefined } | undefined;
 
@@ -292,7 +292,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     },
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
-    snapshot: () => miniAppSnapshot?.(ctx),
+    snapshot: (secrets) => miniAppSnapshot?.(ctx, secrets),
     // TG-7 M3: a diff, report or timeline for the Mini App, from this session's own records only.
     artifact: (spec, signal, secrets) => {
       const sessionDir = ctx.sessionManager.getSessionDir?.();
@@ -379,6 +379,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (settledRefs.size > 200) settledRefs.delete(settledRefs.keys().next().value!);
   };
   /**
+   * rv-47: every settlement goes through here (a child's question, the lead's, an approval, a gate; from the TUI,
+   * Telegram or the app): kept for the app's `already answered: …` (whole: the snapshot redacts, then cuts), then its
+   * Telegram message is edited. A child question not answered yet (`✓ no longer open`) is the message's, not news.
+   */
+  const settle = (ref: string, text: string) => {
+    if (text !== NOT_OPEN) noteSettled(ref, text);
+    telegramOut.done(ref, text);
+  };
+  /** A child question's settlement, from its answer event (TG-4's reconcile asks it too). */
+  const questionSettled = (ref: string) => {
+    const how = settledText(ref);
+    if (how !== NOT_OPEN) noteSettled(ref, how);
+    return how;
+  };
+  /**
    * TG-6: the session's state in the topic's name, from the panel's sources (no polling of its own): with the panel's
    * refresh, and (rv-38) at once when something starts or stops waiting on you, as a solo lead has no panel tick.
    */
@@ -393,7 +408,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   const refreshTelegramSwitch = () => {
     // TG-4: with the panel's state, the child questions to you reach the topic (new ones ring, settled ones are edited).
     const questions = openUserQuestions();
-    telegramOut.questions(questions, (ref) => settledText(ref));
+    telegramOut.questions(questions, questionSettled);
     pushTopicState(questions.length);
     return (telegramState = telegramIndicator());
   };
@@ -404,23 +419,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
       if (text) telegramOut.event(text, event.child, eventExtras(event));
-      telegramOut.snapshot();
-      // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now.
+      // rv-29: an answer is recorded after its question left the panel: its message gets the real answer now. rv-47:
+      // and the app's `settled` has it, before the snapshot goes.
       if (event.kind === "answer" && event.child && event.re) {
         const ref = questionRef(event.child, event.re);
-        telegramOut.done(ref, settledText(ref));
+        settle(ref, questionSettled(ref));
       }
+      telegramOut.snapshot();
     });
     setDialogTap({
       open: (kind, ref, text, about) => {
         waitingOnYou.set(ref, { kind, text, since: Date.now(), ...about });
         // MA-3: a gate's held report, so its `📲 Open in app` opens that report (its buttons decide the review).
         const held = kind === "gate" && about?.child && about.commit ? heldReportsOf(about.child).find((item) => item.sha.startsWith(about.commit!) || about.commit!.startsWith(item.sha)) : undefined;
-        telegramOut.ask(kind, ref, text, held ? { child: about!.child, reportAt: held.at } : undefined);
+        telegramOut.ask(kind, ref, text, held ? { child: about!.child, reportAt: held.at, commit: held.sha } : undefined);
         pushTopicState();
         updateWidget();
       },
-      done: (ref, text) => { waitingOnYou.delete(ref); noteSettled(ref, text); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
+      done: (ref, text) => { waitingOnYou.delete(ref); settle(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
     let reply: string | undefined;
@@ -455,7 +471,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return how === NOT_OPEN ? undefined : how;
     },
   };
-  miniAppSnapshot = (ctx) => {
+  miniAppSnapshot = (ctx, doorSecrets = []) => {
     const cwd = ctx.cwd ?? process.cwd();
     const goal = readGoal(ctx);
     return buildSnapshot({
@@ -467,7 +483,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // MA-3: how recent items settled, for the app's "already answered" when a message's Open in app comes late.
       settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
-      secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
+      // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
+      secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET, ...doorSecrets].filter((secret): secret is string => !!secret),
     });
   };
   setPanelStateReader(() => {
@@ -632,9 +649,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     waitingOnYou.delete(`lead/${event.toolCallId}`);
     pushTopicState();
     setLeadAttention(false, "");
-    const how = leadAnswerText(event.result, event.isError);
-    noteSettled(`lead/${event.toolCallId}`, how);
-    telegramOut.done(`lead/${event.toolCallId}`, how);
+    settle(`lead/${event.toolCallId}`, leadAnswerText(event.result, event.isError));
   });
 
   // The spawning tools are always registered here. Whether a child process can

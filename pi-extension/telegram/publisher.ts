@@ -20,6 +20,8 @@ export const QUEUE_MAX = 100;
 export const SEND_GAP_MS = 1_000;
 export const MAX_OPTIONS = 8;
 export const LABEL_MAX = 40;
+/** A settled message's resolution line, at most (rv-47: cut here, not before). */
+export const RESOLUTION_MAX = 300;
 /** Outbox entries kept: the newest, resolved ones dropped first. */
 const OUTBOX_MAX = 500;
 
@@ -159,9 +161,9 @@ export class Publisher {
   }
 
   /** A launch approval or a review-gate decision waiting for you in the TUI. MA-3 `about`: a gate's held report. */
-  ask(kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number }): void {
+  ask(kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number; commit?: string }): void {
     if (this.openKey(ref)) return;
-    const focus = { ref, ...(kind === "gate" && about?.child && about.reportAt ? { child: about.child, at: about.reportAt } : {}) };
+    const focus = { ref, ...(kind === "gate" && about?.child && about.reportAt ? { child: about.child, at: about.reportAt, ...(about.commit ? { commit: about.commit } : {}) } : {}) };
     this.ringWithButtons(kind, ref, escapeHtml(cut(text, 3500)), (key) => [
       ...(kind === "approval"
         ? [[button("✅ yes", `a:${key}:y`), button("❌ no", `a:${key}:n`)]]
@@ -186,7 +188,9 @@ export class Publisher {
    * The TUI decided `ref`: its message says how and loses its keyboard; not sent yet, it never goes. A question already
    * edited with NOT_OPEN (its answer event came later) is edited again with the real answer.
    */
-  done(ref: string, resolution: string): void {
+  done(ref: string, whole: string): void {
+    // rv-47: a resolution comes whole (the app's copy is redacted, then cut); the message's is cut here.
+    const resolution = cut(whole, RESOLUTION_MAX);
     const key = this.openKey(ref);
     if (key) return this.resolveKey(key, resolution);
     if (provisional(resolution)) return;
@@ -372,7 +376,8 @@ export class Publisher {
     } });
   }
 
-  private resolveKey(key: string, resolution: string): void {
+  private resolveKey(key: string, whole: string): void {
+    const resolution = cut(whole, RESOLUTION_MAX);
     const pending = this.pending.get(key);
     if (pending) {
       if (pending.inFlight) pending.resolution = resolution;
