@@ -12,6 +12,8 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [The app](#the-app)
 - [Files](#files)
 
+What comes next (MA-1…MA-18, Now / Next / Later): [docs/miniapp-roadmap.md](miniapp-roadmap.md).
+
 ## How it works
 
 Pi runs behind a filter that lets it call out over HTTPS but takes no inbound connections, so the phone can't reach it. Both meet at a small relay on the homelab, at `https://flock.hat.monster`. The relay also serves the app.
