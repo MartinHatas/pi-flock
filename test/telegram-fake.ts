@@ -163,7 +163,13 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const match = req.url?.match(/^\/bot([^/]+)\/(\w+)$/);
     const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
+    // rv-55: a client that goes mid-body (a stopped session aborting its call) ends the read with "aborted": that is the
+    // client's choice, not the fake's failure (it was an unhandled rejection at teardown).
+    try {
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+    } catch {
+      return void res.destroy();
+    }
     const body = Buffer.concat(chunks);
     if (!match) return void res.writeHead(404).end("not found");
     const contentType = req.headers["content-type"];

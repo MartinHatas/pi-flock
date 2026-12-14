@@ -99,7 +99,7 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
       case "goal": {
         if (!host.remote.goalAction) return { status: "rejected", message: "this Pi can't change the goal from the app" };
         // Async (the handler's own); a throw there is an error, never a lost action.
-        return host.remote.goalAction(action.op, action.check).then(({ status, message }) => ({ status, message }), (error) => ({ status: "error" as const, message: oneLine((error as Error).message) }));
+        return host.remote.goalAction({ op: action.op, rev: action.rev, ...(action.check !== undefined ? { check: action.check, checkText: action.checkText ?? "" } : {}) }).then(({ status, message }) => ({ status, message }), (error) => ({ status: "error" as const, message: oneLine((error as Error).message) }));
       }
       case "setting": {
         // MA-9: the allowlist here too (never trust the relay); then `/fl`'s own setter.

@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -937,4 +937,9 @@ export function goalConfirmText(goal: NonNullable<Snapshot["goal"]>, session: st
   const room = 256 - tail.length - "Complete the goal of ?".length;
   const where = session.length > room ? `${session.slice(0, Math.max(8, room) - 1)}…` : session;
   return `Complete the goal of ${where}?${tail}`;
+}
+
+/** rv-55: a goal action as the app sends it: the revision it was seen at; an accept or reject also the check's text (its first 80). */
+export function goalBody(goal: NonNullable<Snapshot["goal"]>, op: GoalOp, check?: number): { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string } {
+  return { kind: "goal", op, rev: goal.rev ?? "", ...(check !== undefined ? { check, checkText: (goal.checks[check]?.text ?? "").slice(0, 80) } : {}) };
 }

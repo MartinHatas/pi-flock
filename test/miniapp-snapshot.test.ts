@@ -41,7 +41,8 @@ describe("Mini App snapshot (TG-7)", () => {
     assert.equal(snapshot.cwd, "api");
     assert.equal(snapshot.updatedAt, Math.floor(NOW / SNAPSHOT_CLOCK_MS) * SNAPSHOT_CLOCK_MS);
     assert.deepEqual(snapshot.switches, { flock: true, autospawn: false, autoclose: true, review: "ask", telegram: "on" });
-    assert.deepEqual(snapshot.goal, { objective: "Ship odds v2", status: "active", checks: [{ text: "tests", accepted: true }], ticket: "ABC-1" }, "MA-10: with its ticket");
+    assert.deepEqual(snapshot.goal, { objective: "Ship odds v2", status: "active", checks: [{ text: "tests", accepted: true }], ticket: "ABC-1", rev: snapshot.goal!.rev }, "MA-10: with its ticket; rv-55: its revision");
+    assert.match(snapshot.goal!.rev!, /^[0-9a-f]{12}$/);
     assert.equal(snapshot.children.length, 8);
     const web = snapshot.children.find((child) => child.name === "web")!;
     assert.equal(web.state, "asking");

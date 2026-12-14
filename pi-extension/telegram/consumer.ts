@@ -59,7 +59,7 @@ export type RemoteActions = {
    * MA-10: the goal from the app, checked against it as it is, through `/fl goal`'s own handler (the phone's confirm is
    * the confirmation). `check`: 0-based, for accept and reject. The app's only.
    */
-  goalAction?(op: GoalOp, check?: number): Promise<{ status: "done" | "already" | "rejected"; message: string }>;
+  goalAction?(request: { op: GoalOp; rev: string; check?: number; checkText?: string }): Promise<{ status: "done" | "already" | "rejected"; message: string }>;
   setting?(name: string, value: string): { status: "done" | "already" | "rejected"; message: string; after?: () => void; final?: (snapshot: Snapshot) => Snapshot };
 };
 

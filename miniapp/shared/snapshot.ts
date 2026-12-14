@@ -45,7 +45,8 @@ export const CHILD_STATES: Record<ChildState, { emoji: string; tone: Tone }> = {
 /** MA-9 `rounds` (`1`…, `unlimited`) and `emoji`: absent from an older Pi (unknown, never assumed). */
 export type Switches = { flock: boolean; autospawn: boolean; autoclose: boolean; review: string; telegram: string; rounds?: string; emoji?: boolean };
 /** MA-10 `ticket`: the goal's ticket key (`ABC-1234`), when it has one. */
-export type GoalSnapshot = { objective: string; status: "active" | "paused" | "complete"; checks: Array<{ text: string; accepted: boolean }>; ticket?: string };
+/** rv-55 `rev`: the goal's revision (a hash of its objective, checks and status): a goal action names the one it was seen at. */
+export type GoalSnapshot = { objective: string; status: "active" | "paused" | "complete"; checks: Array<{ text: string; accepted: boolean }>; ticket?: string; rev?: string };
 export type ChildQuestion = { id: string; text: string; toUser: boolean };
 /** `verdict`: `OK`, `OK with notes`, `BLOCK`, `unknown` once done; else the review's state (`starting`, `running`, `failed`, `lost`). */
 export type ChildReview = { id: string; verdict: string; p0: number; p1: number; model: string };
@@ -188,11 +189,13 @@ export type ActionRequest = { id: string } & (
   // MA-9: one of the lead's switches, through `/fl`'s own setters (SETTING_VALUES).
   | { kind: "setting"; name: SettingName; value: string }
   // MA-10: the goal, through `/fl goal`'s own handler; `check`: 0-based, for accept and reject only.
-  | { kind: "goal"; op: GoalOp; check?: number }
+  // rv-55: `rev` the goal's revision as seen; `checkText` the check's text as seen (its first 80), for accept and reject.
+  | { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string }
 );
 export type ActionKind = ActionRequest["kind"];
 /** MA-10: what the app may do to the goal (`/fl goal check|uncheck <n>`, `pause`, `resume`, `complete`). */
 export const GOAL_OPS = ["accept", "reject", "pause", "resume", "complete"] as const;
+export const GOAL_REV = /^[0-9a-f]{12}$/;
 export type GoalOp = (typeof GOAL_OPS)[number];
 /** MA-9: the switches the app may set, and their values (as `/fl` takes them). */
 export const SETTING_VALUES = {
@@ -256,9 +259,13 @@ export function actionProblem(body: unknown): string | undefined {
       return launchProblem(body);
     case "goal": {
       if (!(GOAL_OPS as readonly unknown[]).includes(body.op)) return `op must be one of ${GOAL_OPS.join(", ")}`;
+      if (typeof body.rev !== "string" || !GOAL_REV.test(body.rev)) return "rev is required: the goal's revision as seen";
       const indexed = body.op === "accept" || body.op === "reject";
-      if (indexed) return Number.isInteger(body.check) && (body.check as number) >= 0 && (body.check as number) < 100 ? undefined : "check is required: the check's index (0-based)";
-      return body.check === undefined ? undefined : `no check for ${body.op}`;
+      if (indexed) {
+        if (!(Number.isInteger(body.check) && (body.check as number) >= 0 && (body.check as number) < 100)) return "check is required: the check's index (0-based)";
+        return typeof body.checkText === "string" && body.checkText.length > 0 && body.checkText.length <= 80 ? undefined : "checkText is required: the check's text as seen (at most 80 characters)";
+      }
+      return body.check === undefined && body.checkText === undefined ? undefined : `no check for ${body.op}`;
     }
     case "setting": {
       if (typeof body.name !== "string" || !Object.hasOwn(SETTING_VALUES, body.name)) return `name must be one of ${Object.keys(SETTING_VALUES).join(", ")}`;
@@ -287,7 +294,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
     case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
-    case "goal": return { id, kind: "goal", op: body.op as GoalOp, ...(body.check !== undefined ? { check: body.check as number } : {}) };
+    case "goal": return { id, kind: "goal", op: body.op as GoalOp, rev: body.rev as string, ...(body.check !== undefined ? { check: body.check as number, checkText: body.checkText as string } : {}) };
     case "launch-request": return {
       id, kind: "launch-request", profile: body.profile as string, cwdKey: body.cwdKey as string, worktree: body.worktree as boolean,
       ...(body.name !== undefined ? { name: body.name as string } : {}), task: body.task as string,

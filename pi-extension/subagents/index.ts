@@ -139,7 +139,7 @@ import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
 import { launchBlock, launchDirs, launchMessage, launchProfiles, PendingLaunches, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
 /** rv-53: the app's launch requests delivered to the lead, until a launch takes them. */
 const pendingLaunches = new PendingLaunches();
-import { buildSnapshot } from "./miniapp-snapshot.ts";
+import { buildSnapshot, checkSeen, goalRev } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
@@ -1704,9 +1704,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // MA-10: the goal from the app, through `/fl goal`'s own handler (runGoal: its entry, its notice), checked against the
     // goal as it is: `already` when it is so, `rejected` with why. The phone's confirm is the confirmation: the TUI's own
     // dialog (complete) isn't raised in the lead's pane. Completing with checks unaccepted is allowed, as in the TUI.
-    goalAction: async (op, check) => {
+    goalAction: async ({ op, rev, check, checkText }) => {
       const goal = readGoal(ctx);
       if (!goal) return { status: "rejected", message: "no goal" };
+      // rv-55: what the operator saw: the goal's revision, and the check's text at that index; else nothing is done.
+      const changed = { status: "rejected" as const, message: "the goal changed since you looked: reopen it" };
+      if (goalRev(goal) !== rev) return changed;
+      if ((op === "accept" || op === "reject") && check !== undefined && goal.criteria[check] !== undefined && checkSeen(goal.criteria[check]) !== (checkText ?? "").slice(0, 80)) return changed;
       if (goal.status === "complete") return op === "complete" ? { status: "already", message: "the goal is already complete" } : { status: "rejected", message: "the goal is complete" };
       let command: "check" | "uncheck" | "pause" | "resume" | "complete";
       let text = "";

@@ -9,7 +9,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -2066,7 +2066,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     // rv-50: through the guard again, as the policy is now (the setting may have gone on since).
     // MA-7: asking what the first confirm asked (an unmerged branch, a stalled turn, the launch declined).
     // rv-54: a setting asks its first confirm again (no second factor); the rest pass the guard.
-    if (pending.status === "failed") return actions.retry(pending.key, (body, tracked) => retryCheck(body, tracked, { confirm: confirmAsk, guard }));
+    // rv-55: never while the session can't act, before or after the confirmation.
+    if (pending.status === "failed") return actions.retry(pending.key, (body, tracked) => retryCheck(body, tracked, { confirm: confirmAsk, guard, blocked: () => blockedFor(tracked.sessionId) }));
     // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
     actions.drop(pending.key);
@@ -2140,12 +2141,15 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!goal || blockedFor(id)) return;
     const key = goalActionKey(id, op, check);
     const said = op === "accept" || op === "reject" ? `${op} check ${check! + 1}` : `${op} the goal`;
+    // rv-55: bound to the goal as shown (its revision, the check's text); Pi refuses it once the goal changed.
+    const body = goalBody(goal, op, check);
     if (op === "complete") {
-      const confirm = goalConfirmText(goal, summaryOf(id)?.title ?? id);
-      if (!(await confirmAsk(confirm))) return;
-      return act(key, id, { kind: "goal", op }, said, undefined, { confirm, reason: "Complete the goal" });
+      // rv-55: closing the goal is risky: the confirm, then biometrics (or a hold); the relay wants a fresh sign-in too.
+      const texts = { confirm: goalConfirmText(goal, summaryOf(id)?.title ?? id), reason: "Complete the goal" };
+      if (!(await guard(guardKind(body), texts.confirm, texts.reason)) || blockedFor(id)) return;
+      return act(key, id, body, said, undefined, texts);
     }
-    return act(key, id, { kind: "goal", op, ...(check !== undefined ? { check } : {}) }, said);
+    return act(key, id, body, said);
   },
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
