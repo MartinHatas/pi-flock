@@ -5,6 +5,7 @@ import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbo
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
 import { answerResult, audited, readLine, type AuditInput } from "./remote-audit.ts";
+import type { LaunchRequest } from "../../miniapp/shared/launch.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -44,6 +45,11 @@ export type RemoteActions = {
   diff(child: string, sha: string, signal: AbortSignal): Promise<{ stat: string; diff?: string; note?: string } | { error: string }>;
   /** MA-6: a state-changing remote action as taken (remote-audit.ts): one `remote` flock event. */
   audit?(entry: AuditInput): void;
+  /**
+   * MA-8: the app asks the lead to launch a child: checked against this Pi's own lists, then a message to the lead (it
+   * decides and launches). The dir's label (`…/<basename>`) when sent, else why not. The app's only.
+   */
+  launchRequest?(request: LaunchRequest): { label: string; error?: undefined } | { error: string; label?: undefined };
 };
 
 export type ConsumerOptions = {

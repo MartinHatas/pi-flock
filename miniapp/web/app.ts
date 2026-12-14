@@ -3,6 +3,8 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
+import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
+import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
 import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
@@ -152,6 +154,7 @@ function icon(d: string, label?: string): Element {
 const ICONS = {
   needs: "M12 3a6 6 0 0 0-6 6v3.5L4.5 16h15L18 12.5V9a6 6 0 0 0-6-6z|M10 19a2 2 0 0 0 4 0",
   sessions: "M4 6h16|M4 12h16|M4 18h10",
+  plus: "M12 5v14|M5 12h14",
   feed: "M5 4h14v16H5z|M8 8h8|M8 12h8|M8 16h5",
   refresh: "M20 11a8 8 0 1 0-2.3 5.6|M20 5v6h-6",
   send: "M4 12l16-8-6 16-2.5-6.5z",
@@ -418,6 +421,8 @@ const actions = new ActionClient({
   uuid,
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
+    // rv-53: a launch request's completion is kept here, whatever screen is up (the action goes 6 s after it settles).
+    launchTracks.result(key, now.status);
     // MA-7: the last action's round-trip, from its first send to done (Pi ran it and said so).
     if (now.status === "sending" && !sentAt.has(now.id)) sentAt.set(now.id, Date.now());
     if (now.status === "done" && before !== "done" && sentAt.has(now.id)) {
@@ -946,6 +951,127 @@ function openRemote(key: string): void {
   }
 }
 
+// ── MA-8: launch a child, through the lead (launch.ts: the form's model) ──
+/** The form's drafts, by session (until sent or the app closes); the requests on their way, by session. */
+const launchDrafts = new Map<string, LaunchDraft>();
+/** rv-53: completion recorded by the action handler (actions' onChange), not by a render. */
+const launchTracks = new LaunchTracks();
+function launchOptionsOf(id: string): LaunchOptions | undefined {
+  return state.sessions.get(id)?.data?.launch;
+}
+function draftOf(id: string): LaunchDraft | undefined {
+  const options = launchOptionsOf(id);
+  if (!options) return undefined;
+  if (!launchDrafts.has(id)) launchDrafts.set(id, newDraft(options));
+  return launchDrafts.get(id);
+}
+function editLaunch(change: (draft: LaunchDraft) => LaunchDraft, redraw = true): void {
+  const route = top();
+  if (route.view !== "launch") return;
+  const draft = draftOf(route.id);
+  if (!draft) return;
+  launchDrafts.set(route.id, change(draft));
+  if (redraw) render();
+  else syncLaunchForm(route.id);
+}
+function launchScreen(route: Extract<Route, { view: "launch" }>): HTMLElement[] {
+  const snapshot = state.sessions.get(route.id)?.data;
+  const options = snapshot?.launch;
+  const draft = draftOf(route.id);
+  if (!snapshot || !options || !draft) return [header("New child"), snapshot ? emptyState("🚫", "This lead takes no launch requests", "It needs Telegram input on (an M2 lead).") : skeleton(4)];
+  const view = launchFormView(draft, options, snapshot.children.map((child) => child.name));
+  const blocked = actBlocked(!!summaryOf(route.id)?.online, state.network);
+  const field = (id: string, label: string, control: HTMLElement, hint?: string) => h("div", { class: "launch-field", "data-key": id }, h("label", { class: "field-label", for: id }, label), control, hint && h("p", { class: "hint" }, hint));
+  return [
+    header("New child", `Asks the lead of ${snapshot.title}: it decides and launches, with its approval.`),
+    (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    h("section", { class: "card launch-form", "aria-label": "New child", "data-key": "form" },
+      field("launch-profile", "Profile", h("select", { id: "launch-profile", class: "field", "data-launch": "profile" }, options.profiles.map((profile) => h("option", { value: profile.name }, profile.description ? `${profile.name} — ${profile.description}` : profile.name)))),
+      field("launch-cwd", "Working dir", h("select", { id: "launch-cwd", class: "field", "data-launch": "cwd" }, options.cwds.map((cwd) => h("option", { value: cwd.key }, cwd.path))), "The session's recent dirs; the lead sees the real path."),
+      h("button", { class: "switch-row", role: "switch", "aria-checked": String(draft.worktree), "data-act": "launch-worktree", "data-key": "worktree", disabled: !canWorktree(draft.profile, options) && !draft.worktree, "aria-describedby": "worktree-help" },
+        h("span", {}, "In a new worktree"), h("span", { class: `toggle${draft.worktree ? " on" : ""}`, "aria-hidden": "true" })),
+      h("p", { class: "hint", id: "worktree-help", "data-key": "worktree-help" }, canWorktree(draft.profile, options) ? "A checkout of its own, from committed HEAD." : `${draft.profile} works where it's started: no worktree.`),
+      field("launch-name", "Name (optional)", h("input", { id: "launch-name", class: "field", "data-launch": "name", maxlength: "48", autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "lowercase, e.g. odds-fix" })),
+      h("div", { class: "launch-field", "data-key": "templates" }, h("p", { class: "field-label", id: "tpl-label" }, "Template"),
+        h("div", { class: "filter-row", role: "group", "aria-labelledby": "tpl-label" }, options.templates.map((template) =>
+          h("button", { class: "chip-btn", "data-act": "launch-template", "data-template": template.id, "aria-pressed": String(draft.template === template.id), "data-key": template.id }, template.label)))),
+      LAUNCH_SECTIONS.map((section) => field(`launch-${section}`, section === "Goal" ? "Goal (required)" : section,
+        h("textarea", { id: `launch-${section}`, class: "field launch-text", rows: section === "Goal" ? "2" : "3", "data-launch": "section", "data-section": section }))),
+      h("p", { class: "sheet-help", "data-key": "help" }, h("span", { class: "launch-problem", role: "status" }, view.problems[0] ?? ""), h("span", { class: `sheet-count launch-count${view.over ? " over" : ""}` }, view.count)),
+      blocked ? h("p", { class: "hint", "data-key": "blocked" }, blocked) : null,
+      h("button", { class: "btn btn-primary launch-send", "data-act": "launch-send", disabled: !view.canSend || !!blocked, "data-key": "send" }, "Ask the lead to launch"),
+      h("p", { class: "hint", "data-key": "how" }, "A request, not a launch: the lead checks it against its goal and rules and launches with its approval dialog (it shows in Needs you). Biometrics or a hold confirm it here.")),
+  ].filter(Boolean) as HTMLElement[];
+}
+/** The form's fields from the draft (a render keeps nodes, not what is typed in them), and its count and first problem. */
+function syncLaunchForm(id: string): void {
+  const draft = launchDrafts.get(id);
+  const options = launchOptionsOf(id);
+  const snapshot = state.sessions.get(id)?.data;
+  if (!draft || !options || !snapshot) return;
+  const set = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null, value: string) => {
+    if (el && el.value !== value) el.value = value;
+  };
+  set(root.querySelector<HTMLSelectElement>("#launch-profile"), draft.profile);
+  set(root.querySelector<HTMLSelectElement>("#launch-cwd"), draft.cwdKey);
+  set(root.querySelector<HTMLInputElement>("#launch-name"), draft.name);
+  for (const area of root.querySelectorAll<HTMLTextAreaElement>("textarea[data-section]")) set(area, draft.sections[area.dataset.section as LaunchSection]);
+  const view = launchFormView(draft, options, snapshot.children.map((child) => child.name));
+  const count = root.querySelector<HTMLElement>(".launch-count");
+  if (count) {
+    count.textContent = view.count;
+    count.classList.toggle("over", view.over);
+  }
+  const problem = root.querySelector<HTMLElement>(".launch-problem");
+  if (problem) problem.textContent = view.problems[0] ?? "";
+  const send = root.querySelector<HTMLButtonElement>(".launch-send");
+  if (send) send.disabled = !view.canSend || !!actBlocked(!!summaryOf(id)?.online, state.network);
+}
+root.addEventListener("input", (event) => {
+  const el = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  const what = el.dataset?.launch;
+  if (!what) return;
+  if (what === "profile") editLaunch((draft) => setProfile(draft, el.value, launchOptionsOf(top().view === "launch" ? (top() as { id: string }).id : "")));
+  else if (what === "cwd") editLaunch((draft) => ({ ...draft, cwdKey: el.value }), false);
+  else if (what === "name") editLaunch((draft) => ({ ...draft, name: el.value }), false);
+  else if (what === "section") editLaunch((draft) => ({ ...draft, sections: { ...draft.sections, [el.dataset.section as LaunchSection]: el.value } }), false);
+});
+/** Ask the lead, past the guard (MA-6: a launch is risky); then back to the session, the request tracked there. */
+async function sendLaunch(): Promise<void> {
+  const route = top();
+  if (route.view !== "launch") return;
+  const id = route.id;
+  const draft = launchDrafts.get(id);
+  const options = launchOptionsOf(id);
+  const snapshot = state.sessions.get(id)?.data;
+  if (!draft || !options || !snapshot || !launchFormView(draft, options, snapshot.children.map((child) => child.name)).canSend) return;
+  const texts = { confirm: launchConfirmText(draft, options), reason: `Launch ${draft.profile}` };
+  if (!(await guard("launch", texts.confirm, texts.reason))) return;
+  const body = launchBody(draft);
+  const key = `${id}:launch:${Date.now()}`;
+  const said = `launch request (${draft.profile})`;
+  void act(key, id, body, said, undefined, texts);
+  launchTracks.add(id, { key, profile: draft.profile, ...(body.name ? { name: body.name } : {}), at: Date.now(), known: snapshot.children.map((child) => child.name) });
+  launchDrafts.delete(id);
+  back();
+}
+/** The session's requests on their way: the action's outcome, then whether the lead launched it. */
+function launchTracksView(id: string, snapshot: Snapshot): HTMLElement | null {
+  const tracks = launchTracks.rows(id, snapshot, Date.now());
+  if (!tracks.length) return null;
+  return h("div", { class: "stack launch-tracks", "data-key": "launch-tracks" }, tracks.map((track) => {
+    const pending = actions.tracked.get(track.key);
+    const follow = track.follow;
+    return h("section", { class: "card launch-track", "aria-label": "Launch request", "data-key": track.key },
+      h("p", { class: "launch-track-title" }, `🚀 Launch request · ${track.profile}${track.name ? ` · ${track.name}` : ""}`),
+      pending ? pendingLine(track.key) : track.sent ? h("p", { class: "hint", "data-key": "sent" }, "✓ sent to the lead") : null,
+      follow?.state === "launched" ? h("div", { class: "outcome outcome-ok", role: "status", "data-key": "follow" }, h("span", {}, `launched ✓ ${follow.child} `),
+        h("button", { class: "link", "data-act": "open-child", "data-id": id, "data-child": follow.child }, "Open"))
+        : follow?.state === "late" ? h("p", { class: "hint", "data-key": "follow" }, "Not launched yet: ask the lead (Lead tab).")
+        : follow ? h("p", { class: "hint", "data-key": "follow" }, "Waiting for the lead's launch: its approval shows in Needs you.") : null);
+  }));
+}
+
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
@@ -1027,10 +1153,12 @@ const emptyState = (glyph: string, title: string, hint?: string, action?: HTMLEl
 const skeleton = (n: number, tall = false) => h("div", { class: "skeletons", "aria-busy": "true", "aria-label": "Loading" }, Array.from({ length: n }, (_, i) => h("div", { class: `skeleton${tall ? " tall" : ""}`, "data-key": `sk${i}` })));
 const banner = (tone: "warn" | "dim", text: Child, key: string) => h("div", { class: `banner banner-${tone}`, role: "status", "data-key": key }, text);
 
-function header(title: string, sub?: Child, opts: { refresh?: boolean } = {}) {
+function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: string } = {}) {
   return h("header", { class: "head", "data-key": "head" },
     h("div", { class: "head-row" },
       h("h1", { tabindex: "-1" }, title),
+      // MA-8: ask the lead for a new child.
+      opts.launch && h("button", { class: "icon-btn", "data-act": "open-launch", "data-id": opts.launch, "aria-label": "New child" }, icon(ICONS.plus)),
       // MA-4: Settings (quick actions), from the tabs.
       // MA-6: what was done remotely (24 h).
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-remote", "aria-label": "Remote actions (24 h)" }, icon(ICONS.shield)),
@@ -1286,8 +1414,10 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
   return [
     // MA-7: how fresh, and the lead's model and context (subtle).
     header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt), " ", freshChip(route.id),
-      snapshot.pi?.model || snapshot.pi?.contextPct !== undefined ? h("span", { class: "pi-line" }, [snapshot.pi.model, snapshot.pi.contextPct !== undefined ? `${snapshot.pi.contextPct}% context` : undefined].filter(Boolean).join(" · ")) : null]),
+      snapshot.pi?.model || snapshot.pi?.contextPct !== undefined ? h("span", { class: "pi-line" }, [snapshot.pi.model, snapshot.pi.contextPct !== undefined ? `${snapshot.pi.contextPct}% context` : undefined].filter(Boolean).join(" · ")) : null],
+      { ...(snapshot.launch && online ? { launch: route.id } : {}) }),
     (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    launchTracksView(route.id, snapshot),
     h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
       : name === "children" ? seg("children", "Children") : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
@@ -1758,9 +1888,9 @@ function renderStatus(): void {
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
-    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : diffScreen(route);
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : route.view === "launch" ? launchScreen(route) : diffScreen(route);
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
-    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : `d-${route.id}-${route.child}-${route.commit}`;
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
   morphChildren(root, next);
@@ -1774,7 +1904,8 @@ function render(moved = false): void {
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  if (route.view === "launch") syncLaunchForm(route.id);
   if (sheet) syncSheet();
   else syncBottom();
   renderStatus();
@@ -1936,6 +2067,24 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
+  // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
+  "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
+  "launch-worktree": () => editLaunch((draft) => {
+    const route = top();
+    // rv-53: only for a profile that can have one (the switch is off and disabled otherwise).
+    if (!draft.worktree && !canWorktree(draft.profile, route.view === "launch" ? launchOptionsOf(route.id) : undefined)) return draft;
+    return { ...draft, worktree: !draft.worktree, worktreeTouched: true };
+  }),
+  "launch-template": async (el) => {
+    const route = top();
+    const options = route.view === "launch" ? state.sessions.get(route.id)?.data?.launch : undefined;
+    const template = options?.templates.find((item) => item.id === el.dataset.template);
+    const draft = route.view === "launch" ? launchDrafts.get(route.id) : undefined;
+    if (!options || !template || !draft) return;
+    if (launchFormView(draft, options, []).dirty && !(await confirmAsk(`Replace the work order with the ${template.label} template?`))) return;
+    editLaunch((current) => applyTemplate(current, template));
+  },
+  "launch-send": () => void sendLaunch(),
   // MA-7: the stale banner's Retry: fetch again, or try the live stream now.
   "health-retry": (el) => {
     haptic("light");

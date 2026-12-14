@@ -36,7 +36,8 @@ const ACTION_KEEP_MS = 10 * 60_000;
 const ACTIONS_PER_MIN = 30;
 /** Pi's long poll: `wait` seconds at most. */
 const WAIT_MAX_SEC = 30;
-const ACTION_BODY_MAX = 16 * 1024;
+/** MA-8: a launch request's task is up to 8000 characters (32 KB of UTF-8 at most). */
+const ACTION_BODY_MAX = 40 * 1024;
 
 /** Only self, plus Telegram's script; Telegram Web embeds the app in a frame. */
 export const SECURITY_HEADERS = {
