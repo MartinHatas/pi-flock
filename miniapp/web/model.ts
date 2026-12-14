@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -847,4 +847,54 @@ export function healthView(input: {
       };
     }),
   ];
+}
+
+// ── MA-9: Settings › Flock (a session's switches, as its snapshot says) ──
+
+export type FlockSettingRow = { name: SettingName; label: string; kind: "toggle" | "choice"; value?: string; options: readonly string[]; disabled?: string; hint: string };
+const SETTING_TEXT: Record<SettingName, { label: string; hint: string }> = {
+  autospawn: { label: "Autospawn", hint: "Launches skip the approval preview (the app's launch requests still ask)." },
+  autoclose: { label: "Autoclose", hint: "A child closes once it reports done." },
+  review: { label: "Review gate", hint: "Whether a reviewer checks a child's done work before the lead sees it." },
+  rounds: { label: "Review rounds", hint: "Reviews per fix loop; past them a done report goes to the lead unreviewed." },
+  emoji: { label: "Emoji", hint: "Emoji and duck puns in the lead's panel, dashboard and cards." },
+  telegram: { label: "Telegram publishing", hint: "This session's topic and this app's live view of it." },
+};
+/** The rows, each with the snapshot's value (undefined: an older Pi doesn't say: shown as unknown, never guessed). */
+export function flockSettingsView(snapshot: Pick<Snapshot, "switches">): FlockSettingRow[] {
+  const sw = snapshot.switches;
+  const onOff = (on: boolean | undefined) => (on === undefined ? undefined : on ? "on" : "off");
+  const needsFlock = sw.flock ? undefined : "flock is off in this session: /fl on in the lead first";
+  const value: Record<SettingName, string | undefined> = {
+    autospawn: onOff(sw.autospawn), autoclose: onOff(sw.autoclose), review: sw.review, rounds: sw.rounds, emoji: onOff(sw.emoji),
+    telegram: sw.telegram === "off" ? "off" : sw.telegram ? "on" : undefined,
+  };
+  return (Object.keys(SETTING_VALUES) as SettingName[]).map((name) => ({
+    name, ...SETTING_TEXT[name], kind: SETTING_VALUES[name].length === 2 && SETTING_VALUES[name][0] === "on" ? "toggle" : "choice",
+    value: value[name], options: SETTING_VALUES[name],
+    ...(needsFlock && (name === "autospawn" || name === "review" || name === "rounds") ? { disabled: needsFlock } : {}),
+  }));
+}
+
+const SETTING_SAYS: Partial<Record<string, string>> = {
+  "autospawn=on": "Launches then skip the approval preview.", "autospawn=off": "Launches then ask for approval.",
+  "autoclose=on": "A child then closes once it reports done.", "autoclose=off": "Finished children then stay open.",
+  "emoji=on": "Emoji and duck puns in the lead's UI.", "emoji=off": "Plain text in the lead's UI.",
+  "telegram=on": "The topic and the app follow this session.",
+};
+const SETTING_WARNS: Partial<Record<string, string>> = {
+  "review=off": "⚠️ Done work reaches the lead unreviewed.",
+  "telegram=off": "⚠️ This session stops publishing: the app loses its live updates and actions until /fl telegram on in the lead.",
+};
+/** The confirm before a change: what, where, what it means; a warning where it costs something; within Telegram's 256. */
+export function settingConfirmText(name: SettingName, value: string, session: string): string {
+  const key = `${name}=${value}`;
+  const tail = [SETTING_SAYS[key], SETTING_WARNS[key]].filter(Boolean).join("\n\n");
+  const room = 256 - tail.length - 60;
+  const where = session.length > room ? `${session.slice(0, Math.max(8, room) - 1)}…` : session;
+  const head = SETTING_VALUES[name].length === 2 && SETTING_VALUES[name][0] === "on" && name !== "telegram"
+    ? `Turn ${name} ${value} for ${where}?`
+    : name === "telegram" ? `Turn Telegram publishing ${value} for ${where}?` : `Set ${name === "rounds" ? "review rounds" : name} to ${value} for ${where}?`;
+  const text = SETTING_WARNS[key] ? `${head}\n\n${tail}` : `${head}${tail ? ` ${tail}` : ""}`;
+  return text.length <= 256 ? text : text.slice(0, 256);
 }

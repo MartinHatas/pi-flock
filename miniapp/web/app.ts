@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, BUILD_ID, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, BUILD_ID, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
@@ -9,7 +9,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryText
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -1072,6 +1072,41 @@ function launchTracksView(id: string, snapshot: Snapshot): HTMLElement | null {
   }));
 }
 
+// ── MA-9: Settings › Flock (model.ts flockSettingsView: the values are the snapshot's, never what was asked) ──
+function flockSettingsCards(): HTMLElement[] {
+  return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot).map(({ summary, snapshot }) => {
+    const id = summary.sessionId;
+    const blocked = actBlocked(summary.online, state.network);
+    return h("section", { class: "card settings flock-settings", "aria-label": `Flock · ${summary.title}`, "data-key": `flock-${id}` },
+      h("h2", {}, `Flock · ${summary.title}`),
+      flockSettingsView(snapshot!).map((row) => {
+        const key = `${id}:setting:${row.name}`;
+        const off = row.disabled ?? blocked ?? (row.value === undefined ? "this Pi doesn't say (update pi-flock)" : undefined);
+        const control = row.kind === "toggle"
+          ? h("button", { class: "switch-row", role: "switch", "aria-checked": row.value === undefined ? "mixed" : String(row.value === "on"), "data-act": "setting", "data-id": id, "data-name": row.name, "data-value": row.value === "on" ? "off" : "on", disabled: !!off, "data-key": "control" },
+            h("span", {}, row.label), h("span", { class: `toggle${row.value === "on" ? " on" : ""}`, "aria-hidden": "true" }))
+          : h("div", { class: "setting-choice", "data-key": "control" },
+            h("p", { class: "setting-label", id: `lbl-${id}-${row.name}` }, row.label, h("span", { class: "hint" }, row.value === undefined ? " · unknown" : "")),
+            h("div", { class: "filter-row", role: "group", "aria-labelledby": `lbl-${id}-${row.name}` }, row.options.map((option) =>
+              h("button", { class: "chip-btn", "data-act": "setting", "data-id": id, "data-name": row.name, "data-value": option, "aria-pressed": String(row.value === option), disabled: !!off, "data-key": option }, option))));
+        return h("div", { class: "setting-row", "data-key": row.name }, control,
+          h("p", { class: "hint setting-hint", "data-key": "hint" }, off ?? row.hint),
+          actions.tracked.has(key) ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null);
+      }));
+  });
+}
+async function changeSetting(el: HTMLElement): Promise<void> {
+  const id = el.dataset.id!;
+  const name = el.dataset.name as SettingName;
+  const value = el.dataset.value!;
+  const snapshot = state.sessions.get(id)?.data;
+  const row = snapshot && flockSettingsView(snapshot).find((item) => item.name === name);
+  if (!row || row.value === value || row.disabled) return;
+  // Easily undone, so a confirm only (no second factor); review off and telegram off warn in it.
+  if (!(await confirmAsk(settingConfirmText(name, value, summaryOf(id)?.title ?? snapshot!.title)))) return;
+  await act(`${id}:setting:${name}`, id, { kind: "setting", name, value }, `${name} ${value}`);
+}
+
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
@@ -1107,6 +1142,8 @@ function settingsScreen(): HTMLElement[] {
         h("span", {}, "Require biometrics for approvals"), h("span", { class: `toggle${set.bioApprovals ? " on" : ""}`, "aria-hidden": "true" })),
       h("p", { id: "bio-help", class: "hint" }, biometricNote()),
       h("button", { class: "nav-row", "data-act": "open-remote", "data-key": "remote" }, h("span", {}, "Remote actions (24 h)"), icon(ICONS.chevron))),
+    // MA-9: each online session's switches, as its snapshot says (changed through the lead's own /fl setters).
+    ...flockSettingsCards(),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -2067,6 +2104,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
+  setting: (el) => changeSetting(el),
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
   "launch-worktree": () => editLaunch((draft) => {

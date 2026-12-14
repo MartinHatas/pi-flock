@@ -50,6 +50,11 @@ export type RemoteActions = {
    * decides and launches). The dir's label (`…/<basename>`) when sent, else why not. The app's only.
    */
   launchRequest?(request: LaunchRequest): { label: string; error?: undefined } | { error: string; label?: undefined };
+  /**
+   * MA-9: one of the lead's switches (SETTING_VALUES), through `/fl`'s own setter, read back. `after`: what must wait for
+   * the result to be posted (telegram off stops the pusher). The app's only.
+   */
+  setting?(name: string, value: string): { status: "done" | "already" | "rejected"; message: string; after?: () => void };
 };
 
 export type ConsumerOptions = {

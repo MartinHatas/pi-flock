@@ -48,7 +48,7 @@ export type SnapshotInput = {
   /** The lead's cwd: only its basename goes. */
   cwd: string;
   now: number;
-  panel: { flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; telegram?: string; goal?: Goal };
+  panel: { flockOn: boolean; autoSpawn: boolean; autoClose?: boolean; reviewMode?: string; telegram?: string; goal?: Goal; rounds?: string; emoji?: boolean };
   agents: RunningSubagent[];
   phases: Map<string, string>;
   events: readonly FlockEvent[];
@@ -143,7 +143,10 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     title: text(input.title, 128),
     cwd: text(basename(input.cwd.replace(/\/+$/, "")) || "/", 80),
     updatedAt: now,
-    switches: { flock: input.panel.flockOn, autospawn: input.panel.autoSpawn, autoclose: !!input.panel.autoClose, review: input.panel.reviewMode ?? "off", telegram: input.panel.telegram ?? "off" },
+    switches: {
+      flock: input.panel.flockOn, autospawn: input.panel.autoSpawn, autoclose: !!input.panel.autoClose, review: input.panel.reviewMode ?? "off", telegram: input.panel.telegram ?? "off",
+      ...(input.panel.rounds ? { rounds: input.panel.rounds } : {}), ...(input.panel.emoji !== undefined ? { emoji: input.panel.emoji } : {}),
+    },
     ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })) } } : {}),
     children,
     // MA-6: the audit trail goes as `remote`, not in the Feed.

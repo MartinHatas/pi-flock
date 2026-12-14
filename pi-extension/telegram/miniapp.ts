@@ -133,7 +133,7 @@ export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboa
 const STOPPED = { status: "rejected" as const, message: "this session stopped publishing to Telegram" };
 const EXPIRED = { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" };
 /** An action's outcome; M3 `artifact`: uploaded first, then the action is answered `done` with its id. */
-type Outcome = { status: ActionResultStatus; message: string; artifact?: object };
+type Outcome = { status: ActionResultStatus; message: string; artifact?: object; after?: () => void };
 
 export type PusherOptions = {
   /** `flock.telegram.miniApp.url`, no trailing slash. */
@@ -251,7 +251,18 @@ export class MiniAppPusher {
           let outcome: Outcome = refusal ? await (this.o.actions!.refused?.(action, refusal) ?? refusal) : await this.o.actions!.run(action, signal, await this.doorSecrets());
           if (outcome.artifact) outcome = stopped() ? STOPPED : await this.upload(outcome.artifact, signal);
           await this.result(action.id, outcome);
-          if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();
+          if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) {
+            // MA-9: one with `after` (telegram off stops this pusher) has its snapshot out first.
+            if (outcome.after) {
+              this.lastAt = 0;
+              await this.flush(false);
+            } else this.pushNow();
+          }
+          try {
+            if (outcome.status === "done") outcome.after?.();
+          } catch (error) {
+            this.o.log?.(`miniapp action after failed: ${(error as Error).message}`);
+          }
         }
       } catch (error) {
         if (signal.aborted) break;

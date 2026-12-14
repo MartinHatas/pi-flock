@@ -1,4 +1,4 @@
-import type { ActionResultStatus, Artifact, FetchSpec, QueuedAction } from "../../miniapp/shared/snapshot.ts";
+import { settingAllowed, type ActionResultStatus, type Artifact, type FetchSpec, type QueuedAction } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
 import { audited, type AuditInput, type AuditSet } from "./remote-audit.ts";
 
@@ -26,7 +26,8 @@ export type ActionHost = {
   read?: (kind: string, target: string | undefined, result: string) => void;
 };
 /** M3 `artifact`: what to upload (the pusher answers `done` with its id once the relay has it). */
-export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact };
+/** MA-9 `after`: to run once the result is posted and the snapshot pushed (a setting that stops the pusher). */
+export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact; after?: () => void };
 
 /** One line, never cut here: the relay's door redacts it first (redactForRelay), and only then is it cut. */
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -62,6 +63,7 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "order": return { action: "order", target: action.child, text: action.text };
     case "stop": return { action: "stop" };
     case "close": return { action: "close", target: action.child };
+    case "setting": return { action: "setting", target: `${action.name}=${action.value}` };
     // MA-8: the profile (and, once resolved, the dir's basename); never the task.
     case "launch-request": return { action: "launch-request", target: action.profile };
     case "approve": return { action: action.yes ? "approve" : "decline", ref: action.ref };
@@ -88,6 +90,13 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
       case "stop":
         // rv-50: an idle lead: `already`, with why.
         return host.remote.stop();
+      case "setting": {
+        // MA-9: the allowlist here too (never trust the relay); then `/fl`'s own setter.
+        if (!settingAllowed(action.name, action.value)) return { status: "rejected", message: `${action.name}=${action.value} isn't a setting the app may change` };
+        if (!host.remote.setting) return { status: "rejected", message: "this Pi can't change settings from the app" };
+        const { status, message, after } = host.remote.setting(action.name, action.value);
+        return { status, message, ...(after ? { after } : {}) };
+      }
       case "launch-request": {
         // MA-8: through the lead: a message it decides on (its policy, its approval dialog); never a launch from here.
         if (!host.remote.launchRequest) return { status: "rejected", message: "this Pi can't take launch requests from the app" };
