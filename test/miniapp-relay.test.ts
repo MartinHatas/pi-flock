@@ -104,8 +104,10 @@ describe("relay API", () => {
     const list = await (await app("sessions")).json();
     assert.deepEqual(list.find((row: any) => row.sessionId === "lead-1"), {
       sessionId: "lead-1", title: "ABC-1 · api", updatedAt: T0, online: true, needsYou: 1, counts: { children: 1, working: 0, asking: 1, reported: 0, done: 0, failed: 0 },
+      // MA-7: when the relay last heard from it, how long ago, which relay.
+      receivedAt: T0, ageMs: 0, relay: { version: "dev" },
     });
-    assert.deepEqual(await (await app("sessions/lead-1")).json(), snapshot("lead-1"));
+    assert.deepEqual(await (await app("sessions/lead-1")).json(), { receivedAt: T0, ageMs: 0, relay: { version: "dev" }, ...snapshot("lead-1") });
     assert.equal((await app("sessions/nope")).status, 404);
     clock += ONLINE_MS + 1;
     assert.equal((await (await app("sessions")).json())[0].online, false);
@@ -141,7 +143,7 @@ describe("relay API", () => {
     assert.equal((await pi("PUT", "lead-1", snapshot("lead-1"))).status, 204);
   });
 
-  it("SSE: an event when a snapshot changes, none for a keepalive with the same body; offline and removed too", async () => {
+  it("SSE: an event when a snapshot changes, a light one (keepalive) for the same body; offline and removed too", async () => {
     const controller = new AbortController();
     const res = await fetch(`${base}/api/v1/app/events`, { headers: { "x-telegram-init-data": initData() }, signal: controller.signal });
     assert.equal(res.status, 200);
@@ -158,15 +160,16 @@ describe("relay API", () => {
     await pi("PUT", "lead-1", snapshot("lead-1"));
     clock += 1_000;
     await pi("PUT", "lead-1", snapshot("lead-1", { updatedAt: T0 + 2_000, unread: 0 }));
-    await read(2);
-    assert.deepEqual(events(), [{ sessionId: "lead-1", updatedAt: T0 }, { sessionId: "lead-1", updatedAt: T0 + 2_000 }]);
+    await read(3);
+    // MA-7: the keepalive only says the relay heard from Pi (the app fetches nothing for it).
+    assert.deepEqual(events(), [{ sessionId: "lead-1", updatedAt: T0, receivedAt: T0 }, { sessionId: "lead-1", updatedAt: T0, receivedAt: T0 + 1_000, keepalive: true }, { sessionId: "lead-1", updatedAt: T0 + 2_000, receivedAt: T0 + 2_000 }]);
     clock += ONLINE_MS + 1;
     relay.sweep();
-    await read(3);
-    assert.deepEqual(events()[2], { sessionId: "lead-1", updatedAt: T0 + 2_000, online: false });
-    await pi("DELETE", "lead-1");
     await read(4);
-    assert.deepEqual(events()[3], { sessionId: "lead-1", updatedAt: T0 + 2_000, removed: true });
+    assert.deepEqual(events()[3], { sessionId: "lead-1", updatedAt: T0 + 2_000, online: false });
+    await pi("DELETE", "lead-1");
+    await read(5);
+    assert.deepEqual(events()[4], { sessionId: "lead-1", updatedAt: T0 + 2_000, removed: true });
     controller.abort();
   });
 

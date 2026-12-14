@@ -141,7 +141,8 @@ import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
-import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
+import type { PiInfo, Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
   FIRST_ORDER,
@@ -281,6 +282,17 @@ let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
 /** rv-49: the app's close found the pane moved on since its check (tmux's own condition refused the kill). */
 const MOVED = "moved";
+/** MA-7: this Pi for the app's Health: pi-flock's version and proto, the lead's model and context use (unknown: left out). */
+function piInfo(ctx: ExtensionContext): PiInfo {
+  const info: PiInfo = { version: PACKAGE_VERSION, proto: POLLER_PROTO };
+  try {
+    if (ctx.model?.id) info.model = ctx.model.id;
+    // Unknown right after a compaction (no tokens yet): no percentage rather than a wrong one.
+    const usage = ctx.getContextUsage?.();
+    if (usage && usage.tokens != null && typeof usage.percent === "number") info.contextPct = usage.percent;
+  } catch {} // a ctx from before /reload throws on every read
+  return info;
+}
 let miniAppSnapshot: ((ctx: ExtensionContext, secrets?: readonly string[]) => Snapshot) | undefined;
 /** TG-7 M2: set by the extension (it holds what waits on you): an open item's choices, and how a settled one ended. */
 let miniAppItems: { choices(ref: string): string[] | undefined; settled(ref: string): string | undefined } | undefined;
@@ -491,6 +503,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // MA-3: how recent items settled, for the app's "already answered" when a message's Open in app comes late.
       settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
+      pi: piInfo(ctx),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET, ...doorSecrets].filter((secret): secret is string => !!secret),
     });

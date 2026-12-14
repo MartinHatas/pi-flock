@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -750,4 +750,59 @@ export function remoteOpen(entry: RemoteEntry, sessionId: string, snapshot: Snap
   if (entry.target) return snapshot.children.some((child) => child.name === entry.target) ? { child: entry.target } : { toast: `${entry.target} is no longer there` };
   if (entry.ref) return { toast: `${entry.ref} is no longer waiting` };
   return { session: sessionId };
+}
+
+// ── MA-7: health and freshness ──
+
+/** Live while the relay heard from Pi this recently (a keepalive comes every 30 s); stale after STALE_MS (the relay's offline). */
+export const LIVE_MS = 45_000;
+export const STALE_MS = 90_000;
+export type Freshness = { tone: "live" | "recent" | "stale"; text: string };
+/** How fresh a session is, from the relay's `ageMs` aged on this clock; undefined: unknown (an older relay). */
+export function freshness(ageMs: number | undefined): Freshness | undefined {
+  if (ageMs === undefined || !Number.isFinite(ageMs)) return undefined;
+  if (ageMs < LIVE_MS) return { tone: "live", text: "live" };
+  if (ageMs <= STALE_MS) return { tone: "recent", text: `${Math.round(ageMs / 1000)} s` };
+  const min = Math.max(1, Math.floor(ageMs / 60_000));
+  return { tone: "stale", text: `stale ${min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`}` };
+}
+
+export type HealthBanner = { reason: "relay" | "pi" | "polling"; text: string; retry?: "refresh" | "reconnect" };
+/**
+ * Why what is shown may be old, most likely cause first: the relay can't be reached (Pi's age then says nothing); Pi
+ * hasn't been heard from for over STALE_MS (`ageMs`, a session's); the live stream has been down that long (polling).
+ */
+export function healthBanner(input: { network: boolean; live: "connecting" | "live" | "polling" | "offline"; ageMs?: number; streamDownMs: number }): HealthBanner | undefined {
+  if (!input.network) return { reason: "relay", text: "Relay unreachable: showing the last data. Check your connection.", retry: "refresh" };
+  if (input.ageMs !== undefined && input.ageMs > STALE_MS) return { reason: "pi", text: `Pi offline or the lead quit: no update for ${freshness(input.ageMs)!.text.replace(/^stale /, "")}. /fl telegram on in the lead brings it back.` };
+  if (input.live === "polling" && input.streamDownMs > STALE_MS) return { reason: "polling", text: "Updates paused: the live stream is down, polling every few seconds.", retry: "reconnect" };
+  return undefined;
+}
+
+export type HealthRow = { label: string; value: string; hint?: string; tone?: "ok" | "warn" };
+/**
+ * Settings › Health, from what already flows: the relay's and the app's builds (different: reload the app), each Pi's
+ * pi-flock version and proto (lower than the newest one here: update or /reload that lead), the stream, the last round-trip.
+ */
+export function healthView(input: {
+  relayVersion?: string; appBuild: string; live: "connecting" | "live" | "polling" | "offline"; reconnects: number;
+  roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo }>;
+}): HealthRow[] {
+  const newest = input.sessions.reduce<{ title: string; proto: number } | undefined>((best, row) => (row.pi && (!best || row.pi.proto > best.proto) ? { title: row.title, proto: row.pi.proto } : best), undefined);
+  const apart = !!input.relayVersion && input.relayVersion !== input.appBuild;
+  return [
+    { label: "Relay", value: input.relayVersion ?? "unknown (an older relay)" },
+    { label: "App", value: input.appBuild, ...(apart ? { hint: "Not the relay's build: reload the app (close and reopen it) to get the current one.", tone: "warn" as const } : {}) },
+    { label: "Stream", value: input.live === "live" ? `live (SSE)${input.reconnects ? ` · ${input.reconnects} reconnect${input.reconnects === 1 ? "" : "s"}` : ""}` : input.live === "polling" ? "polling (the stream is down)" : input.live === "offline" ? "offline" : "connecting…" },
+    { label: "Last action", value: input.roundTrip ? `${input.roundTrip.said} · ${input.roundTrip.ms} ms round-trip` : "none yet" },
+    ...input.sessions.map((row): HealthRow => {
+      if (!row.pi) return { label: row.title, value: "unknown (an older pi-flock)" };
+      const { version, proto, model, contextPct } = row.pi;
+      const older = newest && proto < newest.proto;
+      return {
+        label: row.title, value: [`pi-flock ${version}`, `proto ${proto}`, ...(model ? [model] : []), ...(contextPct !== undefined ? [`${contextPct}% context`] : [])].join(" · "),
+        ...(older ? { hint: `Older than ${newest.title}'s (proto ${newest.proto}): update pi-flock or /reload that lead.`, tone: "warn" as const } : {}),
+      };
+    }),
+  ];
 }

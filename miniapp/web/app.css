@@ -520,3 +520,19 @@ ol.md-list { list-style: decimal; }
 .hold-btn.holding .hold-fill { width: 100%; transition: width 1.5s linear; }
 .hold-label { position: relative; }
 .hold-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* MA-7: freshness (text and colour), the lead's model and context, Settings › Health. */
+.fresh { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 7px; font-size: 11px; font-weight: 700; white-space: nowrap; vertical-align: 1px; }
+.fresh::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.fresh-live { background: var(--done-bg); color: var(--done); }
+.fresh-recent { background: var(--question-bg); color: var(--question); }
+.fresh-stale { background: var(--failed-bg); color: var(--failed); }
+.card-top .fresh { margin-left: auto; }
+.pi-line { display: block; margin-top: 2px; font-size: 12px; color: var(--hint); }
+.health-list { margin: 0; }
+.health-row { display: grid; grid-template-columns: minmax(96px, 34%) 1fr; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sep); font-size: 14px; }
+.health-row:last-child { border-bottom: 0; }
+.health-row dt { color: var(--sub); }
+.health-row dd { margin: 0; overflow-wrap: anywhere; }
+.health-row.warn dd { color: var(--question); }
+.health-hint { display: block; margin-top: 2px; font-size: 12px; }

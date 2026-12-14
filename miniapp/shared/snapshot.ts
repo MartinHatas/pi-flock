@@ -102,7 +102,17 @@ export type Snapshot = {
   settled?: Array<{ ref: string; text: string }>;
   /** MA-6: the last REMOTE_MAX remote actions (Telegram, the Mini App), oldest first. */
   remote?: RemoteEntry[];
-};
+  /** MA-7: the Pi it came from. */
+  pi?: PiInfo;
+} & RelayStamp;
+/**
+ * MA-7: pi-flock's version and its Telegram poller proto (TG-2c); the lead's model id and context use (whole percent),
+ * when Pi knows them. Freshness is the relay's own `receivedAt`, never a time in the body (a keepalive stays the same body).
+ */
+export type PiInfo = { version: string; proto: number; model?: string; contextPct?: number };
+declare const __FLOCK_BUILD__: string | undefined;
+/** MA-7: the relay's and the app's build (build.mjs: a hash of their sources); `dev` unbuilt. */
+export const BUILD_ID: string = typeof __FLOCK_BUILD__ === "string" ? __FLOCK_BUILD__ : "dev";
 export const SETTLED_MAX = 20;
 
 // ── MA-6: the audit trail (docs/miniapp.md#audit-trail-and-second-confirmation-ma-6) ──
@@ -140,9 +150,15 @@ export const CONVERSATION_MAX_BYTES = 64_000;
 
 export type Counts = { children: number; working: number; asking: number; reported: number; done: number; failed: number };
 /** One row of `GET /api/v1/app/sessions`. `online`: pushed within 90 s. `needsYou`: how many things wait on you. */
-export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts };
+/**
+ * MA-7 (set by the relay, never by Pi): `receivedAt`, its last PUT for the session on its clock (keepalives included);
+ * `ageMs`, how long ago that was when it answered (skew-free for the app); `relay.version`, its build.
+ */
+export type RelayStamp = { receivedAt?: number; ageMs?: number; relay?: { version: string } };
+export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts } & RelayStamp;
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
-export type SessionEvent = { sessionId: string; updatedAt: number; online?: boolean; removed?: boolean };
+/** MA-7: `receivedAt` with every PUT's event; `keepalive`: the same body again (only fresher: nothing to fetch). */
+export type SessionEvent = { sessionId: string; updatedAt: number; online?: boolean; removed?: boolean; receivedAt?: number; keepalive?: true };
 
 // ── M2: actions (docs/miniapp.md#actions) ──
 

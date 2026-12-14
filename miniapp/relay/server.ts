@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACTION_EXPIRE_MS, ACTION_ID, actionOf, actionProblem, ARTIFACT_MAX_BYTES, ARTIFACT_TTL_MS, ARTIFACTS_TOTAL_BYTES, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
+  ACTION_EXPIRE_MS, ACTION_ID, actionOf, BUILD_ID, actionProblem, ARTIFACT_MAX_BYTES, ARTIFACT_TTL_MS, ARTIFACTS_TOTAL_BYTES, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
   type ActionEvent, type ActionStatus, type QueuedAction, type SessionEvent, type SessionSummary, type Snapshot,
 } from "../shared/snapshot.ts";
 import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
@@ -58,6 +58,8 @@ export type RelayOptions = {
   log?: (line: string) => void;
   sweepMs?: number;
   keepaliveMs?: number;
+  /** MA-7: its version for the app (`relay.version`); the build's id by default. */
+  version?: string;
 };
 
 type Stored = { raw: string; snapshot: Snapshot; receivedAt: number; online: boolean };
@@ -100,7 +102,7 @@ function loadWeb(dir: string, log: (line: string) => void): Map<string, Static> 
 }
 
 export function createRelay(options: RelayOptions): { server: Server; sweep(): void; close(): Promise<void> } {
-  const { botId, allowedUserId, publicKey, now = Date.now, log = (line) => console.log(line) } = options;
+  const { botId, allowedUserId, publicKey, now = Date.now, log = (line) => console.log(line), version = BUILD_ID } = options;
   const expected = Buffer.from(options.secretSha256, "hex");
   if (!/^[0-9a-f]{64}$/i.test(options.secretSha256) || expected.length !== 32) throw new Error("FLOCK_RELAY_SECRET_SHA256 must be 64 hex characters");
   if (!/^\d+$/.test(botId)) throw new Error("FLOCK_BOT_ID must be the bot's numeric id");
@@ -188,9 +190,11 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     }
     actions.delete(sessionId);
   };
+  // MA-7: when it last heard from that Pi (keepalives included), how long ago, and which relay says so.
+  const stamp = (stored: Stored, at: number) => ({ receivedAt: stored.receivedAt, ageMs: Math.max(0, at - stored.receivedAt), relay: { version } });
   const summary = (id: string, stored: Stored, at: number): SessionSummary => ({
     sessionId: id, title: stored.snapshot.title, updatedAt: stored.snapshot.updatedAt, online: at - stored.receivedAt <= ONLINE_MS,
-    needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot),
+    needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot), ...stamp(stored, at),
   });
 
   const sweep = () => {
@@ -277,11 +281,15 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     }
     const problem = snapshotProblem(snapshot, id);
     if (problem) return json(res, 400, { error: problem });
-    const raw = JSON.stringify(snapshot);
+    // MA-7: the relay's own stamp goes on the way out; one sent in (it isn't Pi's to say) is dropped.
+    const { receivedAt: _receivedAt, ageMs: _ageMs, relay: _relay, ...sent } = snapshot as Snapshot;
+    const raw = JSON.stringify(sent);
     const previous = sessions.get(id);
-    sessions.set(id, { raw, snapshot: snapshot as Snapshot, receivedAt: now(), online: true });
-    // A keepalive (the same body) only keeps it online.
-    if (previous?.raw !== raw || !previous.online) emit({ sessionId: id, updatedAt: (snapshot as Snapshot).updatedAt });
+    const receivedAt = now();
+    sessions.set(id, { raw, snapshot: sent as Snapshot, receivedAt, online: true });
+    // A keepalive (the same body) only keeps it online, and fresher: a light event, nothing to fetch (MA-7).
+    const keepalive = previous?.raw === raw && previous.online;
+    emit({ sessionId: id, updatedAt: sent.updatedAt, receivedAt, ...(keepalive ? { keepalive: true as const } : {}) });
     empty(res, 204);
   }
 
@@ -432,7 +440,9 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const id = decodeURIComponent(rest.slice("sessions/".length));
     const stored = sessions.get(id);
     if (!stored) return json(res, 404, { error: "not found" });
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(stored.raw);
+    // MA-7: the stamp first, then the snapshot as Pi sent it (an object: spliced, not parsed again).
+    const head = JSON.stringify(stamp(stored, now())).slice(0, -1);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(`${head},${stored.raw.slice(1)}`);
   }
 
   function staticFile(req: IncomingMessage, res: ServerResponse, path: string) {

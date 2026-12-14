@@ -95,11 +95,17 @@ export async function biometricState(bio: BiometricLike | undefined, reason: str
  */
 export const approvalsProtected = (store: { ready(): boolean; get(): { bioApprovals?: boolean } }) => !store.ready() || !!store.get().bioApprovals;
 
-/** rv-50: a failed action's Retry passes the guard again, as the policy is now: what to ask. */
-export function retryTexts(body: { kind: string; child?: string; yes?: boolean }, said: string): { confirm: string; reason: string } {
+export type GuardTexts = { confirm: string; reason: string };
+/**
+ * rv-50: a failed action's Retry passes the guard again, as the policy is now: what to ask. MA-7: `original`, the
+ * first confirm (kept with the action: an unmerged branch, a stalled turn, the launch declined), asked again as it was.
+ */
+export function retryTexts(body: { kind: string; child?: string; yes?: boolean }, said: string, original?: GuardTexts): GuardTexts {
   const kind = guardKind(body);
-  const reason = kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : `Send ${kind}`;
-  return { confirm: `Try again: ${said}?`, reason };
+  const reason = original?.reason ?? (kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : `Send ${kind}`);
+  const confirm = original ? `Try again? ${original.confirm}` : `Try again: ${said}?`;
+  // Telegram's confirm holds 256 characters.
+  return { confirm: confirm.length > 256 ? `${confirm.slice(0, 255)}…` : confirm, reason };
 }
 
 /** rv-50: a hold that fires only while held: release (let go, key up, focus lost) before `ms` and nothing happens. */

@@ -1,13 +1,13 @@
-import { ACTION_TEXT_MAX, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, BUILD_ID, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
-import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike } from "./guard.ts";
+import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -96,6 +96,23 @@ const state = {
 };
 /** MA-1: scroll the Lead segment to its newest message after the next render (opened, or a reply came in). */
 let leadToBottom = false;
+// ── MA-7: health, from what already flows (the relay's stamps and events, the stream, the actions) ──
+/** When the relay last heard from each Pi, on this clock (its `ageMs` taken off now: no clock skew). */
+const heard = new Map<string, number>();
+let relayVersion: string | undefined;
+/** The live stream went down then (polling or offline since); undefined while it runs. */
+let streamDownSince: number | undefined;
+let reconnects = 0;
+let everStreamed = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let lastRoundTrip: { ms: number; said: string } | undefined;
+/** An action's first send, by id: its round-trip once done. */
+const sentAt = new Map<string, number>();
+function noteHeard(id: string, stamp: RelayStamp): void {
+  if (typeof stamp.ageMs === "number") heard.set(id, Date.now() - stamp.ageMs);
+  if (stamp.relay?.version) relayVersion = stamp.relay.version;
+}
+const ageOf = (id: string) => (heard.has(id) ? Date.now() - heard.get(id)! : undefined);
 const top = () => state.stack.at(-1)!;
 const summaryOf = (id: string) => state.list.data?.find((row) => row.sessionId === id);
 const loadedSessions = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data }));
@@ -211,6 +228,7 @@ async function loadList(): Promise<void> {
   try {
     const data = await api<SessionSummary[]>("sessions");
     state.list = { data: data === "gone" ? [] : data };
+    if (data !== "gone") for (const row of data) noteHeard(row.sessionId, row);
   } catch {
     state.list = { ...state.list, loading: false, error: "network" };
   }
@@ -222,6 +240,7 @@ async function loadSession(id: string): Promise<void> {
   try {
     const data = await api<Snapshot>(`sessions/${encodeURIComponent(id)}`);
     state.sessions.set(id, data === "gone" ? { error: "gone" } : { data });
+    if (data !== "gone") noteHeard(id, data);
   } catch {
     state.sessions.set(id, { ...known, loading: false, error: "network" });
   }
@@ -376,6 +395,9 @@ const soon = (key: string, run: () => void, ms = 250) => {
 };
 
 function onSessionEvent(event: SessionEvent): void {
+  // MA-7: the relay just heard from that Pi; a keepalive is only that (the same body: nothing to fetch).
+  if (event.receivedAt !== undefined) heard.set(event.sessionId, Date.now());
+  if (event.keepalive) return tickHealth();
   if (event.removed) state.sessions.delete(event.sessionId);
   else soon(`s:${event.sessionId}`, () => void loadSession(event.sessionId).then(afterLoad));
   soon("list", () => void loadList().then(afterLoad), 400);
@@ -390,6 +412,12 @@ const actions = new ActionClient({
   uuid,
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
+    // MA-7: the last action's round-trip, from its first send to done (Pi ran it and said so).
+    if (now.status === "sending" && !sentAt.has(now.id)) sentAt.set(now.id, Date.now());
+    if (now.status === "done" && before !== "done" && sentAt.has(now.id)) {
+      lastRoundTrip = { ms: Date.now() - sentAt.get(now.id)!, said: now.said };
+      sentAt.delete(now.id);
+    }
     // MA-2: a diff-comments send: its drafts go only once it is done (else they stay, with its reason).
     // rv-46: only the comments that order carried, as they were; edits and new ones made meanwhile stay.
     const sent = draftSends.get(key);
@@ -423,7 +451,8 @@ const actions = new ActionClient({
     render();
   },
 });
-const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard) => actions.send(key, sessionId, body, said, card);
+/** `texts` (MA-7): what its guard asked, kept with it so Retry asks the same. */
+const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, texts?: GuardTexts) => actions.send(key, sessionId, body, said, card, texts);
 
 // ── M3: artifacts, fetched on demand ──
 type Spec = { what: "diff" | "report" | "timeline" | "conversation"; child: string; commit?: string; eventAt?: number };
@@ -468,6 +497,8 @@ let pollTimer: ReturnType<typeof setInterval> | undefined;
 const setLive = (live: typeof state.live) => {
   if (state.live === live) return;
   state.live = live;
+  if (live === "live") streamDownSince = undefined;
+  else streamDownSince ??= Date.now();
   renderStatus();
 };
 function poll(on: boolean): void {
@@ -488,6 +519,8 @@ async function connect(): Promise<void> {
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     setLive("live");
     streamed = true;
+    if (everStreamed) reconnects++;
+    everStreamed = true;
     state.network = true;
     poll(false);
     void refresh();
@@ -517,7 +550,7 @@ async function connect(): Promise<void> {
   setLive(state.network ? "polling" : "offline");
   poll(true);
   // A stream that ran (the relay ends them every 30 min) comes back at once; a failing one is tried again later.
-  setTimeout(() => void connect(), streamed ? 1_000 : SSE_RETRY_MS);
+  reconnectTimer = setTimeout(() => void connect(), streamed ? 1_000 : SSE_RETRY_MS);
 }
 
 // ── Preferences (CloudStorage, else localStorage) ──
@@ -690,10 +723,11 @@ function sendSheet(): void {
   }
   // MA-6: with "Require biometrics for approvals" on, an answer passes it first (the sheet stays open until it does).
   if (target.kind === "answer") {
-    void guard("answer", `Send this answer?\n\n${short(text)}`, `Answer ${card?.child ?? "the lead"}`).then((ok) => {
+    const texts = { confirm: `Send this answer?\n\n${short(text)}`, reason: `Answer ${card?.child ?? "the lead"}` };
+    void guard("answer", texts.confirm, texts.reason).then((ok) => {
       if (!ok || sheet?.key !== key) return;
       closeSheet();
-      void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
+      void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card, texts);
     });
     return;
   }
@@ -931,6 +965,14 @@ function settingsScreen(): HTMLElement[] {
         h("span", {}, "Require biometrics for approvals"), h("span", { class: `toggle${set.bioApprovals ? " on" : ""}`, "aria-hidden": "true" })),
       h("p", { id: "bio-help", class: "hint" }, biometricNote()),
       h("button", { class: "nav-row", "data-act": "open-remote", "data-key": "remote" }, h("span", {}, "Remote actions (24 h)"), icon(ICONS.chevron))),
+    // MA-7: what this app, its relay and each Pi are, and how the data comes in.
+    h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
+      h("h2", { id: "health-title" }, "Health"),
+      h("dl", { class: "health-list" }, healthView({
+        relayVersion, appBuild: BUILD_ID, live: state.live, reconnects, roundTrip: lastRoundTrip,
+        sessions: loadedSessions().filter(({ snapshot }) => !!snapshot).map(({ summary, snapshot }) => ({ title: summary.title, pi: snapshot!.pi })),
+      }).map((row) => h("div", { class: `health-row${row.tone === "warn" ? " warn" : ""}`, "data-key": row.label },
+        h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint)))))),
   ].filter(Boolean) as HTMLElement[];
 }
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
@@ -982,7 +1024,35 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean } = {}) {
 }
 
 /** Banners every screen may need: no connection. */
-const networkBanner = () => (!state.network ? banner("warn", "📡 No connection to the relay · showing the last data · retrying", "net") : null);
+/** MA-7: why what shows may be old (model.ts healthBanner): the relay, that Pi (`id`), the stream; a Retry where it helps. */
+function healthNow(id?: string) {
+  return healthBanner({ network: state.network, live: state.live, ageMs: id ? ageOf(id) : undefined, streamDownMs: streamDownSince === undefined ? 0 : Date.now() - streamDownSince });
+}
+function networkBanner(id?: string): HTMLElement | null {
+  const now = healthNow(id);
+  if (!now) return null;
+  return h("div", { class: "banner banner-warn health-banner", role: "status", "data-key": `health-${now.reason}` },
+    h("span", {}, `${now.reason === "relay" ? "📡" : now.reason === "pi" ? "💤" : "⏸"} ${now.text} `),
+    now.retry && h("button", { class: "link", "data-act": "health-retry", "data-retry": now.retry }, "Retry"));
+}
+/** A session's freshness (model.ts freshness): its own text and colour, kept current by the clock below. */
+function freshChip(id: string): HTMLElement | null {
+  const now = freshness(ageOf(id));
+  return now ? h("span", { class: `fresh fresh-${now.tone}`, "data-fresh": id, title: "When the relay last heard from this Pi" }, now.text) : null;
+}
+/** The chips and, when its reason changed, the banner: between renders (a keepalive, the clock). */
+let shownHealth: string | undefined;
+function tickHealth(): void {
+  for (const el of root.querySelectorAll<HTMLElement>("[data-fresh]")) {
+    const now = freshness(ageOf(el.dataset.fresh!));
+    if (!now) continue;
+    el.textContent = now.text;
+    el.className = `fresh fresh-${now.tone}`;
+  }
+  const route = top();
+  const reason = healthNow(noSession(route) ? undefined : route.id)?.reason ?? "";
+  if (reason !== shownHealth) render();
+}
 
 function pendingLine(key: string): HTMLElement | null {
   const pending = actions.tracked.get(key);
@@ -1059,6 +1129,7 @@ function sessionsTab(): HTMLElement[] {
           h("div", { class: "card-top" },
             h("span", { class: `dot ${card.online ? "on" : "off"}`, "aria-hidden": "true" }),
             h("span", { class: "card-title" }, card.title),
+            freshChip(card.id),
             card.needsYou > 0 && pill(`🙋 ${card.needsYou}`, "pill-needs")),
           h("div", { class: "counts" }, card.counts.length ? card.counts.map((count) => h("span", { class: "count" }, `${count.emoji} ${count.n} ${count.label}`)) : h("span", { class: "hint" }, "no children")),
           h("div", { class: "card-foot" }, card.online ? "online · " : "offline · ", agoText(data.find((row) => row.sessionId === card.id)!.updatedAt)),
@@ -1197,8 +1268,10 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
       view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet.")];
   })();
   return [
-    header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt)]),
-    networkBanner()!, offlineBanner(route.id)!,
+    // MA-7: how fresh, and the lead's model and context (subtle).
+    header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt), " ", freshChip(route.id),
+      snapshot.pi?.model || snapshot.pi?.contextPct !== undefined ? h("span", { class: "pi-line" }, [snapshot.pi.model, snapshot.pi.contextPct !== undefined ? `${snapshot.pi.contextPct}% context` : undefined].filter(Boolean).join(" · ")) : null]),
+    (networkBanner(route.id) ?? offlineBanner(route.id))!,
     h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
       : name === "children" ? seg("children", "Children") : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
@@ -1308,7 +1381,7 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
     feedList(child.feed, "Nothing from this child yet", "cfeed", route.id),
   ];
   return [
-    head, networkBanner()!, offlineBanner(route.id)!,
+    head, (networkBanner(route.id) ?? offlineBanner(route.id))!,
     h("div", { class: "segs", role: "tablist", "aria-label": route.child, "data-key": "csegs" }, segBtn("overview", "Overview"), segBtn("timeline", "Timeline")),
     h("div", { role: "tabpanel", "data-key": `cpanel-${seg}` }, seg === "timeline" ? timelinePanel(route.id, route.child) : overview()),
     row?.canOrder ? composeBar(route.id, { kind: "order", child: route.child }) : null,
@@ -1387,7 +1460,7 @@ function gateOf(route: Extract<Route, { view: "report" | "diff" }>) {
 function reportScreen(route: Extract<Route, { view: "report" }>): HTMLElement[] {
   const spec: Spec = { what: "report", child: route.child, eventAt: route.at };
   const { artifact, key } = artifactFor<ReportArtifact>(route.id, spec);
-  if (!artifact) return [header("Report", route.child), networkBanner()!, fetching(route.id, spec, key, 5)].filter(Boolean) as HTMLElement[];
+  if (!artifact) return [header("Report", route.child), networkBanner(route.id)!, fetching(route.id, spec, key, 5)].filter(Boolean) as HTMLElement[];
   const view = reportView(artifact);
   const gate = gateOf(route);
   return [
@@ -1395,7 +1468,7 @@ function reportScreen(route: Extract<Route, { view: "report" }>): HTMLElement[] 
       h("p", { class: "eyebrow" }, `${route.child}${view.order ? ` · ${view.order}` : ""} · `, agoText(artifact.at)),
       h("h1", { tabindex: "-1", class: "report-title" }, view.title),
       h("div", { class: "report-meta" }, pill(view.status, `pill-status tone-bg-${view.tone}`), view.ref && h("span", { class: "mono" }, view.ref))),
-    networkBanner()!,
+    networkBanner(route.id)!,
     gate ? pendingLine(gate.key) : null,
     h("article", { class: "card report", "data-key": "report" }, view.sections.map((section, i) =>
       h("section", { class: "report-section", "data-key": `r${i}` }, section.heading ? h("h2", {}, section.heading) : null, blocksView(section.blocks)))),
@@ -1410,7 +1483,7 @@ const diffPrefs = { wrap: false, size: 12 };
 function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   const spec: Spec = { what: "diff", child: route.child, commit: route.commit };
   const { artifact, key } = artifactFor<DiffArtifact>(route.id, spec);
-  if (!artifact) return [header("Diff", `${route.child} · ${route.commit.slice(0, 7)}`), networkBanner()!, fetching(route.id, spec, key, 8)].filter(Boolean) as HTMLElement[];
+  if (!artifact) return [header("Diff", `${route.child} · ${route.commit.slice(0, 7)}`), networkBanner(route.id)!, fetching(route.id, spec, key, 8)].filter(Boolean) as HTMLElement[];
   const local = diffState.get(key) ?? { expanded: new Set<string>(), folded: new Set<string>(), budget: DIFF_BUDGET };
   diffState.set(key, local);
   const view = diffView(artifact, local.expanded, local.budget);
@@ -1429,7 +1502,7 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
       h("p", { class: "eyebrow" }, `${route.child} · ${artifact.base ? `${artifact.base}…` : ""}${artifact.commit.slice(0, 7)}`),
       h("h1", { tabindex: "-1" }, "Diff"),
       h("p", { class: "sub" }, h("span", { class: "add-text" }, `+${view.summary.added}`), " ", h("span", { class: "del-text" }, `−${view.summary.removed}`), ` · ${view.summary.files} file${view.summary.files === 1 ? "" : "s"}`)),
-    networkBanner()!,
+    networkBanner(route.id)!,
     gate ? pendingLine(gate.key) : null,
     actions.tracked.has(sendKey) ? h("div", { "data-key": "send-outcome" }, pendingLine(sendKey)) : null,
     view.banner ? banner("warn", `✂️ ${view.banner}`, "trunc") : null,
@@ -1686,6 +1759,7 @@ function render(moved = false): void {
   if (sheet) syncSheet();
   else syncBottom();
   renderStatus();
+  shownHealth = healthNow(noSession(route) ? undefined : route.id)?.reason ?? "";
 }
 
 // ── Controls: one delegated handler ──
@@ -1731,8 +1805,9 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const index = Number(el.dataset.choice);
     const label = card?.action?.choices?.[index];
     if (!card?.action || label === undefined) return;
-    if (!(await guard("answer", `Answer “${label}”?\n\n${card.text}`, `Answer ${card.child ?? "the lead"}`))) return;
-    return act(card.key, card.sessionId, { kind: "answer", ref: card.action.ref, choice: index }, label, card);
+    const texts = { confirm: `Answer “${label}”?\n\n${card.text}`, reason: `Answer ${card.child ?? "the lead"}` };
+    if (!(await guard("answer", texts.confirm, texts.reason))) return;
+    return act(card.key, card.sessionId, { kind: "answer", ref: card.action.ref, choice: index }, label, card, texts);
   },
   write: (el) => {
     const card = findCard(el.dataset.card!);
@@ -1744,8 +1819,9 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!card?.action) return;
     const yes = el.dataset.yes === "1";
     // MA-6: a decline is risky (a confirm, then biometrics when there are); an approval only with the setting on.
-    if (!(await guard(guardKind({ kind: "approve", yes }), `${yes ? "Approve" : "Decline"} this launch?\n\n${card.text}`, `${yes ? "Approve" : "Decline"} the launch`))) return;
-    return act(card.key, card.sessionId, { kind: "approve", ref: card.action.ref, yes }, yes ? "approve" : "decline", card);
+    const texts = { confirm: `${yes ? "Approve" : "Decline"} this launch?\n\n${card.text}`, reason: `${yes ? "Approve" : "Decline"} the launch` };
+    if (!(await guard(guardKind({ kind: "approve", yes }), texts.confirm, texts.reason))) return;
+    return act(card.key, card.sessionId, { kind: "approve", ref: card.action.ref, yes }, yes ? "approve" : "decline", card, texts);
   },
   gate: async (el) => {
     const card = findCard(el.dataset.card!);
@@ -1761,15 +1837,20 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   stop: async (el) => {
     const id = el.dataset.id!;
-    if (!(await guard("stop", "Stop the lead's current turn?", "Stop the lead"))) return;
-    return act(`${id}:stop`, id, { kind: "stop" }, "stop");
+    const texts = { confirm: "Stop the lead's current turn?", reason: "Stop the lead" };
+    if (!(await guard("stop", texts.confirm, texts.reason))) return;
+    return act(`${id}:stop`, id, { kind: "stop" }, "stop", undefined, texts);
   },
   retry: (el) => {
     const pending = actions.tracked.get(el.dataset.keyRef!);
     if (!pending) return;
     // rv-43: a POST that may not have arrived goes again as itself (same id and body): never twice on the relay.
     // rv-50: through the guard again, as the policy is now (the setting may have gone on since).
-    if (pending.status === "failed") return actions.retry(pending.key, (body) => guard(guardKind(body), retryTexts(body, pending.said).confirm, retryTexts(body, pending.said).reason));
+    // MA-7: asking what the first confirm asked (an unmerged branch, a stalled turn, the launch declined).
+    if (pending.status === "failed") return actions.retry(pending.key, (body, tracked) => {
+      const texts = retryTexts(body, tracked.said, tracked.guard);
+      return guard(guardKind(body), texts.confirm, texts.reason);
+    });
     // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
     actions.drop(pending.key);
@@ -1836,6 +1917,15 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
+  // MA-7: the stale banner's Retry: fetch again, or try the live stream now.
+  "health-retry": (el) => {
+    haptic("light");
+    if (el.dataset.retry === "reconnect") {
+      clearTimeout(reconnectTimer);
+      return connect();
+    }
+    return refresh();
+  },
   "remote-surface": (el) => ((remoteFilter = { ...remoteFilter, surface: el.dataset.value as RemoteFilter["surface"] }), haptic("selection"), render()),
   "remote-result": (el) => ((remoteFilter = { ...remoteFilter, result: el.dataset.value as RemoteFilter["result"] }), haptic("selection"), render()),
   "remote-open": (el) => openRemote(el.dataset.keyRef!),
@@ -1847,8 +1937,9 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!child) return;
     const problem = closeProblem(child);
     if (problem) return showToast(problem);
-    if (!(await guard("close", closeConfirmText(child), `Close ${child.name}`))) return;
-    await act(`${id}:close:${child.name}`, id, { kind: "close", child: child.name }, `close ${child.name}`);
+    const texts = { confirm: closeConfirmText(child), reason: `Close ${child.name}` };
+    if (!(await guard("close", texts.confirm, texts.reason))) return;
+    await act(`${id}:close:${child.name}`, id, { kind: "close", child: child.name }, `close ${child.name}`, undefined, texts);
   },
   // wo-18: Telegram's storage asked again (a fresh device waits for it before any edit).
   "chips-retry": () => chipStore.retry(),
@@ -1932,6 +2023,8 @@ setInterval(() => {
   const now = Date.now();
   for (const el of root.querySelectorAll<HTMLElement>(".elapsed")) el.textContent = formatElapsed(Number(el.dataset.sec) + (now - Number(el.dataset.at)) / 1000);
   for (const el of root.querySelectorAll<HTMLElement>("[data-ago]")) el.textContent = ago(Number(el.dataset.ago), now);
+  // MA-7: freshness ages here too (no request: the relay's stamps and events only).
+  tickHealth();
 }, 1_000);
 
 // ── Telegram look ──

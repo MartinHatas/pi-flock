@@ -11,7 +11,8 @@ import { advance, type NeedsCard, type Pending } from "./model.ts";
 
 /** An action's body without its id. */
 export type ActionBody = ActionRequest extends infer A ? (A extends unknown ? Omit<A, "id"> : never) : never;
-export type Tracked = Pending & { sessionId: string; body: ActionBody; card?: NeedsCard };
+/** `guard` (MA-7): what its confirm said, asked again on Retry. */
+export type Tracked = Pending & { sessionId: string; body: ActionBody; card?: NeedsCard; guard?: { confirm: string; reason: string } };
 export type ActionClientOptions = {
   /** The relay's origin; "" (same origin) in the app. */
   base?: string;
@@ -42,18 +43,18 @@ export class ActionClient {
   }
 
   /** A new action for `key`: a new id. */
-  send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard): Promise<void> {
-    return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}) });
+  send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, guard?: Tracked["guard"]): Promise<void> {
+    return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}), ...(guard ? { guard } : {}) });
   }
 
   /**
    * The failed one again, the same id and body: if the relay took it the first time, it still runs once. rv-50: `check`
    * (the app's guard, as the policy is now) first; no: nothing goes, it stays failed.
    */
-  async retry(key: string, check?: (body: ActionBody) => Promise<boolean>): Promise<void> {
+  async retry(key: string, check?: (body: ActionBody, tracked: Tracked) => Promise<boolean>): Promise<void> {
     const tracked = this.tracked.get(key);
     if (tracked?.status !== "failed") return;
-    if (check && !(await check(tracked.body))) return;
+    if (check && !(await check(tracked.body, tracked))) return;
     // Still the same failed one after the check (nothing replaced it meanwhile).
     if (this.tracked.get(key) !== tracked) return;
     const { message: _message, ...rest } = tracked;
@@ -123,7 +124,7 @@ export class ActionClient {
     if (!tracked || tracked.id !== id) return;
     const next = advance(tracked, status, message);
     if (next === tracked) return;
-    const now: Tracked = { ...next, sessionId: tracked.sessionId, body: tracked.body, ...(tracked.card ? { card: tracked.card } : {}) };
+    const now: Tracked = { ...next, sessionId: tracked.sessionId, body: tracked.body, ...(tracked.card ? { card: tracked.card } : {}), ...(tracked.guard ? { guard: tracked.guard } : {}) };
     this.tracked.set(key, now);
     this.o.onChange(key, tracked.status, now);
   }
