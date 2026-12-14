@@ -127,7 +127,7 @@ import { registerFooter } from "./footer.ts";
 import { abortReviews, childReviews, forgetReviewStores, heldReportsOf, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
-import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
+import { flockEvents, hasUnread, loadEvents, markAllSeen, markSeen, newestEvent, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
 import { runTelegram, startTelegram, stopTelegram, telegramIndicator, telegramOut, type TelegramDeps } from "../telegram/command.ts";
 import { childCheckout, eventExtras, eventMessage, leadAnswerText, notePaneAnswer, openUserQuestions, questionRef, settledText, topicStateFor } from "./telegram-bridge.ts";
 import { reportDiff } from "./report-diff.ts";
@@ -554,7 +554,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       sessionId: ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`, title: topicTitle(goal?.ticket, cwd), cwd, now: Date.now(),
       // MA-9: rounds and emoji too: the app shows what is, never what it asked for.
       panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal, rounds: roundsText(reviewGate.maxRounds), emoji: emojiOn() },
-      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
+      agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length, unreadAt: Object.fromEntries(unreadChildren().map((child) => [child, newestEvent(child) ?? 0])),
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
       conversation: conversationItems(ctx.sessionManager.getBranch() as any).slice(-RECENT_MAX),
       // MA-3: how recent items settled, for the app's "already answered" when a message's Open in app comes late.
@@ -1805,6 +1805,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       else if (name === "rounds") flockHost.setReviewRounds(watched, parseReviewRounds(value)!);
       else flockHost.setEmoji(watched, value === "on");
       return current() === value ? { status: "done", message: `✓ ${name} ${value}` } : { status: "rejected", message: said.at(-1) ?? `${name} stayed ${current()}` };
+    },
+    // MA-13: seen as the TUI marks it: a child as the dashboard's focus does (DX-3), all as its `M` (HL-1); the panel
+    // redraws, the snapshot follows (pushed with the result).
+    seen: (target) => {
+      if ("all" in target) {
+        const marked = markAllSeen();
+        if (!marked) return { status: "already", message: "nothing unread" };
+        updateWidget();
+        return { status: "done", message: `✓ ${marked} marked seen` };
+      }
+      const { child } = target;
+      if (!hasUnread(child)) {
+        const known = [...runningSubagents.values()].some((item) => item.name === child) || registryNames(ctx).includes(child) || flockEvents().some((event) => event.child === child);
+        return known ? { status: "already", message: `${child} has nothing unread` } : { status: "rejected", message: `unknown child: ${child.slice(0, 80)}` };
+      }
+      markSeen(child);
+      updateWidget();
+      return { status: "done", message: `✓ ${child} seen` };
     },
     // MA-12: what rings on Telegram: checked (never trust the relay), saved in the session, applied at the next send.
     notify: (change) => {

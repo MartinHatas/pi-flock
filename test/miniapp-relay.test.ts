@@ -103,7 +103,7 @@ describe("relay API", () => {
     assert.equal((await pi("PUT", "lead-2", snapshot("lead-2", { title: "two", children: [], needsYou: [] }))).status, 204);
     const list = await (await app("sessions")).json();
     assert.deepEqual(list.find((row: any) => row.sessionId === "lead-1"), {
-      sessionId: "lead-1", title: "ABC-1 · api", updatedAt: T0, online: true, needsYou: 1, counts: { children: 1, working: 0, asking: 1, reported: 0, done: 0, failed: 0 },
+      sessionId: "lead-1", title: "ABC-1 · api", updatedAt: T0, online: true, needsYou: 1, counts: { children: 1, working: 0, asking: 1, reported: 0, done: 0, failed: 0 }, unread: 1,
       // MA-7: when the relay last heard from it, how long ago, which relay.
       receivedAt: T0, ageMs: 0, relay: { version: "dev" },
     });

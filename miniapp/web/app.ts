@@ -3,6 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
+import { SeenDwell, seenTarget } from "./seen.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
 import type { NotifyChange, NotifyKind, NotifyMode, QuietHours } from "../shared/notify.ts";
@@ -30,7 +31,9 @@ type BottomButton = {
   showProgress?(leaveActive?: boolean): void; hideProgress?(): void;
 };
 type WebApp = {
-  initData: string; initDataUnsafe?: { start_param?: string }; platform: string; colorScheme?: string; themeParams?: Record<string, string>;
+  initData: string; initDataUnsafe?: { start_param?: string }; platform: string;
+  /** Bot API 8.0: the Mini App is active (not behind another Mini App tab or the chat); older clients: undefined. */
+  isActive?: boolean; colorScheme?: string; themeParams?: Record<string, string>;
   safeAreaInset?: Record<string, number>; contentSafeAreaInset?: Record<string, number>;
   ready(): void; expand(): void; isVersionAtLeast?(version: string): boolean; requestFullscreen?(): void;
   setHeaderColor?(color: string): void; setBackgroundColor?(color: string): void; setBottomBarColor?(color: string): void;
@@ -467,6 +470,15 @@ const actions = new ActionClient({
 });
 /** `texts` (MA-7): what its guard asked, kept with it so Retry asks the same. */
 const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, texts?: GuardTexts) => actions.send(key, sessionId, body, said, card, texts);
+/** MA-13: a child shown for 1.5 s is marked seen (seen.ts), as the TUI's dashboard does. */
+/** rv-58: Telegram has the app active: its `deactivated`/`activated` events, and `isActive` where the client has it. */
+let tgActive = true;
+const telegramActive = () => tgActive && tg?.isActive !== false;
+const seenDwell = new SeenDwell({
+  send: (sessionId, child) => void act(`${sessionId}:seen:${child}`, sessionId, { kind: "seen", child }, `seen ${child}`),
+  // rv-58: checked right before the POST: still active in Telegram, visible, and the session able to act.
+  may: (sessionId) => telegramActive() && document.visibilityState === "visible" && !blockedFor(sessionId),
+});
 
 // ── M3: artifacts, fetched on demand ──
 type Spec = { what: "diff" | "report" | "timeline" | "conversation" | "pane"; child: string; commit?: string; eventAt?: number };
@@ -1413,7 +1425,9 @@ function sessionsTab(): HTMLElement[] {
             h("span", { class: `dot ${card.online ? "on" : "off"}`, "aria-hidden": "true" }),
             h("span", { class: "card-title" }, card.title),
             freshChip(card.id),
-            card.needsYou > 0 && pill(`🙋 ${card.needsYou}`, "pill-needs")),
+            card.needsYou > 0 && pill(`🙋 ${card.needsYou}`, "pill-needs"),
+            // MA-13: the TUI's unread children.
+            card.unread > 0 && pill(`• ${card.unread} unread`, "pill-unread")),
           h("div", { class: "counts" }, card.counts.length ? card.counts.map((count) => h("span", { class: "count" }, `${count.emoji} ${count.n} ${count.label}`)) : h("span", { class: "hint" }, "no children")),
           h("div", { class: "card-foot" }, card.online ? "online · " : "offline · ", agoText(data.find((row) => row.sessionId === card.id)!.updatedAt)),
           h("span", { class: "chevron" }, icon(ICONS.chevron))))))
@@ -1463,10 +1477,11 @@ function childRowView(id: string, row: ChildRow, at: number) {
   const snap = state.sessions.get(id)?.data?.children.find((item) => item.name === row.name);
   const closable = snap && !closeProblem(snap);
   const closeKey = `${id}:close:${row.name}`;
-  return h("li", { "data-key": row.name, class: closable ? "closable" : "" }, h("button", { class: `row tone-${row.tone}`, "data-act": "open-child", "data-id": id, "data-child": row.name, "aria-label": `${row.name}: ${row.label}` },
+  return h("li", { "data-key": row.name, class: closable ? "closable" : "" }, h("button", { class: `row tone-${row.tone}${row.unread ? " unread" : ""}`, "data-act": "open-child", "data-id": id, "data-child": row.name, "aria-label": `${row.name}: ${row.label}${row.unread ? ", unread" : ""}` },
     h("span", { class: "glyph", "aria-hidden": "true" }, row.emoji),
     h("span", { class: "row-main" },
-      h("span", { class: "row-title" }, h("span", { class: "name" }, row.name), row.profile !== "repo" && pill(row.profile, "pill-dim")),
+      // MA-13: the TUI's unread dot.
+      h("span", { class: "row-title" }, row.unread ? h("span", { class: "unread-dot", "aria-hidden": "true" }) : null, h("span", { class: "name" }, row.name), row.profile !== "repo" && pill(row.profile, "pill-dim")),
       h("span", { class: "row-label" }, row.label),
       (row.questions > 0 || row.review) && h("span", { class: "chips" }, row.questions > 0 && pill(`❓ ${row.questions}${row.toUser ? " → you" : ""}`, row.toUser ? "pill-needs" : "pill-question"), row.review && reviewPill(row.review))),
     h("span", { class: "row-side" }, elapsed(row.elapsedSec, at), h("span", { class: "chevron" }, icon(ICONS.chevron)))),
@@ -1568,7 +1583,12 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
         [undefined, ...names].map((name) => h("button", { class: "filter", "aria-pressed": String(filter === name), "data-act": "feed-child", "data-child": name ?? "" }, name ?? "All"))) : null,
         feedList(feedRows(snapshot.feed, Date.now(), filter), "No events yet", "sfeed", route.id)];
     }
-    return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null,
+    // MA-13: the TUI's `M`, from here.
+    const seenKey = `${route.id}:seen:all`;
+    const markAll = view.unread > 0 || actions.tracked.has(seenKey) ? h("div", { class: "mark-seen", "data-key": "mark-seen" },
+      view.unread > 0 ? h("button", { class: "btn btn-quiet", "data-act": "seen-all", "data-id": route.id, disabled: !!blockedFor(route.id), "data-key": "btn" }, `✓ Mark all seen · ${view.unread} unread`) : null,
+      actions.tracked.has(seenKey) ? h("div", { "data-key": "outcome" }, pendingLine(seenKey)) : null) : null;
+    return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null, markAll,
       view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet.")];
   })();
   return [
@@ -1580,7 +1600,7 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     launchTracksView(route.id, snapshot),
     h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
-      : name === "children" ? seg("children", "Children") : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
+      : name === "children" ? seg("children", "Children", view.children.filter((row) => row.unread).length || undefined) : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
     h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `seg-${route.seg}`, "data-key": `panel-${route.seg}` }, panel),
     composeBar(route.id, { kind: "steer" }, { stop: true }),
   ].filter(Boolean) as HTMLElement[];
@@ -2097,6 +2117,12 @@ function render(moved = false): void {
   else tg?.BackButton?.hide();
   document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "peek" ? `Peek ${route.child} · Flock` : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (route.view === "launch") syncLaunchForm(route.id);
+  // MA-13: a child on screen (the app in view, its session able to act) for 1.5 s is seen, as in the TUI.
+  // rv-58: only while Telegram has the app active (another Mini App tab deactivates it, the document stays visible).
+  const shownChild = state.denied ? undefined : seenTarget(route, { visible: document.visibilityState === "visible", active: telegramActive(), blocked: blockedFor });
+  const shownRow = shownChild && state.sessions.get(shownChild.sessionId)?.data?.children.find((child) => child.name === shownChild.child);
+  // rv-58: its newest event's time, so a newer one is seen again; an older Pi's plain flag counts as 0.
+  seenDwell.show(shownChild, shownRow?.unread ? shownRow.unreadAt ?? 0 : undefined);
   // rv-57: quiet hours' live fields as the draft or the saved hours say (Cancel, a change from elsewhere).
   if (route.view === "settings") syncQuietInputs(root.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-quiet]"), (id) => quietDrafts.get(id) ?? state.sessions.get(id)?.data?.notify?.quiet, document.activeElement);
   if (sheet) syncSheet();
@@ -2278,6 +2304,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   setting: (el) => changeSetting(el),
   notify: (el) => changeNotify(el),
   // MA-12: on: edit 22:00–07:30 in the device's zone (Save sends it); off: none (saved) or the draft dropped.
+  "seen-all": (el) => void act(`${el.dataset.id!}:seen:all`, el.dataset.id!, { kind: "seen", all: true }, "mark all seen"),
   "quiet-toggle": (el) => {
     const id = el.dataset.id!;
     const saved = state.sessions.get(id)?.data?.notify?.quiet;
@@ -2463,9 +2490,17 @@ applyInsets();
 tg?.onEvent?.("themeChanged", applyTheme);
 tg?.onEvent?.("safeAreaChanged", applyInsets);
 tg?.onEvent?.("contentSafeAreaChanged", applyInsets);
-tg?.onEvent?.("activated", () => void refresh());
+// rv-58: Telegram's own activity (Bot API 8.0): a deactivated app (another Mini App tab, the chat in front) sees nothing.
+tg?.onEvent?.("activated", () => {
+  tgActive = true;
+  void refresh();
+});
+tg?.onEvent?.("deactivated", () => {
+  tgActive = false;
+  render();
+});
 tg?.BackButton?.onClick(back);
-document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void refresh());
+document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? void refresh() : render()));
 window.addEventListener("online", () => void refresh());
 render(true);
 tg?.ready();

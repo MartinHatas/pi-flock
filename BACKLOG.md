@@ -274,7 +274,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-10 | Goal management: accept/reject checks, pause/resume, complete, as action `goal {op}` | done (d07e5c2) | S, Next; same path as `/fl goal` |
 | MA-11 | Live child activity: the current tool line with its duration, plus `Peek` at the last ~60 pane lines | done (314e57b) | M, Next; Peek is an on-request artifact (M3) |
 | MA-12 | Notification settings: ring / silent / off per kind, quiet hours with a time zone | done (5d85a48) | M, Next; stored on Pi, applied by the TG-4 publisher |
-| MA-13 | Unread synced with the TUI: opening a child marks it seen everywhere; mark all seen | todo | S, Next |
+| MA-13 | Unread synced with the TUI: opening a child marks it seen everywhere; mark all seen | review | S, Next |
 | MA-14 | Cost and usage per session and child, today and this week, with a budget warning that rings | todo | Later |
 | MA-15 | Opens instantly: the last snapshot cached in DeviceStorage, shown in under 300 ms, then refreshed | todo | Later |
 | MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | todo | Later |

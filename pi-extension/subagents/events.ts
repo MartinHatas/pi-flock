@@ -120,6 +120,11 @@ export function markSeen(child: string, ts = Date.now()): void {
   } catch {}
 }
 
+/** rv-58: `child`'s newest event time (what unread compares with its lastSeen). */
+export function newestEvent(child: string): number | undefined {
+  return newest.get(child);
+}
+
 /** `child` has events newer than its lastSeen. */
 export function hasUnread(child: string): boolean {
   return (newest.get(child) ?? 0) > (seen.get(child) ?? 0);

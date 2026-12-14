@@ -19,6 +19,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Goal management (MA-10)](#goal-management-ma-10)
 - [Live child activity and Peek (MA-11)](#live-child-activity-and-peek-ma-11)
 - [Notification settings (MA-12)](#notification-settings-ma-12)
+- [Unread synced with the TUI (MA-13)](#unread-synced-with-the-tui-ma-13)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -119,7 +120,7 @@ The base is the relay's origin. Every response carries the [security headers](#s
 
 | Request | Response |
 | --- | --- |
-| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
+| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, unread, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-13 `unread`: the snapshot's (children the TUI has unread). MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
 | `GET /api/v1/app/sessions/:sessionId` | `200` the Snapshot with the same `receivedAt`, `ageMs` and `relay` first (MA-7); `404` `{"error": "not found"}`. |
 | `GET /api/v1/app/events` | `200` `text/event-stream`. One `data:` line per change: `{ sessionId, updatedAt, receivedAt }` when a snapshot changed, `{ sessionId, updatedAt, receivedAt, keepalive: true }` for a keepalive (MA-7: the same body again, about every 30 s: the app only marks it fresh and fetches nothing), `{ sessionId, updatedAt, online: false }` when it went offline, `{ sessionId, updatedAt, removed: true }` when deleted or expired. A comment every 25 s keeps proxies from closing it; the relay ends a stream after 30 min (the app reconnects). At most 4 streams per user. |
 
@@ -157,6 +158,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
 | `goal` | `op` (`accept`, `reject`, `pause`, `resume`, `complete`), `rev` (the goal's revision as seen, 12 hex), `check` (0-based index) and `checkText` (its text as seen, ≤ 80), for accept and reject only; `complete` only with initData at most 10 min old (else `401 {"error": "sign in again"}`) | MA-10: the goal through `/fl goal`'s own handler, checked against it as it is ([Goal management](#goal-management-ma-10)). |
 | `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
+| `seen` | `child` (1–80 characters) **or** `all: true`; exactly one | MA-13: seen as the TUI marks it ([Unread](#unread-synced-with-the-tui-ma-13)): a child (the dashboard's focus), or all (`M`). |
 | `notify` | `type` (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`) and `mode` (`ring`, `silent`, `off`), **or** `quiet`: `{ start, end, tz }` (`HH:MM`, an IANA zone name) or `null`; exactly one of the two | MA-12: what rings on Telegram ([Notification settings](#notification-settings-ma-12)). The relay checks the shape; Pi the values (approval and gate never off, a real zone, start ≠ end). |
 | `launch-request` | `profile` (an agent name), `cwdKey` (12 hex), `worktree` (boolean), `name?` (lowercase, ≤ 48), `task` (1–8000 characters) | MA-8: asks the lead to launch a child; checked against the session's own lists and sent to the lead as the operator's message; `done` is "sent to the lead", never "launched" ([Launch a child](#launch-a-child-ma-8)). |
 
@@ -505,6 +507,20 @@ What rings on Telegram, per session: set in the app, kept on Pi, applied by its 
 - **Audit:** a `remote` entry `setting` with target `notify <type>=<mode>`, `notify quiet=22:00-07:30 Europe/Prague` or `notify quiet=off`.
 - **Snapshot:** `notify: { kinds, quiet }` (`quiet`: `{ start, end, tz }` or `null`); absent from an older Pi, and then the card isn't shown.
 
+## Unread synced with the TUI (MA-13)
+
+The TUI's unread marks (DX-3's `• N unread`, the Feed's bold) in the app, and the app's looking counts there too.
+
+| Sessions: the TUI's unread | A session's children | Mark all seen (dark) | Done: seen everywhere (dark) |
+| --- | --- | --- | --- |
+| ![Sessions](img/miniapp-ma13-1-sessions-light.jpg) | ![Children](img/miniapp-ma13-2-children-unread-light.jpg) | ![Pending](img/miniapp-ma13-3-mark-all-pending-dark.jpg) | ![Done](img/miniapp-ma13-4-mark-all-done-dark.jpg) |
+
+- **What the TUI has:** a flag per child (its newest event is newer than when you last looked at it: `flock_seen`), no count. So the snapshot's `children[].unread` is `true` (absent when seen), with rv-58's `unreadAt` (its newest event's time, so the app knows a newer unread from the one it already marked); `unread` stays the number of children with unread events, closed ones included; the relay's session list now carries it too (`unread`).
+- **Shown:** a dot and bold name on an unread child's row; the Children tab's count of them; the Feed tab's total as before; `• N unread` on the session's card in Sessions.
+- **Seen from the app:** a child's screen in view for 1.5 s marks it seen (`seen { child }`), never a swipe past (leaving sooner, the app going to the background, or rv-58: Telegram deactivating it, another Mini App tab or the chat in front, stops the count); checked again right before it is sent (still active, `isActive` where the client has it, visible, and the session able to act); only when the TUI has it unread, once per unread (again when a newer `unreadAt` comes while it is open). **✓ Mark all seen · N unread** on the Children tab is the TUI's `M` (`seen { all: true }`). No confirm: harmless, and new events undo it.
+- **Pi:** the same marking as the TUI: a child as the dashboard's focus does (DX-3 `markSeen`: a `flock_seen` entry up to now, as UC-1's close writes too), all as `M` (HL-1 `markAllSeen`); the panel redraws (`• N unread` drops), and the snapshot goes with the result. `already` when there was nothing unread; `unknown child: x` for a name the session never had.
+- **Audit:** a `remote` entry `seen` with target the child or `all` (it changes state; not a read).
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -544,6 +560,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
 - `children[].activity` (MA-11, optional): `{ tool?, line?, since? }`, as in [Live child activity](#live-child-activity-and-peek-ma-11); `peek` (MA-11, optional): `true` where the app may Peek.
+- `children[].unread` (MA-13, optional): `true` when the TUI has the child unread; `children[].unreadAt` (rv-58, optional): then its newest event's time (ms).
 - `notify` (MA-12, optional): `{ kinds, quiet }`, as in [Notification settings](#notification-settings-ma-12).
 - `accepting` (rv-54, optional): `false` on the last snapshot before publishing ended (telegram off from the app): the relay takes no actions for it.
 - `launch` (MA-8, optional, only where the app may act and the lead can launch): `{ profiles: [{ name, description?, worktree? }], cwds: [{ path: "…/<basename>", key }], templates: [{ id, label, sections }] }`, as in [Launch a child](#launch-a-child-ma-8).

@@ -7,12 +7,14 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { approvePane, BATCH_WINDOW_MS } from "../pi-extension/subagents/approval.ts";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import * as paletteModule from "../pi-extension/subagents/palette.ts";
-import { setLeadAttention } from "../pi-extension/subagents/tmux.ts";
+import { setLeadAttention, TMUX_TIMEOUT } from "../pi-extension/subagents/tmux.ts";
 import { updateWidget } from "../pi-extension/subagents/panel.ts";
 import { live } from "../pi-extension/subagents/state.ts";
 
 /** Past the batch window: the dialog for the approvals requested so far is open. */
 const batchWindow = () => new Promise((resolve) => setTimeout(resolve, BATCH_WINDOW_MS + 20));
+/** Every microtask queued so far has run (a settled dialog's `finally`): one turn of the event loop, no clock. */
+const drained = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** The work order editor renders with Pi's theme. */
 before(() => initTheme());
 /** What the editor dialog shows, without colours. */
@@ -198,6 +200,10 @@ describe("lead needs you (UX-1)", () => {
    */
   function withFakeLeadTmux(run: (tmux: { attention: () => Promise<string[]>; messages: () => Promise<string[]>; calls: () => string[] }) => Promise<void>, failUnsets = 0) {
     return async () => {
+      // A loaded machine starts the fake tmux's shell slowly: no call of these tests may be given up on, and nothing is
+      // waited for by the clock (every wait below is for an event: a dialog opened or closed, the calls landed).
+      const timeouts = { ...TMUX_TIMEOUT };
+      Object.assign(TMUX_TIMEOUT, { callMs: 600_000, writeMs: 600_000 });
       const tmux = fakeTmux({ pane: "%98", tmux: "/tmp/fake,1,0", script: (LOG_ARGS) => [
         `case "$*" in *"-u -t %98 @pi-lead-attention") n=$(cat "$0.fails" 2>/dev/null || echo 0)`,
         `  if [ "$n" -lt ${failUnsets} ]; then echo $((n + 1)) > "$0.fails"; exit 1; fi;; esac`,
@@ -206,12 +212,14 @@ describe("lead needs you (UX-1)", () => {
       try {
         await run({
           calls: tmux.calls,
-          // Attention writes are async (A2-19): wait for them to land.
-          attention: async () => { await tmuxIdle(); return tmux.calls().filter((line) => line.includes("@pi-lead-attention")); },
+          // Attention writes are async (A2-19): what a settled dialog started (its `finally`, microtasks) first, then
+          // every call in flight, and those their callbacks start, landed.
+          attention: async () => { await drained(); await tmuxIdle(600_000); return tmux.calls().filter((line) => line.includes("@pi-lead-attention")); },
           // display-message runs async: wait for in-flight calls to land. `-p` focus queries are not messages.
-          messages: async () => { await tmuxIdle(); return tmux.calls().filter((line) => line.startsWith("display-message -t")); },
+          messages: async () => { await drained(); await tmuxIdle(600_000); return tmux.calls().filter((line) => line.startsWith("display-message -t")); },
         });
       } finally {
+        Object.assign(TMUX_TIMEOUT, timeouts);
         tmux.restore();
       }
     };
@@ -221,12 +229,16 @@ describe("lead needs you (UX-1)", () => {
 
   it("marks the border while an approval waits, clears it on approve, cancel and abort, and rings once per prompt", withFakeLeadTmux(async ({ attention, messages }) => {
     const opened: any[] = [];
+    // the dialogs opened so far, waited for as they open (the batch window is the product's timer, not a margin).
+    const waiting: Array<{ n: number; resolve: () => void }> = [];
+    const opens = (n: number) => new Promise<void>((resolve) => (opened.length >= n ? resolve() : waiting.push({ n, resolve })));
     const ctx = { hasUI: true, ui: { custom: (factory: Function) => new Promise((done) => {
       opened.push(factory({ terminal: { rows: 24 }, requestRender() {} }, {}, {}, done));
+      for (const wait of waiting.filter((item) => opened.length >= item.n)) wait.resolve();
     }) } } as Parameters<typeof approvePane>[0];
 
     const approved = approvePane(ctx, undefined, "Launch api", [], "task");
-    await batchWindow();
+    await opens(1);
     assert.deepEqual(await attention(), [SET]);
     // Redraws and scrolling never ring again.
     for (let i = 0; i < 5; i++) opened[0].render(80);
@@ -237,7 +249,7 @@ describe("lead needs you (UX-1)", () => {
     assert.deepEqual(await messages(), ["display-message -t %98 🦆 lead needs you: Launch api"]);
 
     const cancelled = approvePane(ctx, undefined, "Reopen api", [], "task");
-    await batchWindow();
+    await opens(2);
     assert.deepEqual(await attention(), [SET, UNSET, SET]);
     opened[1].handleInput("\x1b");
     assert.equal(await cancelled, undefined);
@@ -245,7 +257,7 @@ describe("lead needs you (UX-1)", () => {
 
     const controller = new AbortController();
     const aborted = approvePane(ctx, controller.signal, "Launch web", [], "task");
-    await batchWindow();
+    await opens(3);
     controller.abort();
     assert.equal(await aborted, undefined);
     assert.deepEqual(await attention(), [SET, UNSET, SET, UNSET, SET, UNSET]);

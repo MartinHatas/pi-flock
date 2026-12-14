@@ -64,6 +64,8 @@ export type RemoteActions = {
   setting?(name: string, value: string): { status: "done" | "already" | "rejected"; message: string; after?: () => void; final?: (snapshot: Snapshot) => Snapshot };
   /** MA-12: what rings on Telegram (shared/notify.ts): checked, saved in the session (`flock-notify`), applied at the next send. The app's only. */
   notify?(change: NotifyChange): { status: "done" | "already" | "rejected"; message: string };
+  /** MA-13: seen as the TUI marks it (DX-3's markSeen for a child, HL-1's `M` for all). The app's only. */
+  seen?(target: { child: string } | { all: true }): { status: "done" | "already" | "rejected"; message: string };
 };
 
 export type ConsumerOptions = {
