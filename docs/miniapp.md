@@ -138,7 +138,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 
 | Request | Body | Response |
 | --- | --- | --- |
-| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 16 KB. `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status, nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s; `429` over 30 actions a minute per user. |
+| `POST /api/v1/app/sessions/:sessionId/actions` | `{ id, kind, … }`, at most 16 KB. `id`: the app's UUID (8–64 letters, digits, dashes), the idempotency key. | `202 {"id", "status": "queued"}` (the same id again: `202` with its current status and `message` when it has one, e.g. a done fetch's artifact id; nothing queued twice); `400 {"error"}` for a bad body; `401` for initData over **1 h** old (reads keep 24 h) or another user; `404` unknown session; `409 {"error": "the session is offline"}` when it pushed nothing for 90 s; `429` over 30 actions a minute per user. |
 | `GET /api/v1/app/sessions/:sessionId/actions/:actionId` | | `200 { sessionId, id, status, message? }`; `404` unknown (or settled over 10 min ago). |
 
 | `kind` | Fields | Does, through RemoteActions |

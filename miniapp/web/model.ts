@@ -632,13 +632,13 @@ export function conversationRecent(state: ConversationState | undefined, recent:
 export const conversationNext = (state: ConversationState | undefined): { before: number | undefined } | undefined => (state?.gap ? { before: state.gap.cursor } : undefined);
 
 /**
- * A cut preview's "Show full reply": its fetch on the way, or why it failed (shown with it). `again`: a settled fetch
- * still tracked under its key, let go on the tap so it asks afresh (else the tap does nothing).
+ * A cut preview's "Show full reply": its fetch on the way (rv-52: done too, its artifact still downloading), or why it
+ * failed (shown with it, the tap asks again).
  */
-export function fullReplyView(pending: Pending | undefined, error: string | undefined): { label: string; loading: boolean; failed?: string; again: boolean } {
-  if (pending && !pendingView(pending).settled) return { label: "Loading…", loading: true, again: false };
-  const failed = error ?? (pending && pending.status !== "done" ? fetchProgress(pending.status, "conversation", pending.message).text : undefined);
-  return { label: failed ? "Try again" : "Show full reply", loading: false, ...(failed ? { failed } : {}), again: !!pending };
+export function fullReplyView(pending: Pending | undefined, error: string | undefined): { label: string; loading: boolean; failed?: string } {
+  if (pending && (!pendingView(pending).settled || pending.status === "done")) return { label: "Loading…", loading: true };
+  const failed = error ?? (pending ? fetchProgress(pending.status, "conversation", pending.message).text : undefined);
+  return failed ? { label: "Try again", loading: false, failed } : { label: "Show full reply", loading: false };
 }
 
 /** rv-45 6: the Lead badge: lead replies (by key) newer than the last seen, kept across updates until Lead is opened. */
