@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ConversationItem } from "../miniapp/shared/snapshot.ts";
 import type { ConversationArtifact } from "../miniapp/shared/snapshot.ts";
-import { composeView, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies, type ConversationState } from "../miniapp/web/model.ts";
+import type { Pending } from "../miniapp/web/model.ts";
+import { composeView, conversationNext, fullReplyView, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies, type ConversationState } from "../miniapp/web/model.ts";
 
 const T = new Date(2026, 11, 14, 9, 30).getTime();
 const MIN = 60_000;
@@ -91,6 +92,18 @@ describe("MA-1 web: the Lead segment", () => {
     state = conversationRecent(state, [{ ...lead(T + MIN, `${long.slice(0, 1499)}…`), cut: true }]).state!;
     assert.equal(state.items[1].text, long, "the preview doesn't replace the whole text");
     assert.equal(mergeConversation([lead(T, long)], [{ ...lead(T, "short…"), cut: true }]).items[0].text, long);
+  });
+
+  it("full-reply: Show full reply says how its fetch went, and a tap after a failed one asks again (never a dead button)", () => {
+    const pending = (status: Pending["status"], message?: string): Pending => ({ id: "a", key: "k", said: "conversation", status, at: T, ...(message ? { message } : {}) });
+    assert.deepEqual(fullReplyView(undefined, undefined), { label: "Show full reply", loading: false, again: false });
+    for (const status of ["sending", "queued", "picked", "building"] as const) assert.deepEqual(fullReplyView(pending(status), undefined), { label: "Loading…", loading: true, again: false }, status);
+    // Pi never took it (its action poll was down while the relay restarted): the relay expired it after 2 min.
+    assert.deepEqual(fullReplyView(pending("expired"), undefined), { label: "Try again", loading: false, failed: "Pi didn't answer in time.", again: true });
+    assert.deepEqual(fullReplyView(pending("rejected", "this Pi can't show its conversation"), undefined), { label: "Try again", loading: false, failed: "this Pi can't show its conversation", again: true });
+    assert.equal(fullReplyView(pending("unknown"), undefined).again, true, "a read: asking again is safe");
+    // Built, but the download failed (dropped already): the store's error.
+    assert.deepEqual(fullReplyView(undefined, "Couldn't download it (HTTP 429)."), { label: "Try again", loading: false, failed: "Couldn't download it (HTTP 429).", again: false });
   });
 
   it("rv-45 6: unseen replies are counted by id across updates: a message of mine pushing one out of the window keeps 2", () => {

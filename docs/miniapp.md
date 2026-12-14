@@ -132,7 +132,7 @@ Sessions offline for 24 h are dropped. M2 [adds actions](#actions-m2) as new pat
 
 ## Actions (M2)
 
-Backwards compatible: new paths, new optional Snapshot fields, and one named SSE event (`event: action`, which an M1 app reads as a refresh). A relay without them answers Pi's action poll with `404`: Pi then stays read-only and says so once in `telegram.log`.
+Backwards compatible: new paths, new optional Snapshot fields, and one named SSE event (`event: action`, which an M1 app reads as a refresh). A relay without them answers Pi's action poll with `404`: Pi then stays read-only, says so once in `telegram.log` and asks again, backing off to every 30 s (Traefik answers `404` too while the relay restarts: the actions come back with it).
 
 ### App → relay
 

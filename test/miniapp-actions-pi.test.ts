@@ -267,3 +267,35 @@ describe("Mini App action deadlines on the Pi side (rv-43 4)", () => {
     assert.match(results[1].body.message, /expired: it waited over 2 min/);
   });
 });
+
+describe("Mini App action poll across a relay restart (full-reply)", () => {
+  it("a 404 (Traefik while the relay restarts, or an M1 relay) is not the end: Pi asks again and runs what comes", async () => {
+    let polls = 0;
+    const results: string[] = [];
+    const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, "");
+      if (init?.method === "GET" && /\/actions\?/.test(path)) {
+        polls++;
+        if (polls === 1) return new Response("404 page not found\n", { status: 404 });
+        if (polls === 2) return Response.json({ actions: [{ id: "f-after-restart", kind: "fetch", what: "conversation", eventAt: 2, userId: USER, queuedAt: 0, ageMs: 0 }] });
+        return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ actions: [] })), 200));
+      }
+      if (/\/result$/.test(path)) results.push(JSON.parse(String(init?.body)).status);
+      return new Response(null, { status: 204 });
+    };
+    const logs: string[] = [];
+    const pusher = new MiniAppPusher({
+      url: "http://127.0.0.1:9", sessionId: "lead-1", active: () => true, build: () => undefined, secret: async () => "relay-secret-value", fetch: fetch as typeof globalThis.fetch,
+      log: (line) => void logs.push(line),
+      actions: { run: () => ({ status: "rejected", message: "harness" }), waitSec: 1 },
+    });
+    pusher.start();
+    try {
+      await until(() => results.includes("rejected"), 5_000, "the action after the 404 ran");
+    } finally {
+      pusher.stop();
+    }
+    assert.equal(logs.filter((line) => /takes no actions/.test(line)).length, 1, logs.join("\n"));
+    assert.equal(pusher.lastError, undefined, "a 404 is no failure");
+  });
+});

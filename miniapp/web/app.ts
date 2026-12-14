@@ -7,7 +7,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryText
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -1336,8 +1336,10 @@ function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLEle
         group.stamp && h("p", { class: "chat-stamp" }, h("time", {}, group.stamp)),
         group.bubbles.map((bubble) => {
           const cut = items.find((item) => `${item.role}:${item.at}` === bubble.key)?.cut;
+          const more = cut ? fullReplyView(actions.tracked.get(full(bubble.at)), store.error(full(bubble.at))) : undefined;
           return h("div", { class: "bubble md", "data-key": bubble.key }, blocksView(bubble.blocks),
-            cut && h("button", { class: "link bubble-more", "data-act": "lead-full", "data-id": sessionId, "data-at": bubble.at, disabled: loading(full(bubble.at)) }, loading(full(bubble.at)) ? "Loading…" : "Show full reply"));
+            more?.failed && h("p", { class: "hint", role: "status" }, `Couldn't load the full reply: ${more.failed}`),
+            more && h("button", { class: "link bubble-more", "data-act": "lead-full", "data-id": sessionId, "data-at": bubble.at, disabled: more.loading }, more.label));
         }),
         h("p", { class: "chat-meta" }, group.side === "left" ? "Lead" : ["You", group.tag && h("span", { class: "chat-tag" }, ` · ${group.tag}`)]))),
       shown.map((bubble) => h("li", { class: `chat-group chat-right chat-out chat-${bubble.state}`, "data-key": bubble.key },
@@ -1776,7 +1778,14 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   "lead-earlier": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at)),
   // rv-45 5: a cut preview's whole text: the page before just after it holds it.
-  "lead-full": (el) => fetchConversation(el.dataset.id!, Number(el.dataset.at) + 1),
+  "lead-full": (el) => {
+    const id = el.dataset.id!;
+    const before = Number(el.dataset.at) + 1;
+    const key = conversationKey(id, before);
+    // A failed one (expired, rejected, lost) is still tracked: the tap asks afresh.
+    if (fullReplyView(actions.tracked.get(key), store.error(key)).again) actions.drop(key);
+    fetchConversation(id, before);
+  },
   "lead-retry": (el) => {
     const id = el.dataset.id!;
     // rv-45 4: the failed page again, from where it was (the first, Load earlier's, or the gap's cursor).
