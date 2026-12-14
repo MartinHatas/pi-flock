@@ -3,7 +3,7 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
-import { guardKind, HOLD_MS, secondFactor, type BiometricLike } from "./guard.ts";
+import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
@@ -773,7 +773,8 @@ const biometric = (): BiometricLike | undefined => (supports("7.2") ? tg?.Biomet
 const confirmText = (text: string) => (text.length > 256 ? `${text.slice(0, 255)}…` : text);
 /** May it go: the confirm, biometrics or a hold as `kind` needs (a client-side check only: Pi's gate is initData + pairing). */
 async function guard(kind: string, confirm: string, reason: string): Promise<boolean> {
-  const passed = await secondFactor(kind, { confirm: confirmText(confirm), reason }, { bio: biometric(), bioApprovals: !!chipStore.get().bioApprovals, confirm: confirmAsk, hold: holdAsk });
+  // rv-50: the setting not read yet (a fresh device) counts as on.
+  const passed = await secondFactor(kind, { confirm: confirmText(confirm), reason }, { bio: biometric(), bioApprovals: approvalsProtected(chipStore), confirm: confirmAsk, hold: holdAsk });
   if (passed === false && kind !== "none") haptic("warning");
   return passed !== false;
 }
@@ -792,9 +793,10 @@ function holdAsk(reason: string): Promise<boolean> {
   holdCancel?.();
   return new Promise((resolve) => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // rv-50: fires only while held (Hold); let go, key up or focus lost first: nothing.
+    const hold = new Hold(HOLD_MS, () => (haptic("success"), done(true)));
     const done = (ok: boolean) => {
-      clearTimeout(timer);
+      hold.release();
       holdCancel = undefined;
       sheetRoot.hidden = true;
       sheetRoot.replaceChildren();
@@ -806,18 +808,17 @@ function holdAsk(reason: string): Promise<boolean> {
     };
     const button = h("button", { class: "hold-btn", "aria-describedby": "hold-help" }, h("span", { class: "hold-fill", "aria-hidden": "true" }), h("span", { class: "hold-label" }, `Hold to ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`));
     const start = () => {
-      if (button.classList.contains("holding")) return;
+      if (hold.holding) return;
       button.classList.add("holding");
       haptic("light");
-      timer = setTimeout(() => (haptic("success"), done(true)), HOLD_MS);
+      hold.press();
     };
     const let_go = () => {
-      if (!button.classList.contains("holding")) return;
       button.classList.remove("holding");
-      clearTimeout(timer);
+      hold.release();
     };
     button.addEventListener("pointerdown", (event) => (event.preventDefault(), start()));
-    for (const type of ["pointerup", "pointerleave", "pointercancel"]) button.addEventListener(type, let_go);
+    for (const type of ["pointerup", "pointerleave", "pointercancel", "blur"]) button.addEventListener(type, let_go);
     button.addEventListener("contextmenu", (event) => event.preventDefault());
     button.addEventListener("keydown", (event) => {
       if ((event.key === " " || event.key === "Enter") && !event.repeat) (event.preventDefault(), start());
@@ -843,7 +844,11 @@ function holdAsk(reason: string): Promise<boolean> {
 }
 
 // What the device offers is known once Telegram has answered init (Settings says it); drawn after the module has run.
-biometric()?.init(() => queueMicrotask(() => render()));
+// rv-50: one bounded, exception-safe init, shared with the guard (a throw or no answer: no biometrics, the fallback).
+void (() => {
+  const bio = biometric();
+  if (bio) void initBiometrics(bio).then(() => render());
+})();
 
 let remoteFilter: RemoteFilter = { surface: "all", result: "all" };
 const SURFACES: Array<[RemoteFilter["surface"], string]> = [["all", "All"], ["telegram", "💬 Telegram"], ["miniapp", "📲 Mini App"]];
@@ -950,7 +955,8 @@ sheetRoot.addEventListener("change", (event) => {
   }
 });
 sheetRoot.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeSheet();
+  // rv-50: Escape cancels a hold too (it isn't a sheet).
+  if (event.key === "Escape") return holdCancel ? holdCancel() : closeSheet();
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) sendSheet();
 });
 
@@ -1762,7 +1768,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const pending = actions.tracked.get(el.dataset.keyRef!);
     if (!pending) return;
     // rv-43: a POST that may not have arrived goes again as itself (same id and body): never twice on the relay.
-    if (pending.status === "failed") return actions.retry(pending.key);
+    // rv-50: through the guard again, as the policy is now (the setting may have gone on since).
+    if (pending.status === "failed") return actions.retry(pending.key, (body) => guard(guardKind(body), retryTexts(body, pending.said).confirm, retryTexts(body, pending.said).reason));
     // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
     actions.drop(pending.key);

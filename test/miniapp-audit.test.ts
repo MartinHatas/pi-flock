@@ -50,7 +50,7 @@ describe("MA-6: Mini App actions are audited, reads are not", () => {
       steer: () => {},
       order: (child) => (child === "gone" ? "gone isn't running: nothing sent." : undefined),
       answer: (ref) => (ref === "web/q-9" ? "already" : ref === "web/q-0" ? "unknown" : "done"),
-      stop: () => "🛑 Stopped the lead's turn.",
+      stop: () => ({ status: "done" as const, message: "🛑 Stopped the lead's turn." }),
       close: (child) => (child === "busy" ? "busy: ask the lead or stop it first" : undefined),
       status: () => "", children: () => "", goal: () => "", detail: () => undefined, diff: async () => ({ error: "none" }),
       audit: (entry) => void audits.push(entry),
@@ -113,7 +113,7 @@ describe("MA-6: Telegram input is audited, reads go to telegram.log", () => {
     steer: () => {},
     order: (child) => (child === "gone" ? "gone isn't running: nothing sent." : undefined),
     answer: (_ref: string, _value: RemoteAnswer) => result,
-    stop: () => "⏹ Stopped the lead's turn.",
+    stop: () => ({ status: "done" as const, message: "⏹ Stopped the lead's turn." }),
     status: () => "🦆 flock on", children: () => "◆5 api", goal: () => "no goal", detail: () => "the whole text", diff: async () => ({ error: "none" }),
     audit: (entry) => void audits.push(entry),
   };

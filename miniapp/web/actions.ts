@@ -46,10 +46,16 @@ export class ActionClient {
     return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}) });
   }
 
-  /** The failed one again, the same id and body: if the relay took it the first time, it still runs once. */
-  retry(key: string): Promise<void> {
+  /**
+   * The failed one again, the same id and body: if the relay took it the first time, it still runs once. rv-50: `check`
+   * (the app's guard, as the policy is now) first; no: nothing goes, it stays failed.
+   */
+  async retry(key: string, check?: (body: ActionBody) => Promise<boolean>): Promise<void> {
     const tracked = this.tracked.get(key);
-    if (tracked?.status !== "failed") return Promise.resolve();
+    if (tracked?.status !== "failed") return;
+    if (check && !(await check(tracked.body))) return;
+    // Still the same failed one after the check (nothing replaced it meanwhile).
+    if (this.tracked.get(key) !== tracked) return;
     const { message: _message, ...rest } = tracked;
     return this.post({ ...rest, status: "sending", at: Date.now() });
   }

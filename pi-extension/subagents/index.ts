@@ -1648,9 +1648,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       recordEvent({ kind: "remote", level: entry.result === "error" ? "error" : entry.result === "done" || entry.result === "already" ? "info" : "warn", text: remoteLine(entry), remote: entry, ts: entry.at });
     },
     stop: () => {
-      if (ctx.isIdle()) return "The lead is idle: nothing to stop.";
+      if (ctx.isIdle()) return { status: "already", message: "The lead is idle: nothing to stop." };
       ctx.abort();
-      return "🛑 Stopped the lead's turn.";
+      return { status: "done", message: "🛑 Stopped the lead's turn." };
     },
     status: () => {
       const state = flockHost.state(ctx);

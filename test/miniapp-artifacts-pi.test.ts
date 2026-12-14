@@ -291,7 +291,7 @@ describe("Mini App fetch end to end (M3)", () => {
   const notes: string[] = [];
   const ui = { notify: (text: string) => void notes.push(text) };
   const snapshot = (): Snapshot => ({ v: 1, sessionId: "lead-1", title: "api", cwd: "api", updatedAt: Date.now(), switches: { flock: true, autospawn: false, autoclose: false, review: "ask", telegram: "on" }, children: [], feed: [], unread: 0, needsYou: [] });
-  const remote: RemoteActions = { steer() {}, order: () => undefined, answer: () => "unknown", stop: () => "", status: () => "", children: () => "", goal: () => "", detail: () => undefined, diff: async () => ({ error: "none" }) };
+  const remote: RemoteActions = { steer() {}, order: () => undefined, answer: () => "unknown", stop: () => ({ status: "done" as const, message: "" }), status: () => "", children: () => "", goal: () => "", detail: () => undefined, diff: async () => ({ error: "none" }) };
   function host(): TopicHost {
     const saves: TopicState[] = [];
     return {

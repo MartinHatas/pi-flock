@@ -141,3 +141,91 @@ describe("MA-6 leftover: a toast shows above an open sheet", () => {
     assert.ok(zIndex("#toast") > zIndex(".sheet-backdrop"), `${zIndex("#toast")} > ${zIndex(".sheet-backdrop")}`);
   });
 });
+
+describe("rv-50: the safety setting can't be bypassed, biometrics can't hang, a hold can't fire late", () => {
+  it("1: an unread setting is protected: a fresh device waiting on Telegram's storage asks for approvals; read and off: not", async () => {
+    const { approvalsProtected } = await import("../miniapp/web/guard.ts");
+    const hang = { getItem: () => {}, setItem: () => {} };
+    const fresh = new ChipStore({ cloud: hang, now: () => 1, changed: () => {}, readTimeoutMs: 20 });
+    fresh.load();
+    assert.equal(approvalsProtected(fresh), true, "not read yet: protected");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(approvalsProtected(fresh), true, "a read that timed out: still protected");
+    const read = new ChipStore({ now: () => 1, changed: () => {} });
+    read.load();
+    assert.equal(approvalsProtected(read), false);
+    read.set({ ...read.get(), bioApprovals: true, savedAt: 2 });
+    assert.equal(approvalsProtected(read), true);
+    // An approval on the fresh device: it asks (no biometrics here: a confirm).
+    const asked: string[] = [];
+    assert.equal(await secondFactor("approve", { confirm: "Approve?", reason: "Approve" }, { bioApprovals: approvalsProtected(fresh), confirm: async (text) => (asked.push(text), true), hold: async () => true }), "confirm");
+    assert.deepEqual(asked, ["Approve?"]);
+  });
+
+  it("1: a retry checks the policy as it is now, and goes with the same id", async () => {
+    const { ActionClient } = await import("../miniapp/web/actions.ts");
+    const { retryTexts } = await import("../miniapp/web/guard.ts");
+    const posts: string[] = [];
+    let down = true;
+    const fetch = (async (_url: string, init?: RequestInit) => {
+      if (down) throw new Error("offline");
+      posts.push(String(init?.body));
+      return new Response(JSON.stringify({ status: "queued" }), { status: 202 });
+    }) as unknown as typeof globalThis.fetch;
+    const client = new ActionClient({ fetch, headers: () => ({}), uuid: () => "id-1", onChange: () => {} });
+    await client.send("k", "s1", { kind: "approve", ref: "launch-1", yes: true }, "approve");
+    assert.equal(client.tracked.get("k")!.status, "failed");
+    down = false;
+    let bioApprovals = false;
+    const asked: string[] = [];
+    const check = (body: { kind: string; yes?: boolean }) => secondFactor(guardKind(body), retryTexts(body, "approve"), { bioApprovals, confirm: async (text) => (asked.push(text), false), hold: async () => true }).then((passed) => passed !== false);
+    // The setting went on since: the retry asks, and a no sends nothing.
+    bioApprovals = true;
+    await client.retry("k", check);
+    assert.deepEqual([posts.length, asked.length], [0, 1]);
+    assert.equal(client.tracked.get("k")!.status, "failed");
+    bioApprovals = false;
+    await client.retry("k", check);
+    assert.equal(posts.length, 1);
+    assert.equal(JSON.parse(posts[0]).id, "id-1", "the same id: never twice on the relay");
+  });
+
+  it("2: an init that throws or never answers falls back in time (confirm, hold); a failed authentication sends nothing", async () => {
+    const { initBiometrics } = await import("../miniapp/web/guard.ts");
+    const throwing: BiometricLike = { isInited: false, init: () => { throw new Error("not supported"); }, requestAccess: () => {}, authenticate: () => {} };
+    assert.equal(await initBiometrics(throwing, 50), false);
+    const silent: BiometricLike = { isInited: false, init: () => {}, requestAccess: () => {}, authenticate: () => {} };
+    const started = Date.now();
+    const asked: string[] = [];
+    const deps = (bio: BiometricLike) => ({ bio, bioApprovals: false, confirm: async (text: string) => (asked.push(`confirm ${text}`), true), hold: async (text: string) => (asked.push(`hold ${text}`), true), initMs: 50 });
+    assert.equal(await secondFactor("close", { confirm: "Close db?", reason: "Close db" }, deps(silent)), "hold");
+    assert.ok(Date.now() - started < 1_000, "bounded");
+    assert.deepEqual(asked, ["confirm Close db?", "hold Close db"]);
+    assert.equal(await secondFactor("stop", { confirm: "Stop?", reason: "Stop the lead" }, deps(throwing)), "hold");
+    // Authentication that throws, or says no: nothing goes.
+    const failing: BiometricLike = { isInited: true, isBiometricAvailable: true, isAccessRequested: true, isAccessGranted: true, init: () => {}, requestAccess: () => {}, authenticate: () => { throw new Error("locked out"); } };
+    assert.equal(await secondFactor("close", { confirm: "Close db?", reason: "Close db" }, deps(failing)), false);
+    const silentAuth: BiometricLike = { ...failing, authenticate: () => {} };
+    assert.equal(await secondFactor("close", { confirm: "Close db?", reason: "Close db" }, { ...deps(silentAuth), authMs: 50 }), false);
+  });
+
+  it("3: a hold fires only while held: let go, focus lost or Escape before 1.5 s: nothing", async () => {
+    const { Hold } = await import("../miniapp/web/guard.ts");
+    const fired: string[] = [];
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const hold = new Hold(60, () => fired.push("done"));
+    hold.press();
+    await wait(20);
+    hold.release(); // keyup, pointerup, blur (focus left before the key came up)
+    await wait(80);
+    assert.deepEqual(fired, []);
+    hold.press();
+    hold.press(); // a key's auto-repeat: one timer
+    await wait(90);
+    assert.deepEqual(fired, ["done"]);
+    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const ask = source.slice(source.indexOf("function holdAsk("), source.indexOf("let remoteFilter"));
+    assert.match(ask, /"blur"/, "focus loss lets go");
+    assert.match(source, /if \(event\.key === "Escape"\) return holdCancel \? holdCancel\(\) : closeSheet\(\);/);
+  });
+});

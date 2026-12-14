@@ -30,6 +30,9 @@ export const guardKind = (body: { kind: string; yes?: boolean }) => (body.kind =
 
 export type GuardDeps = {
   bio?: BiometricLike;
+  /** rv-50: how long Telegram gets to answer init (else no biometrics: the fallback), and an authentication (else no). */
+  initMs?: number;
+  authMs?: number;
   /** "Require biometrics for approvals" (Settings). */
   bioApprovals: boolean;
   confirm(text: string): Promise<boolean>;
@@ -40,15 +43,88 @@ export type GuardDeps = {
 /** How it passed (`none`: nothing asked), or false: don't send. */
 export type GuardPass = "biometric" | "hold" | "confirm" | "none" | false;
 
+export const BIO_INIT_MS = 3_000;
+/** A permission or a face/fingerprint dialog waits on the user: this long at most. */
+export const BIO_PROMPT_MS = 60_000;
+
+/** rv-50: a Telegram callback API, bounded and exception-safe: its answer, else `fallback` (thrown, or no answer in time). */
+function answered<T>(start: (cb: (value: T) => void) => void, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const finish = (value: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(fallback), ms);
+    try {
+      start(finish);
+    } catch {
+      finish(fallback);
+    }
+  });
+}
+
+const inits = new WeakMap<BiometricLike, Promise<boolean>>();
+/** rv-50: init once (app start and the first guard share it), bounded and exception-safe: false means no biometrics. */
+export function initBiometrics(bio: BiometricLike, ms = BIO_INIT_MS): Promise<boolean> {
+  if (bio.isInited) return Promise.resolve(true);
+  let started = inits.get(bio);
+  if (!started) {
+    started = answered<boolean>((cb) => bio.init(() => cb(true)), ms, false);
+    inits.set(bio, started);
+  }
+  // A late init still counts once it has happened.
+  return started.then((ok) => ok || !!bio.isInited);
+}
+
 /** Biometrics usable now: inited, available, access granted (asked the first time). */
-export async function biometricState(bio: BiometricLike | undefined, reason: string): Promise<"ready" | "unavailable" | "denied"> {
-  if (!bio) return "unavailable";
-  if (!bio.isInited) await new Promise<void>((resolve) => bio.init(() => resolve()));
+export async function biometricState(bio: BiometricLike | undefined, reason: string, initMs = BIO_INIT_MS): Promise<"ready" | "unavailable" | "denied"> {
+  if (!bio || !(await initBiometrics(bio, initMs))) return "unavailable";
   if (!bio.isBiometricAvailable) return "unavailable";
   if (bio.isAccessGranted) return "ready";
   if (bio.isAccessRequested) return "denied";
-  const granted = await new Promise<boolean>((resolve) => bio.requestAccess({ reason }, (ok) => resolve(!!ok)));
+  const granted = await answered<boolean>((cb) => bio.requestAccess({ reason }, (ok) => cb(!!ok)), BIO_PROMPT_MS, false);
   return granted ? "ready" : "denied";
+}
+
+/**
+ * rv-50: "Require biometrics for approvals" as it stands; not read yet (a fresh device waiting on Telegram's storage)
+ * counts as on: an unread setting never lowers the bar.
+ */
+export const approvalsProtected = (store: { ready(): boolean; get(): { bioApprovals?: boolean } }) => !store.ready() || !!store.get().bioApprovals;
+
+/** rv-50: a failed action's Retry passes the guard again, as the policy is now: what to ask. */
+export function retryTexts(body: { kind: string; child?: string; yes?: boolean }, said: string): { confirm: string; reason: string } {
+  const kind = guardKind(body);
+  const reason = kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : `Send ${kind}`;
+  return { confirm: `Try again: ${said}?`, reason };
+}
+
+/** rv-50: a hold that fires only while held: release (let go, key up, focus lost) before `ms` and nothing happens. */
+export class Hold {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly ms: number;
+  private readonly done: () => void;
+  constructor(ms: number, done: () => void) {
+    this.ms = ms;
+    this.done = done;
+  }
+  get holding(): boolean {
+    return this.timer !== undefined;
+  }
+  press(): void {
+    if (this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.done();
+    }, this.ms);
+  }
+  release(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
 }
 
 /** `kind` (guardKind); `confirm`: what the confirm says; `reason`: the biometric prompt's and the hold's short line ("Close db"). */
@@ -57,8 +133,9 @@ export async function secondFactor(kind: string, texts: { confirm: string; reaso
   if (!risky && !(deps.bioApprovals && APPROVALS.has(kind))) return "none";
   // A risky action says first what it does (the confirm carries it: an unmerged branch, a stalled turn).
   if (risky && !(await deps.confirm(texts.confirm))) return false;
-  if ((await biometricState(deps.bio, texts.reason)) === "ready") {
-    const ok = await new Promise<boolean>((resolve) => deps.bio!.authenticate({ reason: texts.reason }, (passed) => resolve(!!passed)));
+  if ((await biometricState(deps.bio, texts.reason, deps.initMs)) === "ready") {
+    // A throw, a no, or no answer: nothing goes.
+    const ok = await answered<boolean>((cb) => deps.bio!.authenticate({ reason: texts.reason }, (passed) => cb(!!passed)), deps.authMs ?? BIO_PROMPT_MS, false);
     return ok ? "biometric" : false;
   }
   if (risky) return HOLD_KINDS.has(kind) ? ((await deps.hold(texts.reason)) ? "hold" : false) : "confirm";

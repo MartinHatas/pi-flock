@@ -162,7 +162,7 @@ describe("TG-6: details and diff buttons", () => {
   let diffDelayMs: number;
   let signals: AbortSignal[];
   const actions: RemoteActions = {
-    steer: () => {}, order: () => undefined, answer: () => "unknown", stop: () => "", status: () => "", children: () => "", goal: () => "",
+    steer: () => {}, order: () => undefined, answer: () => "unknown", stop: () => ({ status: "done" as const, message: "" }), status: () => "", children: () => "", goal: () => "",
     detail: (_child, ts) => details.get(ts),
     diff: async (child, sha, signal) => {
       diffs.push(`${child}@${sha}`);

@@ -40,3 +40,43 @@ export const answerResult = (result: "done" | "sent" | "already" | "unknown"): R
 
 /** A read, for telegram.log only: surface, kind, target, result; never its content. */
 export const readLine = (surface: RemoteSurface, kind: string, target: string | undefined, result: string) => `read ${surface} ${kind}${target ? ` ${oneLine(target)}` : ""} ${result}`;
+
+/** How a run says what came of it (once known; the last word counts). */
+export type AuditNote = (result: RemoteResult, message?: string) => void;
+/** What it was about, learned while it runs (a choice's label, resolved before delivery). */
+export type AuditSet = (more: Partial<Pick<AuditInput, "action" | "target" | "ref" | "text">>) => void;
+
+/**
+ * rv-50: every remote action on both surfaces runs through this: exactly one entry however it ends. A run notes its
+ * result; a throw before that is `error` with its message (then thrown on); an early return without a note is `error`
+ * too (never silently missing). Sync or async alike. No `action` (set up front or while running): not an action, no entry.
+ */
+export function audited<T>(record: ((entry: AuditInput) => void) | undefined, input: Omit<AuditInput, "result" | "message" | "action"> & { action?: string }, run: (note: AuditNote, set: AuditSet) => T): T {
+  const entry: Omit<AuditInput, "result" | "action"> & { action?: string; result?: RemoteResult } = { ...input };
+  let done = false;
+  const finish = (error?: unknown) => {
+    if (done) return;
+    done = true;
+    if (!entry.action) return;
+    const result = entry.result ?? "error";
+    const message = entry.result ? entry.message : entry.message ?? (error === undefined ? "no outcome" : (error as Error)?.message ?? String(error));
+    try {
+      record?.({ ...entry, action: entry.action, result, ...(message ? { message } : {}) } as AuditInput);
+    } catch {} // The record's failure never changes what the action did.
+  };
+  const note: AuditNote = (result, message) => {
+    entry.result = result;
+    entry.message = message;
+  };
+  const set: AuditSet = (more) => Object.assign(entry, more);
+  let value: T;
+  try {
+    value = run(note, set);
+  } catch (error) {
+    finish(error);
+    throw error;
+  }
+  if (value instanceof Promise) return value.then((resolved) => (finish(), resolved), (error) => (finish(error), Promise.reject(error))) as T;
+  finish();
+  return value;
+}

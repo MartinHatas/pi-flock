@@ -319,7 +319,7 @@ describe("TG-5b", () => {
     // Lead B started before anyone paired: no poller at its session start.
     const b = host("lead-b");
     const steered: string[] = [];
-    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => "", status: () => "", children: () => "", goal: () => "" };
+    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => ({ status: "done" as const, message: "" }), status: () => "", children: () => "", goal: () => "" };
     const deps: TelegramDeps = { baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-b", timing: FAST, topic: b, cardEveryMs: 60_000, publish: { gapMs: 20 }, remote, inboxEveryMs: 30 };
     await startTelegram(deps, ui);
     assert.equal(currentPoller(), undefined, "nothing to poll for yet");
@@ -390,7 +390,7 @@ describe("TG-2b (rv-37)", () => {
     const { Poller } = await import("../pi-extension/telegram/poller.ts");
     const { createBotClient } = await import("../pi-extension/telegram/client.ts");
     const steered: string[] = [];
-    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => "", status: () => "", children: () => "", goal: () => "" };
+    const remote = { steer: (text: string) => void steered.push(text), order: () => undefined, answer: () => "unknown" as const, stop: () => ({ status: "done" as const, message: "" }), status: () => "", children: () => "", goal: () => "" };
     const lead = host("lead-1");
     const deps: TelegramDeps = { baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: lead, cardEveryMs: 60_000, publish: { gapMs: 20 }, remote, inboxEveryMs: 30 };
     // A week ago the poller had read up to 4999; the session saw it then.
