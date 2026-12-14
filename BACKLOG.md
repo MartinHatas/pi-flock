@@ -256,6 +256,31 @@ Process: each task runs in a `repo` child on its own worktree branch from `main`
 | TG-7 M3 | Mini App diff, timeline and report views as on-demand artifacts (fetch action, Pi builds from its own records with the hardened git, uploads through redactForRelay; relay PUT/GET, 10 min, 20 MB), BottomButton/SecondaryButton per view, review cards with View diff and Report, deep links | done (29aa0b5) | after M2; spec docs/miniapp.md#artifacts-m3; redeploy the relay after merge |
 | TG-4b | rv-35 on TG-4: saved topics and outbox entries carry their chat (never reused or edited in another chat after a re-pair), topic routes one file each (`topics/<thread>.json`, no lost route when two leads start together), a card whose pin failed is pinned on the next refresh | done (c6e5ac8) | review-telegram-9 |
 
+## Mini App product (MA, 2026-12-14, docs/miniapp-roadmap.md)
+
+Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** MA-8…MA-13, **Later** MA-14…MA-18. Story, acceptance, design, security and the definition of done per item: [docs/miniapp-roadmap.md](docs/miniapp-roadmap.md).
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| MA-1 | Lead conversation in the app: I see what the lead says and can reply, so I don't steer blind (`Lead` tab, last 20 turns, compose steers or starts a turn) | todo | M, Now; depends on M3 artifacts |
+| MA-2 | Diff comments → order to the child: long-press diff lines, send the comments as one order with `file:line` quotes | todo | M, Now; depends on the M2 `order` action |
+| MA-3 | Open the Mini App from any Telegram message: every ringing message gets `Open in app`, which lands on its card, report or diff | todo | S, Now; builds on M3 deep links |
+| MA-4 | Quick actions and reply templates: one-tap chips above the compose box, editable, plain text to the lead only | todo | S, Now |
+| MA-5 | Close a child from the phone: `Close` on ready/done children, warns when the branch isn't merged, worktree kept | todo | S, Now; same path as `/flock → c` |
+| MA-6 | Audit trail and a second confirmation: every remote action in the Feed and a "Remote actions (24 h)" screen; biometrics for risky actions | todo | M, Now; biometrics client-side only |
+| MA-7 | Health and freshness: I know whether what I see is live (last push, model, context %, Health screen, stale banner) | todo | S, Now; new snapshot block `pi {version, proto, model, contextPct}` |
+| MA-8 | Launch a child from the phone: a form (profile allowlist, recent cwd, worktree, task) sent through the lead's approval | todo | L, Next; depends on MA-6 (biometrics); through the lead, no direct launch |
+| MA-9 | Switches and review gate in Settings: autospawn, autoclose, review mode, rounds, emoji, publishing, each a confirmed action | todo | S, Next |
+| MA-10 | Goal management: accept/reject checks, pause/resume, complete, as action `goal {op}` | todo | S, Next; same path as `/fl goal` |
+| MA-11 | Live child activity: the current tool line with its duration, plus `Peek` at the last ~60 pane lines | todo | M, Next; Peek is an on-request artifact (M3) |
+| MA-12 | Notification settings: ring / silent / off per kind, quiet hours with a time zone | todo | M, Next; stored on Pi, applied by the TG-4 publisher |
+| MA-13 | Unread synced with the TUI: opening a child marks it seen everywhere; mark all seen | todo | S, Next |
+| MA-14 | Cost and usage per session and child, today and this week, with a budget warning that rings | todo | Later |
+| MA-15 | Opens instantly: the last snapshot cached in DeviceStorage, shown in under 300 ms, then refreshed | todo | Later |
+| MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | todo | Later |
+| MA-17 | Search and filters across the Feed and reports, with saved filters | todo | Later |
+| MA-18 | Setup in one place: `/fl telegram setup` (pairing, relay secret, URL, test push) and "Fix this" links on the Health screen | todo | Later; after MA-7 |
+
 ## Log
 
 - BF-1 (2026-12-10, backlog-final): S-F closed without code: `childRows` already fed panel, dashboard and `/flock progress` since A2-11 (4172ffb); the "#14 still open" note was stale. 15: lead-only `alt+1`…`alt+9` (no conflicts in Pi 1.9 or installed packages), dim `1›` on panel and dashboard rows in panel order (ready rows last); an overflowing panel reorders and hides rows but keeps their numbers; reviewers nested under a live child have none; legend, `?` help, README (Warp: Option as Meta; dashboard `f` works everywhere). 17: `SessionStats.provider` from the child's session, gauge window from `live.ctx.modelRegistry.find(provider, model)`, family guess only without an entry (and for results saved before, which have no provider); `formatContextUsage` unchanged. JB-1 → done (e744a0b), A2-33/34/35 and TS-1/1a–c → done (f4a101d). No row left in todo/review/open. 691/691 (npm test 70 s at load 11–18), every file alone green.
