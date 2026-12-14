@@ -7,7 +7,8 @@ import { existsSync } from "node:fs";
  * execFile (no shell) and a timeout; only committed changes: nothing untracked, nothing outside the repo.
  */
 
-export type ReportDiff = { stat: string; diff?: string; note?: string } | { error: string };
+/** TG-7 M3: `numstat` (`git diff --numstat`, a binary file `-\t-`) and `base` (what it is compared with) for the Mini App. */
+export type ReportDiff = { stat: string; diff?: string; note?: string; numstat?: string; base?: string } | { error: string };
 const DIFF_MAX_BYTES = 1_000_000;
 const GIT_TIMEOUT_MS = 15_000;
 
@@ -51,11 +52,12 @@ export async function reportDiff(cwd: string, sha: string, options: { maxBytes?:
   const range = `${base}...${commit}`;
   try {
     const stat = (await git(cwd, ["diff", "--stat", ...SAFE_DIFF, range], { signal })).trimEnd();
+    const numstat = (await git(cwd, ["diff", "--numstat", ...SAFE_DIFF, range], { signal })).trimEnd();
     try {
       const diff = await git(cwd, ["diff", ...SAFE_DIFF, range], { maxBuffer: maxBytes, signal });
-      return { stat, diff };
+      return { stat, diff, numstat, base };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { stat, note: `the diff is over ${Math.round(maxBytes / 1000)} kB: the stat only` };
+      if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { stat, numstat, base, note: `the diff is over ${Math.round(maxBytes / 1000)} kB: the stat only` };
       throw error;
     }
   } catch (error) {

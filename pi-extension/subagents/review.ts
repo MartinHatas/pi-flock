@@ -554,7 +554,7 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
   let decision: Decision;
   try {
     const always = reviewGate.mode === "always";
-    const ask = { title: reviewTitle(found), lines: reviewSummary(found), diff: () => reviewDiff(found), mode: reviewGate.mode };
+    const ask = { title: reviewTitle(found), lines: reviewSummary(found), diff: () => reviewDiff(found), mode: reviewGate.mode, child: found.child, sha: found.sha };
     const choice: ReviewChoice = always ? { action: "review" } : await askReview(live.ctx ?? { hasUI: false } as any, ask, live.pi?.events, signal);
     if (signal.aborted || choice.aborted) return;
     if (choice.action === "always") reviewGate.always();

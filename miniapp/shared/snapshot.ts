@@ -54,6 +54,8 @@ export type SnapshotChild = {
   name: string; profile: string; state: ChildState; label: string; elapsedSec: number;
   order?: string; branch?: string; commit?: string; questions: ChildQuestion[]; reviews: ChildReview[];
   canOrder?: boolean;
+  /** M3: when its latest report came (the event log's time: `fetch` a `report` by it). */
+  reportAt?: number;
 };
 export type FeedItem = { at: number; child?: string; kind: string; text: string };
 /**
@@ -66,7 +68,11 @@ export type NeedsYouAction = { ref: string; kind: "answer" | "approve" | "gate";
  * What waits on the user: a child's question to you, a launch approval, a review decision, the lead's own question.
  * M2: `action` when the app can settle it (absent: only in the TUI or the child's pane), `since` when it started waiting (ms).
  */
-export type NeedsYou = { kind: "question" | "approval" | "review" | "lead"; child?: string; text: string; action?: NeedsYouAction; since?: number };
+export type NeedsYou = {
+  kind: "question" | "approval" | "review" | "lead"; child?: string; text: string; action?: NeedsYouAction; since?: number;
+  /** M3, a review decision: the commit to review (`fetch` its `diff`) and its report's time (`fetch` the `report`). */
+  commit?: string; reportAt?: number;
+};
 
 export type Snapshot = {
   v: 1;
@@ -105,6 +111,8 @@ export type ActionRequest = { id: string } & (
   | { kind: "steer"; text: string }
   | { kind: "order"; child: string; text: string }
   | { kind: "stop" }
+  // M3: an artifact built on demand (docs/miniapp.md#artifacts-m3); `done`'s message is its artifact id.
+  | { kind: "fetch"; what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }
 );
 export type ActionKind = ActionRequest["kind"];
 /**
@@ -115,7 +123,8 @@ export type QueuedAction = ActionRequest & { userId: number; queuedAt: number; a
 /** An action not taken (or answered) within this expires; Pi never runs one past it. */
 export const ACTION_EXPIRE_MS = 2 * 60_000;
 /** `queued` → (`picked`) → `done` | `already` | `rejected` | `error` | `expired`. */
-export type ActionStatus = "queued" | "picked" | "done" | "already" | "rejected" | "error" | "expired";
+/** M3 `building`: Pi is building an artifact (a `fetch`), not yet done. */
+export type ActionStatus = "queued" | "picked" | "building" | "done" | "already" | "rejected" | "error" | "expired";
 export type ActionResultStatus = "done" | "already" | "rejected" | "error";
 export const RESULT_STATUSES: readonly ActionResultStatus[] = ["done", "already", "rejected", "error"];
 /** One `event: action` SSE event, and `GET …/actions/:id`. */
@@ -148,6 +157,11 @@ export function actionProblem(body: unknown): string | undefined {
       return typeof body.child !== "string" || !body.child || body.child.length > 80 ? "child is required" : text(body.text) ? undefined : `text must be 1-${ACTION_TEXT_MAX} characters`;
     case "stop":
       return undefined;
+    case "fetch":
+      if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
+      if (body.what === "diff") return typeof body.commit === "string" && /^[0-9a-f]{7,40}$/i.test(body.commit) ? undefined : "a diff needs a hex commit";
+      if (body.what === "report") return Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0 ? undefined : "a report needs eventAt";
+      return body.what === "timeline" ? undefined : "what must be diff, report or timeline";
     default:
       return "unknown kind";
   }
@@ -162,9 +176,41 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "gate": return { id, kind: "gate", ref: body.ref as string, decision: body.decision as "review" | "skip" | "lead" };
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
+    case "fetch": return {
+      id, kind: "fetch", what: body.what as "diff" | "report" | "timeline", child: body.child as string,
+      ...(body.what === "diff" ? { commit: body.commit as string } : {}), ...(body.what === "report" ? { eventAt: body.eventAt as number } : {}),
+    };
     default: return { id, kind: "stop" };
   }
 }
+
+// ── M3: artifacts (docs/miniapp.md#artifacts-m3) ──
+
+/** An artifact's limit on the relay (each), and the relay's total (oldest evicted first); kept 10 min. */
+export const ARTIFACT_MAX_BYTES = 1_000_000;
+export const ARTIFACTS_TOTAL_BYTES = 20_000_000;
+export const ARTIFACT_TTL_MS = 10 * 60_000;
+
+export type DiffLine = { t: "+" | "-" | " "; s: string };
+export type DiffFile = { file: string; hunks: Array<{ header: string; lines: DiffLine[] }>; binary?: boolean; truncated?: boolean };
+/** `base`: what it is compared with (the default branch's merge-base); `note`: why lines are missing (the diff was too large). */
+export type DiffArtifact = {
+  kind: "diff"; child: string; commit: string; base: string;
+  stat: Array<{ file: string; added: number; removed: number; binary?: boolean }>;
+  files: DiffFile[]; truncated?: boolean; note?: string;
+};
+/** A report's sections (`Status`, `Changes`, … and its `#` headings), as written; the app renders a safe markdown subset. */
+export type ReportArtifact = { kind: "report"; child: string; at: number; title: string; status: string; sections: Array<{ heading: string; text: string }>; re?: string; branch?: string; commit?: string };
+/**
+ * A child's history, oldest first. `fixes`: the review an order fixes (`rv-N`); `commit`: a report's or review's commit
+ * (`fetch` its diff); a report's `at` is its event's time (`fetch` the report).
+ */
+export type TimelineItem = {
+  at: number; kind: "order" | "report" | "review" | "question" | "answer" | "note"; id?: string; title: string;
+  status?: string; verdict?: string; p0?: number; p1?: number; fixes?: string; commit?: string;
+};
+export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[] };
+export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact;
 
 /** Children per tone family, for the session cards. */
 export function snapshotCounts(snapshot: Pick<Snapshot, "children">): Counts {

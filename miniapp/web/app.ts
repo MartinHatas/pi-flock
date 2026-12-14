@@ -1,15 +1,16 @@
-import type { ActionEvent, SessionEvent, SessionSummary, Snapshot } from "../shared/snapshot.ts";
+import type { ActionEvent, Artifact, DiffArtifact, ReportArtifact, SessionEvent, SessionSummary, Snapshot, TimelineArtifact } from "../shared/snapshot.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import {
-  actBlocked, ago, childView, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
+  actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
   pendingView, sessionCards, sessionView, startRoutes, TABS,
-  type ChildRow, type ComposeTarget, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
+  type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
 
 /**
  * TG-7: the Mini App. M1 read-only dashboard; M2 acts: answers, approvals, review decisions, messages to the lead and
  * orders to children, through the relay (docs/miniapp.md). Tabs Needs you · Sessions · Feed; a session's segments
- * Children · Goal · Feed; a child's screen. Data from the relay with the Telegram initData as auth; live over SSE read
+ * Children · Goal · Feed; a child's screen (Overview · Timeline). M3: a report's diff and the report itself, fetched
+ * from Pi on demand as artifacts; Telegram's BottomButton and SecondaryButton carry each view's context action. Data from the relay with the Telegram initData as auth; live over SSE read
  * with fetch, else polling. Rendering builds the view as DOM and morphs it into the page (no innerHTML, no framework),
  * with every control's behaviour in one delegated `data-act` handler.
  */
@@ -26,6 +27,7 @@ type WebApp = {
   setHeaderColor?(color: string): void; setBackgroundColor?(color: string): void; setBottomBarColor?(color: string): void;
   onEvent?(event: string, handler: () => void): void;
   showConfirm?(message: string, callback: (ok: boolean) => void): void;
+  openLink?(url: string, options?: { try_instant_view?: boolean }): void;
   BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void };
   MainButton?: BottomButton; SecondaryButton?: BottomButton;
   HapticFeedback?: { notificationOccurred(type: string): void; selectionChanged(): void; impactOccurred(style: string): void };
@@ -217,7 +219,9 @@ function afterLoad(): void {
   const all = cards();
   if (!state.placed && state.prefsLoaded && state.list.data) {
     state.placed = true;
-    state.stack = openingRoutes(deepLink, needsBadge(all), state.prefs, state.list.data.map((row) => row.sessionId));
+    // From the list's counts: the sessions' snapshots may not be in yet (a race with the prefs).
+    const waiting = state.list.data.filter((row) => row.online).reduce((sum, row) => sum + row.needsYou, 0);
+    state.stack = openingRoutes(deepLink, waiting, state.prefs, state.list.data.map((row) => row.sessionId));
     const route = top();
     if (route.view === "session" && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(() => render());
   }
@@ -248,6 +252,12 @@ const actions = new ActionClient({
   uuid,
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
+    // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
+    if (key.startsWith("fetch:")) {
+      if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "");
+      else if (now.status === "rejected" || now.status === "error") haptic("error");
+      return render();
+    }
     const feel = before === undefined ? undefined : hapticFor(before, now.status);
     if (feel) haptic(feel);
     const view = pendingView(now);
@@ -267,6 +277,48 @@ const actions = new ActionClient({
   },
 });
 const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard) => actions.send(key, sessionId, body, said, card);
+
+// ── M3: artifacts, fetched on demand ──
+type Spec = { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number };
+const specKey = (sessionId: string, spec: Spec) => `fetch:${sessionId}|${spec.what}|${spec.child}|${spec.commit ?? ""}|${spec.eventAt ?? ""}`;
+/** Fetched artifacts by spec key; a diff or report doesn't change, a timeline is fetched again after a minute. */
+const artifacts = new Map<string, { artifact: Artifact; at: number }>();
+const KEEP_MS = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000 };
+/** One new fetch after a 404 (the relay keeps artifacts 10 min); a second 404 shows this error (Try again clears it). */
+const refetched = new Set<string>();
+const fetchErrors = new Map<string, string>();
+
+async function loadArtifact(key: string, sessionId: string, artifactId: string): Promise<void> {
+  let found: Artifact | "gone";
+  try {
+    found = await api<Artifact>(`sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`);
+  } catch {
+    return render();
+  }
+  if (found === "gone") {
+    actions.drop(key);
+    if (refetched.has(key)) fetchErrors.set(key, "The relay no longer has it (it keeps them 10 min).");
+    refetched.add(key);
+    return render();
+  }
+  artifacts.set(key, { artifact: found, at: Date.now() });
+  actions.drop(key);
+  render();
+}
+
+/** The artifact if fetched (and still fresh); else a fetch starts (once), and its progress shows. */
+function artifactFor<T extends Artifact>(sessionId: string, spec: Spec): { artifact?: T; key: string } {
+  const key = specKey(sessionId, spec);
+  const cached = artifacts.get(key);
+  if (cached && Date.now() - cached.at < KEEP_MS[spec.what]) return { artifact: cached.artifact as T, key };
+  if (!actions.tracked.has(key) && !fetchErrors.has(key) && summaryOf(sessionId)?.online && state.network) {
+    // Not from inside a render: right after it.
+    setTimeout(() => {
+      if (!actions.tracked.has(key)) void actions.send(key, sessionId, { kind: "fetch", ...spec }, spec.what);
+    }, 0);
+  }
+  return { key, ...(cached ? { artifact: cached.artifact as T } : {}) };
+}
 
 /**
  * rv-43: without the stream, outstanding actions are asked after every 2 s; with it, those older than 10 s (an event
@@ -352,7 +404,7 @@ function loadPrefs(): Promise<Remembered | undefined> {
 function savePrefs(): void {
   const tab = state.stack.find((route): route is Extract<Route, { view: "tabs" }> => route.view === "tabs")?.tab;
   const session = state.stack.find((route): route is Extract<Route, { view: "session" }> => route.view === "session")?.id;
-  const value = JSON.stringify({ ...(tab ? { tab } : {}), ...(session ? { session } : {}) });
+  const value = JSON.stringify({ ...(tab ? { tab } : {}), ...(session ? { session } : {}), diffWrap: diffPrefs.wrap, diffSize: diffPrefs.size });
   try {
     if (tg?.CloudStorage && supports("6.9")) tg.CloudStorage.setItem(PREFS_KEY, value);
     else localStorage.setItem(PREFS_KEY, value);
@@ -458,8 +510,9 @@ function sendSheet(): void {
   else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
 }
 const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
-tg?.MainButton?.onClick(() => sendSheet());
-tg?.SecondaryButton?.onClick(() => closeSheet());
+// The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
+tg?.MainButton?.onClick(() => (sheet ? sendSheet() : void runBottom(bottom.main?.act)));
+tg?.SecondaryButton?.onClick(() => (sheet ? closeSheet() : void runBottom(bottom.secondary?.act)));
 sheetRoot.addEventListener("input", (event) => {
   if (!sheet || !(event.target instanceof HTMLTextAreaElement)) return;
   sheet.text = event.target.value;
@@ -528,6 +581,10 @@ function needsCardView(card: NeedsCard, settledOnly = false, inSession = false):
       card.waited && h("span", { class: "waited" }, h("span", { class: "sr" }, "waiting "), card.waited)),
     h("p", { class: "needs-text" }, card.text),
     inSession ? null : h("p", { class: "card-session" }, card.session),
+    // M3: decide with context: the commit's diff and its report.
+    card.child && (card.commit || card.reportAt) && !done ? h("div", { class: "context-links", "data-key": "context" },
+      card.commit && h("button", { class: "chip-btn", "data-act": "open-diff", "data-id": card.sessionId, "data-child": card.child, "data-commit": card.commit }, "🧾 View diff"),
+      card.reportAt && h("button", { class: "chip-btn", "data-act": "open-report", "data-id": card.sessionId, "data-child": card.child, "data-at": card.reportAt }, "📨 Report")) : null,
     pendingLine(card.key),
     blocked && !done ? h("p", { class: "blocked" }, blocked) : null,
     buttons);
@@ -570,13 +627,22 @@ function sessionsTab(): HTMLElement[] {
   return [header("Sessions", `${data?.filter((row) => row.online).length ?? 0} online`, { refresh: true }), networkBanner()!, body].filter(Boolean) as HTMLElement[];
 }
 
-function feedList(rows: Array<FeedRow & { session?: string }>, empty: string, key: string) {
+/** `sessionId`: the rows' session, when they all share one (M3: a report line opens the report). */
+function feedList(rows: Array<FeedRow & { session?: string; sessionId?: string }>, empty: string, key: string, sessionId?: string) {
   if (!rows.length) return emptyState("🍞", empty);
-  return h("ul", { class: "card feed", role: "list", "data-key": key }, rows.map((row) => h("li", { class: `feed-row kind-${row.kind}` },
-    h("span", { class: "feed-icon", "aria-hidden": "true" }, row.icon),
-    h("span", { class: "feed-main" },
-      h("span", { class: "feed-meta" }, h("time", {}, row.at), row.child && h("span", { class: "feed-child" }, row.child), row.session && h("span", { class: "feed-session" }, row.session)),
-      h("span", { class: "feed-text" }, row.text)))));
+  return h("ul", { class: "card feed", role: "list", "data-key": key }, rows.map((row) => {
+    const session = row.sessionId ?? sessionId;
+    const body = [
+      h("span", { class: "feed-icon", "aria-hidden": "true" }, row.icon),
+      h("span", { class: "feed-main" },
+        h("span", { class: "feed-meta" }, h("time", {}, row.at), row.child && h("span", { class: "feed-child" }, row.child), row.session && h("span", { class: "feed-session" }, row.session)),
+        h("span", { class: "feed-text" }, row.text)),
+    ];
+    const opens = row.kind === "report" && row.child && session;
+    return h("li", { class: `feed-row kind-${row.kind}` }, opens
+      ? h("button", { class: "feed-open", "data-act": "open-report", "data-id": session, "data-child": row.child, "data-at": row.ts, "aria-label": `Open the report: ${row.text}` }, body, h("span", { class: "chevron" }, icon(ICONS.chevron)))
+      : body);
+  }));
 }
 
 function feedTab(route: Extract<Route, { view: "tabs" }>): HTMLElement[] {
@@ -663,7 +729,7 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     if (route.seg === "feed") {
       return [names.length > 1 ? h("div", { class: "filters", role: "group", "aria-label": "Filter by child", "data-key": "filters" },
         [undefined, ...names].map((name) => h("button", { class: "filter", "aria-pressed": String(filter === name), "data-act": "feed-child", "data-child": name ?? "" }, name ?? "All"))) : null,
-        feedList(feedRows(snapshot.feed, Date.now(), filter), "No events yet", "sfeed")];
+        feedList(feedRows(snapshot.feed, Date.now(), filter), "No events yet", "sfeed", route.id)];
     }
     return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null,
       view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet.")];
@@ -680,15 +746,22 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
 function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
   const snapshot = state.sessions.get(route.id)?.data;
   const child = snapshot && childView(snapshot, route.child, Date.now());
-  if (!snapshot || !child) return [header(route.child), snapshot ? emptyState("🫡", "Closed", "This child is no longer running.") : skeleton(3)];
-  const canOrder = snapshot.children.find((item) => item.name === route.child)?.canOrder;
-  return [
-    h("header", { class: `hero tone-${child.tone}`, "data-key": "hero" },
+  // A closed child has no row any more, but its timeline (and its reports and diffs) can still be fetched.
+  if (!snapshot) return [header(route.child), skeleton(3)];
+  const row = snapshot.children.find((item) => item.name === route.child);
+  const seg = route.seg ?? (child ? "overview" : "timeline");
+  const segBtn = (name: ChildSegment, label: string) => h("button", { role: "tab", class: "seg", "aria-selected": String(seg === name), "data-act": "child-seg", "data-seg": name, "data-key": name }, label);
+  const head = child
+    ? h("header", { class: `hero tone-${child.tone}`, "data-key": "hero" },
       h("div", { class: "hero-glyph", "aria-hidden": "true" }, child.emoji),
       h("h1", { tabindex: "-1" }, child.name),
       h("p", { class: "hero-label" }, child.label),
-      h("p", { class: "hint" }, pill(child.profile, "pill-dim"), " · running ", elapsed(child.elapsedSec, snapshot.updatedAt))),
-    networkBanner()!, offlineBanner(route.id)!,
+      h("p", { class: "hint" }, pill(child.profile, "pill-dim"), " · running ", elapsed(child.elapsedSec, snapshot.updatedAt)))
+    : header(route.child, "closed");
+  const overview = () => !child ? [emptyState("🫡", "Closed", "This child is no longer running: its timeline is still here.")] : [
+    (row?.reportAt || row?.commit) ? h("div", { class: "row-actions", "data-key": "links" },
+      row.reportAt ? h("button", { class: "btn btn-quiet", "data-act": "open-report", "data-id": route.id, "data-child": route.child, "data-at": row.reportAt }, "📨 Latest report") : null,
+      row.commit ? h("button", { class: "btn btn-quiet", "data-act": "open-diff", "data-id": route.id, "data-child": route.child, "data-commit": row.commit }, "🧾 View diff") : null) : null,
     (child.order || child.ref) ? h("dl", { class: "card facts", "data-key": "facts" },
       child.order ? [h("dt", {}, "Order"), h("dd", {}, child.order)] : null,
       child.ref ? [h("dt", {}, "Branch"), h("dd", { class: "mono" }, child.ref)] : null) : null,
@@ -697,9 +770,219 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
     child.reviews.length ? h("section", { class: "card", "data-key": "reviews" }, h("h2", {}, "Reviews"), h("ul", { class: "list" }, child.reviews.map((review) =>
       h("li", { class: "review" }, h("span", { class: "mono hint" }, review.id), " ", reviewPill(review), review.model && h("span", { class: "hint model" }, review.model))))) : null,
     h("h2", { class: "section-head", "data-key": "recent" }, "Recent events"),
-    feedList(child.feed, "Nothing from this child yet", "cfeed"),
-    canOrder ? composeBar(route.id, { kind: "order", child: route.child }) : null,
+    feedList(child.feed, "Nothing from this child yet", "cfeed", route.id),
+  ];
+  return [
+    head, networkBanner()!, offlineBanner(route.id)!,
+    h("div", { class: "segs", role: "tablist", "aria-label": route.child, "data-key": "csegs" }, segBtn("overview", "Overview"), segBtn("timeline", "Timeline")),
+    h("div", { role: "tabpanel", "data-key": `cpanel-${seg}` }, seg === "timeline" ? timelinePanel(route.id, route.child) : overview()),
+    row?.canOrder ? composeBar(route.id, { kind: "order", child: route.child }) : null,
   ].filter(Boolean) as HTMLElement[];
+}
+
+/** A fetch under way, or why it failed (with Try again); offline: why it can't be fetched now. */
+function fetching(sessionId: string, spec: Spec, key: string, rows = 4): HTMLElement {
+  const tracked = actions.tracked.get(key);
+  const lost = fetchErrors.get(key);
+  if (!tracked && !lost) {
+    if (!state.network) return emptyState("📡", "No connection to the relay", "It is fetched once the connection is back.");
+    if (!summaryOf(sessionId)?.online) return emptyState("💤", "Pi is offline", "It can't build this now: it is fetched when the session is back.");
+  }
+  const progress = lost ? fetchProgress("unknown", spec.what, lost) : fetchProgress(tracked?.status ?? "sending", spec.what, tracked?.message);
+  if (progress.error) {
+    return h("div", { class: "empty", role: "status", "data-key": "fetch-error" },
+      h("div", { class: "empty-glyph", "aria-hidden": "true" }, "🙈"),
+      h("p", { class: "empty-title" }, `No ${spec.what}`),
+      h("p", { class: "hint" }, progress.text),
+      h("button", { class: "btn btn-primary", "data-act": "refetch", "data-key-ref": key }, "Try again"));
+  }
+  return h("div", { "data-key": "fetching", "aria-busy": "true" },
+    h("ol", { class: "steps", "aria-label": "Progress" }, ["Asked", "Pi took it", "Building", "Ready"].map((label, i) =>
+      h("li", { class: i < progress.step ? "done" : i === progress.step ? "now" : "", "aria-current": i === progress.step ? "step" : undefined }, label))),
+    h("p", { class: "hint fetch-text", role: "status", "aria-live": "polite" }, progress.text),
+    skeleton(rows));
+}
+
+function timelinePanel(sessionId: string, child: string): HTMLElement {
+  const spec: Spec = { what: "timeline", child };
+  const { artifact, key } = artifactFor<TimelineArtifact>(sessionId, spec);
+  if (!artifact) return fetching(sessionId, spec, key);
+  const rows = timelineView(artifact, Date.now());
+  if (!rows.length) return emptyState("🪺", "Nothing yet", "Orders, reports and reviews show up here.");
+  return h("ol", { class: "timeline", "data-key": "timeline" }, rows.map((item, index) => {
+    const opens = item.opens;
+    return h("li", { class: `tl-item tl-${item.kind}`, id: `tl-${index}`, "data-key": `t${index}` },
+      h("span", { class: "tl-dot", "aria-hidden": "true" }, item.icon),
+      h("div", { class: "tl-body" },
+        h("div", { class: "tl-meta" }, h("time", {}, item.time), item.id && h("span", { class: "mono" }, item.id), item.chip && pill(item.chip.text, `pill-tl-${item.chip.tone}`)),
+        h("p", { class: "tl-title" }, item.title),
+        item.fixes && item.fixes.index >= 0 ? h("button", { class: "link", "data-act": "jump", "data-target": `tl-${item.fixes.index}` }, item.fixes.label) : item.fixes ? h("span", { class: "hint" }, item.fixes.label) : null,
+        opens ? h("div", { class: "tl-links" },
+          opens.report ? h("button", { class: "chip-btn", "data-act": "open-report", "data-id": sessionId, "data-child": child, "data-at": opens.report }, "📨 Report") : null,
+          opens.diff ? h("button", { class: "chip-btn", "data-act": "open-diff", "data-id": sessionId, "data-child": child, "data-commit": opens.diff }, "🧾 Diff") : null) : null));
+  }));
+}
+
+/** The inline nodes as text (links open through Telegram, http(s) only). */
+function inlineView(nodes: Inline[]): Child[] {
+  return nodes.map((node) => node.t === "code" ? h("code", {}, node.s) : node.t === "b" ? h("strong", {}, node.s)
+    : node.t === "a" ? h("a", { href: node.href, "data-act": "link", "data-href": node.href, rel: "noopener noreferrer" }, node.s) : node.s);
+}
+function blocksView(blocks: Block[]): Child[] {
+  return blocks.map((block) => {
+    if (block.t === "h") return h(block.level <= 2 ? "h3" : "h4", { class: "md-h" }, inlineView(block.inline));
+    if (block.t === "p") return h("p", { class: "md-p" }, inlineView(block.inline));
+    if (block.t === "code") return h("pre", { class: "md-pre" }, h("code", {}, block.text));
+    return h(block.t, { class: "md-list" }, block.items.map((item) => h("li", {}, inlineView(item))));
+  });
+}
+
+/** The open review decision of a child (its gate card), if any: the report and diff views offer it. */
+const gateOf = (sessionId: string, child: string) => cards().find((card) => card.sessionId === sessionId && card.child === child && card.action?.kind === "gate");
+
+function reportScreen(route: Extract<Route, { view: "report" }>): HTMLElement[] {
+  const spec: Spec = { what: "report", child: route.child, eventAt: route.at };
+  const { artifact, key } = artifactFor<ReportArtifact>(route.id, spec);
+  if (!artifact) return [header("Report", route.child), networkBanner()!, fetching(route.id, spec, key, 5)].filter(Boolean) as HTMLElement[];
+  const view = reportView(artifact);
+  const gate = gateOf(route.id, route.child);
+  return [
+    h("header", { class: "head", "data-key": "head" },
+      h("p", { class: "eyebrow" }, `${route.child}${view.order ? ` · ${view.order}` : ""} · `, agoText(artifact.at)),
+      h("h1", { tabindex: "-1", class: "report-title" }, view.title),
+      h("div", { class: "report-meta" }, pill(view.status, `pill-status tone-bg-${view.tone}`), view.ref && h("span", { class: "mono" }, view.ref))),
+    networkBanner()!,
+    gate ? pendingLine(gate.key) : null,
+    h("article", { class: "card report", "data-key": "report" }, view.sections.map((section, i) =>
+      h("section", { class: "report-section", "data-key": `r${i}` }, section.heading ? h("h2", {}, section.heading) : null, blocksView(section.blocks)))),
+    actionBar(route),
+  ].filter(Boolean) as HTMLElement[];
+}
+
+/** The diff viewer's state per diff: files the user expanded or folded, lines allowed, and the user's wrap and size. */
+const diffState = new Map<string, { expanded: Set<string>; folded: Set<string>; budget: number }>();
+const diffPrefs = { wrap: false, size: 12 };
+
+function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
+  const spec: Spec = { what: "diff", child: route.child, commit: route.commit };
+  const { artifact, key } = artifactFor<DiffArtifact>(route.id, spec);
+  if (!artifact) return [header("Diff", `${route.child} · ${route.commit.slice(0, 7)}`), networkBanner()!, fetching(route.id, spec, key, 8)].filter(Boolean) as HTMLElement[];
+  const local = diffState.get(key) ?? { expanded: new Set<string>(), folded: new Set<string>(), budget: DIFF_BUDGET };
+  diffState.set(key, local);
+  const view = diffView(artifact, local.expanded, local.budget);
+  const gate = gateOf(route.id, route.child);
+  return [
+    h("header", { class: "head", "data-key": "head" },
+      h("p", { class: "eyebrow" }, `${route.child} · ${artifact.base ? `${artifact.base}…` : ""}${artifact.commit.slice(0, 7)}`),
+      h("h1", { tabindex: "-1" }, "Diff"),
+      h("p", { class: "sub" }, h("span", { class: "add-text" }, `+${view.summary.added}`), " ", h("span", { class: "del-text" }, `−${view.summary.removed}`), ` · ${view.summary.files} file${view.summary.files === 1 ? "" : "s"}`)),
+    networkBanner()!,
+    gate ? pendingLine(gate.key) : null,
+    view.banner ? banner("warn", `✂️ ${view.banner}`, "trunc") : null,
+    h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
+      h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
+      h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
+      h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "1", "aria-label": "Larger text", disabled: diffPrefs.size >= 18 }, "A+")),
+    h("ul", { class: "card diff-list", role: "list", "data-key": "list" }, view.list.map((row, i) =>
+      h("li", {}, h("button", { class: "diff-list-row", "data-act": "jump", "data-target": `df-${i}` },
+        h("span", { class: "mono diff-list-file" }, row.file),
+        row.binary ? h("span", { class: "hint" }, "binary") : [h("span", { class: "add-text" }, `+${row.added}`), h("span", { class: "del-text" }, `−${row.removed}`)],
+        h("span", { class: "bar", "aria-hidden": "true" }, Array.from({ length: 5 }, (_, k) => h("i", { class: k < row.plus ? "p" : k < row.plus + row.minus ? "m" : "" }))))))),
+    h("div", { class: `diff-files${diffPrefs.wrap ? " wrap" : ""}`, "data-key": "files" }, view.files.map((file, i) => {
+      const folded = local.folded.has(file.file);
+      const body = file.binary ? h("p", { class: "hint dnote" }, "Binary file: not shown.")
+        : file.statOnly ? h("p", { class: "hint dnote" }, "Too large to include: the stat only.")
+        : file.collapsed ? h("button", { class: "dmore", "data-act": "expand-file", "data-file": file.file }, `Large file: show its ${file.lines} lines`)
+        : hunksView(file.hunks, file.shown);
+      return h("section", { class: "dfile", id: `df-${i}`, "data-key": file.file },
+        h("button", { class: "dfile-head", "data-act": "fold-file", "data-file": file.file, "aria-expanded": String(!folded) },
+          h("span", { class: "mono dfile-name" }, file.file), h("span", { class: "add-text" }, `+${file.added}`), h("span", { class: "del-text" }, `−${file.removed}`),
+          h("span", { class: `chevron${folded ? "" : " open"}` }, icon(ICONS.chevron))),
+        folded ? null : body);
+    })),
+    view.more > 0 ? h("button", { class: "btn btn-quiet dshow", "data-act": "diff-more", "data-key-ref": key, "data-key": "more" }, `Show ${Math.min(view.more, DIFF_BUDGET)} more lines (${view.more} left)`) : null,
+    actionBar(route),
+  ].filter(Boolean) as HTMLElement[];
+}
+
+/** A file's hunks, the first `shown` lines. */
+function hunksView(hunks: DiffArtifact["files"][number]["hunks"], shown: number): HTMLElement {
+  let left = shown;
+  return h("div", { class: "dhunks" }, hunks.map((hunk) => {
+    if (left <= 0) return null;
+    const lines = hunk.lines.slice(0, left);
+    left -= lines.length;
+    return h("div", { class: "dhunk" }, h("div", { class: "dhh mono" }, hunk.header),
+      lines.map((line) => h("div", { class: `dl ${line.t === "+" ? "add" : line.t === "-" ? "del" : "ctx"}` }, h("span", { class: "dsign", "aria-hidden": "true" }, line.t), h("span", { class: "dtext" }, line.s))));
+  }));
+}
+
+// ── M3: the view's context action: Telegram's BottomButton and SecondaryButton (else a bar of our own) ──
+function bottomFor(route: Route): BottomButtons {
+  if (route.view !== "report" && route.view !== "diff") return {};
+  const gate = gateOf(route.id, route.child);
+  const pending = gate && actions.tracked.get(gate.key);
+  const gateOpen = gate?.action && !pending ? { ref: gate.action.ref, ...(gate.commit ? { commit: gate.commit } : {}) } : undefined;
+  if (route.view === "report") {
+    const report = artifacts.get(specKey(route.id, { what: "report", child: route.child, eventAt: route.at }))?.artifact as ReportArtifact | undefined;
+    return bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(report?.commit ? { commit: report.commit } : {}) });
+  }
+  const previous = state.stack.at(-2);
+  const fromReport = previous?.view === "report" && previous.child === route.child;
+  const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
+  const reportAt = gate?.commit && gate.commit.startsWith(route.commit) ? gate.reportAt : row?.commit && row.commit.startsWith(route.commit) ? row.reportAt : undefined;
+  return bottomButtons(route, { ...(gateOpen && gate?.commit?.startsWith(route.commit) ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport });
+}
+
+/** Outside Telegram (no BottomButton): the same actions as a bar of our own. */
+function actionBar(route: Route): HTMLElement | null {
+  if (useBottomButtons()) return null;
+  const buttons = bottomFor(route);
+  if (!buttons.main && !buttons.secondary) return null;
+  return h("div", { class: "composebar actionbar", "data-key": "actionbar" }, h("div", { class: "row-actions" },
+    buttons.secondary ? h("button", { class: "btn btn-quiet", "data-act": "bottom", "data-bottom": buttons.secondary.act }, buttons.secondary.text) : null,
+    buttons.main ? h("button", { class: "btn btn-primary", "data-act": "bottom", "data-bottom": buttons.main.act }, buttons.main.text) : null));
+}
+
+let bottom: BottomButtons = {};
+function syncBottom(): void {
+  if (sheet || !useBottomButtons()) return;
+  bottom = bottomFor(top());
+  const main = tg!.MainButton!;
+  if (bottom.main) main.setParams({ text: bottom.main.text, is_visible: true, is_active: true });
+  else main.hide();
+  const secondary = tg!.SecondaryButton;
+  if (secondary && supports("7.10")) {
+    if (bottom.secondary) secondary.setParams({ text: bottom.secondary.text, is_visible: true, position: "left" });
+    else secondary.hide();
+  }
+}
+
+/** A context action, from Telegram's buttons or our own bar. */
+async function runBottom(name: string | undefined): Promise<void> {
+  const route = top();
+  if (!name || (route.view !== "report" && route.view !== "diff")) return;
+  if (name === "back") return back();
+  if (name === "open-diff" && route.view === "report") {
+    const report = artifacts.get(specKey(route.id, { what: "report", child: route.child, eventAt: route.at }))?.artifact as ReportArtifact | undefined;
+    if (report?.commit) go({ view: "diff", id: route.id, child: route.child, commit: report.commit });
+    return;
+  }
+  if (name === "open-report") {
+    const at = route.view === "diff" ? reportAtFor(route) : undefined;
+    if (at) go({ view: "report", id: route.id, child: route.child, at });
+    return;
+  }
+  const gate = gateOf(route.id, route.child);
+  if (!gate?.action) return;
+  const decision = name === "gate-skip" ? "skip" : "review";
+  if (decision === "skip" && !(await confirmAsk("Skip the review? The work goes on without one."))) return;
+  await act(gate.key, gate.sessionId, { kind: "gate", ref: gate.action.ref, decision }, decision, gate);
+}
+function reportAtFor(route: Extract<Route, { view: "diff" }>): number | undefined {
+  const gate = gateOf(route.id, route.child);
+  const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
+  return gate?.commit?.startsWith(route.commit) ? gate.reportAt : row?.commit?.startsWith(route.commit) ? row.reportAt : undefined;
 }
 
 function deniedView(): HTMLElement[] {
@@ -714,17 +997,22 @@ function renderStatus(): void {
 
 function render(moved = false): void {
   const route = top();
-  const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route)) : route.view === "session" ? sessionScreen(route) : childScreen(route);
-  const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}` : `c-${route.id}-${route.child}`;
+  const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : diffScreen(route);
+  const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
   morphChildren(root, next);
   for (const bar of root.querySelectorAll<HTMLElement>(".progress-bar")) bar.style.width = `${bar.dataset.pct}%`;
+  // CSSOM, not a style attribute (the CSP allows no inline styles).
+  document.documentElement.style.setProperty("--diff-size", `${diffPrefs.size}px`);
   if (moved) root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "child" ? `${route.child} · Flock` : `${summaryOf(route.id)?.title ?? "Session"} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (sheet) syncSheet();
+  else syncBottom();
   renderStatus();
 }
 
@@ -797,6 +1085,62 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     render();
     if (card) root.querySelector<HTMLElement>(`[data-key="${CSS.escape(card.key)}"] button`)?.focus();
   },
+  // M3
+  "child-seg": (el) => {
+    const route = top();
+    if (route.view === "child") replace({ ...route, seg: el.dataset.seg as ChildSegment });
+  },
+  "open-diff": (el) => go({ view: "diff", id: el.dataset.id!, child: el.dataset.child!, commit: el.dataset.commit! }),
+  "open-report": (el) => go({ view: "report", id: el.dataset.id!, child: el.dataset.child!, at: Number(el.dataset.at) }),
+  refetch: (el) => {
+    actions.drop(el.dataset.keyRef!);
+    fetchErrors.delete(el.dataset.keyRef!);
+    refetched.delete(el.dataset.keyRef!);
+    render();
+  },
+  jump: (el) => {
+    haptic("selection");
+    document.getElementById(el.dataset.target!)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  },
+  "expand-file": (el) => {
+    const route = top();
+    if (route.view !== "diff") return;
+    diffState.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }))?.expanded.add(el.dataset.file!);
+    render();
+  },
+  "fold-file": (el) => {
+    const route = top();
+    if (route.view !== "diff") return;
+    const local = diffState.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }));
+    if (!local) return;
+    if (local.folded.has(el.dataset.file!)) local.folded.delete(el.dataset.file!);
+    else local.folded.add(el.dataset.file!);
+    haptic("selection");
+    render();
+  },
+  "diff-more": (el) => {
+    const local = diffState.get(el.dataset.keyRef!);
+    if (!local) return;
+    local.budget += DIFF_BUDGET;
+    render();
+  },
+  "diff-wrap": () => {
+    diffPrefs.wrap = !diffPrefs.wrap;
+    savePrefs();
+    render();
+  },
+  "diff-size": (el) => {
+    diffPrefs.size = Math.min(18, Math.max(10, diffPrefs.size + Number(el.dataset.delta)));
+    savePrefs();
+    render();
+  },
+  link: (el) => {
+    const href = el.dataset.href ?? "";
+    if (!/^https?:\/\//i.test(href)) return;
+    if (tg?.openLink && supports("6.4")) tg.openLink(href);
+    else window.open(href, "_blank", "noopener,noreferrer");
+  },
+  bottom: (el) => runBottom(el.dataset.bottom),
   "sheet-send": () => sendSheet(),
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),
@@ -808,6 +1152,8 @@ const onActivate = (event: Event) => {
   // A click inside the sheet never closes it through the backdrop.
   if (el.dataset.act === "sheet-close" && target.closest(".sheet")) return;
   if (el instanceof HTMLButtonElement && el.disabled) return;
+  // A link opens through Telegram (handlers.link), never in this view.
+  if (el instanceof HTMLAnchorElement) event.preventDefault();
   void handlers[el.dataset.act!]?.(el);
 };
 root.addEventListener("click", onActivate);
@@ -858,6 +1204,8 @@ if (supports("8.0") && ["ios", "android"].includes(tg!.platform)) {
 if (!state.denied) {
   void loadPrefs().then((prefs) => {
     state.prefs = prefs;
+    if (typeof prefs?.diffWrap === "boolean") diffPrefs.wrap = prefs.diffWrap;
+    if (typeof prefs?.diffSize === "number") diffPrefs.size = Math.min(18, Math.max(10, prefs.diffSize));
     state.prefsLoaded = true;
     afterLoad();
   });

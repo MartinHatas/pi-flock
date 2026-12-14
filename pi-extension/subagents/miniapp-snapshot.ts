@@ -46,7 +46,7 @@ export type SnapshotInput = {
   events: readonly FlockEvent[];
   unread: number;
   /** Launch approvals, review decisions and the lead's own question waiting in the TUI, by their outbox ref. */
-  waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[] }>;
+  waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[]; child?: string; commit?: string }>;
   /** M2: the lead is in a turn (the app's message steers it) or idle (it starts one). */
   busy?: boolean;
   /** M2: the app may act (the session has Telegram input): needs-you items get their action descriptors. */
@@ -80,6 +80,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       })),
       // M2: orders go to running children; a gate reviewer takes none.
       canOrder: !reviewing,
+      // M3: its latest report, to fetch.
+      ...(reportAt(agent.name) ? { reportAt: reportAt(agent.name) } : {}),
     };
   });
   const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});
@@ -87,6 +89,10 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   const act = (ref: string | undefined, kind: "answer" | "approve" | "gate", options?: readonly string[]) =>
     input.actions && ref ? { action: { ref, kind, ...choices(kind === "answer" ? options : undefined), allowText: kind === "answer" } } : {};
   const askedAt = (child: string, id: string) => input.events.findLast((event) => event.kind === "question" && event.child === child && event.re === id)?.ts;
+  /** M3: a child's latest report (with `commit`: the one of that commit), by its event's time. */
+  function reportAt(child: string, commit?: string): number | undefined {
+    return input.events.findLast((event) => event.kind === "report" && event.child === child && (!commit || event.commit === commit))?.ts;
+  }
   const needsYou: NeedsYou[] = [
     ...rows.flatMap(({ agent }) => [...(agent.questions ?? [])].filter(([, question]) => question.audience === "user").map(([id, question]) => {
       const since = askedAt(agent.name, id);
@@ -94,10 +100,15 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     })),
     // Its own launch approval waits in its pane: the app can't settle that one.
     ...children.filter((child) => child.state === "approval").map((child) => ({ kind: "approval" as const, child: child.name, text: `${child.name} waits for a launch approval in its pane` })),
-    ...[...input.waiting].map(({ ref, kind, text: what, since, options }) => ({
-      kind: kind === "gate" ? "review" as const : kind, text: text(what.split("\n")[0]),
-      ...act(ref, kind === "approval" ? "approve" : kind === "gate" ? "gate" : "answer", options), ...(since ? { since } : {}),
-    })),
+    ...[...input.waiting].map(({ ref, kind, text: what, since, options, child, commit }) => {
+      // M3: a review decision links its commit's diff and its report.
+      const report = kind === "gate" && child ? reportAt(child, commit) : undefined;
+      return {
+        kind: kind === "gate" ? "review" as const : kind, text: text(what.split("\n")[0]),
+        ...act(ref, kind === "approval" ? "approve" : kind === "gate" ? "gate" : "answer", options), ...(since ? { since } : {}),
+        ...(kind === "gate" && child ? { child: text(child, 80) } : {}), ...(kind === "gate" && commit ? { commit } : {}), ...(report ? { reportAt: report } : {}),
+      };
+    }),
   ].slice(0, NEEDS_MAX);
   const goal = input.panel.goal;
   let snapshot: Snapshot = {

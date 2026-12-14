@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -13,7 +13,12 @@ export type Segment = "children" | "goal" | "feed";
 export type Route =
   | { view: "tabs"; tab: Tab; feedSession?: string }
   | { view: "session"; id: string; seg: Segment; feedChild?: string }
-  | { view: "child"; id: string; child: string };
+  | { view: "child"; id: string; child: string; seg?: ChildSegment }
+  // M3: a report's diff, and a report.
+  | { view: "diff"; id: string; child: string; commit: string }
+  | { view: "report"; id: string; child: string; at: number };
+/** M3: a child screen's segments. */
+export type ChildSegment = "overview" | "timeline";
 
 /** `1:05`, `12:34`, `1:02:03`. */
 export function formatElapsed(sec: number): string {
@@ -128,7 +133,8 @@ export function childView(snapshot: Snapshot, name: string, now: number): ChildV
   return { ...childRow(child), state: child.state, questionList: child.questions, reviews: child.reviews.map(reviewChip).reverse(), feed: feedRows(snapshot.feed, now, name).slice(0, 10) };
 }
 
-export type FeedRow = { at: string; child?: string; kind: string; icon: string; text: string };
+/** `ts`: the event's time (M3: a report line opens the report fetched by it). */
+export type FeedRow = { at: string; ts: number; child?: string; kind: string; icon: string; text: string };
 const FEED_ICON: Record<string, string> = {
   report: "📨", result: "📦", review: "🦉", gate: "🙋", question: "❓", answer: "💬", order: "📝", info: "💡", status: "🔄", undelivered: "🚧", takeover: "🔁", close: "🏁", note: "📌", error: "🍳",
 };
@@ -136,7 +142,7 @@ const FEED_ICON: Record<string, string> = {
 /** Newest first; `child`: only its events. */
 export function feedRows(feed: FeedItem[], now: number, child?: string): FeedRow[] {
   return feed.filter((item) => !child || item.child === child).slice().reverse()
-    .map((item) => ({ at: clock(item.at, now), ...(item.child ? { child: item.child } : {}), kind: item.kind, icon: FEED_ICON[item.kind] ?? "•", text: item.text }));
+    .map((item) => ({ at: clock(item.at, now), ts: item.at, ...(item.child ? { child: item.child } : {}), kind: item.kind, icon: FEED_ICON[item.kind] ?? "•", text: item.text }));
 }
 
 /** The children named in the feed, for its filter. */
@@ -150,14 +156,28 @@ export function needsGrew(before: ReadonlySet<string> | undefined, cards: readon
 
 /** Where the app opens: `?session=<id>` (the card's button) or a `s_<id>` start param, over the tabs. */
 export function startRoutes(search: string, startParam?: string): Route[] {
-  const id = new URLSearchParams(search).get("session") ?? (startParam?.startsWith("s_") ? startParam.slice(2) : undefined);
-  return id ? [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children" }] : [{ view: "tabs", tab: "sessions" }];
+  const query = new URLSearchParams(search);
+  const id = query.get("session") ?? (startParam?.startsWith("s_") ? startParam.slice(2) : undefined);
+  if (!id) return [{ view: "tabs", tab: "sessions" }];
+  const routes: Route[] = [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children" }];
+  // M3: `&child=<name>&view=diff&commit=<hex>` | `view=report&at=<ms>` | `view=timeline`.
+  const child = query.get("child");
+  if (!child) return routes;
+  const view = query.get("view");
+  const commit = query.get("commit") ?? "";
+  const at = Number(query.get("at"));
+  if (view === "timeline") return [...routes, { view: "child", id, child, seg: "timeline" }];
+  routes.push({ view: "child", id, child });
+  if (view === "diff" && /^[0-9a-f]{7,40}$/i.test(commit)) routes.push({ view: "diff", id, child, commit });
+  if (view === "report" && Number.isSafeInteger(at) && at > 0) routes.push({ view: "report", id, child, at });
+  return routes;
 }
 
 // ── M2: tabs, needs-you cards, actions, compose ──
 
 /** What the app remembers between opens (CloudStorage): the last tab and session. */
-export type Remembered = { tab?: Tab; session?: string };
+/** M3 `diffWrap`, `diffSize`: the diff viewer's line wrap and font size (px). */
+export type Remembered = { tab?: Tab; session?: string; diffWrap?: boolean; diffSize?: number };
 
 /**
  * The tab the app opens on: Needs you whenever something waits on you; else the remembered tab (never an empty
@@ -184,6 +204,8 @@ const NEEDS_LABEL: Record<NeedsYou["kind"], { icon: string; label: string }> = {
 export type NeedsCard = {
   key: string; sessionId: string; session: string; online: boolean; icon: string; label: string; child?: string; text: string;
   waited?: string; since?: number; action?: NeedsYouAction; disabled?: string;
+  /** M3, a review decision: its commit (View diff) and its report's time (Report). */
+  commit?: string; reportAt?: number;
 };
 
 /** Why acting is off right now (both are explained on the card or the compose bar), or undefined. */
@@ -204,6 +226,7 @@ export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; sn
       ...(item.child ? { child: item.child } : {}), text: item.text.replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, ""),
       ...(item.since ? { since: item.since, waited: ago(item.since, now).replace(/ ago$/, "") } : {}),
       ...(item.action ? { action: item.action } : {}), ...(blocked ? { disabled: blocked } : {}),
+      ...(item.commit ? { commit: item.commit } : {}), ...(item.reportAt ? { reportAt: item.reportAt } : {}),
     };
   }));
   return cards.sort((a, b) => Number(b.online) - Number(a.online) || (a.since ?? Infinity) - (b.since ?? Infinity));
@@ -223,6 +246,7 @@ export function pendingView(pending: Pending): PendingView {
   switch (pending.status) {
     case "sending": return { tone: "busy", text: `Sending ${pending.said}…`, settled: false, retry: false };
     case "queued": case "picked": return { tone: "busy", text: `Sent · waiting for Pi…`, settled: false, retry: false };
+    case "building": return { tone: "busy", text: "Building…", settled: false, retry: false };
     case "done": return { tone: "ok", text: pending.message || `✓ ${pending.said}`, settled: true, retry: false };
     case "already": return { tone: "warn", text: pending.message || "Already answered", settled: true, retry: false };
     case "rejected": return { tone: "warn", text: pending.message || "Not done", settled: true, retry: false };
@@ -236,7 +260,7 @@ export function pendingView(pending: Pending): PendingView {
 
 /** A newer state for a pending action; never back from a settled one (an SSE event may come after a poll did). */
 export function advance(pending: Pending, status: Pending["status"], message?: string): Pending {
-  const order: Record<Pending["status"], number> = { sending: 0, queued: 1, picked: 2, done: 3, already: 3, rejected: 3, error: 3, expired: 3, failed: 3, unknown: 3 };
+  const order: Record<Pending["status"], number> = { sending: 0, queued: 1, picked: 2, building: 2.5, done: 3, already: 3, rejected: 3, error: 3, expired: 3, failed: 3, unknown: 3 };
   // A failed POST may be retried (the same id: the relay keeps it idempotent); anything else settled stays settled.
   if (pending.status !== "failed" && (order[pending.status] === 3 || order[status] < order[pending.status])) return pending;
   const { message: _old, ...rest } = pending;
@@ -274,4 +298,198 @@ export function mergedFeed(sessions: ReadonlyArray<{ summary: SessionSummary; sn
   return sessions.filter(({ summary }) => !session || summary.sessionId === session)
     .flatMap(({ summary, snapshot }) => (snapshot?.feed ?? []).map((item) => ({ ...feedRows([item], now)[0], session: summary.title, sessionId: summary.sessionId, ts: item.at })))
     .sort((a, b) => b.ts - a.ts).slice(0, 100);
+}
+
+// ── M3: diff, report, timeline ──
+
+/** A file longer than this starts collapsed (tap to expand); the viewer shows this many lines before `Show more`. */
+export const COLLAPSE_OVER = 400;
+export const DIFF_BUDGET = 2_000;
+
+export type DiffFileView = {
+  file: string; added: number; removed: number; binary: boolean; lines: number; collapsed: boolean; shown: number; statOnly: boolean;
+  hunks: DiffArtifact["files"][number]["hunks"];
+};
+export type DiffView = {
+  summary: { files: number; added: number; removed: number; text: string };
+  list: Array<{ file: string; added: number; removed: number; binary: boolean; plus: number; minus: number }>;
+  files: DiffFileView[]; banner?: string; shownLines: number; more: number;
+};
+
+/** Five blocks of +/−, like `git diff --stat`'s bar; a side with any lines gets at least one. */
+function bar(added: number, removed: number): { plus: number; minus: number } {
+  const total = added + removed;
+  if (!total) return { plus: 0, minus: 0 };
+  let plus = Math.round((5 * added) / total);
+  if (added && !plus) plus = 1;
+  if (removed && plus === 5) plus = 4;
+  return { plus, minus: removed ? 5 - plus : 0 };
+}
+
+/**
+ * The diff viewer's model: totals, a bar per file, and per file its lines, collapsed past COLLAPSE_OVER unless the
+ * user expanded it (`expanded`), with `budget` lines shown in all (progressive: `more` are left for `Show more`).
+ */
+export function diffView(artifact: DiffArtifact, expanded: ReadonlySet<string>, budget = DIFF_BUDGET): DiffView {
+  const stat = new Map(artifact.stat.map((row) => [row.file, row]));
+  const list = (artifact.stat.length ? artifact.stat : artifact.files.map((file) => ({ file: file.file, added: 0, removed: 0, binary: file.binary }))).map((row) => ({
+    file: row.file, added: row.added, removed: row.removed, binary: !!row.binary, ...bar(row.added, row.removed),
+  }));
+  const source = artifact.files.length ? artifact.files : artifact.stat.map((row) => ({ file: row.file, hunks: [], binary: row.binary, statOnly: true }));
+  let left = budget;
+  let shownLines = 0;
+  let total = 0;
+  const files = source.map((file): DiffFileView => {
+    const lines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
+    const collapsed = lines > COLLAPSE_OVER && !expanded.has(file.file);
+    const shown = collapsed ? 0 : Math.min(lines, left);
+    if (!collapsed) {
+      left -= shown;
+      shownLines += shown;
+      total += lines;
+    }
+    const row = stat.get(file.file);
+    return {
+      file: file.file, added: row?.added ?? 0, removed: row?.removed ?? 0, binary: !!(file.binary ?? row?.binary), lines, collapsed, shown,
+      statOnly: "statOnly" in file && !!file.statOnly, hunks: file.hunks,
+    };
+  });
+  const added = list.reduce((sum, row) => sum + row.added, 0);
+  const removed = list.reduce((sum, row) => sum + row.removed, 0);
+  return {
+    summary: { files: list.length, added, removed, text: `${list.length} file${list.length === 1 ? "" : "s"} · +${added} −${removed}` },
+    list, files, ...(artifact.truncated ? { banner: artifact.note ?? "Too large: only part of it is here." } : {}), shownLines, more: total - shownLines,
+  };
+}
+
+/** The safe markdown subset: no HTML, ever: every node is data, rendered as text nodes (app.ts). */
+export type Inline = { t: "text" | "code" | "b"; s: string } | { t: "a"; href: string; s: string };
+export type Block = { t: "h"; level: number; inline: Inline[] } | { t: "p"; inline: Inline[] } | { t: "ul" | "ol"; items: Inline[][] } | { t: "code"; lang: string; text: string };
+
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()[\]]+)/gi;
+/** `code`, **bold**, [text](http(s) url) and bare http(s) URLs; anything else (another scheme, HTML) stays text. */
+export function inline(text: string): Inline[] {
+  const out: Inline[] = [];
+  const push = (node: Inline) => {
+    const last = out.at(-1);
+    if (node.t === "text" && last?.t === "text") last.s += node.s;
+    else if (node.t !== "text" || node.s) out.push(node);
+  };
+  let at = 0;
+  for (const match of text.matchAll(INLINE)) {
+    push({ t: "text", s: text.slice(at, match.index) });
+    if (match[1]) push({ t: "code", s: match[1].slice(1, -1) });
+    else if (match[2]) push({ t: "b", s: match[2].slice(2, -2) });
+    else if (match[3]) push({ t: "a", href: match[4], s: match[3] });
+    else {
+      // A URL's trailing punctuation belongs to the sentence.
+      const url = match[5].replace(/[.,;:!?]+$/, "");
+      push({ t: "a", href: url, s: url });
+      push({ t: "text", s: match[5].slice(url.length) });
+    }
+    at = match.index! + match[0].length;
+  }
+  push({ t: "text", s: text.slice(at) });
+  return out;
+}
+
+/** Headings, lists, fenced code, paragraphs. */
+export function markdown(text: string): Block[] {
+  const blocks: Block[] = [];
+  const lines = text.split(/\r?\n/);
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) blocks.push({ t: "p", inline: inline(para.join("\n")) });
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^\s*```(\S*)/.exec(line);
+    if (fence) {
+      flush();
+      const body: string[] = [];
+      while (++i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i]);
+      blocks.push({ t: "code", lang: fence[1], text: body.join("\n") });
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    const item = /^\s*(?:([-*+])|\d+[.)])\s+(.*)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks.push({ t: "h", level: heading[1].length, inline: inline(heading[2]) });
+    } else if (item) {
+      flush();
+      const t = item[1] ? "ul" : "ol";
+      const last = blocks.at(-1);
+      if (last?.t === t) last.items.push(inline(item[2]));
+      else blocks.push({ t, items: [inline(item[2])] });
+    } else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+const STATUS_TONE: Record<string, Tone> = { done: "done", partial: "reported", blocked: "failed", failed: "failed", cancelled: "interrupted" };
+export type ReportView = { title: string; status: string; tone: Tone; ref?: string; order?: string; commit?: string; sections: Array<{ heading: string; blocks: Block[] }> };
+export function reportView(report: ReportArtifact): ReportView {
+  const ref = report.branch || report.commit ? `${report.branch ?? ""}${report.commit ? `@${report.commit.slice(0, 7)}` : ""}` : undefined;
+  return {
+    title: report.title, status: report.status, tone: STATUS_TONE[report.status] ?? "ready", ...(ref ? { ref } : {}), ...(report.re ? { order: humanId(report.re) } : {}),
+    ...(report.commit ? { commit: report.commit } : {}), sections: report.sections.map((section) => ({ heading: section.heading, blocks: markdown(section.text) })),
+  };
+}
+
+export type TimelineRow = {
+  icon: string; kind: TimelineArtifact["items"][number]["kind"]; id?: string; title: string; time: string;
+  chip?: { text: string; tone: "ok" | "block" | "warn" | "running" | "failed" }; fixes?: { label: string; index: number };
+  opens?: { report?: number; diff?: string };
+};
+const TIMELINE_ICON = { order: "📝", report: "📨", review: "🦉", question: "❓", answer: "💬", note: "📌" } as const;
+
+function verdictChip(item: TimelineArtifact["items"][number]): TimelineRow["chip"] {
+  const counts = [item.p0 ? `${item.p0}·P0` : "", item.p1 ? `${item.p1}·P1` : ""].filter(Boolean).join(" ");
+  if (item.verdict === "BLOCK" || item.p0 || item.p1) return { text: `✗ ${item.verdict === "BLOCK" ? "BLOCK" : item.verdict}${counts ? ` ${counts}` : ""}`, tone: "block" };
+  if (item.verdict === "OK" || item.verdict === "OK with notes") return { text: `✓ ${item.verdict}`, tone: "ok" };
+  if (item.verdict === "running" || item.verdict === "starting") return { text: "◉ reviewing", tone: "running" };
+  return item.verdict ? { text: `! ${item.verdict}`, tone: "failed" } : undefined;
+}
+
+/** The child's history: icons, verdict chips, `↻ fixes rv-N` linking an order to its review, what a tap opens. */
+export function timelineView(timeline: TimelineArtifact, now: number): TimelineRow[] {
+  return timeline.items.map((item, index) => {
+    const chip = item.kind === "review" ? verdictChip(item)
+      : item.kind === "report" && item.status ? { text: item.status, tone: item.status === "done" ? "ok" as const : item.status === "blocked" || item.status === "failed" ? "block" as const : "warn" as const } : undefined;
+    const target = item.fixes ? timeline.items.slice(0, index).findLastIndex((other) => other.kind === "review" && other.id === item.fixes) : -1;
+    const opens = item.kind === "report" ? { report: item.at, ...(item.commit ? { diff: item.commit } : {}) } : item.kind === "review" && item.commit ? { diff: item.commit } : undefined;
+    return {
+      icon: TIMELINE_ICON[item.kind], kind: item.kind, ...(item.id ? { id: item.id } : {}), title: item.title, time: clock(item.at, now),
+      ...(chip ? { chip } : {}), ...(item.fixes ? { fixes: { label: `↻ fixes ${item.fixes}`, index: target } } : {}), ...(opens ? { opens } : {}),
+    };
+  });
+}
+
+/** Telegram's BottomButton (`main`) and SecondaryButton for a view: the contextual action, the alternative; none elsewhere. */
+export type BottomButtons = { main?: { text: string; act: string }; secondary?: { text: string; act: string } };
+export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?: string }; commit?: string; reportAt?: number; fromReport?: boolean }): BottomButtons {
+  if (route.view === "report") {
+    if (ctx.gate) return { main: { text: "🦉 Review", act: "gate-review" }, secondary: { text: "Skip", act: "gate-skip" } };
+    return ctx.commit ? { main: { text: "View diff", act: "open-diff" } } : {};
+  }
+  if (route.view === "diff") {
+    const main = ctx.fromReport ? { text: "Back to report", act: "back" } : ctx.reportAt ? { text: "Open report", act: "open-report" } : undefined;
+    const secondary = ctx.gate && !ctx.fromReport ? { text: "🦉 Review", act: "gate-review" } : undefined;
+    return { ...(main ? { main } : {}), ...(secondary ? { secondary } : {}) };
+  }
+  return {};
+}
+
+/** A fetch on its way: queued → picked → building → ready (step 0-3), or why not. */
+export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline", message?: string): { text: string; done: boolean; error: boolean; step: number } {
+  if (status === "sending" || status === "queued") return { text: "Asking Pi…", done: false, error: false, step: 0 };
+  if (status === "picked") return { text: "Pi took it…", done: false, error: false, step: 1 };
+  if (status === "building") return { text: `Building the ${what}…`, done: false, error: false, step: 2 };
+  if (status === "done") return { text: "Ready", done: true, error: false, step: 3 };
+  const fallback: Partial<Record<Pending["status"], string>> = { expired: "Pi didn't answer in time.", unknown: "The relay lost it: try again.", failed: "Couldn't ask Pi.", error: "Pi couldn't build it." };
+  return { text: message || fallback[status] || "Not available.", done: true, error: true, step: 3 };
 }

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ACTION_EXPIRE_MS, snapshotKey, type ActionResultStatus, type QueuedAction, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { baseUrlProblem, debugLogsRequests, redact } from "./client.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
@@ -29,6 +29,8 @@ const DELETE_TIMEOUT_MS = 2_000;
 /** M2: the relay holds Pi's action poll this long (s); the request gives it 10 s more. */
 const ACTIONS_WAIT_SEC = 25;
 const ACTIONS_BACKOFF_MAX_MS = 30_000;
+/** M3: an artifact's upload (up to 1 MB). */
+const ARTIFACT_TIMEOUT_MS = 30_000;
 /** rv-43: an action runs only while this much of its 2 min is left (the relay expires it at 2 min). */
 const ACTION_RUN_MARGIN_MS = 5_000;
 
@@ -93,6 +95,9 @@ export const menuButton = (url: string) => ({ type: "web_app", text: "Flock", we
 /** The pinned card's keyboard: one web_app button (private chats allow them). */
 export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboard: [[{ text: "📊 dashboard", web_app: { url: sessionAppUrl(url, sessionId) } }]] });
 
+/** An action's outcome; M3 `artifact`: uploaded first, then the action is answered `done` with its id. */
+type Outcome = { status: ActionResultStatus; message: string; artifact?: object };
+
 export type PusherOptions = {
   /** `flock.telegram.miniApp.url`, no trailing slash. */
   url: string;
@@ -109,7 +114,7 @@ export type PusherOptions = {
   everyMs?: number;
   keepaliveMs?: number;
   /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
-  actions?: { run(action: QueuedAction): { status: ActionResultStatus; message: string }; waitSec?: number };
+  actions?: { run(action: QueuedAction, signal?: AbortSignal): Outcome | Promise<Outcome>; waitSec?: number };
 };
 
 export class MiniAppPusher {
@@ -182,11 +187,14 @@ export class MiniAppPusher {
         for (const action of actions) {
           // rv-43: its deadline on this clock (the relay's age at hand-out, never its clock), checked before each one.
           const late = Date.now() > receivedAt + ACTION_EXPIRE_MS - (action.ageMs ?? 0) - ACTION_RUN_MARGIN_MS;
-          const outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
-            : signal.aborted || !this.o.active() ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : this.o.actions!.run(action);
-          await this.request("POST", `/actions/${encodeURIComponent(action.id)}/result`, JSON.stringify(outcome), REQUEST_TIMEOUT_MS)
-            .catch((error) => this.fail(`action result failed: ${(error as Error).message}`));
-          if (outcome.status === "done" && !signal.aborted) this.pushNow();
+          const stopped = signal.aborted || !this.o.active();
+          // M3: a fetch says it is building (the app shows it) before the build, which may take a while.
+          if (!late && !stopped && action.kind === "fetch") await this.result(action.id, { status: "building", message: "" });
+          let outcome: Outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
+            : stopped ? { status: "rejected" as const, message: "this session stopped publishing to Telegram" } : await this.o.actions!.run(action, signal);
+          if (outcome.artifact) outcome = await this.upload(outcome.artifact);
+          await this.result(action.id, outcome);
+          if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();
         }
       } catch (error) {
         if (signal.aborted) break;
@@ -253,6 +261,24 @@ export class MiniAppPusher {
       this.fail(`push failed: ${(error as Error).message}`);
     } finally {
       this.pushing = false;
+    }
+  }
+
+  /** An action's result (or M3 progress), best effort: a failure is logged and lights the switch. */
+  private async result(actionId: string, outcome: { status: string; message: string }): Promise<void> {
+    await this.request("POST", `/actions/${encodeURIComponent(actionId)}/result`, JSON.stringify({ status: outcome.status, message: outcome.message }), REQUEST_TIMEOUT_MS)
+      .catch((error) => this.fail(`action result failed: ${(error as Error).message}`));
+  }
+
+  /** M3: an artifact to the relay (redacted at the door, as every body); `done` with its id, or why it couldn't go. */
+  private async upload(artifact: object): Promise<Outcome> {
+    const id = randomUUID();
+    try {
+      await this.request("PUT", `/artifacts/${id}`, JSON.stringify(artifact), ARTIFACT_TIMEOUT_MS);
+      return { status: "done", message: id };
+    } catch (error) {
+      const message = (error as Error).message;
+      return { status: "error", message: /HTTP 413/.test(message) ? "the artifact is over 1 MB" : `upload failed: ${message}` };
     }
   }
 

@@ -108,6 +108,20 @@ describe("Mini App snapshot (TG-7)", () => {
     assert.ok(build({ ...input, actions: false }).needsYou.every((item) => !item.action));
   });
 
+  it("M3: a review decision carries its child, commit and report's time; a child its latest report's time", () => {
+    const sha = "4f2a9c1e88d0b1a2c3d4e5f60718293a4b5c6d7e";
+    const reports = [
+      { v: 1 as const, ts: NOW - 9_000, kind: "report" as const, level: "info" as const, child: "web", text: "web reported done", commit: "0".repeat(40) },
+      { v: 1 as const, ts: NOW - 5_000, kind: "report" as const, level: "info" as const, child: "web", text: "web reported done again", commit: sha },
+      { v: 1 as const, ts: NOW - 1_000, kind: "report" as const, level: "info" as const, child: "web", text: "web reported partial" },
+    ];
+    const snapshot = build({ events: reports, actions: true, waiting: [{ ref: "review-3", kind: "gate" as const, text: "🙋 Review web · wo-2 · round 1?", since: NOW - 2_000, child: "web", commit: sha }] });
+    const gate = snapshot.needsYou.find((item) => item.kind === "review")!;
+    assert.deepEqual([gate.child, gate.commit, gate.reportAt], ["web", sha, NOW - 5_000], "the report of that commit");
+    assert.equal(snapshot.children.find((child) => child.name === "web")!.reportAt, NOW - 1_000, "its latest");
+    assert.equal(snapshot.children.find((child) => child.name === "api")!.reportAt, undefined);
+  });
+
   it("its key ignores the clock: the same flock 15 s later is no change; a new event is", () => {
     const first = build();
     const later = build({ now: NOW + SNAPSHOT_CLOCK_MS });

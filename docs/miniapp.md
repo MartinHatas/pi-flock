@@ -1,11 +1,12 @@
 # Telegram Mini App
 
-Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, each one's goal, switches, children and Feed, and a child's questions, reviews, order and branch. M2 acts: answer questions, approve launches, decide reviews, message the lead and order a child, with the TUI's own once-only paths (the first answer wins). It opens from the bot chat's **Flock** menu button and from the `📊 dashboard` button on each topic's pinned card. M3 adds diff, timeline and report views.
+Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, each one's goal, switches, children and Feed, and a child's questions, reviews, order and branch. M2 acts: answer questions, approve launches, decide reviews, message the lead and order a child, with the TUI's own once-only paths (the first answer wins). It opens from the bot chat's **Flock** menu button and from the `📊 dashboard` button on each topic's pinned card. M3 brings rich views, built on the laptop on demand: a report's **diff**, the **report** itself and a child's **timeline**, with Telegram's BottomButton and SecondaryButton for the context action (decide a review from its report).
 
 - [How it works](#how-it-works)
 - [Setup](#setup)
 - [Relay API v1](#relay-api-v1)
 - [Actions (M2)](#actions-m2)
+- [Artifacts (M3)](#artifacts-m3)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -165,6 +166,63 @@ A POST the relay may have taken but whose answer the phone lost reads "it may no
 - The relay's `userId` must be the user this session's pairing was made with (else `rejected`), and the pairing must still hold.
 - After an action that did something, the snapshot goes at once, past the 2 s throttle.
 
+## Artifacts (M3)
+
+Diffs, reports and timelines stay on the laptop (size, sensitivity): the snapshot only points at them. The app asks with a `fetch` action; Pi checks it against its own records, builds the artifact, uploads it through the redaction door, and answers the action `done` with the artifact's id; the app then GETs it. Backwards compatible: one new action kind, two new paths, one progress status.
+
+### The fetch action
+
+`POST /api/v1/app/sessions/:sessionId/actions` (as in [M2](#actions-m2): initData ≤ 1 h, idempotent ids, 30 a minute, online only) with
+
+```json
+{ "id": "<uuid>", "kind": "fetch", "what": "diff" | "report" | "timeline", "child": "<name>", "commit": "<hex, 7-40>", "eventAt": <ms> }
+```
+
+`diff` needs `commit` (a report's, from the snapshot: `children[].commit`, a review card's `needsYou[].commit`, a timeline item's); `report` needs `eventAt` (the report's event time: `children[].reportAt`, `needsYou[].reportAt`, a Feed report line's `at`, a timeline item's); `timeline` needs only `child`. Anything else is `400`.
+
+Status: `queued` → `picked` → **`building`** (Pi posts it as progress before the build) → `done` with `message` = the artifact id, or `rejected` with why: `unknown child: x`, `commit unknown: 0a1b2c3 isn't one of api's reports`, `report unknown: it is no longer in the session's event log`, `checkout is gone: …`, `the artifact is over 1 MB`.
+
+### Pi side
+
+- The child must be this session's (running, or in its name registry). A diff's commit must be one of that child's reports (the event log's parsed `commit`) or reviews; Pi then uses its own whole sha, never the app's text. A report must be one of its events in the log.
+- **Diff:** `report-diff.ts`'s hardened git (execFile, no shell, no textconv, external diff, fsmonitor or system config, 15 s timeout) in the child's own checkout (a closed child's from its loadout; the lead's repo only for a child with no record), from the merge-base with the default branch; parsed into files, hunks and lines; at most about 900 kB of lines (30 000 lines, each cut at 2000 characters), else `truncated` with a note; over 1.5 MB of git output, the stat only (`diff too large (stat only)`).
+- **Report:** the report's body from the event log, cut into its sections (the `Status:` … `Open questions:` labels and its `#` headings), with its status, order, branch and commit.
+- **Timeline:** the child's events from the log (orders, reports, the last event of each review, questions, answers, the rest as notes), with each review's verdict and counts from reviews.json, and each order's `fixes` from its ledger.
+- The artifact is uploaded through `redactForRelay()`, the one door every body passes: credentials and tokens in diff lines are redacted line by line (no line is dropped, the structure stays); absolute paths are reduced as anywhere (diff paths are repo-relative already).
+- Nothing runs after `off`, a reload, a quit or a revoke: a build under way is aborted with the poll, and its result is `rejected`.
+
+### Relay
+
+| Request | Response |
+| --- | --- |
+| `PUT /api/v1/pi/sessions/:sessionId/artifacts/:artifactId` (bearer, `content-type: application/json`, ≤ 1 MB) | `204`; `400` not JSON; `401`; `413` over 1 MB; `415` not JSON by its type. |
+| `GET /api/v1/app/sessions/:sessionId/artifacts/:artifactId` (initData, 24 h) | `200` the artifact; `404` unknown or expired. |
+| `POST …/actions/:actionId/result` | Also takes `{ "status": "building" }`: progress before the result (ignored after it). |
+
+`artifactId` is a UUID (`^[A-Za-z0-9-]{8,64}$`). Artifacts are kept in memory for 10 min, at most 20 MB in all (the oldest go first), and go with their session. After a `404` the app fetches it again with a new action, once.
+
+### Artifact JSON
+
+Shared types in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts) (`DiffArtifact`, `ReportArtifact`, `TimelineArtifact`):
+
+```jsonc
+{ "kind": "diff", "child": "api", "commit": "79e94d4d…", "base": "main",
+  "stat": [{ "file": "src/odds.ts", "added": 8, "removed": 4 }, { "file": "logo.png", "added": 0, "removed": 0, "binary": true }],
+  "files": [{ "file": "src/odds.ts", "hunks": [{ "header": "@@ -1,10 +1,14 @@", "lines": [{ "t": "-", "s": "…" }, { "t": "+", "s": "…" }, { "t": " ", "s": "…" }] }] },
+            { "file": "logo.png", "hunks": [], "binary": true }],
+  "truncated": true, "note": "diff too large: the first lines only" }          // truncated and note only when cut
+
+{ "kind": "report", "child": "api", "at": 1797…, "title": "api ✓ reported done on order 3 · feat/TG-7@79e94d4", "status": "done",
+  "re": "wo-3", "branch": "feat/TG-7", "commit": "79e94d4d…",
+  "sections": [{ "heading": "Status", "text": "done" }, { "heading": "Changes", "text": "…markdown…" }] }
+
+{ "kind": "timeline", "child": "api", "items": [
+  { "at": 1797…, "kind": "order", "id": "wo-2", "title": "api ← lead: order 2 · Fix rv-1's findings", "fixes": "rv-1" },
+  { "at": 1797…, "kind": "report", "id": "wo-2", "title": "…", "status": "done", "commit": "79e94d4d…" },
+  { "at": 1797…, "kind": "review", "id": "rv-1", "title": "…", "verdict": "BLOCK", "p0": 1, "p1": 2, "commit": "79e94d4d…" },
+  { "at": 1797…, "kind": "note", "title": "api ○ closed by you" } ] }        // kind: order | report | review | question | answer | note
+```
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -208,6 +266,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
   - `needsYou[].since`: when it started waiting (ms): the question's event, or the dialog's opening.
   - `children[].canOrder`: the app may send it an order (a running child, not a gate reviewer).
   - `lead.busy`: the lead is in a turn, so a message steers it; idle, it starts a new turn.
+- M3, optional too: `children[].reportAt` (its latest report's event time, to fetch it) and, on a review decision, `needsYou[].child`, `commit` and `reportAt` (the commit up for review and its report).
 - What never goes: secrets, environment, file contents, report bodies (only the Feed's line), local paths. Every text is one plain line (no ANSI), redacted, then cut to 300 characters (so a cut never leaves half a credential). rv-43: and every body Pi sends the relay (the snapshot, an action's result, any field to come) passes one door, `redactForRelay()` in the pusher's HTTP call, which cuts the bot token and the relay secret out by value and redacts every string, uncut, before the relay may cut it (`pi-extension/telegram/snapshot-redact.ts`):
   - **Assignments:** `NAME=value`, `NAME: value`, `"name": "value"`, `--name value` where NAME contains KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD, AUTH, CREDENTIAL, PRIVATE, SESSION, COOKIE or BEARER (any case): the value becomes `‹redacted›`.
   - **Known shapes anywhere:** `sk-…`, Stripe `sk_/rk_/pk_live|test_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `xox?-`, `AKIA…`/`ASIA…`, JWTs, PEM private key blocks, Telegram bot tokens, `Bearer …`, `scheme://user:pass@`, 64+ hex, and runs of 32+ base64-ish characters mixing upper case, lower case and digits. The known bot token and relay secret are cut out by value too.
@@ -231,6 +290,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | An action replayed or doubled (M2) | The app's `id` is the idempotency key: the same id is queued once, and its first result counts; the app's Retry of a POST whose answer was lost sends the same id and body. An action past its 2 min is neither handed out by the relay nor run by Pi (its own clock, a 5 s margin): it expires instead of running late. |
 | Too many actions, or huge ones (M2) | 30 a minute per user, texts ≤ 4000, bodies ≤ 16 KB; only while the session is online (`409` otherwise). |
 | An action does more than the TUI would (M2) | It goes through the same RemoteActions as Telegram's input, with TG-5's fences: only while publishing, only under the session's pairing, the first answer wins, nothing runs after `off`, a reload, a quit or a revoke, and the user's text is made inert (`[orchestrator …` and `__SUBAGENT_DONE_` can't pass for flock's own). |
+| What an artifact could leak (M3) | Built only for this session's own children, commits of their own reports and reports in its own log (Pi never runs git on a sha the app made up), with the hardened git; uploaded through `redactForRelay()` like every body (credentials redacted per diff line, local paths reduced); kept 10 min in memory, 20 MB at most, read with initData only. |
 | Destructive taps (M2) | Declining a launch, skipping a review and stopping the lead ask first (`showConfirm`). |
 
 ## The app
@@ -251,7 +311,20 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Compose sheet:** a bottom sheet with the question for context, a text box (counter, 4000 at most), Telegram's MainButton as `Send answer` / `Steer` / `Start a turn` / `Send order` (its own buttons where Telegram has none), Back or Cancel to close.
 - **Telegram:** `ready()`, `expand()`, full screen on phones (Bot API 8.0+), theme params as CSS variables, header and background colours, safe-area insets, the native **Back** button, MainButton/SecondaryButton, `showConfirm`, HapticFeedback, and CloudStorage for the last tab and session (Bot API 6.9+, else `localStorage`); each behind `isVersionAtLeast`.
 - **States:** skeletons while loading, empty states, no connection (last data kept, retrying, actions off and why), Pi offline (`💤 Pi is offline since 1 h ago · actions are off until it's back`, buttons disabled), a session that ended, and outside Telegram or with initData over 24 h old (`🔒 Open this from Telegram`). A dot at the top right says `live` (stream), `polling` or `offline`; `↻` refreshes.
-- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 37 KB minified (13 KB gzip), `app.css` 19 KB (5 KB gzip).
+- **Rendering:** plain TypeScript (no framework): each render builds the view as DOM and morphs it into the page by keys, so focus, scroll and transitions survive live updates; one delegated handler runs every control. `app.js` is 55 KB minified (19 KB gzip), `app.css` 24 KB (6 KB gzip).
+
+### M3 views
+
+| Review card | Report | Diff | Diff (dark) | Timeline |
+| --- | --- | --- | --- | --- |
+| ![Gate card](img/miniapp-m3-1-gate-card-light.jpg) | ![Report](img/miniapp-m3-3-report-light.jpg) | ![Diff](img/miniapp-m3-4-diff-light.jpg) | ![Diff dark](img/miniapp-m3-5-diff-file-dark.jpg) | ![Timeline](img/miniapp-m3-6-timeline-light.jpg) |
+
+- **Review card** (Needs you, a session): `🧾 View diff` and `📨 Report` beside `🦉 Review` / `Skip` / `👔 Lead decides`, to decide with the change in view.
+- **Report:** the report's title, a status chip, `branch@commit` and its order; its sections in a safe markdown subset (headings, lists, `code`, code blocks, **bold**, links; no HTML ever: every text is a text node, and links are `http(s)` only and open through `Telegram.WebApp.openLink`). The BottomButton is the view's action: `🦉 Review` with `Skip` as the SecondaryButton while the child waits on a review decision, else `View diff` when the report has a commit.
+- **Diff:** a summary (`+540 −5 · 6 files`), the files with their +/− bars (tap to jump), then each file with a sticky header (tap to fold) and its unified lines on theme-aware added/removed backgrounds; binary files noted; a file over 400 lines starts collapsed (`Large file: show its 522 lines`); over 2000 lines in all, `Show more`; a banner when Pi cut it. `↩ Wrap` and `A−`/`A+` (10–18 px) are remembered in CloudStorage. BottomButton `Back to report` (from a report) or `Open report`; `🦉 Review` as the SecondaryButton during a review decision.
+- **Timeline** (a child's second segment, beside **Overview**): its orders, reports, reviews (`✗ BLOCK 1·P0 2·P1`, `✓ OK`), questions and answers on a vertical line; `↻ fixes rv-1` jumps to the review an order fixes; `📨 Report` and `🧾 Diff` open them. A closed child keeps its timeline.
+- **Entry points:** the child's Overview (`📨 Latest report`, `🧾 View diff`), Feed report lines (they open the report), the review card's links, the timeline, and deep links: `?session=<id>&child=<name>&view=diff&commit=<sha>`, `…&view=report&at=<ms>`, `…&view=timeline`; Back walks the stack.
+- **Loading and errors:** a fetch shows its steps (`Asked` → `Pi took it` → `Building` → `Ready`) over a skeleton; a refusal or failure says why (`checkout is gone: …`, `commit unknown: …`, `diff too large (stat only)` as a banner) with `Try again`; an offline session or no connection says it can't be fetched now. Fetched diffs and reports are kept in the app for 30 min, a timeline for a minute.
 
 ## Files
 
@@ -261,7 +334,8 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/initdata.ts` | Third-party `initData` verification, the pinned key. |
 | `miniapp/relay/server.ts` | The relay: routes, auth, store, limits, SSE, static files, headers, log. |
 | `miniapp/relay/main.ts` | Its entry point (env). |
-| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
+| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
+| `pi-extension/subagents/miniapp-artifacts.ts` | M3: `buildArtifact` (checked against Pi's own records), `parseUnifiedDiff`, `parseNumstat`, `reportSections`, the timeline. |
 | `miniapp/build.mjs` | esbuild: `dist/web/` and `dist/relay.mjs` (Node ≥ 20). `npm run build:miniapp`. |
 | `pi-extension/subagents/miniapp-snapshot.ts` | Builds the Snapshot from the panel's rows, the goal and the event log, and scrubs it. |
 | `pi-extension/telegram/snapshot-redact.ts` | `redactText` (credentials, local paths), `redactSnapshot` (every string of a snapshot) and `redactForRelay` (the door: every body Pi sends the relay). |

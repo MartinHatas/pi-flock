@@ -90,6 +90,7 @@ import {
   restoreUserQuestions,
   restoreReply,
   settleHandoffs,
+  childOrders,
 } from "./orders.ts";
 
 import {
@@ -117,7 +118,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
+import { abortReviews, childReviews, forgetReviewStores, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, loadEvents, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
@@ -129,6 +130,7 @@ import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
 import { NOT_OPEN } from "../telegram/publisher.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
+import { buildArtifact } from "./miniapp-artifacts.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -287,6 +289,24 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
     snapshot: () => miniAppSnapshot?.(ctx),
+    // TG-7 M3: a diff, report or timeline for the Mini App, from this session's own records only.
+    artifact: (spec, signal) => {
+      const sessionDir = ctx.sessionManager.getSessionDir?.();
+      const registryDir = sessionDir ? getArtifactDir(sessionDir, sessionId) : undefined;
+      const running = (child: string) => [...runningSubagents.values()].find((item) => item.name === child && !item.review);
+      return buildArtifact(spec, {
+        events: flockEvents(),
+        known: (child) => !!running(child) || registryNames(ctx).includes(child),
+        // TG-6/rv-38: its own checkout (a closed one's from its loadout); the lead's repo only for a child with no record.
+        checkout: (child) => childCheckout(child, registryDir) ?? ctx.cwd ?? process.cwd(),
+        reviews: (child) => childReviews(registryDir, child),
+        orders: (child) => {
+          const live = running(child);
+          const sessionFile = live?.sessionFile ?? (registryDir ? readNameRegistry(registryDir)[child]?.sessionFile : undefined);
+          return live ? childOrders(live) : typeof sessionFile === "string" ? childOrders({ sessionFile }) : undefined;
+        },
+      }, { signal });
+    },
     choices: (ref) => miniAppItems?.choices(ref),
     settled: (ref) => miniAppItems?.settled(ref),
   };
@@ -336,7 +356,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   /** Launches and reopens skip the preview: the lead's own switch, or in a child the lead's current mode (P1-7). */
   const launchAutoSpawn = () => (process.env.PI_SUBAGENT_SESSION ? leadAutoSpawn() : autoSpawn && isOrchestrating());
   /** TG-6: launch approvals, review decisions and the lead's own questions waiting for you now, by ref (TG-7: and what they ask). */
-  const waitingOnYou = new Map<string, { kind: "approval" | "gate" | "lead"; text: string; since: number; options?: string[] }>();
+  const waitingOnYou = new Map<string, { kind: "approval" | "gate" | "lead"; text: string; since: number; options?: string[]; child?: string; commit?: string }>();
   /** TG-7 M2: how the last dialogs and lead questions ended, by ref (the app's `already answered: …`); the newest 200. */
   const settledRefs = new Map<string, string>();
   const noteSettled = (ref: string, text: string) => {
@@ -378,7 +398,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
     });
     setDialogTap({
-      open: (kind, ref, text) => { waitingOnYou.set(ref, { kind, text, since: Date.now() }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
+      open: (kind, ref, text, about) => { waitingOnYou.set(ref, { kind, text, since: Date.now(), ...about }); telegramOut.ask(kind, ref, text); pushTopicState(); updateWidget(); },
       done: (ref, text) => { waitingOnYou.delete(ref); noteSettled(ref, text); telegramOut.done(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.

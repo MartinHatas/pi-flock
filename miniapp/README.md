@@ -32,6 +32,12 @@ No new variables and no new storage: rebuild the image from the new tag and rest
 above that, the defaults are) and `POST /api/v1/pi/sessions/:id/actions/:actionId/result`. Until the relay is upgraded,
 a new pi keeps the app read-only (its action poll gets 404 and stops quietly).
 
+## Upgrading to M3 (artifacts)
+
+No new variables: rebuild and restart. New routes: `PUT /api/v1/pi/sessions/:id/artifacts/:artifactId` (Pi, up to 1 MB)
+and `GET /api/v1/app/sessions/:id/artifacts/:artifactId` (the app). Artifacts live in memory, 10 min, 20 MB at most:
+budget about 20 MB more memory for the container. Traefik's default body size is fine for 1 MB uploads.
+
 ## Compose and Traefik
 
 [`compose.example.yml`](compose.example.yml) runs it at `https://flock.hat.monster` behind Traefik with Let's Encrypt.
