@@ -169,6 +169,10 @@ export class MiniAppPusher {
   private pushedOnce = false;
   /** M2: aborts the action poll under way; set while it runs. */
   private polling?: AbortController;
+  /** wo-18: bumped by stop(): a push started before it never goes out after it. */
+  private generation = 0;
+  /** wo-18: the push under way, if any: remove() waits for it, so its DELETE comes last. */
+  private inflight?: Promise<void>;
 
   constructor(options: PusherOptions) {
     this.o = options;
@@ -182,7 +186,7 @@ export class MiniAppPusher {
   /** Publishing started: push now, then keep it online. */
   start(): void {
     clearInterval(this.keepalive);
-    this.keepalive = setInterval(() => void this.flush(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
+    this.keepalive = setInterval(() => this.push(true), this.o.keepaliveMs ?? KEEPALIVE_MS);
     this.keepalive.unref?.();
     this.changed();
     if (this.o.actions && !this.polling) void this.pollActions((this.polling = new AbortController()));
@@ -190,6 +194,7 @@ export class MiniAppPusher {
 
   /** Off, a reload, a changed pairing: no more pushes (the relay shows it offline after 90 s), no more actions. */
   stop(): void {
+    this.generation++;
     clearInterval(this.keepalive);
     clearTimeout(this.trailing);
     this.keepalive = this.trailing = undefined;
@@ -259,7 +264,15 @@ export class MiniAppPusher {
       this.trailing.unref?.();
       return;
     }
-    void this.flush(false);
+    this.push(false);
+  }
+
+  /** A flush, tracked while it runs (remove() waits for it). */
+  private push(keepalive: boolean): void {
+    const run = this.flush(keepalive).finally(() => {
+      if (this.inflight === run) this.inflight = undefined;
+    });
+    this.inflight = run;
   }
 
   /**
@@ -270,9 +283,10 @@ export class MiniAppPusher {
     if (!this.o.active() || this.pushing) return;
     let body: string;
     let key: string;
+    const generation = this.generation;
     const secrets = await this.doorSecrets();
-    // Read while another flush may have started: only one at a time.
-    if (!this.o.active() || this.pushing) return;
+    // Read while another flush may have started (only one at a time), or the pusher stopped (a quit: nothing after it).
+    if (!this.o.active() || this.pushing || generation !== this.generation) return;
     try {
       const snapshot = this.o.build(secrets);
       if (!snapshot) return;
@@ -325,6 +339,8 @@ export class MiniAppPusher {
   /** A real quit: stop, then DELETE this session from the relay (one try, at most 2 s) if it was ever pushed. */
   async remove(): Promise<void> {
     this.stop();
+    // A push already sent finishes first (and counts as pushed); one not sent yet is dropped (stop()).
+    await this.inflight;
     if (!this.pushedOnce) return;
     try {
       await this.request("DELETE", "", undefined, DELETE_TIMEOUT_MS);

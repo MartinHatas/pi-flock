@@ -478,3 +478,12 @@ ol.md-list { list-style: decimal; }
 .chip-form { display: grid; gap: 6px; margin-bottom: 6px; }
 .field-label { font-size: 13px; font-weight: 600; color: var(--hint); }
 .field { width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--sep); background: var(--bg); color: var(--text); font: inherit; }
+
+/* MA-5: closing a child: on its screen, and on its row in the Children list (the outcome under the row). */
+.rows li.closable { display: flex; flex-wrap: wrap; align-items: center; }
+.rows li.closable .row { flex: 1; min-width: 0; }
+.row-close { flex: none; margin: 0 12px 0 4px; min-height: 36px; }
+.row-outcome { flex-basis: 100%; padding: 0 12px 10px 0; }
+.close-row { display: grid; gap: 4px; margin: 4px 0 16px; }
+.close-row .hint { margin: 0; text-align: center; }
+.danger-text { color: var(--danger); }

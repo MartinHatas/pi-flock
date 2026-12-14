@@ -872,14 +872,14 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
  * orchestrator per turn via `.reports/`. Return a display-only note (no turn,
  * no repeated summary) for that exit; undefined for every other result.
  */
-export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent">, result: SubagentResult) {
+export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" | "persistent"> & Partial<Pick<RunningSubagent, "closedFrom">>, result: SubagentResult) {
   const closed = running.persistent && !result.error &&
     (result.errorMessage === PANE_CLOSED || (result.exitCode === 0 && !result.errorMessage));
   if (!closed) return undefined;
   return {
     message: {
       customType: "subagent_result",
-      content: `Sub-agent "${running.name}" closed by the user`,
+      content: `Sub-agent "${running.name}" ${running.closedFrom ? `closed from ${running.closedFrom}` : "closed by the user"}`,
       display: true,
       details: {
         name: running.name,
@@ -889,6 +889,7 @@ export function userClosedNote(running: Pick<RunningSubagent, "name" | "agent" |
         sessionFile: result.sessionFile,
         ...(result.sessionId ? { sessionId: result.sessionId } : {}),
         closed: true,
+        ...(running.closedFrom ? { closedFrom: running.closedFrom } : {}),
       },
     },
     options: { triggerTurn: false },

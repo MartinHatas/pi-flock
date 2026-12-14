@@ -158,8 +158,17 @@ export class DraftStore {
     this.store.load(key);
   }
 
-  /** A change (none: cleared). */
-  set(key: string, set: DraftSet | undefined): void {
-    this.store.set(key, set);
+  /** A change (none: cleared); refused (false) on a fresh device until Telegram's storage has answered (wo-18). */
+  set(key: string, set: DraftSet | undefined): boolean {
+    return this.store.set(key, set);
+  }
+
+  /** May it be edited now (wo-18; synced.ts ready). */
+  ready(key: string): boolean {
+    return this.store.ready(key);
+  }
+
+  retry(key: string): void {
+    this.store.retry(key);
   }
 }

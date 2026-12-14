@@ -170,7 +170,7 @@ describe("rv-48: no cloud write before a cloud read, the chip's own status, the 
     assert.equal(chipSendKey("s1", { kind: "steer", text: "x" }), "s1:steer");
     assert.equal(chipSendKey("s1", { kind: "steer", text: "x" }, "api"), "s1:steer:api");
     assert.equal(chipSendKey("s1", { kind: "order", child: "api", text: "x" }, "api"), "s1:order:api");
-    assert.deepEqual(barKeys("s1", { kind: "order", child: "api" }), ["s1:order:api", "s1:steer:api", "s1:stop"]);
+    assert.deepEqual(barKeys("s1", { kind: "order", child: "api" }), ["s1:order:api", "s1:steer:api", "s1:close:api", "s1:stop"]);
     assert.deepEqual(barKeys("s1", { kind: "steer" }), ["s1:steer", "s1:stop"]);
     const { pendingView } = await import("../miniapp/web/model.ts");
     assert.equal(pendingView({ id: "a", key: "s1:steer:api", said: "x", status: "failed", at: 0 }).retry, true);
@@ -193,5 +193,66 @@ describe("rv-48: no cloud write before a cloud read, the chip's own status, the 
     const close = source.slice(source.indexOf("function closeSheet("), source.indexOf("function buildSheet("));
     assert.match(open, /root\.inert = true/);
     assert.match(close, /root\.inert = false/);
+  });
+});
+
+describe("wo-18: a fresh device (no copy of its own) edits nothing until Telegram's storage has answered", () => {
+  const T = Date.UTC(2026, 11, 16, 9, 0);
+  function flaky() {
+    const cloud = new Map<string, string>();
+    const local = new Map<string, string>();
+    const io = { readFails: true, writes: 0 };
+    return {
+      io, cloud, local,
+      cloudApi: {
+        getItem: (key: string, cb: (error: unknown, value?: string) => void) => (io.readFails ? cb("NETWORK_ERROR") : cb(null, cloud.get(key) ?? "")),
+        setItem: (key: string, value: string, cb?: (error: unknown) => void) => (io.writes++, cloud.set(key, value), cb?.(null)),
+        removeItem: (key: string, cb?: (error: unknown) => void) => (io.writes++, cloud.delete(key), cb?.(null)),
+      },
+      localApi: { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => void local.set(key, value), removeItem: (key: string) => void local.delete(key) },
+    };
+  }
+
+  it("chips: a failed first read refuses the edit (read-only, waiting, Retry); after a good read the edit goes; Telegram's set untouched until then", () => {
+    const s = flaky();
+    const custom = { ...defaultChips(T), savedAt: T, chips: [{ id: "mine", label: "Deploy staging", text: "Deploy staging now.", target: "lead" as const }] };
+    s.cloud.set("flock_chips", encodeChips(custom));
+    const store = new ChipStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 1, changed: () => {} });
+    store.load();
+    assert.equal(store.ready(), false);
+    assert.equal(store.set({ ...store.get(), sendNow: true, savedAt: T + 1 }), false, "refused");
+    assert.match(store.note() ?? "", /Waiting for Telegram storage/);
+    assert.equal(store.get().sendNow, false);
+    assert.deepEqual([s.io.writes, s.local.has("flock_chips")], [0, false], "nothing written anywhere");
+    assert.equal(decodeChips(s.cloud.get("flock_chips"))?.chips[0].id, "mine");
+    s.io.readFails = false;
+    store.retry();
+    assert.equal(store.ready(), true);
+    assert.equal(store.get().chips[0].id, "mine", "Telegram's set, now on this device");
+    assert.equal(store.set({ ...store.get(), sendNow: true, savedAt: T + 2 }), true);
+    assert.deepEqual([decodeChips(s.cloud.get("flock_chips"))?.chips[0].id, decodeChips(s.cloud.get("flock_chips"))?.sendNow], ["mine", true]);
+  });
+
+  it("drafts the same; a device that has its own copy keeps editing while Telegram is away", async () => {
+    const { DraftStore, draftsKey, upsertDraft, decodeDrafts, encodeDrafts } = await import("../miniapp/web/comments.ts");
+    const s = flaky();
+    const key = draftsKey("lead-1", "api", "4f2a9c1e88d0b1a2");
+    const note = (n: string, anchor: string) => ({ file: "a.ts", line: 1, t: "+" as const, quote: "x", note: n, anchor });
+    s.cloud.set(key, encodeDrafts(upsertDraft(undefined, note("theirs", "n1"), T))!);
+    const fresh = new DraftStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 1, changed: () => {} });
+    fresh.load(key);
+    assert.equal(fresh.ready(key), false);
+    assert.equal(fresh.set(key, upsertDraft(undefined, note("mine", "n2"), T + 1)), false);
+    assert.equal(s.io.writes, 0);
+    s.io.readFails = false;
+    fresh.retry(key);
+    assert.equal(fresh.set(key, upsertDraft(fresh.get(key), note("mine", "n2"), T + 1)), true);
+    assert.deepEqual(decodeDrafts(s.cloud.get(key), T + 1)?.comments.map((item) => item.note), ["theirs", "mine"]);
+    // Its own copy: edits go on while Telegram is away (rv-48's rule).
+    s.io.readFails = true;
+    const known = new DraftStore({ cloud: s.cloudApi, local: s.localApi, now: () => T + 2, changed: () => {} });
+    known.load(key);
+    assert.equal(known.ready(key), true);
+    assert.equal(known.set(key, upsertDraft(known.get(key), note("more", "n3"), T + 2)), true);
   });
 });

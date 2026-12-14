@@ -105,6 +105,7 @@ import {
   FOCUS_KEYS,
   orderedChildRows,
   childWidgetState,
+  childRows,
   WIDGET_PHASE,
   dashboardView,
   panelStateAt,
@@ -1370,8 +1371,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // The pane watcher sees the pane vanish and reports the close as usual.
     close: (ctx, name) => {
       const child = findChild(ctx, name);
-      if (!child) return;
-      try { closeSurface(child.surface); } catch { ctx.ui.notify(prefixed(QUACK.ghost, `Pane ${child.surface} is no longer available`), "warning"); }
+      if (!child) return `${name} isn't running`;
+      try {
+        closeSurface(child.surface);
+        return undefined;
+      } catch {
+        const text = `Pane ${child.surface} is no longer available`;
+        ctx.ui.notify(prefixed(QUACK.ghost, text), "warning");
+        return text;
+      }
     },
     leftBehind: (name) => {
       const child = [...runningSubagents.values()].find((item) => item.name === name);
@@ -1571,6 +1579,24 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const failed = flockHost.message(ctx, child, "order", text, undefined, meta);
       if (failed) throw new Error(failed);
       ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${meta ? `${meta.comments} diff comment${meta.comments === 1 ? "" : "s"}` : oneLine(text).slice(0, 100)}`, "info");
+      return undefined;
+    },
+    // MA-5: the app's close, the TUI's own (dashboard `c`): refused while the child works, asks, waits for a launch
+    // approval, or has a review running. Its close note and Feed line say it came from the Mini App.
+    close: (name) => {
+      const child = [...runningSubagents.values()].find((item) => item.name === name && !item.review);
+      if (!child) return `${name} isn't running: nothing to close.`;
+      const [row] = childRows([child], live.childPhases, Date.now());
+      // In a turn (its pane says working, stalled or not), asking, or waiting for a launch approval: busy.
+      if (live.childPhases.get(child.surface) === "working" || ["starting", "active", "working", "stalled", "asking", "approval"].includes(row.state)) return "busy: ask the lead or stop it first";
+      if (row.review && (row.review.phase === "reviewing" || row.review.phase === "fixing")) return "a review is running";
+      child.closedFrom = "the Mini App";
+      const failed = flockHost.close(ctx, name);
+      if (failed) {
+        delete child.closedFrom;
+        throw new Error(failed);
+      }
+      ctx.ui.notify(`↪ from the Mini App → ${name}: closing`, "info");
       return undefined;
     },
     answer: (ref, value) => {

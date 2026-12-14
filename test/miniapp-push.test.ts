@@ -118,20 +118,36 @@ describe("Mini App push (TG-7)", () => {
     });
 
     it("nothing while not publishing; DELETE at quit only once pushed", async () => {
+      // Event driven (wo-18): no keepalive or wall-clock margins; remove() waits for a push on its way, so the DELETE comes after it.
       let active = false;
-      const { pusher: p } = pusher({ active: () => active, keepaliveMs: 100 });
+      const { pusher: p } = pusher({ active: () => active });
       p.start();
       p.changed();
-      await sleep(300);
       await p.remove();
       assert.deepEqual(pi(), []);
       active = true;
       p.start();
-      await until(() => pi().length === 1, 3_000, "push");
+      // The push itself, done (no polling, no margin).
+      await (p as any).inflight;
       await p.remove();
       assert.deepEqual(pi(), ["PUT /api/v1/pi/sessions/:sessionId 204", "DELETE /api/v1/pi/sessions/:sessionId 204"]);
-      await sleep(250);
-      assert.equal(pi().length, 2, "no keepalive after remove");
+      assert.equal((p as any).keepalive, undefined, "no keepalive after remove");
+    });
+
+    it("a push on its way at quit never lands after the DELETE (it is dropped, or waited for)", async () => {
+      let release!: () => void;
+      let held = false;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { pusher: p, set } = pusher({ everyMs: 0, secret: async () => (held ? (await gate, SECRET) : SECRET) });
+      p.start();
+      await until(() => pi().length === 1, 3_000, "the first push");
+      held = true;
+      set(snapshot(1));
+      p.changed();
+      const removing = p.remove();
+      release();
+      await removing;
+      assert.deepEqual(pi(), ["PUT /api/v1/pi/sessions/:sessionId 204", "DELETE /api/v1/pi/sessions/:sessionId 204"]);
     });
 
     it("errors never throw: redacted, logged once, the switch's error colour until the next success", async () => {

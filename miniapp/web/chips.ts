@@ -139,8 +139,18 @@ export class ChipStore {
     this.store.load(CHIPS_KEY);
   }
 
-  set(next: ChipSet): void {
-    this.store.set(CHIPS_KEY, next);
+  /** Refused (false) on a fresh device until Telegram's storage has answered (wo-18). */
+  set(next: ChipSet): boolean {
+    return this.store.set(CHIPS_KEY, next);
+  }
+
+  /** May the chips be edited now (wo-18; synced.ts ready). */
+  ready(): boolean {
+    return this.store.ready(CHIPS_KEY);
+  }
+
+  retry(): void {
+    this.store.retry(CHIPS_KEY);
   }
 }
 
@@ -152,7 +162,7 @@ export const chipSendKey = (sessionId: string, body: { kind: "steer"; text: stri
   body.kind === "order" ? `${sessionId}:order:${body.child}` : child ? `${sessionId}:steer:${child}` : `${sessionId}:steer`;
 /** The sends a compose bar shows the outcome of, newest first: its own, a chip's about the child, the lead's stop. */
 export const barKeys = (sessionId: string, target: { kind: "steer" } | { kind: "order"; child: string }) =>
-  target.kind === "order" ? [`${sessionId}:order:${target.child}`, `${sessionId}:steer:${target.child}`, `${sessionId}:stop`] : [`${sessionId}:steer`, `${sessionId}:stop`];
+  target.kind === "order" ? [`${sessionId}:order:${target.child}`, `${sessionId}:steer:${target.child}`, `${sessionId}:close:${target.child}`, `${sessionId}:stop`] : [`${sessionId}:steer`, `${sessionId}:stop`];
 
 /** rv-48: the send confirm, within Telegram's 256 characters: the chip and its recipient first (both cut if they must be), then as much of the text as fits. */
 export function chipConfirmText(said: string, to: string, text: string): string {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Mini App (MA-5): close a child from the phone: `Close` on its screen and its Children row, after a confirm that warns when its branch isn't merged; Pi closes it the TUI's way (dashboard `c`: pane and session; the worktree stays), refusing a busy child (`busy: ask the lead or stop it first`) and one with a review running; the Feed says `<child> ○ closed from the Mini App`. New relay action kind `close` (redeploy the relay).
+- Mini App: a device with no copy of its own changes no chips or drafts until Telegram's storage has answered once (`Waiting for Telegram storage…`, Retry).
+- The relay pusher: a push under way at a quit is waited for (or dropped if not sent yet), so the DELETE always comes last; `test/miniapp-push.test.ts` made event-driven.
+
 - Mini App (MA-4): quick actions, chips above the message box that send plain text through the existing steer and order (no new powers): the session's `Merge on green`, `Push + release`, `Pause after this order`, `Status summary`, a child's `Merge {child} on green` and `Send findings to {child}`. A tap fills the message box; press and hold sends after a confirm (or a tap, with Settings › Chips send immediately). `{child}`, `{session}` and `{commit}` are filled at send time; unknown ones are refused. Settings (⚙︎ on the tabs) edits them: add (12 at most), edit, reorder, delete, reset; kept on the device and in CloudStorage, failures said. Review fixes (rv-48): drafts and quick actions share one store (`synced.ts`) that never writes to CloudStorage before reading it this session and keeps Telegram's newer copy on the device, so a failed read can no longer overwrite saved chips or drafts; a chip about a child shows its outcome and Retry on the child's screen, and no success haptic before delivery; the send confirm stays within 256 characters with its recipient; open sheets make the page behind them inert; a long press whose click never came no longer swallows the next tap. No relay change; redeploy the relay for the app.
 
 ## [0.12.0] - 2026-12-14

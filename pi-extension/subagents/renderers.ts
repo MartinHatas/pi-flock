@@ -119,7 +119,7 @@ export function registerMessageRenderers(pi: ExtensionAPI): void {
             : errorMessage ? "failed (provider/agent error)" : `failed (exit ${exitCode})`;
           header = `${titleSegment}${stateFg("failed", reason)} ${theme.fg("dim", `· ${elapsed}`)}`;
         } else if (closed) {
-          const by = typeof details.autoClosed === "string" ? `auto-closed: ${details.autoClosed}` : "closed by the user";
+          const by = typeof details.autoClosed === "string" ? `auto-closed: ${details.autoClosed}` : typeof details.closedFrom === "string" ? `closed from ${details.closedFrom}` : "closed by the user";
           header = `${titleSegment}${theme.fg("dim", `${by} · ${elapsed}`)}`;
         } else {
           const toolPart = stats ? `${stats.toolCount} tools · ${elapsed}` : elapsed;

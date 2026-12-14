@@ -35,6 +35,8 @@ export class SyncedStore<T> {
   private readonly cloudRead = new Map<string, "reading" | "ok" | "failed">();
   private readonly notes = new Map<string, string>();
   private readonly asked = new Set<string>();
+  /** wo-18: keys this device had a copy of (a value, or a cleared marker) when it loaded them. */
+  private readonly hadLocal = new Set<string>();
   private readonly o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void; codec: SyncedCodec<T> };
   constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void; codec: SyncedCodec<T> }) {
     this.o = o;
@@ -64,15 +66,42 @@ export class SyncedStore<T> {
     const raw = this.readLocal(key);
     if (raw) {
       const entry = this.o.codec.decode(raw, this.o.now());
-      if (entry) this.entries.set(key, entry);
-      else this.removeLocal(key);
+      if (entry) {
+        this.entries.set(key, entry);
+        this.hadLocal.add(key);
+      } else this.removeLocal(key);
     }
     this.readCloud(key);
   }
 
-  /** A change (none: cleared): on the device now; to Telegram once it has been read this session. */
-  set(key: string, value: T | undefined): void {
-    this.asked.add(key);
+  /**
+   * wo-18: may it be changed now: Telegram's storage has answered this session, or this device has a copy of its own
+   * (rv-48: its changes wait there), or there is no Telegram storage. A fresh device waits: an edit on top of nothing
+   * would replace what Telegram has.
+   */
+  ready(key: string): boolean {
+    this.load(key);
+    return !this.o.cloud || this.cloudRead.get(key) === "ok" || this.hadLocal.has(key);
+  }
+
+  /** Ask Telegram again (a failed read). */
+  retry(key: string): void {
+    this.load(key);
+    if (this.cloudRead.get(key) !== "ok" && this.cloudRead.get(key) !== "reading") this.readCloud(key);
+  }
+
+  /**
+   * A change (none: cleared): on the device now; to Telegram once it has been read this session. Refused (false) on a
+   * fresh device until Telegram has answered (wo-18).
+   */
+  set(key: string, value: T | undefined): boolean {
+    if (!this.ready(key)) {
+      this.notes.set(key, "Waiting for Telegram storage…");
+      // Asked again now (its failure says so).
+      if (this.cloudRead.get(key) !== "reading") this.readCloud(key);
+      this.o.changed();
+      return false;
+    }
     const entry: Entry<T> = { savedAt: this.o.now(), ...(value !== undefined ? { value } : {}) };
     this.entries.set(key, entry);
     this.notes.delete(key);
@@ -81,6 +110,7 @@ export class SyncedStore<T> {
     // Not read yet (or it failed): it waits; a failed read is tried again now.
     else if (this.cloudRead.get(key) !== "reading") this.readCloud(key);
     this.o.changed();
+    return true;
   }
 
   private readCloud(key: string): void {
@@ -90,11 +120,12 @@ export class SyncedStore<T> {
     cloud.getItem(key, (error, raw) => {
       if (error) {
         this.cloudRead.set(key, "failed");
-        this.notes.set(key, `Couldn't read from Telegram (${String(error)}): changes stay on this device until it answers.`);
+        // wo-18: a fresh device can't change anything yet; one with its own copy keeps its changes there.
+        this.notes.set(key, this.hadLocal.has(key) ? `Couldn't read from Telegram (${String(error)}): changes stay on this device until it answers.` : `Waiting for Telegram storage… (${String(error)}): nothing can change until it answers.`);
         return this.o.changed();
       }
       this.cloudRead.set(key, "ok");
-      if (this.notes.get(key)?.startsWith("Couldn't read")) this.notes.delete(key);
+      if (this.notes.get(key)?.startsWith("Couldn't read") || this.notes.get(key)?.startsWith("Waiting")) this.notes.delete(key);
       const theirs = raw ? this.o.codec.decode(raw, this.o.now()) : undefined;
       // Garbage or expired there: it goes.
       if (raw && !theirs) this.removeCloud(key);

@@ -694,3 +694,22 @@ export function conversationView(items: readonly ConversationItem[], now: number
 /** A session's segments, in order: the Lead first once there is a conversation. */
 export const sessionSegments = (recent: readonly ConversationItem[] | undefined): Segment[] => (recent?.length ? ["lead", "children", "goal", "feed"] : ["children", "goal", "feed", "lead"]);
 
+// ── MA-5: closing a child from the app ──
+
+/** In a turn (stalled is a turn gone quiet), asking, or waiting for a launch approval. */
+const BUSY_STATES = new Set<SnapshotChild["state"]>(["starting", "active", "working", "stalled", "asking", "approval"]);
+/** Why a child can't be closed from the app (Pi checks again): it works, asks, waits for a launch approval, or is reviewed. */
+export function closeProblem(child: SnapshotChild): string | undefined {
+  if (!child.canOrder) return "a gate reviewer closes with its review";
+  if (BUSY_STATES.has(child.state)) return "busy: ask the lead or stop it first";
+  if (child.reviews.some((review) => review.verdict === "running" || review.verdict === "starting")) return "a review is running";
+  return undefined;
+}
+
+/** The close's confirm: what goes and what stays, and an unmerged branch warned (Telegram's 256 characters at most). */
+export function closeConfirmText(child: SnapshotChild): string {
+  const cut = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
+  const head = `Close ${cut(child.name, 80)}? Its pane and session close; the worktree stays.`;
+  return child.state === "unmerged" ? `${head}\n\n⚠️ ${child.branch ? cut(child.branch, 100) : "its branch"} is not merged` : head;
+}
+

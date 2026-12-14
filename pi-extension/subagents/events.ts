@@ -166,7 +166,7 @@ export function messageEvent(message: Message): FlockEventInput | undefined {
       return { kind: "report", level, child: name, re: d.re, envelope, text: `${who} ${glyph} reported ${word}${on}${flags ? ` (${flags})` : ""}${ref}`, detail: body(content), ...commit };
     }
     case "subagent_result": {
-      if (d.closed) return { kind: "close", level: "info", child: name, text: `${who} ○ ${d.autoClosed ? `auto-closed: ${d.autoClosed}` : "closed by you"}`, detail: content };
+      if (d.closed) return { kind: "close", level: "info", child: name, text: `${who} ○ ${d.autoClosed ? `auto-closed: ${d.autoClosed}` : typeof d.closedFrom === "string" ? `closed from ${d.closedFrom}` : "closed by you"}`, detail: content };
       const failed = d.error || d.errorMessage || (typeof d.exitCode === "number" && d.exitCode !== 0);
       if (failed) return { kind: "error", level: "error", child: name, text: `${who} ✗ ${oneLine(String(d.errorMessage ?? d.error ?? `exited with code ${d.exitCode}`))}`, detail: content };
       // An auto-exit child's result (watch.ts completionMessage has its task); else a close note (ended while the lead was away).

@@ -49,6 +49,11 @@ export function runAction(action: QueuedAction, host: ActionHost, signal?: Abort
       }
       case "stop":
         return { status: "done", message: host.remote.stop() };
+      case "close": {
+        // MA-5: refused with why (busy, a review running); a close that fails on the laptop is an error (thrown).
+        const problem = host.remote.close ? host.remote.close(action.child) : "this Pi can't close children from the app";
+        return problem ? { status: "rejected", message: problem } : { status: "done", message: `✓ closing ${action.child}` };
+      }
       case "approve":
         return answer(host, action.ref, { kind: "approval", yes: action.yes, via: VIA }, action.yes ? "yes" : "no");
       case "gate":
