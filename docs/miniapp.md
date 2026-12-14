@@ -13,6 +13,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Quick actions (MA-4)](#quick-actions-ma-4)
 - [Close a child (MA-5)](#close-a-child-ma-5)
 - [Audit trail and second confirmation (MA-6)](#audit-trail-and-second-confirmation-ma-6)
+- [Health and freshness (MA-7)](#health-and-freshness-ma-7)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -105,7 +106,7 @@ The base is the relay's origin. Every response carries the [security headers](#s
 | `PUT /api/v1/pi/sessions/:sessionId` | A [Snapshot](#snapshot-v1) with the same `sessionId`, JSON, at most 256 KB. | `204`; `400` `{"error": "<why>"}` for bad JSON or a bad shape; `413` over 256 KB; `429` over 2 per second for the session. |
 | `DELETE /api/v1/pi/sessions/:sessionId` | none | `204`, also when it wasn't there. |
 
-`sessionId` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. A `PUT` with the same body as the stored one only keeps the session online.
+`sessionId` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. A `PUT` with the same body as the stored one only keeps the session online (MA-7: and moves its `receivedAt`). `receivedAt`, `ageMs` and `relay` in a body are the relay's to set: dropped.
 
 ### Mini App → relay
 
@@ -113,9 +114,9 @@ The base is the relay's origin. Every response carries the [security headers](#s
 
 | Request | Response |
 | --- | --- |
-| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. |
-| `GET /api/v1/app/sessions/:sessionId` | `200` the Snapshot; `404` `{"error": "not found"}`. |
-| `GET /api/v1/app/events` | `200` `text/event-stream`. One `data:` line per change: `{ sessionId, updatedAt }` when a snapshot changed, `{ sessionId, updatedAt, online: false }` when it went offline, `{ sessionId, updatedAt, removed: true }` when deleted or expired. A comment every 25 s keeps proxies from closing it; the relay ends a stream after 30 min (the app reconnects). At most 4 streams per user. |
+| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
+| `GET /api/v1/app/sessions/:sessionId` | `200` the Snapshot with the same `receivedAt`, `ageMs` and `relay` first (MA-7); `404` `{"error": "not found"}`. |
+| `GET /api/v1/app/events` | `200` `text/event-stream`. One `data:` line per change: `{ sessionId, updatedAt, receivedAt }` when a snapshot changed, `{ sessionId, updatedAt, receivedAt, keepalive: true }` for a keepalive (MA-7: the same body again, about every 30 s: the app only marks it fresh and fetches nothing), `{ sessionId, updatedAt, online: false }` when it went offline, `{ sessionId, updatedAt, removed: true }` when deleted or expired. A comment every 25 s keeps proxies from closing it; the relay ends a stream after 30 min (the app reconnects). At most 4 streams per user. |
 
 Polling `GET /api/v1/app/sessions` (and the open session) every 3 s works as well; the app does that while the stream is down. `EventSource` can't send the header, so the app reads the stream with `fetch`.
 
@@ -367,9 +368,32 @@ What was done remotely is on the record, and the risky actions take more than on
 - **Never stuck (rv-50):** Telegram's biometrics are initialised once, bounded (3 s) and exception-safe; a throw or no answer means no biometrics, so the confirm and the hold apply. Access and authentication dialogs are bounded too (60 s); an authentication that fails, throws or doesn't answer sends nothing. A hold fires only while held: letting go, the key coming up, the button losing focus, Escape, Cancel, the backdrop or Back all end it with nothing sent.
 - **Client-side only.** The biometrics and the hold are a check on this phone, nothing more: the relay and Pi decide nothing from them, and a request without them is as valid as one with. The real gate stays Telegram's signed `initData` (at most 1 h old for an action) and the pairing, checked by the relay and by Pi for every action.
 
+### Retry asks what it asked first (MA-7)
+
+A failed action's Retry passes the guard again as the policy is then (rv-50) and repeats its first confirm, kept with the action: `Try again? Close db? … ⚠️ db is stalled: closing ends its current turn. ⚠️ fix/TG-7 is not merged`, `Try again? Decline this launch? 🛂 Launch scout (researcher)?`, within Telegram's 256 characters: rv-51: a close confirm leaves room for the prefix by cutting the names (the child, the branch), never a warning; any other confirm that wouldn't fit with it goes as it was. Still the same action id: never twice on the relay.
+
 ### Toasts
 
 A toast is its own live region after the sheet (outside the page, which goes inert under a sheet), drawn at once and stacked over it, at the top while a sheet is open: a refusal shows while its editor stays open.
+
+## Health and freshness (MA-7)
+
+At a glance: is what you see current, and if not, why.
+
+| Freshness chips | Dark | Pi offline | Relay unreachable (dark) | Polling | Settings › Health (dark) |
+| --- | --- | --- | --- | --- | --- |
+| ![Chips](img/miniapp-ma7-1-chips-light.jpg) | ![Chips dark](img/miniapp-ma7-2-chips-dark.jpg) | ![Pi](img/miniapp-ma7-3-banner-pi-light.jpg) | ![Relay](img/miniapp-ma7-4-banner-relay-dark.jpg) | ![Polling](img/miniapp-ma7-5-banner-polling-light.jpg) | ![Health](img/miniapp-ma7-6-health-dark.jpg) |
+
+- **Freshness** comes from the relay's own `receivedAt` (its last `PUT` from that Pi, keepalives included), never from a time in the snapshot: a keepalive stays the same body, so "same body = keepalive" holds. The relay sends `ageMs` with it and a light `keepalive` event on the stream, so the app knows without fetching anything. rv-51: a `PUT` is a keepalive only within 90 s of the last one (by its time, not the sweep's flag), and the app treats a keepalive for a session its list has offline as a change: Pi back after the mark refreshes the list and its actions come back. `updatedAt` keeps its 15 s steps (change detection).
+- **The chip** on each session (the list and its header), in words as well as colour: `live` under 45 s, then its age (`52 s`), then `stale 3 min` past 90 s (the relay's own offline mark). It ages on the app's 1 s clock between data.
+- **The session header** also shows the lead's model and context use, subtly (`claude-opus-5.5 · 42% context`): the snapshot's new `pi` block.
+- **The banner** says why the data may be old, the likeliest cause first:
+  - `📡 Relay unreachable: showing the last data. Check your connection.` (the app's own requests fail: no answer within 15 s, a `5xx` from a proxy in front of a relay that isn't up, or a body that isn't JSON; rv-51), with **Retry** (fetch again);
+  - `💤 Pi offline or the lead quit: no update for 3 min. /fl telegram on in the lead brings it back.` (that session's last `PUT` is over 90 s old; on its screens);
+  - `⏸ Updates paused: the live stream is down, polling every few seconds.` (the stream has been down over 90 s), with **Retry** (reconnect now; rv-51: one attempt at a time, a tap while one runs joins it, so one app never holds more than one of its four stream slots).
+- **Settings › Health:** the relay's build and the app's (different builds: reload the app), each loaded session's `pi-flock <version> · proto <n> · <model> · <n>% context` (a proto below the newest one here: update pi-flock or `/reload` that lead), the stream (`live (SSE) · 2 reconnects`, or polling), and the last action's round-trip (`v2 (the new contract) · 718 ms round-trip`, from its first send to Pi's done).
+- **No new polling:** everything comes from what already flows (the list, the snapshots, the stream's events, the actions).
+- **The build id** (`relay.version`, the app's own): `miniapp/build.mjs` hashes the relay's, the app's and the shared sources (12 hex characters) into both bundles; `dev` when run unbuilt.
 
 ## Snapshot v1
 
@@ -409,6 +433,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `state`: `starting`, `active`, `working`, `waiting`, `idle`, `stalled`, `asking`, `approval`, `reported`, `leadReading`, `nextQueued`, `parked`, `reportedLocal`, `ready`, `unmerged`, `interrupted` or `failed`, as on the panel.
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
+- `pi` (MA-7, optional): `{ version, proto, model?, contextPct? }`: pi-flock's version, its Telegram poller proto (TG-2c), the lead's model id and its context use in whole percent, when Pi knows them (unknown right after a compaction: left out). No push time: freshness is the relay's `receivedAt`.
 - A review's `verdict` is `OK`, `OK with notes`, `BLOCK` or `unknown` once done, else its state: `starting`, `running`, `failed`, `lost`.
 - `feed`: the last 50 flock events, oldest first, each the Feed's own line (`kind` as in the Feed: `report`, `review`, `question`, `order`, …).
 - `needsYou`: what waits on you, at most 20: a child's question to you, a child's launch approval in its pane, and the TUI's launch approvals (`approval`), review decisions (`review`) and the lead's own question (`lead`).

@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
@@ -66,6 +66,8 @@ export type SnapshotInput = {
   held?: ReadonlyArray<{ child: string; sha: string; at: number }>;
   /** Known secrets (the bot token, the relay secret) to cut out wherever they show up. */
   secrets?: readonly string[];
+  /** MA-7: pi-flock's version and proto; the lead's model and context use when known. */
+  pi?: PiInfo;
 };
 
 /** The Snapshot, built at `now` cut to SNAPSHOT_CLOCK_MS (its `updatedAt`), at most SNAPSHOT_MAX_BYTES. */
@@ -146,6 +148,12 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     unread: input.unread,
     needsYou,
     ...(remote.length ? { remote } : {}),
+    // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).
+    ...(input.pi ? { pi: {
+      version: text(input.pi.version, 40), proto: input.pi.proto,
+      ...(input.pi.model ? { model: text(input.pi.model, 80) } : {}),
+      ...(typeof input.pi.contextPct === "number" && Number.isFinite(input.pi.contextPct) ? { contextPct: Math.max(0, Math.min(100, Math.round(input.pi.contextPct))) } : {}),
+    } } : {}),
     ...(input.settled?.length ? { settled: input.settled.slice(-SETTLED_MAX).map(([ref, how]) => ({ ref, text: text(how) })) } : {}),
     ...(input.busy !== undefined ? { lead: { busy: input.busy, ...(input.conversation?.length ? { recent: input.conversation.slice(-RECENT_MAX).map((item) => {
       // rv-45 5: a cut preview says so: the app shows the whole text from the conversation artifact.

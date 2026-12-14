@@ -1,13 +1,26 @@
 // TG-7: builds the Mini App: the web app (miniapp/dist/web: index.html, app.js, app.css) and the relay as one file
 // for Node >= 20 (miniapp/dist/relay.mjs). `npm run build:miniapp` at the repo root, or `node build.mjs` in the Dockerfile.
 import { build as esbuild } from "esbuild";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+/** MA-7: the build's id (the relay's `relay.version`, the app's own): a hash of every source the bundles come from. */
+export function buildId() {
+  const hash = createHash("sha256");
+  for (const dir of ["shared", "relay", "web"]) {
+    for (const name of readdirSync(join(here, dir)).sort()) hash.update(`${dir}/${name}\0`).update(readFileSync(join(here, dir, name)));
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
 export async function build(outdir = join(here, "dist")) {
+  const define = { __FLOCK_BUILD__: JSON.stringify(buildId()) };
   await esbuild({
+    define,
     entryPoints: [join(here, "web/app.ts"), join(here, "web/app.css"), join(here, "web/index.html")],
     loader: { ".html": "copy" },
     bundle: true,
@@ -18,6 +31,7 @@ export async function build(outdir = join(here, "dist")) {
     logLevel: "warning",
   });
   await esbuild({
+    define,
     entryPoints: [join(here, "relay/main.ts")],
     bundle: true,
     platform: "node",

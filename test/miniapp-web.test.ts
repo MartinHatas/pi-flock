@@ -38,6 +38,12 @@ describe("Mini App web (TG-7)", () => {
       assert.doesNotMatch(js, /innerHTML|insertAdjacentHTML|document\.write/, "text nodes only");
       assert.match(readFileSync(join(out, "web/app.css"), "utf8"), /--tg-theme-bg-color/);
       assert.ok(existsSync(join(out, "relay.mjs")));
+      // MA-7: the app and its relay carry the same build id (a hash of their sources): Health says when they differ.
+      const { buildId } = await import("../miniapp/build.mjs");
+      const id = buildId();
+      assert.match(id, /^[0-9a-f]{12}$/);
+      assert.ok(js.includes(`"${id}"`) && readFileSync(join(out, "relay.mjs"), "utf8").includes(`"${id}"`), "both bundles");
+      assert.ok(!js.includes("__FLOCK_BUILD__"));
     } finally {
       rmSync(out, { recursive: true, force: true });
     }

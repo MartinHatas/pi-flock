@@ -11,7 +11,8 @@ import { advance, type NeedsCard, type Pending } from "./model.ts";
 
 /** An action's body without its id. */
 export type ActionBody = ActionRequest extends infer A ? (A extends unknown ? Omit<A, "id"> : never) : never;
-export type Tracked = Pending & { sessionId: string; body: ActionBody; card?: NeedsCard };
+/** `guard` (MA-7): what its confirm said, asked again on Retry. */
+export type Tracked = Pending & { sessionId: string; body: ActionBody; card?: NeedsCard; guard?: { confirm: string; reason: string } };
 export type ActionClientOptions = {
   /** The relay's origin; "" (same origin) in the app. */
   base?: string;
@@ -42,18 +43,18 @@ export class ActionClient {
   }
 
   /** A new action for `key`: a new id. */
-  send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard): Promise<void> {
-    return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}) });
+  send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, guard?: Tracked["guard"]): Promise<void> {
+    return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}), ...(guard ? { guard } : {}) });
   }
 
   /**
    * The failed one again, the same id and body: if the relay took it the first time, it still runs once. rv-50: `check`
    * (the app's guard, as the policy is now) first; no: nothing goes, it stays failed.
    */
-  async retry(key: string, check?: (body: ActionBody) => Promise<boolean>): Promise<void> {
+  async retry(key: string, check?: (body: ActionBody, tracked: Tracked) => Promise<boolean>): Promise<void> {
     const tracked = this.tracked.get(key);
     if (tracked?.status !== "failed") return;
-    if (check && !(await check(tracked.body))) return;
+    if (check && !(await check(tracked.body, tracked))) return;
     // Still the same failed one after the check (nothing replaced it meanwhile).
     if (this.tracked.get(key) !== tracked) return;
     const { message: _message, ...rest } = tracked;
@@ -83,7 +84,8 @@ export class ActionClient {
       } catch {
         return this.o.onNetwork?.(false);
       }
-      this.o.onNetwork?.(true);
+      // rv-51: a 5xx is a proxy in front of a relay that isn't there: no connection.
+      this.o.onNetwork?.(response.status < 500);
       if (response.status === 404) {
         // A failed POST the relay never got stays failed (Retry may send it); one it took and forgot is unknown.
         if (tracked.status !== "failed") this.update(key, tracked.id, "unknown");
@@ -109,7 +111,7 @@ export class ActionClient {
       // Ambiguous: the relay may have it. Retry sends this very id again.
       return this.update(tracked.key, tracked.id, "failed", "No answer from the relay: it may not have gone. Retry sends the same one, never twice.");
     }
-    this.o.onNetwork?.(true);
+    this.o.onNetwork?.(response.status < 500);
     if (response.status === 202) {
       const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"] };
       return this.update(tracked.key, tracked.id, reply.status ?? "queued");
@@ -123,8 +125,50 @@ export class ActionClient {
     if (!tracked || tracked.id !== id) return;
     const next = advance(tracked, status, message);
     if (next === tracked) return;
-    const now: Tracked = { ...next, sessionId: tracked.sessionId, body: tracked.body, ...(tracked.card ? { card: tracked.card } : {}) };
+    const now: Tracked = { ...next, sessionId: tracked.sessionId, body: tracked.body, ...(tracked.card ? { card: tracked.card } : {}), ...(tracked.guard ? { guard: tracked.guard } : {}) };
     this.tracked.set(key, now);
     this.o.onChange(key, tracked.status, now);
   }
+}
+
+/** rv-51: how long a relay read may take before it counts as no connection. */
+export const RELAY_TIMEOUT_MS = 15_000;
+export type RelayRead<T> = { kind: "ok"; data: T } | { kind: "gone" } | { kind: "denied" } | { kind: "unreachable" } | { kind: "error"; status: number };
+/**
+ * rv-51: one app read from the relay. Unreachable: no answer (in `timeoutMs`), a 5xx (a proxy in front of a relay that
+ * isn't up), or a 200 that isn't JSON (a proxy's page); the stale banner then blames the relay, never Pi. Another
+ * status is the relay's own answer: it is there.
+ */
+export async function relayGet<T>(fetcher: typeof fetch, path: string, headers: Record<string, string>, timeoutMs = RELAY_TIMEOUT_MS): Promise<RelayRead<T>> {
+  let response: Response;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    response = await fetcher(`/api/v1/app/${path}`, { headers, cache: "no-store", signal: abort.signal });
+  } catch {
+    clearTimeout(timer);
+    return { kind: "unreachable" };
+  }
+  // The body may still be on its way (the timeout covers it too); a status alone needs none of it.
+  if (response.status >= 500 || response.status === 401 || response.status === 404 || !response.ok) {
+    clearTimeout(timer);
+    void response.body?.cancel().catch(() => {});
+    if (response.status >= 500) return { kind: "unreachable" };
+    if (response.status === 401) return { kind: "denied" };
+    if (response.status === 404) return { kind: "gone" };
+    return { kind: "error", status: response.status };
+  }
+  try {
+    return { kind: "ok", data: (await response.json()) as T };
+  } catch {
+    return { kind: "unreachable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** rv-51: `run` once at a time: a call while one runs gets that one (one stream attempt however often Retry is tapped). */
+export function oneAtATime(run: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  return () => (running ??= run().finally(() => (running = undefined)));
 }
