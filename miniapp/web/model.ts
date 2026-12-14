@@ -709,17 +709,35 @@ export function closeProblem(child: SnapshotChild): string | undefined {
 }
 
 /** The close's confirm: what goes and what stays, and an unmerged branch warned (Telegram's 256 characters at most). */
+/** rv-51: what a Retry puts before a confirm; a close confirm leaves room for it. */
+export const RETRY_PREFIX = "Try again? ";
 export function closeConfirmText(child: SnapshotChild): string {
-  const cut = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
-  const head = `Close ${cut(child.name, 80)}? Its pane and session close; the worktree stays.`;
+  const cut = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, Math.max(1, max - 1)).join("")}…`);
+  const stalled = child.state === "stalled";
   // rv-49: the merge is its own fact (`merged`), whatever the state says (a reported or failed child's isn't checked there).
-  const warnings = [
-    ...(child.state === "stalled" ? [`⚠️ ${cut(child.name, 40)} is stalled: closing ends its current turn.`] : []),
-    ...(child.state === "unmerged" || child.merged === false ? [`⚠️ ${child.branch ? cut(child.branch, 60) : "its branch"} is not merged`] : []),
-  ];
-  // Telegram's confirm holds 256 characters: the question first, then the warnings as they fit.
-  return cut(warnings.length ? `${head}\n\n${warnings.join("\n")}` : head, 256);
+  const unmerged = child.state === "unmerged" || child.merged === false;
+  const text = (name: number, branch: number) => {
+    const head = `Close ${cut(child.name, name)}? Its pane and session close; the worktree stays.`;
+    const warnings = [
+      ...(stalled ? [`⚠️ ${cut(child.name, name)} is stalled: closing ends its current turn.`] : []),
+      ...(unmerged ? [`⚠️ ${child.branch ? cut(child.branch, branch) : "its branch"} is not merged`] : []),
+    ];
+    return warnings.length ? `${head}\n\n${warnings.join("\n")}` : head;
+  };
+  // rv-51: Telegram's confirm holds 256 characters, a Retry's prefix included: the names (the free part) give way, never
+  // a warning. The fixed text takes under 150, so the names always keep a few characters.
+  const fits = (value: string) => [...value].length <= 256 - RETRY_PREFIX.length;
+  let name = 80;
+  let branch = 60;
+  while (!fits(text(name, branch)) && (name > 8 || branch > 8)) {
+    if (branch >= name && branch > 8) branch--;
+    else name--;
+  }
+  return text(name, branch);
 }
+
+/** rv-51: a keepalive for a session the list has online is only that; offline (or not listed): Pi back, fetch it. */
+export const keepaliveOnly = (event: { keepalive?: true }, summary: { online: boolean } | undefined) => !!event.keepalive && summary?.online === true;
 
 
 // ── MA-6: Remote actions (24 h) ──

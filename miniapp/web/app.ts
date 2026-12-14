@@ -1,13 +1,13 @@
 import { ACTION_TEXT_MAX, BUILD_ID, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
-import { ActionClient, type ActionBody } from "./actions.ts";
+import { ActionClient, oneAtATime, relayGet, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -207,21 +207,16 @@ const status = document.getElementById("status")!;
 // ── Data ──
 const headers = () => ({ "x-telegram-init-data": tg?.initData ?? "" });
 async function api<T>(path: string): Promise<T | "gone"> {
-  let response: Response;
-  try {
-    response = await fetch(`/api/v1/app/${path}`, { headers: headers(), cache: "no-store" });
-  } catch (error) {
-    state.network = false;
-    throw error;
-  }
-  state.network = true;
-  if (response.status === 401) {
+  // rv-51: no answer, a 5xx or no JSON: the relay is unreachable (the banner says so, not "Pi offline").
+  const read = await relayGet<T>(fetch, path, headers());
+  state.network = read.kind !== "unreachable";
+  if (read.kind === "ok") return read.data;
+  if (read.kind === "gone") return "gone";
+  if (read.kind === "denied") {
     state.denied = true;
     throw new Error("denied");
   }
-  if (response.status === 404) return "gone";
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return (await response.json()) as T;
+  throw new Error(read.kind === "error" ? `HTTP ${read.status}` : "unreachable");
 }
 
 async function loadList(): Promise<void> {
@@ -397,7 +392,8 @@ const soon = (key: string, run: () => void, ms = 250) => {
 function onSessionEvent(event: SessionEvent): void {
   // MA-7: the relay just heard from that Pi; a keepalive is only that (the same body: nothing to fetch).
   if (event.receivedAt !== undefined) heard.set(event.sessionId, Date.now());
-  if (event.keepalive) return tickHealth();
+  // rv-51: a keepalive for one the list has offline (or not at all) is Pi back: fetch it like a change.
+  if (keepaliveOnly(event, summaryOf(event.sessionId))) return tickHealth();
   if (event.removed) state.sessions.delete(event.sessionId);
   else soon(`s:${event.sessionId}`, () => void loadSession(event.sessionId).then(afterLoad));
   soon("list", () => void loadList().then(afterLoad), 400);
@@ -507,6 +503,12 @@ function poll(on: boolean): void {
 }
 
 /** SSE over fetch (EventSource can't send the header); on any failure, polling until the stream is back. */
+/** rv-51: every (re)connect goes through here: one attempt (or stream) at a time; a Retry tap while one runs joins it. */
+const connectOnce = oneAtATime(() => connect());
+function reconnect(): Promise<void> {
+  clearTimeout(reconnectTimer);
+  return connectOnce();
+}
 async function connect(): Promise<void> {
   if (state.denied) return;
   let streamed = false;
@@ -550,7 +552,7 @@ async function connect(): Promise<void> {
   setLive(state.network ? "polling" : "offline");
   poll(true);
   // A stream that ran (the relay ends them every 30 min) comes back at once; a failing one is tried again later.
-  reconnectTimer = setTimeout(() => void connect(), streamed ? 1_000 : SSE_RETRY_MS);
+  reconnectTimer = setTimeout(() => void reconnect(), streamed ? 1_000 : SSE_RETRY_MS);
 }
 
 // ── Preferences (CloudStorage, else localStorage) ──
@@ -1920,10 +1922,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   // MA-7: the stale banner's Retry: fetch again, or try the live stream now.
   "health-retry": (el) => {
     haptic("light");
-    if (el.dataset.retry === "reconnect") {
-      clearTimeout(reconnectTimer);
-      return connect();
-    }
+    if (el.dataset.retry === "reconnect") return reconnect();
     return refresh();
   },
   "remote-surface": (el) => ((remoteFilter = { ...remoteFilter, surface: el.dataset.value as RemoteFilter["surface"] }), haptic("selection"), render()),
@@ -2071,5 +2070,5 @@ if (!state.denied) {
     afterLoad();
   });
   void refresh();
-  void connect();
+  void reconnect();
 }

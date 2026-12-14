@@ -4,6 +4,7 @@
 import { createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createRelay } from "../miniapp/relay/server.ts";
@@ -147,5 +148,99 @@ describe("MA-6 leftover: Retry repeats the first confirm's context", () => {
     await client.retry("k", async (body, tracked) => ((seen = retryTexts(body, tracked.said, tracked.guard)), true));
     assert.match(seen!.confirm, /🛂 Launch scout \(researcher\)\?/);
     assert.equal(seen!.reason, "Decline the launch");
+  });
+});
+
+describe("rv-51: the right cause, a whole warning, a recovery seen, one stream", () => {
+  it("1: a relay that answers 502/503, times out or sends no JSON is unreachable (never `Pi offline`); 404, 401 and good JSON are not", async () => {
+    const { relayGet } = await import("../miniapp/web/actions.ts");
+    const answer = (status: number, body = "[]") => (async () => new Response(body, { status, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    for (const status of [502, 503, 500, 504]) assert.deepEqual(await relayGet(answer(status, "<html>Bad gateway</html>"), "sessions", {}), { kind: "unreachable" }, String(status));
+    assert.deepEqual(await relayGet(answer(200, "<html>proxy page</html>"), "sessions", {}), { kind: "unreachable" }, "not JSON");
+    const hang = ((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as unknown as typeof fetch;
+    const started = Date.now();
+    assert.deepEqual(await relayGet(hang, "sessions", {}, 50), { kind: "unreachable" }, "timeout");
+    assert.ok(Date.now() - started < 1_000);
+    assert.deepEqual(await relayGet((async () => { throw new TypeError("offline"); }) as unknown as typeof fetch, "sessions", {}), { kind: "unreachable" });
+    assert.deepEqual(await relayGet(answer(404), "sessions/x", {}), { kind: "gone" });
+    assert.deepEqual(await relayGet(answer(401), "sessions", {}), { kind: "denied" });
+    assert.deepEqual(await relayGet(answer(429), "sessions", {}), { kind: "error", status: 429 }, "the relay answered: reachable");
+    assert.deepEqual(await relayGet(answer(200, "[1]"), "sessions", {}), { kind: "ok", data: [1] });
+    // What the banner then says, Pi's age notwithstanding.
+    assert.equal(healthBanner({ network: false, live: "polling", ageMs: 10 * 60_000, streamDownMs: 0 })!.reason, "relay");
+    // An action POST the same: a 503 is no connection.
+    const states: boolean[] = [];
+    const client = new ActionClient({ fetch: answer(503, "<html/>"), headers: () => ({}), uuid: () => "id-1", onChange: () => {}, onNetwork: (ok) => void states.push(ok) });
+    await client.send("k", "s1", { kind: "stop" }, "stop");
+    assert.deepEqual(states, [false]);
+  });
+
+  it("2: a close confirm fits with its Retry prefix: names are cut, the warnings never", async () => {
+    const { closeConfirmText } = await import("../miniapp/web/model.ts");
+    const child = { name: "n".repeat(80), profile: "repo", state: "stalled", label: "", elapsedSec: 1, questions: [], reviews: [], merged: false, branch: `feat/${"b".repeat(115)}` } as any;
+    const first = closeConfirmText(child);
+    assert.ok(first.length <= 256 - "Try again? ".length, `${first.length}`);
+    assert.match(first, /is stalled: closing ends its current turn\.\n⚠️ .+ is not merged$/);
+    const again = retryTexts({ kind: "close", child: child.name }, "close", { confirm: first, reason: "Close n" }).confirm;
+    assert.ok(again.length <= 256);
+    assert.match(again, /^Try again\? /);
+    assert.match(again, /is stalled: closing ends its current turn\.\n⚠️ .+ is not merged$/, again);
+    // Any other confirm that wouldn't fit with the prefix: the original as it was, never cut again.
+    const long = `Decline this launch?\n\n${"x".repeat(234)}`;
+    assert.equal(retryTexts({ kind: "approve", yes: false }, "decline", { confirm: long, reason: "Decline the launch" }).confirm, long);
+  });
+
+  it("3: Pi back after the 90 s mark is a change, not a keepalive (the list refreshes, actions come back), sweep or not", async () => {
+    const SECRET = "s3cr3t-relay-token";
+    let clock = T0;
+    const relay = createRelay({ secretSha256: createHash("sha256").update(SECRET).digest("hex"), botId: BOT_ID, allowedUserId: USER, publicKey, now: () => clock, log: () => {}, sweepMs: 60 * 60_000, version: "rel-7" });
+    await new Promise<void>((resolve) => relay.server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
+    try {
+      const put = () => fetch(`${base}/api/v1/pi/sessions/lead-1`, { method: "PUT", headers: { authorization: `Bearer ${SECRET}`, "content-type": "application/json" }, body: JSON.stringify(snapshot("lead-1")) });
+      const controller = new AbortController();
+      const res = await fetch(`${base}/api/v1/app/events`, { headers: { "x-telegram-init-data": initData() }, signal: controller.signal });
+      const reader = res.body!.getReader();
+      let text = "";
+      const events = () => text.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+      const read = async (count: number) => {
+        while (events().length < count) text += new TextDecoder().decode((await reader.read()).value);
+      };
+      await put();
+      clock += 91_000; // past the mark, before any sweep
+      await put();
+      await read(2);
+      assert.deepEqual(events()[1], { sessionId: "lead-1", updatedAt: T0, receivedAt: T0 + 91_000 }, "not a keepalive");
+      controller.abort();
+    } finally {
+      await relay.close();
+    }
+    // And the app: a keepalive for a session its list has offline is a change all the same.
+    const { keepaliveOnly } = await import("../miniapp/web/model.ts");
+    const event = { sessionId: "lead-1", updatedAt: T0, receivedAt: T0, keepalive: true as const };
+    assert.equal(keepaliveOnly(event, { online: true }), true);
+    assert.equal(keepaliveOnly(event, { online: false }), false);
+    assert.equal(keepaliveOnly(event, undefined), false, "not in the list yet");
+    assert.equal(keepaliveOnly({ ...event, keepalive: undefined }, { online: true }), false);
+  });
+
+  it("4: one stream attempt at a time, however often Retry is tapped", async () => {
+    const { oneAtATime } = await import("../miniapp/web/actions.ts");
+    let runs = 0;
+    let finish!: () => void;
+    const connect = oneAtATime(() => (runs++, new Promise<void>((resolve) => (finish = resolve))));
+    const first = connect();
+    assert.equal(connect(), first);
+    connect();
+    assert.equal(runs, 1);
+    finish();
+    await first;
+    void connect();
+    assert.equal(runs, 2, "a new one once the last ended");
+    finish();
+    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const retry = source.slice(source.indexOf('"health-retry": (el)'), source.indexOf('"health-retry": (el)') + 400);
+    assert.match(retry, /reconnect\(\)/);
+    assert.doesNotMatch(source, /setTimeout\(\(\) => void connect\(\)/, "every (re)connect goes through the single one");
   });
 });

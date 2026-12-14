@@ -103,9 +103,11 @@ export type GuardTexts = { confirm: string; reason: string };
 export function retryTexts(body: { kind: string; child?: string; yes?: boolean }, said: string, original?: GuardTexts): GuardTexts {
   const kind = guardKind(body);
   const reason = original?.reason ?? (kind === "close" ? `Close ${body.child ?? "the child"}` : kind === "stop" ? "Stop the lead" : kind === "decline" ? "Decline the launch" : kind === "approve" ? "Approve the launch" : kind === "answer" ? "Send the answer" : `Send ${kind}`);
-  const confirm = original ? `Try again? ${original.confirm}` : `Try again: ${said}?`;
-  // Telegram's confirm holds 256 characters.
-  return { confirm: confirm.length > 256 ? `${confirm.slice(0, 255)}…` : confirm, reason };
+  // rv-51: Telegram's confirm holds 256 characters: one that wouldn't fit with the prefix goes as it was, never cut again
+  // (a close confirm leaves room for it: model.ts closeConfirmText).
+  const prefixed = original ? `Try again? ${original.confirm}` : `Try again: ${said}?`;
+  const confirm = [...prefixed].length <= 256 ? prefixed : original ? original.confirm : `${[...prefixed].slice(0, 255).join("")}…`;
+  return { confirm, reason };
 }
 
 /** rv-50: a hold that fires only while held: release (let go, key up, focus lost) before `ms` and nothing happens. */

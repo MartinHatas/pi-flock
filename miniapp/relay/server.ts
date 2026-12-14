@@ -288,7 +288,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const receivedAt = now();
     sessions.set(id, { raw, snapshot: sent as Snapshot, receivedAt, online: true });
     // A keepalive (the same body) only keeps it online, and fresher: a light event, nothing to fetch (MA-7).
-    const keepalive = previous?.raw === raw && previous.online;
+    // rv-51: online by its last PUT's time (the sweep's flag can lag): Pi back after the 90 s mark is a change.
+    const keepalive = previous?.raw === raw && receivedAt - previous.receivedAt <= ONLINE_MS;
     emit({ sessionId: id, updatedAt: sent.updatedAt, receivedAt, ...(keepalive ? { keepalive: true as const } : {}) });
     empty(res, 204);
   }

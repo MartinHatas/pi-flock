@@ -84,7 +84,8 @@ export class ActionClient {
       } catch {
         return this.o.onNetwork?.(false);
       }
-      this.o.onNetwork?.(true);
+      // rv-51: a 5xx is a proxy in front of a relay that isn't there: no connection.
+      this.o.onNetwork?.(response.status < 500);
       if (response.status === 404) {
         // A failed POST the relay never got stays failed (Retry may send it); one it took and forgot is unknown.
         if (tracked.status !== "failed") this.update(key, tracked.id, "unknown");
@@ -110,7 +111,7 @@ export class ActionClient {
       // Ambiguous: the relay may have it. Retry sends this very id again.
       return this.update(tracked.key, tracked.id, "failed", "No answer from the relay: it may not have gone. Retry sends the same one, never twice.");
     }
-    this.o.onNetwork?.(true);
+    this.o.onNetwork?.(response.status < 500);
     if (response.status === 202) {
       const reply = (await response.json().catch(() => ({}))) as { status?: Pending["status"] };
       return this.update(tracked.key, tracked.id, reply.status ?? "queued");
@@ -128,4 +129,46 @@ export class ActionClient {
     this.tracked.set(key, now);
     this.o.onChange(key, tracked.status, now);
   }
+}
+
+/** rv-51: how long a relay read may take before it counts as no connection. */
+export const RELAY_TIMEOUT_MS = 15_000;
+export type RelayRead<T> = { kind: "ok"; data: T } | { kind: "gone" } | { kind: "denied" } | { kind: "unreachable" } | { kind: "error"; status: number };
+/**
+ * rv-51: one app read from the relay. Unreachable: no answer (in `timeoutMs`), a 5xx (a proxy in front of a relay that
+ * isn't up), or a 200 that isn't JSON (a proxy's page); the stale banner then blames the relay, never Pi. Another
+ * status is the relay's own answer: it is there.
+ */
+export async function relayGet<T>(fetcher: typeof fetch, path: string, headers: Record<string, string>, timeoutMs = RELAY_TIMEOUT_MS): Promise<RelayRead<T>> {
+  let response: Response;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    response = await fetcher(`/api/v1/app/${path}`, { headers, cache: "no-store", signal: abort.signal });
+  } catch {
+    clearTimeout(timer);
+    return { kind: "unreachable" };
+  }
+  // The body may still be on its way (the timeout covers it too); a status alone needs none of it.
+  if (response.status >= 500 || response.status === 401 || response.status === 404 || !response.ok) {
+    clearTimeout(timer);
+    void response.body?.cancel().catch(() => {});
+    if (response.status >= 500) return { kind: "unreachable" };
+    if (response.status === 401) return { kind: "denied" };
+    if (response.status === 404) return { kind: "gone" };
+    return { kind: "error", status: response.status };
+  }
+  try {
+    return { kind: "ok", data: (await response.json()) as T };
+  } catch {
+    return { kind: "unreachable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** rv-51: `run` once at a time: a call while one runs gets that one (one stream attempt however often Retry is tapped). */
+export function oneAtATime(run: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  return () => (running ??= run().finally(() => (running = undefined)));
 }

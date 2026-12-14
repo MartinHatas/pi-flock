@@ -370,7 +370,7 @@ What was done remotely is on the record, and the risky actions take more than on
 
 ### Retry asks what it asked first (MA-7)
 
-A failed action's Retry passes the guard again as the policy is then (rv-50) and repeats its first confirm, kept with the action: `Try again? Close db? … ⚠️ db is stalled: closing ends its current turn. ⚠️ fix/TG-7 is not merged`, `Try again? Decline this launch? 🛂 Launch scout (researcher)?`, cut to Telegram's 256 characters. Still the same action id: never twice on the relay.
+A failed action's Retry passes the guard again as the policy is then (rv-50) and repeats its first confirm, kept with the action: `Try again? Close db? … ⚠️ db is stalled: closing ends its current turn. ⚠️ fix/TG-7 is not merged`, `Try again? Decline this launch? 🛂 Launch scout (researcher)?`, within Telegram's 256 characters: rv-51: a close confirm leaves room for the prefix by cutting the names (the child, the branch), never a warning; any other confirm that wouldn't fit with it goes as it was. Still the same action id: never twice on the relay.
 
 ### Toasts
 
@@ -384,13 +384,13 @@ At a glance: is what you see current, and if not, why.
 | --- | --- | --- | --- | --- | --- |
 | ![Chips](img/miniapp-ma7-1-chips-light.jpg) | ![Chips dark](img/miniapp-ma7-2-chips-dark.jpg) | ![Pi](img/miniapp-ma7-3-banner-pi-light.jpg) | ![Relay](img/miniapp-ma7-4-banner-relay-dark.jpg) | ![Polling](img/miniapp-ma7-5-banner-polling-light.jpg) | ![Health](img/miniapp-ma7-6-health-dark.jpg) |
 
-- **Freshness** comes from the relay's own `receivedAt` (its last `PUT` from that Pi, keepalives included), never from a time in the snapshot: a keepalive stays the same body, so "same body = keepalive" holds. The relay sends `ageMs` with it and a light `keepalive` event on the stream, so the app knows without fetching anything. `updatedAt` keeps its 15 s steps (change detection).
+- **Freshness** comes from the relay's own `receivedAt` (its last `PUT` from that Pi, keepalives included), never from a time in the snapshot: a keepalive stays the same body, so "same body = keepalive" holds. The relay sends `ageMs` with it and a light `keepalive` event on the stream, so the app knows without fetching anything. rv-51: a `PUT` is a keepalive only within 90 s of the last one (by its time, not the sweep's flag), and the app treats a keepalive for a session its list has offline as a change: Pi back after the mark refreshes the list and its actions come back. `updatedAt` keeps its 15 s steps (change detection).
 - **The chip** on each session (the list and its header), in words as well as colour: `live` under 45 s, then its age (`52 s`), then `stale 3 min` past 90 s (the relay's own offline mark). It ages on the app's 1 s clock between data.
 - **The session header** also shows the lead's model and context use, subtly (`claude-opus-5.5 · 42% context`): the snapshot's new `pi` block.
 - **The banner** says why the data may be old, the likeliest cause first:
-  - `📡 Relay unreachable: showing the last data. Check your connection.` (the app's own requests fail), with **Retry** (fetch again);
+  - `📡 Relay unreachable: showing the last data. Check your connection.` (the app's own requests fail: no answer within 15 s, a `5xx` from a proxy in front of a relay that isn't up, or a body that isn't JSON; rv-51), with **Retry** (fetch again);
   - `💤 Pi offline or the lead quit: no update for 3 min. /fl telegram on in the lead brings it back.` (that session's last `PUT` is over 90 s old; on its screens);
-  - `⏸ Updates paused: the live stream is down, polling every few seconds.` (the stream has been down over 90 s), with **Retry** (reconnect now).
+  - `⏸ Updates paused: the live stream is down, polling every few seconds.` (the stream has been down over 90 s), with **Retry** (reconnect now; rv-51: one attempt at a time, a tap while one runs joins it, so one app never holds more than one of its four stream slots).
 - **Settings › Health:** the relay's build and the app's (different builds: reload the app), each loaded session's `pi-flock <version> · proto <n> · <model> · <n>% context` (a proto below the newest one here: update pi-flock or `/reload` that lead), the stream (`live (SSE) · 2 reconnects`, or polling), and the last action's round-trip (`v2 (the new contract) · 718 ms round-trip`, from its first send to Pi's done).
 - **No new polling:** everything comes from what already flows (the list, the snapshots, the stream's events, the actions).
 - **The build id** (`relay.version`, the app's own): `miniapp/build.mjs` hashes the relay's, the app's and the shared sources (12 hex characters) into both bundles; `dev` when run unbuilt.
