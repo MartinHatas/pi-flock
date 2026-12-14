@@ -1,6 +1,7 @@
 import type { DiffFile } from "../shared/snapshot.ts";
 import type { DiffComment } from "../shared/diff-order.ts";
 import type { Pending } from "./model.ts";
+import { SyncedStore, type CloudLike, type LocalLike, type SyncedCodec } from "./synced.ts";
 
 /**
  * MA-2: the diff viewer's comments, without a DOM (test/miniapp-diff-comments.test.ts): line numbers from the hunk
@@ -114,114 +115,51 @@ export function diffConfirmText({ child, commit, comments, toLead, older }: { ch
 }
 const clip256 = (text: string) => (text.length <= 256 ? text : `${text.slice(0, 255)}…`);
 
-/** When the drafts were cleared on this device (a marker with no comments), unless that was over 24 h ago. */
-function clearedAt(raw: string | null | undefined, now: number): number | undefined {
-  try {
-    const value = JSON.parse(raw ?? "") as { v?: number; savedAt?: number; comments?: unknown[] };
-    return value.v === 1 && typeof value.savedAt === "number" && Array.isArray(value.comments) && !value.comments.length && now - value.savedAt < DRAFTS_KEEP_MS ? value.savedAt : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Telegram's CloudStorage (Bot API 6.9+): callbacks with an error first. */
-export type CloudLike = {
-  getItem(key: string, cb: (error: unknown, value?: string) => void): void;
-  setItem(key: string, value: string, cb?: (error: unknown, ok?: boolean) => void): void;
-  removeItem?(key: string, cb?: (error: unknown, ok?: boolean) => void): void;
-};
-export type LocalLike = { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
-
-/**
- * rv-46: the drafts, in memory, with a copy on this device (localStorage) and one in Telegram's CloudStorage. Every
- * change is written to both; a CloudStorage write or clear that fails says so (`note`) and the device copy stays. On
- * load the newer copy wins. Expired drafts (24 h after the last change) are dropped wherever they are read, and their
- * keys removed.
- */
-export class DraftStore {
-  private readonly sets = new Map<string, DraftSet>();
-  private readonly asked = new Set<string>();
-  private readonly notes = new Map<string, string>();
-  private readonly o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void };
-  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void }) {
-    this.o = o;
-  }
-
-  /** The drafts, unless expired (then they go, with their keys). */
-  get(key: string): DraftSet | undefined {
-    const set = this.sets.get(key);
-    if (set && this.o.now() - set.savedAt >= DRAFTS_KEEP_MS) {
-      this.sets.delete(key);
-      this.erase(key);
+/** rv-48: how the drafts are stored (synced.ts): a set, or a marker of when they were cleared; both go after 24 h. */
+const draftCodec: SyncedCodec<DraftSet> = {
+  encode: (entry) => JSON.stringify({ v: 1, savedAt: entry.savedAt, comments: entry.value?.comments ?? [] }),
+  decode(raw, now) {
+    try {
+      const value = JSON.parse(raw) as { v?: number; savedAt?: number; comments?: unknown[] };
+      // Cleared on this device (even if Telegram's clear failed): an older copy from anywhere stays cleared.
+      if (value.v === 1 && typeof value.savedAt === "number" && Array.isArray(value.comments) && !value.comments.length) return now - value.savedAt < DRAFTS_KEEP_MS ? { savedAt: value.savedAt } : undefined;
+    } catch {
       return undefined;
     }
-    return set;
+    const set = decodeDrafts(raw, now);
+    return set ? { savedAt: set.savedAt, value: set } : undefined;
+  },
+  expired: (entry, now) => now - entry.savedAt >= DRAFTS_KEEP_MS,
+  notes: { tooLong: "Too many comments to keep on Telegram: kept on this device only." },
+};
+
+export type { CloudLike, LocalLike };
+
+/**
+ * rv-46/rv-48: the drafts, by (session, child, commit), in memory, on this device and in Telegram's CloudStorage
+ * (synced.ts: no cloud write before a cloud read; the newer copy wins; failures said). Expired drafts (24 h after the
+ * last change) are dropped wherever they are read.
+ */
+export class DraftStore {
+  private readonly store: SyncedStore<DraftSet>;
+  constructor(o: { cloud?: CloudLike; local?: LocalLike; now: () => number; changed: () => void }) {
+    this.store = new SyncedStore({ ...o, codec: draftCodec });
+  }
+
+  get(key: string): DraftSet | undefined {
+    return this.store.get(key);
   }
 
   note(key: string): string | undefined {
-    return this.notes.get(key);
+    return this.store.note(key);
   }
 
-  /** Read once: the device copy at once, CloudStorage's when it answers; the newer wins, an expired one is removed. */
   load(key: string): void {
-    if (this.asked.has(key)) return;
-    this.asked.add(key);
-    let local: string | null | undefined;
-    try {
-      local = this.o.local?.getItem(key);
-    } catch {} // No device storage: CloudStorage's alone.
-    // Cleared on this device (even if Telegram's clear failed): an older copy from anywhere stays cleared.
-    const cleared = clearedAt(local, this.o.now());
-    const take = (raw: string | null | undefined) => {
-      const found = decodeDrafts(raw ?? undefined, this.o.now());
-      if (!found || (cleared !== undefined && found.savedAt <= cleared)) {
-        if (raw && raw !== local) this.eraseCloud(key);
-        else if (raw && cleared === undefined) this.erase(key);
-        return;
-      }
-      const have = this.sets.get(key);
-      if (!have || found.savedAt > have.savedAt) {
-        this.sets.set(key, found);
-        this.o.changed();
-      }
-    };
-    take(local);
-    this.o.cloud?.getItem(key, (error, value) => (error ? undefined : take(value)));
+    this.store.load(key);
   }
 
-  /** A change (none: cleared), written everywhere; a write that fails is said, the other copies stay. */
+  /** A change (none: cleared). */
   set(key: string, set: DraftSet | undefined): void {
-    if (set) this.sets.set(key, set);
-    else this.sets.delete(key);
-    this.notes.delete(key);
-    const text = set ? encodeDrafts(set) : undefined;
-    if (set && text === undefined) this.notes.set(key, "Too many comments to keep on Telegram: kept on this device only.");
-    try {
-      // Cleared: a marker of when, so a copy Telegram failed to clear never comes back.
-      this.o.local?.setItem(key, set ? text ?? JSON.stringify({ v: 1, ...set }) : JSON.stringify({ v: 1, savedAt: this.o.now(), comments: [] }));
-    } catch {
-      this.notes.set(key, "Couldn't save on this device: kept until the app closes.");
-    }
-    const failed = (said: string) => (error: unknown) => {
-      if (!error) return;
-      this.notes.set(key, said.replace("%s", String(error)));
-      this.o.changed();
-    };
-    if (set && text !== undefined) this.o.cloud?.setItem(key, text, failed("Couldn't save to Telegram (%s): kept on this device only."));
-    else if (!set) this.eraseCloud(key, failed("Couldn't clear on Telegram (%s): cleared on this device."));
-    this.o.changed();
-  }
-
-  /** Expired: gone everywhere. */
-  private erase(key: string): void {
-    try {
-      this.o.local?.removeItem(key);
-    } catch {}
-    this.eraseCloud(key);
-  }
-  private eraseCloud(key: string, done?: (error: unknown) => void): void {
-    if (this.o.cloud?.removeItem) this.o.cloud.removeItem(key, done);
-    else this.o.cloud?.setItem(key, "", done);
+    this.store.set(key, set);
   }
 }
-

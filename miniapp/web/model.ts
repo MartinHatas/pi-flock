@@ -17,7 +17,9 @@ export type Route =
   | { view: "child"; id: string; child: string; seg?: ChildSegment }
   // M3: a report's diff, and a report.
   | { view: "diff"; id: string; child: string; commit: string }
-  | { view: "report"; id: string; child: string; at: number };
+  | { view: "report"; id: string; child: string; at: number }
+  // MA-4: the app's settings (quick actions).
+  | { view: "settings" };
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 
