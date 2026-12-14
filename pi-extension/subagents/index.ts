@@ -132,6 +132,8 @@ import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram
 import { NOT_OPEN } from "../telegram/publisher.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
+import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
+import { RECENT_MAX } from "../../miniapp/shared/snapshot.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -297,6 +299,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
       const running = (child: string) => [...runningSubagents.values()].find((item) => item.name === child && !item.review);
       return buildArtifact(spec, {
         events: flockEvents(),
+        branch: () => ctx.sessionManager.getBranch() as any,
         known: (child) => !!running(child) || registryNames(ctx).includes(child),
         // TG-6/rv-38: its own checkout (a closed one's from its loadout); the lead's repo only for a child with no record.
         checkout: (child) => childCheckout(child, registryDir) ?? ctx.cwd ?? process.cwd(),
@@ -417,6 +420,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     pi.on("agent_settled", () => {
       if (reply) telegramOut.reply(reply);
       reply = undefined;
+      // MA-1: the reply reaches the Mini App's Lead segment now, not at the next keepalive.
+      telegramOut.snapshot();
     });
   }
   registerGoal(pi, isOrchestrating);
@@ -444,6 +449,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       panel: { flockOn: isOrchestrating(), autoSpawn, autoClose, reviewMode: reviewGate.mode, telegram: telegramState, goal },
       agents: [...runningSubagents.values()], phases: live.childPhases, events: flockEvents(), unread: unreadChildren().length,
       waiting: [...waitingOnYou].map(([ref, item]) => ({ ref, ...item })), busy: !ctx.isIdle(), actions: !!telegramRemote,
+      conversation: conversationItems(ctx.sessionManager.getBranch() as any).slice(-RECENT_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       secrets: [process.env.PI_FLOCK_TELEGRAM_TOKEN, process.env.PI_FLOCK_RELAY_SECRET].filter((secret): secret is string => !!secret),
     });
@@ -1518,7 +1524,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   telegramRemote = (ctx) => ({
     // A user message like one typed in the TUI: a turn when idle, a steer while the lead works (no prefix: the channel
     // doesn't change what the user means, and the lead's reply reaches the phone anyway).
-    steer: (text) => pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" }),
+    steer: (text, via) => {
+      // MA-1: where it came from, for the Mini App's Lead segment (a digest; the message itself is the user's).
+      pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(text, via === "Mini App" ? "miniapp" : "telegram"));
+      pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
+    },
     order: (child, text, via) => {
       if (![...runningSubagents.values()].some((item) => item.name === child)) return `${child} isn't running: nothing sent.`;
       flockHost.message(ctx, child, "order", text);

@@ -23,8 +23,8 @@ export type RemoteAnswer = (
 
 /** What flock does for the topic (index.ts). Every call is the TUI's own path. */
 export type RemoteActions = {
-  /** Free text: a turn for the lead when idle, a steer while it works. */
-  steer(text: string): void;
+  /** Free text: a turn for the lead when idle, a steer while it works. `via`: as for RemoteAnswer (MA-1: its source). */
+  steer(text: string, via?: "Mini App"): void;
   /** A reply to a message about `child`: an order to it; a reason when it can't go. `via`: as for RemoteAnswer. */
   order(child: string, text: string, via?: "Mini App"): string | undefined;
   /** An open item by its outbox ref; the first answer wins. */

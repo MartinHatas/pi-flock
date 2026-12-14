@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -9,7 +9,7 @@ import { ACTION_TEXT_MAX, CHILD_STATES, type ActionStatus, type DiffArtifact, ty
 export type Tab = "needs" | "sessions" | "feed";
 export const TABS: readonly Tab[] = ["needs", "sessions", "feed"];
 /** A session screen's segments. */
-export type Segment = "children" | "goal" | "feed";
+export type Segment = "lead" | "children" | "goal" | "feed";
 export type Route =
   | { view: "tabs"; tab: Tab; feedSession?: string }
   | { view: "session"; id: string; seg: Segment; feedChild?: string }
@@ -485,7 +485,7 @@ export function bottomButtons(route: Route, ctx: { gate?: { ref: string; commit?
 }
 
 /** A fetch on its way: queued → picked → building → ready (step 0-3), or why not. */
-export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline", message?: string): { text: string; done: boolean; error: boolean; step: number } {
+export function fetchProgress(status: Pending["status"], what: "diff" | "report" | "timeline" | "conversation", message?: string): { text: string; done: boolean; error: boolean; step: number } {
   if (status === "sending" || status === "queued") return { text: "Asking Pi…", done: false, error: false, step: 0 };
   if (status === "picked") return { text: "Pi took it…", done: false, error: false, step: 1 };
   if (status === "building") return { text: `Building the ${what}…`, done: false, error: false, step: 2 };
@@ -509,3 +509,60 @@ export function gateForView(cards: readonly NeedsCard[], sessionId: string, view
     return view.at === undefined || card.reportAt === undefined || card.reportAt === view.at;
   });
 }
+
+// ── MA-1: the session's Lead segment ──
+
+const itemKey = (item: ConversationItem) => `${item.role}:${item.at}`;
+
+/**
+ * The fetched conversation with the snapshot's last RECENT_MAX: each once, oldest first. `added`: lead replies new
+ * here (a soft haptic, or the badge). `gap`: a full `recent` none of which we have, all newer than what we have: turns
+ * in between may be missing (fetch the latest again).
+ */
+export function mergeConversation(known: readonly ConversationItem[], recent: readonly ConversationItem[] | undefined): { items: ConversationItem[]; added: number; gap: boolean } {
+  const have = new Set(known.map(itemKey));
+  const fresh = (recent ?? []).filter((item) => !have.has(itemKey(item)));
+  const newest = known.reduce((max, item) => Math.max(max, item.at), 0);
+  const gap = known.length > 0 && fresh.length >= RECENT_MAX && fresh[0].at > newest;
+  const items = [...known, ...fresh].sort((a, b) => a.at - b.at);
+  return { items, added: fresh.filter((item) => item.role === "lead").length, gap };
+}
+
+const SOURCE_TAG: Record<NonNullable<ConversationItem["source"]>, string> = { tui: "TUI", telegram: "Telegram", miniapp: "App" };
+/** A new group after this long; a time stamp above one after GROUP_STAMP_MS (or on a new day). */
+const GROUP_MS = 5 * 60_000;
+const GROUP_STAMP_MS = 10 * 60_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayOf = (at: number) => new Date(at).toDateString();
+/** `09:30` today, `Yesterday 09:30`, else `14 Dec 09:30` (local time). */
+export function stampText(at: number, now: number): string {
+  const date = new Date(at);
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  if (dayOf(at) === dayOf(now)) return time;
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return dayOf(at) === yesterday.toDateString() ? `Yesterday ${time}` : `${date.getDate()} ${MONTHS[date.getMonth()]} ${time}`;
+}
+
+export type ConversationGroup = { key: string; side: "left" | "right"; tag?: string; stamp?: string; bubbles: Array<{ key: string; at: number; blocks: Block[] }> };
+/** Chat bubbles: the lead on the left, me on the right with where I sent it from; one group per sender run. */
+export function conversationView(items: readonly ConversationItem[], now: number): ConversationGroup[] {
+  const groups: ConversationGroup[] = [];
+  let last: ConversationItem | undefined;
+  for (const item of items) {
+    const stamp = !last || item.at - last.at >= GROUP_STAMP_MS || dayOf(item.at) !== dayOf(last.at);
+    const joins = last && !stamp && last.role === item.role && last.source === item.source && item.at - last.at <= GROUP_MS;
+    const bubble = { key: itemKey(item), at: item.at, blocks: markdown(item.text) };
+    if (joins) groups.at(-1)!.bubbles.push(bubble);
+    else groups.push({ key: `g:${itemKey(item)}`, side: item.role === "lead" ? "left" : "right", ...(item.role === "user" && item.source ? { tag: SOURCE_TAG[item.source] } : {}), ...(stamp ? { stamp: stampText(item.at, now) } : {}), bubbles: [bubble] });
+    last = item;
+  }
+  return groups;
+}
+
+/** The Lead segment's badge: lead replies newer than the last one seen there. */
+export const leadUnread = (recent: readonly ConversationItem[] | undefined, seenAt: number) => (recent ?? []).filter((item) => item.role === "lead" && item.at > seenAt).length;
+
+/** A session's segments, in order: the Lead first once there is a conversation. */
+export const sessionSegments = (recent: readonly ConversationItem[] | undefined): Segment[] => (recent?.length ? ["lead", "children", "goal", "feed"] : ["children", "goal", "feed", "lead"]);
+

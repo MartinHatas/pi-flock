@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-1): a session's **Lead** segment shows the conversation with the lead as chat bubbles: your messages with where you sent them (TUI, Telegram, app) and the lead's final reply of each turn (no tool calls, output or thinking), redacted. The snapshot carries the last 3 (`lead.recent`) so it opens at once; `Load earlier` fetches 20 more (`fetch` `what: "conversation"`). New replies are appended with a soft haptic, or counted on the segment's badge. Telegram and app messages leave a `flock-message-source` entry (a digest) to label them. Redeploy the relay (it validates the new fetch kind).
+
 ## [0.10.0] - 2026-12-14
 
 - Fixed (TG-7 M3 review): a private key in a diff is redacted line by line from its BEGIN to its END (or the hunk's end when the patch was cut), JSON service-account keys included, and each diff line is redacted before it is cut; a pending review's held report and its diff can be opened from its card without delivering the report early; a report's Review/Skip buttons only decide the review of that very report; a quit stops a build in flight and its upload, and the relay refuses an artifact for a session it no longer has; a fetch whose last event was missed is asked about again, and a failed download can be retried; a diff is measured in serialized UTF-8 bytes and falls back to its stat before it could exceed the relay's 1 MB; oversized uploads are refused before they are read; a report's short commit is stored whole and an ambiguous prefix is refused; the app's artifact cache is pruned and capped. Code like `const token = getToken()` or `process.env.API_TOKEN` is no longer shown as `‹redacted›`.

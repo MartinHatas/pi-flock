@@ -1,9 +1,10 @@
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
+import { conversationArtifact } from "./miniapp-conversation.ts";
 import { reportDiff, type ReportDiff } from "./report-diff.ts";
 import type { ReviewRecord } from "./review.ts";
 import type { OrderRecord } from "./state.ts";
-import { ARTIFACT_MAX_BYTES, type Artifact, type DiffArtifact, type DiffFile, type ReportArtifact, type TimelineArtifact, type TimelineItem } from "../../miniapp/shared/snapshot.ts";
+import { ARTIFACT_MAX_BYTES, type Artifact, type FetchSpec, type DiffArtifact, type DiffFile, type ReportArtifact, type TimelineArtifact, type TimelineItem } from "../../miniapp/shared/snapshot.ts";
 import { REDACTED, redactForRelay, redactText } from "../telegram/snapshot-redact.ts";
 
 /**
@@ -13,7 +14,7 @@ import { REDACTED, redactForRelay, redactText } from "../telegram/snapshot-redac
  * reports (or reviews), a report one of its events. Redaction is the relay door's (redactForRelay), on every string.
  */
 
-export type FetchSpec = { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number };
+export type { FetchSpec };
 export type ArtifactSource = {
   /** The lead's flock event log, oldest first. */
   events: readonly FlockEvent[];
@@ -29,6 +30,8 @@ export type ArtifactSource = {
    */
   held?: (child: string) => ReadonlyArray<{ sha: string; re?: string; branch?: string; at: number; text: string }>;
   diff?: typeof reportDiff;
+  /** MA-1: the lead's session branch (its conversation); none: a `conversation` is refused. */
+  branch?: () => Parameters<typeof conversationArtifact>[0];
 };
 export type Built = { artifact: Artifact } | { error: string };
 
@@ -41,6 +44,7 @@ const LINE_MAX = 2_000;
 const GIT_MAX_BYTES = 1_500_000;
 
 export async function buildArtifact(spec: FetchSpec, src: ArtifactSource, options: { maxBytes?: number; signal?: AbortSignal } = {}): Promise<Built> {
+  if (spec.what === "conversation") return src.branch ? { artifact: conversationArtifact(src.branch(), { ...(spec.eventAt ? { before: spec.eventAt } : {}) }) } : { error: "this Pi can't show its conversation" };
   if (!src.known(spec.child)) return { error: `unknown child: ${spec.child}` };
   const mine = src.events.filter((event) => event.child === spec.child);
   const held = src.held?.(spec.child) ?? [];
