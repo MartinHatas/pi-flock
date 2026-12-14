@@ -161,17 +161,68 @@ export function startRoutes(search: string, startParam?: string): Route[] {
   const id = query.get("session") ?? (startParam?.startsWith("s_") ? startParam.slice(2) : undefined);
   if (!id) return [{ view: "tabs", tab: "sessions" }];
   const routes: Route[] = [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "children", auto: true }];
-  // M3: `&child=<name>&view=diff&commit=<hex>` | `view=report&at=<ms>` | `view=timeline`.
+  // M3: `&child=<name>&view=diff&commit=<hex>` | `view=report&at=<ms>` (MA-3: or `eventAt`) | `view=timeline`.
   const child = query.get("child");
+  // MA-3: `&focus=` alone: a card opens Needs you (the card is found once the data is in), `lead` the Lead tab, a report its view.
+  const focus = focusFrom(search);
+  if (!child && focus) {
+    if (focus.kind === "card") return [{ view: "tabs", tab: "needs" }];
+    if (focus.kind === "lead") return [{ view: "tabs", tab: "sessions" }, { view: "session", id, seg: "lead" }];
+    return [...routes, { view: "report", id, child: focus.child, at: focus.at }];
+  }
   if (!child) return routes;
   const view = query.get("view");
   const commit = query.get("commit") ?? "";
-  const at = Number(query.get("at"));
+  const at = Number(query.get("at") ?? query.get("eventAt"));
   if (view === "timeline") return [...routes, { view: "child", id, child, seg: "timeline" }];
   routes.push({ view: "child", id, child });
   if (view === "diff" && /^[0-9a-f]{7,40}$/i.test(commit)) routes.push({ view: "diff", id, child, commit });
   if (view === "report" && Number.isSafeInteger(at) && at > 0) routes.push({ view: "report", id, child, at });
   return routes;
+}
+
+/** MA-3: what a Telegram message's `📲 Open in app` asks for (`?session=<id>&focus=…`), validated; none when it isn't. */
+/** rv-47 a card's `report`: a review decision's held report (`view=report&child&eventAt&commit`). */
+export type Focus = { kind: "card"; sessionId: string; ref: string; report?: { child: string; at: number; commit?: string } } | { kind: "lead"; sessionId: string } | { kind: "report"; sessionId: string; child: string; at: number };
+const FOCUS_TEXT = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,160}$/;
+export function focusFrom(search: string): Focus | undefined {
+  const query = new URLSearchParams(search);
+  const sessionId = query.get("session");
+  const focus = query.get("focus");
+  if (!sessionId || !focus || !FOCUS_TEXT.test(focus)) return;
+  if (focus === "lead") return { kind: "lead", sessionId };
+  if (focus.startsWith("report:")) {
+    const cut = focus.lastIndexOf(":");
+    const child = focus.slice(7, cut);
+    const at = Number(focus.slice(cut + 1));
+    return child && child.length <= 80 && Number.isSafeInteger(at) && at > 0 ? { kind: "report", sessionId, child, at } : undefined;
+  }
+  // rv-47: a review decision's link to its held report (checked against the gate once the data is in).
+  const child = query.get("child");
+  const at = Number(query.get("eventAt") ?? query.get("at"));
+  const commit = query.get("commit");
+  const report = query.get("view") === "report" && child && child.length <= 80 && Number.isSafeInteger(at) && at > 0
+    ? { child, at, ...(commit && /^[0-9a-f]{7,40}$/i.test(commit) ? { commit } : {}) } : undefined;
+  return { kind: "card", sessionId, ref: focus, ...(report ? { report } : {}) };
+}
+
+/**
+ * MA-3: where a card focus lands once the data is in: the card (still waiting), or a toast saying how it settled and its
+ * session; none while that session's snapshot isn't loaded.
+ */
+export function focusOutcome(focus: Extract<Focus, { kind: "card" }>, cards: readonly NeedsCard[], snapshot: Pick<Snapshot, "settled" | "children"> | undefined): { card: string } | { report: { child: string; at: number }; toast?: string } | { toast: string; session: string } | undefined {
+  const card = cards.find((item) => item.sessionId === focus.sessionId && item.action?.ref === focus.ref);
+  // A review still waiting: its held report (its Review / Skip decide it), else the card.
+  if (card) return focus.report ? { report: { child: focus.report.child, at: focus.report.at } } : { card: card.key };
+  if (!snapshot) return undefined;
+  const settled = snapshot.settled?.find((item) => item.ref === focus.ref);
+  const toast = settled ? `already answered: ${settled.text.replace(/^[✓✗⏳]\s*/, "")}` : "no longer waiting";
+  // rv-47: settled, a held report is gone; delivered since (its commit's report, a new one), that one opens.
+  const wanted = focus.report;
+  const commit = wanted?.commit?.toLowerCase();
+  const row = wanted && commit ? snapshot.children?.find((child) => child.name === wanted.child && !!child.commit && (child.commit.toLowerCase().startsWith(commit) || commit.startsWith(child.commit.toLowerCase()))) : undefined;
+  if (wanted && row?.reportAt && row.reportAt !== wanted.at) return { report: { child: wanted.child, at: row.reportAt }, toast };
+  return { toast, session: focus.sessionId };
 }
 
 // ── M2: tabs, needs-you cards, actions, compose ──

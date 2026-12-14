@@ -41,7 +41,8 @@ export function settledText(ref: string, events: readonly FlockEvent[] = flockEv
     if (remote) return `✓ answered in ${remote}${paneAnswers.has(ref) ? `: ${paneAnswers.get(ref)}` : ""}`;
     return / cancelled /.test(answer.text) ? "✗ cancelled in TUI" : "✓ answered in TUI";
   }
-  const text = oneLine(answer.detail ?? "").slice(0, 300);
+  // rv-47: whole: Telegram's edit and the app's snapshot cut it (the snapshot after redacting it).
+  const text = oneLine(answer.detail ?? "");
   return `${/ ← lead: /.test(answer.text) ? "✓ answered by the lead" : "✓ answered in TUI"}${text ? `: ${text}` : ""}`;
 }
 
@@ -61,7 +62,8 @@ export function leadAnswerText(result: { details?: { status?: string; picked?: A
   const details = result?.details;
   if (isError || !details?.status) return "✗ no longer waiting";
   if (details.status !== "answered") return "✗ cancelled in TUI";
-  const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · ")).slice(0, 300);
+  // rv-47: whole, as settledText.
+  const answer = oneLine([...(details.picked ?? []).map((pick) => pick.label), ...(details.typed ? [details.typed] : [])].join(" · "));
   return `✓ answered in ${details.via === "telegram" ? "Telegram" : details.via === "miniapp" ? "the Mini App" : "TUI"}${answer ? `: ${answer}` : ""}`;
 }
 
@@ -75,13 +77,15 @@ export function topicStateFor({ needsYou, phases }: { needsYou: boolean; phases:
 }
 
 /** TG-6: what an event line offers in Telegram: its full text (reports, verdicts, closes, failures) and, for a report with `branch@sha`, its diff. */
-export function eventExtras(event: FlockEvent): { ts: number; details: boolean; sha?: string } | undefined {
+export function eventExtras(event: FlockEvent): { ts: number; details: boolean; sha?: string; report?: boolean } | undefined {
   if (!event.child || !["report", "review", "close", "error", "result"].includes(event.kind)) return;
   const details = !!event.detail?.trim() && event.detail.trim() !== event.text;
   // TG-6b: the report's parsed commit, whole; a sha in the line may be part of a branch name, or shortened.
   const sha = event.kind === "report" && event.commit && /^[0-9a-f]{4,40}$/i.test(event.commit) ? event.commit : undefined;
-  if (!details && !sha) return;
-  return { ts: event.ts, details, ...(sha ? { sha } : {}) };
+  // MA-3: a report line opens its report in the Mini App.
+  const report = event.kind === "report";
+  if (!details && !sha && !report) return;
+  return { ts: event.ts, details, ...(sha ? { sha } : {}), ...(report ? { report } : {}) };
 }
 
 /**

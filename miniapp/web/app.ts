@@ -5,7 +5,7 @@ import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import {
   actBlocked, ago, bottomButtons, childView, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -62,10 +62,18 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-400
 // ── State ──
 type Loaded<T> = { data?: T; error?: "network" | "gone"; loading?: boolean };
 const deepLink = startRoutes(location.search, tg?.initDataUnsafe?.start_param);
+/** MA-3: a Telegram message's `📲 Open in app` for a card: found (scrolled to, highlighted) once the data is in. */
+let cardFocus = (() => {
+  const focus = focusFrom(location.search);
+  return focus?.kind === "card" ? focus : undefined;
+})();
 const state = {
-  stack: deepLink as Route[],
+  // rv-47: a review's link waits on its session (settled since, its held report is gone) before it opens anything.
+  stack: (cardFocus?.report ? [{ view: "tabs", tab: "sessions" }, { view: "session", id: cardFocus.sessionId, seg: "children", auto: true }] : deepLink) as Route[],
   /** The opening route was decided (deep link, or once data and prefs are in). */
-  placed: deepLink.length > 1,
+  placed: deepLink.length > 1 || !!cardFocus,
+  /** MA-3: a short note at the bottom (a focused card that already settled). */
+  toast: undefined as string | undefined,
   list: { loading: true } as Loaded<SessionSummary[]>,
   sessions: new Map<string, Loaded<Snapshot>>(),
   denied: !tg?.initData,
@@ -222,6 +230,7 @@ async function refresh(): Promise<void> {
   await loadList();
   const route = top();
   const wanted = new Set((state.list.data ?? []).filter((row) => row.online || row.needsYou > 0).map((row) => row.sessionId));
+  if (cardFocus) wanted.add(cardFocus.sessionId);
   if (route.view !== "tabs") wanted.add(route.id);
   await Promise.all([...wanted].map(loadSession));
   state.refreshing = false;
@@ -244,6 +253,50 @@ function afterLoad(): void {
   state.seenNeeds = keys;
   for (const [id, loaded] of state.sessions) leadNews(id, loaded.data?.lead?.recent);
   render();
+  landFocus();
+}
+
+/**
+ * MA-3: the focused card, once its session's data is in: scrolled into view and highlighted a moment (reduced motion:
+ * no smooth scroll, a steady outline); settled already, a toast says how and its session opens.
+ */
+function landFocus(): void {
+  if (!cardFocus) return;
+  const outcome = focusOutcome(cardFocus, cards(), state.sessions.get(cardFocus.sessionId)?.data);
+  if (!outcome) return;
+  const session = cardFocus.sessionId;
+  cardFocus = undefined;
+  if ("report" in outcome) {
+    if (outcome.toast) showToast(outcome.toast);
+    state.stack = [{ view: "tabs", tab: "sessions" }, { view: "session", id: session, seg: "children", auto: true }, { view: "report", id: session, child: outcome.report.child, at: outcome.report.at }];
+    return render(true);
+  }
+  if ("toast" in outcome) {
+    showToast(outcome.toast);
+    state.stack = [{ view: "tabs", tab: "sessions" }, { view: "session", id: outcome.session, seg: "children", auto: true }];
+    return render(true);
+  }
+  const el = root.querySelector<HTMLElement>(`[data-key="${CSS.escape(outcome.card)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  // In the state, not on the element: a render (live data) would take a class it didn't set.
+  flashKey = outcome.card;
+  render();
+  setTimeout(() => {
+    flashKey = undefined;
+    render();
+  }, 2_400);
+  haptic("selection");
+}
+let flashKey: string | undefined;
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function showToast(text: string): void {
+  state.toast = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    state.toast = undefined;
+    render();
+  }, 4_000);
 }
 
 // ── MA-1: the lead conversation ──
@@ -666,7 +719,7 @@ function needsCardView(card: NeedsCard, settledOnly = false, inSession = false):
     if (action.kind === "approve") return h("div", { class: "row-actions" }, btn("Approve", "approve", "btn-primary", { "data-yes": "1" }), btn("Decline", "approve", "btn-danger", { "data-yes": "0" }));
     return h("div", { class: "row-actions three" }, btn("🦉 Review", "gate", "btn-primary", { "data-decision": "review" }), btn("Skip", "gate", "btn-quiet", { "data-decision": "skip" }), btn("👔 Lead decides", "gate", "btn-quiet", { "data-decision": "lead" }));
   })();
-  return h("article", { class: `card needs-card${done ? " resolved" : ""}${!card.online ? " offline" : ""}`, "data-key": card.key, "aria-label": `${card.label}${card.child ? ` from ${card.child}` : ""}` },
+  return h("article", { class: `card needs-card${done ? " resolved" : ""}${!card.online ? " offline" : ""}${card.key === flashKey ? " focus-flash" : ""}`, "data-key": card.key, "aria-label": `${card.label}${card.child ? ` from ${card.child}` : ""}` },
     h("div", { class: "card-meta" },
       h("span", { class: "kind" }, h("span", { "aria-hidden": "true" }, card.icon), ` ${card.label}`),
       card.child && pill(card.child, "pill-child"),
@@ -1296,7 +1349,8 @@ function render(moved = false): void {
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
     : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
-  const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
+  const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null,
+    state.toast ? h("p", { class: "toast", role: "status", "aria-live": "polite", "data-key": "toast" }, state.toast) : null);
   morphChildren(root, next);
   for (const bar of root.querySelectorAll<HTMLElement>(".progress-bar")) bar.style.width = `${bar.dataset.pct}%`;
   // CSSOM, not a style attribute (the CSP allows no inline styles).

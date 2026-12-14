@@ -4,6 +4,7 @@ import type { BotClient } from "./client.ts";
 import { logLine, readJson, writePrivate } from "./files.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
+import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
 
 /**
  * TG-4: what a publishing session sends its topic, through one paced queue (docs/telegram.md#events-out-tg-4).
@@ -19,6 +20,8 @@ export const QUEUE_MAX = 100;
 export const SEND_GAP_MS = 1_000;
 export const MAX_OPTIONS = 8;
 export const LABEL_MAX = 40;
+/** A settled message's resolution line, at most (rv-47: cut here, not before). */
+export const RESOLUTION_MAX = 300;
 /** Outbox entries kept: the newest, resolved ones dropped first. */
 const OUTBOX_MAX = 500;
 
@@ -38,16 +41,19 @@ export type OutboxEntry = {
   kind: EntryKind; ref: string; messageId: number; text: string; open: boolean; resolution?: string; at: number; thread?: number; edited?: boolean; options?: string[]; chat?: number;
   /** TG-6, an event line: its event's time (the details come from the event log), its report's sha, shown expanded now. */
   event?: number; sha?: string; details?: boolean; expanded?: boolean;
+  /** MA-3: a report line (its `📲 Open in app` opens the report). */
+  report?: boolean;
 };
 /** TG-6: what an event line offers: its full text (`details`) and, for a report, its diff (`sha`). */
-export type EventExtras = { ts: number; details: boolean; sha?: string };
+/** MA-3 `report`: a report line (it gets `📲 Open in app`). */
+export type EventExtras = { ts: number; details: boolean; sha?: string; report?: boolean };
 /** TG-6: the glyphs of its buttons (scan-safe: not pictographs, or one Emoji_Presentation code point). */
 export const DETAILS_LABEL = "ⓘ details";
 export const LESS_LABEL = "▴ less";
 export const DIFF_LABEL = "🧾 diff";
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
-type Button = { text: string; callback_data: string };
+type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
 type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<void> };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
@@ -73,7 +79,9 @@ const firstLine = (text: string) => text.split("\n").map((line) => line.replace(
 const eventRows = (key: string, entry: { details?: boolean; sha?: string }, expanded: boolean): Button[][] => [[
   ...(entry.details ? [button(expanded ? LESS_LABEL : DETAILS_LABEL, expanded ? `d:${key}:less` : `d:${key}`)] : []),
   ...(entry.sha ? [button(DIFF_LABEL, `f:${key}`)] : []),
-]];
+]].filter((row) => row.length);
+/** MA-3: `📲 Open in app`, a row of its own after the others (a web_app button: private chats allow it). */
+const appRow = (url: string | undefined): Button[][] => (url ? [[{ text: OPEN_IN_APP, web_app: { url } }]] : []);
 /** Choice buttons, one per row, then ✍ reply: `<prefix>:<key>:<i>` and `<prefix>:<key>:reply`. */
 const choiceRows = (prefix: string, key: string, options: string[], freeText: boolean): Button[][] => [
   ...options.slice(0, MAX_OPTIONS).map((label, i) => [button(label, `${prefix}:${key}:${i}`)]),
@@ -91,6 +99,8 @@ export type PublisherOptions = {
   max?: number;
   onError: (what: string, error: unknown) => void;
   onOk: () => void;
+  /** MA-3: the Mini App's URL for a focus (none: no Mini App, or not https): ringing messages get `📲 Open in app`. */
+  appUrl?: (focus: AppFocus) => string | undefined;
 };
 
 export class Publisher {
@@ -143,34 +153,44 @@ export class Publisher {
     if (ring) for (const question of open) {
       if (this.openKey(question.ref)) continue;
       const text = `❓ ${escapeHtml(question.child)}: ${escapeHtml(cut(question.question, 3500))}`;
-      this.ringWithButtons("question", question.ref, text, (key) => choiceRows("q", key, question.options, question.freeText), question.options.slice(0, MAX_OPTIONS));
+      this.ringWithButtons("question", question.ref, text, (key) => [...choiceRows("q", key, question.options, question.freeText), ...this.app({ ref: question.ref })], question.options.slice(0, MAX_OPTIONS));
     }
     for (const [key, entry] of Object.entries(this.outbox())) if (entry.kind === "question" && entry.open && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
     for (const [key, entry] of this.pending) if (entry.kind === "question" && !entry.resolution && !live.has(entry.ref)) this.resolveKey(key, settled(entry.ref));
     this.resumeEdits();
   }
 
-  /** A launch approval or a review-gate decision waiting for you in the TUI. */
-  ask(kind: AskKind, ref: string, text: string): void {
+  /** A launch approval or a review-gate decision waiting for you in the TUI. MA-3 `about`: a gate's held report. */
+  ask(kind: AskKind, ref: string, text: string, about?: { child?: string; reportAt?: number; commit?: string }): void {
     if (this.openKey(ref)) return;
-    this.ringWithButtons(kind, ref, escapeHtml(cut(text, 3500)), (key) =>
-      kind === "approval"
+    const focus = { ref, ...(kind === "gate" && about?.child && about.reportAt ? { child: about.child, at: about.reportAt, ...(about.commit ? { commit: about.commit } : {}) } : {}) };
+    this.ringWithButtons(kind, ref, escapeHtml(cut(text, 3500)), (key) => [
+      ...(kind === "approval"
         ? [[button("✅ yes", `a:${key}:y`), button("❌ no", `a:${key}:n`)]]
-        : [[button("🦉 review", `g:${key}:review`), button("⏭ skip", `g:${key}:skip`), button("👔 lead decides", `g:${key}:lead`)]]);
+        : [[button("🦉 review", `g:${key}:review`), button("⏭ skip", `g:${key}:skip`), button("👔 lead decides", `g:${key}:lead`)]]),
+      ...this.app(focus),
+    ]);
+  }
+
+  /** MA-3: the `📲 Open in app` row for a focus, when the Mini App is configured. */
+  private app(focus: AppFocus): Button[][] {
+    return appRow(this.o.appUrl?.(focus));
   }
 
   /** rv-29: the lead's own question to you: its choices (several picks show as plain buttons for now) and ✍ reply. */
   lead(ref: string, question: LeadQuestion): void {
     if (this.openKey(ref)) return;
     const details = question.details?.trim() ? `\n${cut(question.details.trim(), 800)}` : "";
-    this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => choiceRows("u", key, question.options, true), question.options.slice(0, MAX_OPTIONS));
+    this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => [...choiceRows("u", key, question.options, true), ...this.app({ ref })], question.options.slice(0, MAX_OPTIONS));
   }
 
   /**
    * The TUI decided `ref`: its message says how and loses its keyboard; not sent yet, it never goes. A question already
    * edited with NOT_OPEN (its answer event came later) is edited again with the real answer.
    */
-  done(ref: string, resolution: string): void {
+  done(ref: string, whole: string): void {
+    // rv-47: a resolution comes whole (the app's copy is redacted, then cut); the message's is cut here.
+    const resolution = cut(whole, RESOLUTION_MAX);
     const key = this.openKey(ref);
     if (key) return this.resolveKey(key, resolution);
     if (provisional(resolution)) return;
@@ -197,11 +217,13 @@ export class Publisher {
   event(text: string, child?: string, extras?: EventExtras): void {
     const line = cut(text, TEXT_MAX);
     // TG-6: ⓘ details (its full text, from the event log) and 🧾 diff (a report's `branch@sha`), through outbox keys.
-    const buttons = !!child && !!extras && (extras.details || !!extras.sha);
+    // MA-3: a report line also opens the report in the app.
+    const report = !!child && !!extras?.report && !!this.o.appUrl?.({ report: { child, at: extras.ts } });
+    const buttons = !!child && !!extras && (extras.details || !!extras.sha || report);
     this.push({ ring: false, run: async () => {
       const key = this.newKey();
-      const entry = { details: !!extras?.details, ...(extras?.sha ? { sha: extras.sha } : {}) };
-      const sent = await this.send({ text: line, disable_notification: true, ...(buttons ? { reply_markup: { inline_keyboard: eventRows(key, entry, false) } } : {}) });
+      const entry = { details: !!extras?.details, ...(extras?.sha ? { sha: extras.sha } : {}), ...(report ? { report: true } : {}) };
+      const sent = await this.send({ text: line, disable_notification: true, ...(buttons ? { reply_markup: { inline_keyboard: this.eventKeyboard(key, { ...entry, ref: child!, event: extras!.ts }, false) } } : {}) });
       if (child) this.write(key, { kind: "event", ref: child, messageId: sent.message_id, text: buttons ? line : "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId, ...(buttons ? { event: extras!.ts, ...entry } : {}) });
     } });
   }
@@ -211,11 +233,16 @@ export class Publisher {
     this.push({ ring: true, run: async () => {
       const entry = this.entry(key);
       if (!entry || entry.kind !== "event") return;
-      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: cut(full ?? entry.text, TEXT_MAX), reply_markup: { inline_keyboard: eventRows(key, entry, full !== undefined) } }).catch((error) => {
+      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: cut(full ?? entry.text, TEXT_MAX), reply_markup: { inline_keyboard: this.eventKeyboard(key, entry, full !== undefined) } }).catch((error) => {
         if (!/not modified/i.test((error as Error).message)) throw error;
       });
       this.write(key, { ...entry, expanded: full !== undefined });
     } });
+  }
+
+  /** An event line's keyboard: its TG-6 buttons, and MA-3's `📲 Open in app` for a report line. */
+  private eventKeyboard(key: string, entry: { details?: boolean; sha?: string; report?: boolean; ref?: string; event?: number }, expanded: boolean): Button[][] {
+    return [...eventRows(key, entry, expanded), ...(entry.report && entry.ref && entry.event ? this.app({ report: { child: entry.ref, at: entry.event } }) : [])];
   }
 
   /** TG-6: a silent file in the topic (details over 4096 characters, a diff), as a reply to `replyTo`. */
@@ -349,7 +376,8 @@ export class Publisher {
     } });
   }
 
-  private resolveKey(key: string, resolution: string): void {
+  private resolveKey(key: string, whole: string): void {
+    const resolution = cut(whole, RESOLUTION_MAX);
     const pending = this.pending.get(key);
     if (pending) {
       if (pending.inFlight) pending.resolution = resolution;
@@ -394,19 +422,21 @@ export class Publisher {
   private async sendReply(markdown: string): Promise<void> {
     const html = markdownToHtml(markdown);
     if ([...html].length > TEXT_MAX) return this.sendDocument(markdown);
+    // MA-3: the reply opens the Lead tab.
+    const markup = this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {};
     try {
-      await this.send({ text: html, parse_mode: "HTML", disable_notification: false });
+      await this.send({ text: html, parse_mode: "HTML", disable_notification: false, ...markup });
     } catch (error) {
       if (!/can't parse entities/i.test((error as Error).message)) throw error;
       if ([...markdown].length > TEXT_MAX) return this.sendDocument(markdown);
-      await this.send({ text: markdown, disable_notification: false });
+      await this.send({ text: markdown, disable_notification: false, ...markup });
     }
   }
 
   private async sendDocument(markdown: string): Promise<void> {
     await this.o.client.call(
       "sendDocument",
-      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: false },
+      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: false, ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
       { file: { field: "document", name: "reply.md", content: markdown }, timeoutMs: 60_000 },
     );
   }

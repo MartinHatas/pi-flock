@@ -96,7 +96,10 @@ export type Snapshot = {
    * MA-1 `recent`: the conversation's last RECENT_MAX items (the Lead segment opens on them at once).
    */
   lead?: { busy: boolean; recent?: ConversationItem[] };
+  /** MA-3: how the last SETTLED_MAX items settled (`✓ answered in TUI: v2`), by ref: a late Open in app says so. */
+  settled?: Array<{ ref: string; text: string }>;
 };
+export const SETTLED_MAX = 20;
 
 // ── MA-1: the lead conversation (docs/miniapp.md#lead-conversation-ma-1) ──
 

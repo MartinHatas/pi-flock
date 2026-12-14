@@ -92,6 +92,38 @@ export const urlHost = (url: string) => {
 export const sessionAppUrl = (url: string, sessionId: string) => `${url}/?session=${encodeURIComponent(sessionId)}`;
 /** The paired chat's menu button: the app's session list. */
 export const menuButton = (url: string) => ({ type: "web_app", text: "Flock", web_app: { url: `${url}/` } });
+/**
+ * MA-3: what a ringing message opens in the app: a needs-you item by its ref (a gate's held report too, when known: the
+ * report view decides it), the Lead tab, or a report.
+ */
+export type AppFocus = { ref: string; child?: string; at?: number; commit?: string } | { lead: true } | { report: { child: string; at: number } };
+export const OPEN_IN_APP = "📲 Open in app";
+/** A button's URL stays under this; a longer focus falls back to the session alone. */
+export const FOCUS_URL_MAX = 512;
+/**
+ * MA-3: the `📲 Open in app` button's URL (`<url>/?session=<id>&focus=…`), or none: web_app buttons need https (a
+ * loopback relay for tests has none). Telegram allows web_app inline buttons in private chats with the bot, topics
+ * included (the pinned card's has one), so no t.me/startapp fallback is needed.
+ */
+export function focusAppUrl(url: string, sessionId: string, focus: AppFocus): string | undefined {
+  if (!/^https:\/\//i.test(url)) return undefined;
+  const params = new URLSearchParams({ session: sessionId });
+  if ("lead" in focus) params.set("focus", "lead");
+  else if ("report" in focus) params.set("focus", `report:${focus.report.child}:${focus.report.at}`);
+  else {
+    params.set("focus", focus.ref);
+    if (focus.child && focus.at) {
+      params.set("view", "report");
+      params.set("child", focus.child);
+      params.set("eventAt", String(focus.at));
+      // rv-47: settled by the time it is opened, the app finds that commit's delivered report.
+      if (focus.commit) params.set("commit", focus.commit);
+    }
+  }
+  const full = `${url}/?${params.toString().replace(/\+/g, "%20")}`;
+  return full.length <= FOCUS_URL_MAX ? full : sessionAppUrl(url, sessionId);
+}
+
 /** The pinned card's keyboard: one web_app button (private chats allow them). */
 export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboard: [[{ text: "📊 dashboard", web_app: { url: sessionAppUrl(url, sessionId) } }]] });
 
@@ -105,7 +137,8 @@ export type PusherOptions = {
   sessionId: string;
   /** Publishing now (TG-3 `on`): nothing goes otherwise. */
   active: () => boolean;
-  build: () => Snapshot | undefined;
+  /** rv-47 `secrets`: the door's own, for the builder to redact with before its cuts. */
+  build: (secrets: readonly string[]) => Snapshot | undefined;
   secret?: () => Promise<string | undefined>;
   fetch?: typeof globalThis.fetch;
   /** telegram.log, redacted already. */
@@ -237,8 +270,11 @@ export class MiniAppPusher {
     if (!this.o.active() || this.pushing) return;
     let body: string;
     let key: string;
+    const secrets = await this.doorSecrets();
+    // Read while another flush may have started: only one at a time.
+    if (!this.o.active() || this.pushing) return;
     try {
-      const snapshot = this.o.build();
+      const snapshot = this.o.build(secrets);
       if (!snapshot) return;
       key = snapshotKey(snapshot);
       if (key === this.lastKey) {

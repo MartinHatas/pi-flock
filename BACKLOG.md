@@ -264,7 +264,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 |---|---|---|---|
 | MA-1 | Lead conversation in the app: I see what the lead says and can reply, so I don't steer blind (`Lead` tab, last 20 turns, compose steers or starts a turn) | done (17dce16) | M, Now; depends on M3 artifacts |
 | MA-2 | Diff comments → order to the child: long-press diff lines, send the comments as one order with `file:line` quotes | done (f7d1260) | M, Now; depends on the M2 `order` action; spec docs/miniapp.md#diff-comments-ma-2; no relay change |
-| MA-3 | Open the Mini App from any Telegram message: every ringing message gets `Open in app`, which lands on its card, report or diff | todo | S, Now; builds on M3 deep links |
+| MA-3 | Open the Mini App from any Telegram message: every ringing message gets `Open in app`, which lands on its card, report or diff | review | S, Now; builds on M3 deep links; spec docs/miniapp.md#open-in-app-ma-3; web_app inline buttons (no startapp) |
 | MA-4 | Quick actions and reply templates: one-tap chips above the compose box, editable, plain text to the lead only | todo | S, Now |
 | MA-5 | Close a child from the phone: `Close` on ready/done children, warns when the branch isn't merged, worktree kept | todo | S, Now; same path as `/flock → c` |
 | MA-6 | Audit trail and a second confirmation: every remote action in the Feed and a "Remote actions (24 h)" screen; biometrics for risky actions | todo | M, Now; biometrics client-side only |
