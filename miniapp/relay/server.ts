@@ -26,6 +26,8 @@ const KEEPALIVE_MS = 25_000;
 const STREAM_MAX_MS = 30 * 60_000;
 const STREAMS_PER_USER = 4;
 const PUT_PER_SEC = 2;
+/** wo-4: an app user's GETs: a bucket of 30 (opening the app is a burst), refilled 10 a second. */
+const GET_BURST = 30;
 const GET_PER_SEC = 10;
 /** M2: an action Pi hasn't taken (or answered) by then expires (shared/snapshot.ts). */
 export { ACTION_EXPIRE_MS };
@@ -88,6 +90,26 @@ function rateLimit(max: number, windowMs = 1_000) {
   };
 }
 
+/** wo-4: a token bucket per key: `burst` at once, `perSec` more each second; a refused one's wait is under 1 s. */
+function tokenBucket(burst: number, perSec: number) {
+  const buckets = new Map<string, { tokens: number; at: number }>();
+  const level = (key: string, now: number) => {
+    const bucket = buckets.get(key);
+    return bucket ? Math.min(burst, bucket.tokens + ((now - bucket.at) * perSec) / 1_000) : burst;
+  };
+  return {
+    allow(key: string, now: number): boolean {
+      const tokens = level(key, now);
+      const ok = tokens >= 1;
+      buckets.set(key, { tokens: ok ? tokens - 1 : tokens, at: now });
+      return ok;
+    },
+    prune(now: number) {
+      for (const key of [...buckets.keys()]) if (level(key, now) >= burst) buckets.delete(key);
+    },
+  };
+}
+
 function loadWeb(dir: string, log: (line: string) => void): Map<string, Static> {
   const files = new Map<string, Static>();
   for (const [path, name, type] of [["/", "index.html", "text/html; charset=utf-8"], ["/app.js", "app.js", "text/javascript; charset=utf-8"], ["/app.css", "app.css", "text/css; charset=utf-8"]]) {
@@ -111,7 +133,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const sessions = new Map<string, Stored>();
   const streams = new Set<{ res: ServerResponse; user: number }>();
   const putLimit = rateLimit(PUT_PER_SEC);
-  const getLimit = rateLimit(GET_PER_SEC);
+  const getLimit = tokenBucket(GET_BURST, GET_PER_SEC);
   const actLimit = rateLimit(ACTIONS_PER_MIN, 60_000);
   /** M3: artifacts by `<sessionId>/<artifactId>`, oldest first (Map order), and their total size. */
   const artifacts = new Map<string, { body: string; size: number; at: number }>();

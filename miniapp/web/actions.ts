@@ -156,7 +156,8 @@ export class ActionClient {
 
 /** rv-51: how long a relay read may take before it counts as no connection. */
 export const RELAY_TIMEOUT_MS = 15_000;
-export type RelayRead<T> = { kind: "ok"; data: T } | { kind: "gone" } | { kind: "denied" } | { kind: "unreachable" } | { kind: "error"; status: number };
+/** `retryAfterMs` (wo-4): a 429's `Retry-After`, when the relay sent one. */
+export type RelayRead<T> = { kind: "ok"; data: T } | { kind: "gone" } | { kind: "denied" } | { kind: "unreachable" } | { kind: "error"; status: number; retryAfterMs?: number };
 /**
  * rv-51: one app read from the relay. Unreachable: no answer (in `timeoutMs`), a 5xx (a proxy in front of a relay that
  * isn't up), or a 200 that isn't JSON (a proxy's page); the stale banner then blames the relay, never Pi. Another
@@ -179,7 +180,8 @@ export async function relayGet<T>(fetcher: typeof fetch, path: string, headers: 
     if (response.status >= 500) return { kind: "unreachable" };
     if (response.status === 401) return { kind: "denied" };
     if (response.status === 404) return { kind: "gone" };
-    return { kind: "error", status: response.status };
+    const after = response.status === 429 ? Number(response.headers.get("retry-after") ?? NaN) : NaN;
+    return { kind: "error", status: response.status, ...(after >= 0 ? { retryAfterMs: after * 1_000 } : {}) };
   }
   try {
     return { kind: "ok", data: (await response.json()) as T };
@@ -187,6 +189,62 @@ export async function relayGet<T>(fetcher: typeof fetch, path: string, headers: 
     return { kind: "unreachable" };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** wo-4: session details in flight at once; a 429 is asked again for this long before it is an error. */
+const DETAILS_AT_ONCE = 3;
+const RETRY_429_MS = 10_000;
+const BACKOFF_MS = [500, 1_000, 2_000, 4_000];
+
+/**
+ * wo-4: the app's reads (relayGet), kind to the relay's per-user limit when the app opens or reconnects: identical
+ * reads in flight share one request and answer, session details (`sessions/<id>`) go at most 3 at a time, and a 429
+ * is asked again after its Retry-After (at least a doubling backoff) until it has lasted 10 s, then it is the answer.
+ */
+export class RelayReader {
+  private readonly inFlight = new Map<string, Promise<RelayRead<unknown>>>();
+  private details = 0;
+  private readonly waiting: Array<() => void> = [];
+  private readonly o: { fetch?: typeof globalThis.fetch; headers: () => Record<string, string>; now?: () => number; sleep?: (ms: number) => Promise<void> };
+
+  constructor(options: RelayReader["o"]) {
+    this.o = options;
+  }
+
+  read<T>(path: string): Promise<RelayRead<T>> {
+    let read = this.inFlight.get(path);
+    if (!read) {
+      read = this.retrying(path).finally(() => this.inFlight.delete(path));
+      this.inFlight.set(path, read);
+    }
+    return read as Promise<RelayRead<T>>;
+  }
+
+  private async retrying(path: string): Promise<RelayRead<unknown>> {
+    const now = this.o.now ?? Date.now;
+    const sleep = this.o.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const started = now();
+    for (let attempt = 0; ; attempt++) {
+      const read = await this.limited(path, () => relayGet(this.o.fetch ?? fetch, path, this.o.headers()));
+      if (read.kind !== "error" || read.status !== 429) return read;
+      const wait = Math.max(read.retryAfterMs ?? 0, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]);
+      if (now() - started + wait > RETRY_429_MS) return read;
+      await sleep(wait);
+    }
+  }
+
+  /** A session detail waits for one of the 3 places; anything else goes at once. */
+  private async limited<R>(path: string, run: () => Promise<R>): Promise<R> {
+    if (!/^sessions\/[^/]+$/.test(path)) return run();
+    while (this.details >= DETAILS_AT_ONCE) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    this.details++;
+    try {
+      return await run();
+    } finally {
+      this.details--;
+      this.waiting.shift()?.();
+    }
   }
 }
 

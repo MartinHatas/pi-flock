@@ -1,13 +1,13 @@
 import { ACTION_TEXT_MAX, BUILD_ID, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
-import { ActionClient, oneAtATime, relayGet, type ActionBody } from "./actions.ts";
+import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -206,9 +206,11 @@ const status = document.getElementById("status")!;
 
 // ── Data ──
 const headers = () => ({ "x-telegram-init-data": tg?.initData ?? "" });
+/** wo-4: reads kind to the relay's limit: deduped, 3 session details at a time, a 429 asked again for up to 10 s. */
+const reader = new RelayReader({ headers });
 async function api<T>(path: string): Promise<T | "gone"> {
   // rv-51: no answer, a 5xx or no JSON: the relay is unreachable (the banner says so, not "Pi offline").
-  const read = await relayGet<T>(fetch, path, headers());
+  const read = await reader.read<T>(path);
   state.network = read.kind !== "unreachable";
   if (read.kind === "ok") return read.data;
   if (read.kind === "gone") return "gone";
@@ -241,20 +243,20 @@ async function loadSession(id: string): Promise<void> {
   }
 }
 
-/** The list, then every session that can need you or is on screen. */
+/** The list, then the sessions on screen (wo-4: the rest load when shown, loadShown). */
 async function refresh(): Promise<void> {
   state.refreshing = true;
   render();
   await loadList();
-  const route = top();
-  const wanted = new Set((state.list.data ?? []).filter((row) => row.online || row.needsYou > 0).map((row) => row.sessionId));
-  if (cardFocus) wanted.add(cardFocus.sessionId);
-  if (!noSession(route)) wanted.add(route.id);
-  // MA-6: the audit screen reads every session's trail.
-  if (route.view === "remote") for (const row of state.list.data ?? []) wanted.add(row.sessionId);
-  await Promise.all([...wanted].map(loadSession));
+  await Promise.all(sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId).map(loadSession));
   state.refreshing = false;
   afterLoad();
+}
+
+/** wo-4: the sessions now on screen never loaded yet (a tab, a route, a list that grew): fetched as they are shown. */
+function loadShown(): void {
+  const fresh = sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId).filter((id) => !state.sessions.has(id));
+  if (fresh.length) void Promise.all(fresh.map(loadSession)).then(afterLoad);
 }
 
 /** After data came in: the opening route once, haptics for new needs-you items, and a render. */
@@ -274,6 +276,7 @@ function afterLoad(): void {
   for (const [id, loaded] of state.sessions) leadNews(id, loaded.data?.lead?.recent);
   render();
   landFocus();
+  loadShown();
 }
 
 /**
@@ -532,6 +535,7 @@ async function connect(): Promise<void> {
     everStreamed = true;
     state.network = true;
     poll(false);
+    // wo-4: intentional even right after the boot refresh (a second list GET): it catches changes made before the stream opened.
     void refresh();
     // rv-43: a result that came while the stream was down has no event to replay: ask about every outstanding action.
     void actions.reconcile();
@@ -603,6 +607,7 @@ function go(route: Route): void {
   haptic("selection");
   if (route.view === "remote") void refresh();
   else if (!noSession(route) && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
+  loadShown();
   savePrefs();
   render(true);
   window.scrollTo(0, 0);
@@ -612,6 +617,7 @@ function back(): void {
   if (sheet) return closeSheet();
   if (state.stack.length < 2) return;
   state.stack.pop();
+  loadShown();
   savePrefs();
   render(true);
   window.scrollTo(0, scrolls.get(routeKey(top())) ?? 0);
@@ -621,6 +627,7 @@ function replace(route: Route): void {
   state.stack[state.stack.length - 1] = route;
   state.placed = true;
   haptic("selection");
+  loadShown();
   savePrefs();
   render();
   if (route.view === "tabs" || route.view === "session") window.scrollTo(0, 0);

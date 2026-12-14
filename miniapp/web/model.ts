@@ -25,6 +25,18 @@ export type Route =
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 
+/**
+ * wo-4: the sessions whose snapshots the screen shows, fetched eagerly (the rest when shown): those that need you (the
+ * Needs tab, and its badge on every screen), the opened one, a card being focused; the Feed and Settings (Health)
+ * every online one; Remote actions every one.
+ */
+export function sessionsToLoad(route: Route, rows: readonly SessionSummary[], focus?: string): string[] {
+  const every = route.view === "remote";
+  const online = route.view === "settings" || (route.view === "tabs" && route.tab === "feed");
+  const ids = rows.filter((row) => every || row.needsYou > 0 || (online && row.online)).map((row) => row.sessionId);
+  return [...new Set([...ids, ...(focus ? [focus] : []), ...("id" in route ? [route.id] : [])])];
+}
+
 /** `1:05`, `12:34`, `1:02:03`. */
 export function formatElapsed(sec: number): string {
   const total = Math.max(0, Math.floor(sec));
