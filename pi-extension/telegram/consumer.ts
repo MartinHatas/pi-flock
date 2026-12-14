@@ -7,6 +7,7 @@ import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publ
 import { answerResult, audited, readLine, type AuditInput } from "./remote-audit.ts";
 import type { LaunchRequest } from "../../miniapp/shared/launch.ts";
 import type { GoalOp, Snapshot } from "../../miniapp/shared/snapshot.ts";
+import type { NotifyChange } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -61,6 +62,8 @@ export type RemoteActions = {
    */
   goalAction?(request: { op: GoalOp; rev: string; check?: number; checkText?: string }): Promise<{ status: "done" | "already" | "rejected"; message: string }>;
   setting?(name: string, value: string): { status: "done" | "already" | "rejected"; message: string; after?: () => void; final?: (snapshot: Snapshot) => Snapshot };
+  /** MA-12: what rings on Telegram (shared/notify.ts): checked, saved in the session (`flock-notify`), applied at the next send. The app's only. */
+  notify?(change: NotifyChange): { status: "done" | "already" | "rejected"; message: string };
 };
 
 export type ConsumerOptions = {

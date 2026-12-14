@@ -55,6 +55,7 @@ It must be an `https` URL, since the token is part of every request path; plain 
 | `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`. The shared poller reads it (this session starts one when none runs); a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
 | `/fl telegram on` | Lead sessions, once paired: publish this session to its own topic (`<goal ticket> · <cwd basename>`, or the basename), created on first use, reused (reopened if closed, with a silent `↩ resumed`) after that, with a pinned status card. Saved in the session, so a resume or `/reload` re-attaches. Again while on: nothing. |
 | `/fl telegram off` | Stop publishing; the topic and its mapping stay, the card says `⏸ publishing off` once. Saved too. |
+| `/fl telegram notify` | MA-12: this session's [notification settings](#notifications-ma-12): ring, silent or off per kind, and quiet hours (changed in the Mini App). |
 | `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`), stop a running pair and this session's poller; the others stop on their next round. |
 | `/fl telegram relay-secret` | TG-7: a new [Mini App](miniapp.md#setup) relay secret in the Keychain (`pi-flock-relay`); shows only its sha256 for the relay's `FLOCK_RELAY_SECRET_SHA256`. `status` then also shows `mini app  <host> · last push <n> s ago` once `flock.telegram.miniApp.url` is set. |
 
@@ -89,7 +90,7 @@ Opt-in per session with `/fl telegram on`.
 ### 4. What gets sent
 
 - A pinned status card per topic, edited at most every 3 s.
-- Messages that make the phone ring: child questions to you, approvals and review-gate decisions, and the lead's reply at the end of each turn.
+- Messages that make the phone ring: child questions to you, approvals and review-gate decisions, and the lead's reply at the end of each turn. MA-12: per kind, [changeable](#notifications-ma-12) (ring, silent, off; quiet hours).
 - Silent one-liners: reports, verdicts, merges and releases.
 - Not sent: tool calls, streaming, thinking. Anything over 4096 characters goes as an `.md` file.
 
@@ -234,6 +235,25 @@ While a session publishes (`/fl telegram on`), flock sends its topic:
 - Text over 4096 characters goes as `reply.md` (`sendDocument`), its first line as the caption (at most 1024).
 - **Settled in the TUI** (or cancelled, timed out, closed), publishing or off: the message is edited to its text plus `✓ answered in TUI: v2`, `✗ cancelled in TUI`, `✓ answered by the lead: …`, `✓ approved in TUI`, `✗ declined in TUI`, `✓ review chosen in TUI`, `✓ skipped in TUI`, `✓ left to the lead in TUI` or `✗ no longer waiting`, without its keyboard. Not sent yet: it never goes. A child question settled before its answer was recorded is edited `✓ no longer open` first, then again with the answer once it is.
 - **Queue:** one per topic, sends in order at least 1 s apart (429 retried by the client), at most 100 waiting. When full the oldest silent items go first; ringing items and edits never do; drops are logged. Off clears it; a reload drops it; a quit sends what is left (up to 4 s, inside the 8 s quit window). Errors are logged redacted, turn the switch red, and never reach the session.
+
+### Notifications (MA-12)
+
+What the table above rings is the default; each session can change it from the Mini App ([Settings › Notifications](miniapp.md#notification-settings-ma-12)), stored on Pi as the session entry `flock-notify` `{ v: 1, session, kinds, quiet }` (that session's latest across all its branches; a fork starts from the defaults) and read by the publisher at every send (settings it can't read are the defaults, never a failed send):
+
+| Kind | Messages | Default | May be off |
+| --- | --- | --- | --- |
+| `child-question` | a child's question to you | ring | yes |
+| `lead-question` | the lead's own question | ring | yes |
+| `approval` | a launch approval | ring | no: ring or silent |
+| `gate` | a review-gate decision | ring | no: ring or silent |
+| `lead-reply` | the lead's reply at the end of a turn (and its `reply.md`) | ring | yes |
+| `events` | every other flock event line | silent | yes |
+
+- **ring:** `disable_notification: false`; **silent:** `true`; **off:** not sent at all (the Mini App still shows it). The mode is read when a message goes: one queued as ring goes silent if it changed meanwhile, and one turned off meanwhile doesn't go (a child question goes later if its kind is turned back on while it is open).
+- **Quiet hours** `{ start, end, tz }` (`HH:MM`, IANA zone): inside them a ring goes silent. The zone's wall clock decides (DST included); a window may cross midnight; `end` is not in it.
+- **Settlement is never off:** a message already sent is still edited when it is settled (`✓ answered in TUI: v2`) whatever its kind's mode now; so are its buttons' answers.
+- Command answers, ⓘ details, 🧾 diffs and the pinned card stay silent as before; they answer a tap.
+- `/fl telegram notify` shows the current values in the TUI.
 
 ### callback_data (TG-5 reads it)
 

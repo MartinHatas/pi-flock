@@ -164,6 +164,8 @@ export async function retryCheck(
   if (deps.blocked?.()) return false;
   const texts = retryTexts(body, tracked.said, tracked.guard);
   const asked = body.kind === "setting" ? await deps.confirm(texts.confirm)
+    // MA-12: a notify change asks again only what it asked: its off confirm, else nothing.
+    : body.kind === "notify" ? (tracked.guard ? await deps.confirm(texts.confirm) : true)
     // MA-10: a goal op asks again what it asked: complete its guard (rv-55: risky), the others nothing.
     : body.kind === "goal" ? (body.op === "complete" ? await deps.guard(guardKind(body), texts.confirm, texts.reason) : true)
     : await deps.guard(guardKind(body), texts.confirm, texts.reason);

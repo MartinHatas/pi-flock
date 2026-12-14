@@ -575,3 +575,9 @@ ol.md-list { list-style: decimal; }
 .pane-view { margin: 0; padding: 12px; font-size: var(--diff-size, 12px); line-height: 1.4; overflow-x: auto; white-space: pre; }
 .pane-view.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pane-view.expired { opacity: .55; }
+
+/* MA-12: Settings › Notifications */
+.notify-settings .segmented .chip-btn[aria-checked="true"] { background: var(--accent); color: var(--accent-text); }
+.quiet-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.quiet-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--hint); }
+.quiet-tz { grid-column: 1 / -1; }

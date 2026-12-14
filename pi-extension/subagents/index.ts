@@ -147,6 +147,7 @@ import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -274,6 +275,28 @@ export function savedSettings(branch: any[], sessionId: string | undefined): Sav
   return saved;
 }
 
+/**
+ * MA-12: the latest `flock-notify` entry of THIS session (rv-57: `session` saved with it; a fork's copies are another
+ * session's), from its whole history (getEntries: a preference, not a branch's state), else the defaults (TG-4's).
+ */
+export function savedNotify(entries: readonly any[], sessionId: string | undefined): NotifySettings {
+  let found: NotifySettings | undefined;
+  for (const entry of entries) {
+    if (!sessionId || entry?.type !== "custom" || entry.customType !== NOTIFY_ENTRY || entry.data?.session !== sessionId) continue;
+    found = parseNotify(entry.data) ?? found;
+  }
+  return found ?? DEFAULT_NOTIFY;
+}
+/** rv-57: the session's whole history (every branch), where Pi has it; else the branch. */
+const sessionHistory = (ctx: ExtensionContext) => (ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch()) as any[];
+/** MA-12: this session's, read from its branch once (a session start forgets it), kept with every change. */
+let notifyCache: { session: string; settings: NotifySettings } | undefined;
+function notifySettings(ctx: ExtensionContext): NotifySettings {
+  const session = ctx.sessionManager.getSessionId?.() ?? "";
+  if (notifyCache?.session !== session) notifyCache = { session, settings: savedNotify(sessionHistory(ctx), ctx.sessionManager.getSessionId?.()) };
+  return notifyCache.settings;
+}
+
 /** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
 const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
   baseUrl: statusConfig.telegramBaseUrl,
@@ -336,6 +359,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
     snapshot: (secrets) => miniAppSnapshot?.(ctx, secrets),
+    notify: () => notifySettings(ctx),
     // TG-7 M3: a diff, report or timeline for the Mini App, from this session's own records only.
     artifact: (spec, signal, secrets) => {
       const sessionDir = ctx.sessionManager.getSessionDir?.();
@@ -538,6 +562,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       pi: piInfo(ctx),
       peek: isOrchestrating() && statusConfig.telegramMiniAppPeek,
+      notify: notifySettings(ctx),
       // rv-53: only where the lead can launch (flock on).
       ...(telegramRemote && isOrchestrating() ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
@@ -576,6 +601,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Capture the UI context for widget updates
   pi.on("session_start", (event, ctx) => {
     live.ctx = ctx;
+    // MA-12: read again from this session's branch.
+    notifyCache = undefined;
     // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
     loadEvents(ctx.sessionManager.getBranch());
     // Handoffs belong to the session that sent them; their files are read again for this one.
@@ -583,7 +610,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // Review decisions and verdicts are read again from this session's reviews.json.
     forgetReviewStores();
     // Restore the settings saved in this session branch (/reload, resume); a new session gets config.json flock.defaults.
-    const saved = savedSettings(ctx.sessionManager.getBranch() as any[], ctx.sessionManager.getSessionId?.());
+    // rv-57: from the session's whole history: a reload on an older branch keeps the latest (as the running session did).
+    const saved = savedSettings(sessionHistory(ctx), ctx.sessionManager.getSessionId?.());
     const defaults = statusConfig.flockDefaults;
     autoClose = saved.autoclose ?? defaults.autoclose;
     reviewMode = saved.review ?? defaults.review;
@@ -1777,6 +1805,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       else if (name === "rounds") flockHost.setReviewRounds(watched, parseReviewRounds(value)!);
       else flockHost.setEmoji(watched, value === "on");
       return current() === value ? { status: "done", message: `✓ ${name} ${value}` } : { status: "rejected", message: said.at(-1) ?? `${name} stayed ${current()}` };
+    },
+    // MA-12: what rings on Telegram: checked (never trust the relay), saved in the session, applied at the next send.
+    notify: (change) => {
+      const problem = notifyChangeProblem(change);
+      if (problem) return { status: "rejected", message: problem };
+      const now = notifySettings(ctx);
+      const what = "quiet" in change ? "quiet hours" : change.type;
+      if (notifySame(now, change)) return { status: "already", message: "quiet" in change ? `quiet hours are already ${change.quiet ? "so" : "off"}` : `${what} is already ${change.mode}` };
+      const next = applyNotify(now, change);
+      pi.appendEntry(NOTIFY_ENTRY, { v: 1, session: ctx.sessionManager.getSessionId?.(), kinds: next.kinds, quiet: next.quiet });
+      notifyCache = { session: ctx.sessionManager.getSessionId?.() ?? "", settings: next };
+      ctx.ui.notify(`↪ from the Mini App: ${notifyTarget(change)}`, "info");
+      return { status: "done", message: "quiet" in change ? `✓ quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end} ${change.quiet.tz}` : "off"}` : `✓ ${change.type} ${change.mode}` };
     },
     // MA-6: the audit trail: a TUI-only `remote` event (never sent to the model), its line in the Feed.
     audit: (input) => {

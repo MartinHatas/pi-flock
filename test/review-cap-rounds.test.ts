@@ -89,7 +89,7 @@ describe("the rounds setting", () => {
     pi.api.setActiveTools = (names: string[]) => { active = names; };
     pi.api.appendEntry = (customType: string, data: any) => entries.push({ customType, data });
     (subagentsModule as any).default(pi.api);
-    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => branch, getEntries: () => [], getSessionId: () => "s-1" } };
+    const ctx = { hasUI: true, ui: { notify: (text: string) => notes.push(text), setWidget() {}, setStatus() {} }, sessionManager: { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "s-1" } };
     pi.fire("session_start", {}, ctx);
     const flock = (args: string) => pi.registeredCommands.find((c) => c.name === "flock").handler(args, ctx);
     return { entries, notes, flock };
