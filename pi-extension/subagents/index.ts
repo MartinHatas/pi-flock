@@ -136,6 +136,8 @@ import type { TelegramSwitch } from "./palette.ts";
 import { savedTopic, TOPIC_ENTRY, topicTitle, type TopicHost } from "../telegram/topic.ts";
 import { NOT_OPEN } from "../telegram/publisher.ts";
 import { auditEntry, remoteLine } from "../telegram/remote-audit.ts";
+import { panePeek } from "./miniapp-pane.ts";
+const livePi = () => live.pi;
 import { launchBlock, launchDirs, launchMessage, launchProfiles, PendingLaunches, resolveLaunch, type LaunchChoices } from "./miniapp-launch.ts";
 /** rv-53: the app's launch requests delivered to the lead, until a launch takes them. */
 const pendingLaunches = new PendingLaunches();
@@ -355,6 +357,15 @@ function topicHost(ctx: ExtensionContext): TopicHost {
             return [];
           }
         }),
+        // MA-11: Peek at a running child's pane: only while flock is on, publishing, and Peek isn't switched off.
+        pane: (child, doorSecrets) => {
+          // A gate reviewer's pane too: a read, and its work is the child's.
+          const live = [...runningSubagents.values()].find((item) => item.name === child);
+          return panePeek({
+            peek: statusConfig.telegramMiniAppPeek, flockOn: !!livePi()?.getActiveTools().includes("subagent"), publishing: telegramIndicator() !== "off",
+            child, ...(live ? { running: { surface: live.surface ?? "" } } : {}), secrets: doorSecrets,
+          });
+        },
         orders: (child) => {
           const live = running(child);
           const sessionFile = live?.sessionFile ?? (registryDir ? readNameRegistry(registryDir)[child]?.sessionFile : undefined);
@@ -526,6 +537,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       settled: [...settledRefs].slice(-SETTLED_MAX),
       held: [...new Set([...waitingOnYou.values()].flatMap((item) => (item.kind === "gate" && item.child ? [item.child] : [])))].flatMap((child) => heldReportsOf(child).map((item) => ({ child, sha: item.sha, at: item.at }))),
       pi: piInfo(ctx),
+      peek: isOrchestrating() && statusConfig.telegramMiniAppPeek,
       // rv-53: only where the lead can launch (flock on).
       ...(telegramRemote && isOrchestrating() ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.

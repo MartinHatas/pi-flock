@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { ACTIVITY_LINE_MAX, type ChildActivity, FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { LaunchOptions } from "../../miniapp/shared/launch.ts";
 import type { FlockEvent } from "./events.ts";
@@ -10,6 +10,7 @@ import { childRows, sortWidgetRows, worktreeMerged } from "./panel.ts";
 import { childReviews } from "./review.ts";
 import { redactSnapshot, redactText, redactThenCut, REDACTED } from "../telegram/snapshot-redact.ts";
 import type { RunningSubagent } from "./state.ts";
+import type { SubagentActivityState } from "./activity.ts";
 
 /**
  * TG-7: the Mini App's Snapshot v1 of the lead's flock, from what the panel and the Feed show (docs/miniapp.md). Every
@@ -72,6 +73,8 @@ export type SnapshotInput = {
   pi?: PiInfo;
   /** MA-8: what the app may ask the lead to launch (miniapp-launch.ts launchBlock: no paths). */
   launch?: LaunchOptions;
+  /** MA-11: Peek may be asked for (flock on and `flock.telegram.miniApp.peek` not off). */
+  peek?: boolean;
 };
 
 /**
@@ -79,6 +82,20 @@ export type SnapshotInput = {
  * stay on one revision). A goal action from the app names the revision it was seen at; another is refused.
  */
 export const goalRev = (goal: Pick<Goal, "objective" | "criteria" | "status">) => createHash("sha256").update(JSON.stringify([goal.objective, goal.criteria, goal.status])).digest("hex").slice(0, 12);
+/**
+ * MA-11: a child's activity for the app: the tool it runs and since when; else (its turn active) a line of what it
+ * writes, plain, redacted with the door's secrets and cut to ACTIVITY_LINE_MAX; else since when it waits. Only what
+ * changes the line pushes (and pushes stay throttled to one per 2 s).
+ */
+export function snapshotActivity(activity: SubagentActivityState | undefined, secrets: readonly string[] = []): ChildActivity | undefined {
+  if (!activity) return undefined;
+  if (activity.toolActive && activity.toolName) return { tool: scrub(activity.toolName, secrets, 40), ...(activity.toolStartedAt ? { since: activity.toolStartedAt } : {}) };
+  if (activity.phase === "active") {
+    const line = activity.lastText ? scrub(activity.lastText, secrets, ACTIVITY_LINE_MAX) : "";
+    return { ...(line ? { line } : {}), ...(activity.activeSince ? { since: activity.activeSince } : {}) };
+  }
+  return activity.waitingSince ? { since: activity.waitingSince } : undefined;
+}
 /** rv-55: a check's text as the app shows it (its first 80): what an accept or reject names. */
 export const checkSeen = (criterion: string) => scrub(criterion).slice(0, 80);
 
@@ -111,6 +128,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       ...(reportAt(agent.name) ? { reportAt: reportAt(agent.name) } : {}),
       // rv-49: its worktree's merge, whatever its state (the app's close warns on it).
       ...(worktreeMerged(agent) !== undefined ? { merged: worktreeMerged(agent) } : {}),
+      // MA-11: what it does now (its activity file, as the panel reads it).
+      ...((activity) => (activity ? { activity } : {}))(snapshotActivity(agent.activity, input.secrets)),
     };
   });
   const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});
@@ -165,6 +184,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     ...(remote.length ? { remote } : {}),
     // MA-8: only where the app may act; redacted with the rest below (labels are `…/<basename>`, keys hashes).
     ...(input.actions && input.launch ? { launch: input.launch } : {}),
+    // MA-11: Peek may be asked for (flock on, actions on, not switched off).
+    ...(input.actions && input.peek ? { peek: true as const } : {}),
     // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).
     ...(input.pi ? { pi: {
       version: text(input.pi.version, 40), proto: input.pi.proto,

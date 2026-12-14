@@ -8,7 +8,8 @@ import type { Artifact } from "../shared/snapshot.ts";
 
 type What = Artifact["kind"];
 // MA-1: a conversation page doesn't change (new turns come with the snapshot's `lead.recent`).
-const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000, conversation: 30 * 60_000 };
+// MA-11: a pane is a moment: kept as a timeline is (a minute), then fetched anew; never stored anywhere else.
+const KEEP_MS: Record<What, number> = { diff: 30 * 60_000, report: 30 * 60_000, timeline: 60_000, conversation: 30 * 60_000, pane: 60_000 };
 
 export class ArtifactStore {
   private readonly entries = new Map<string, { artifact: Artifact; what: What; at: number }>();
@@ -40,6 +41,12 @@ export class ArtifactStore {
 
   error(key: string): string | undefined {
     return this.errors.get(key);
+  }
+
+  /** MA-11: forgotten (Peek's Refresh: the view asks Pi for a new capture). */
+  drop(key: string): void {
+    this.entries.delete(key);
+    this.retry(key);
   }
 
   /** Try again: the error and the one-refetch mark go, so the view asks Pi afresh. */

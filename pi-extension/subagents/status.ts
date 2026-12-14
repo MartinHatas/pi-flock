@@ -35,6 +35,8 @@ export interface StatusConfig {
   telegramMiniAppUrl?: string;
   /** MA-8: `flock.telegram.miniApp.launchProfiles`: the profiles the app may ask the lead to launch (else all but reviewers and helpers). */
   telegramMiniAppLaunchProfiles?: string[];
+  /** MA-11: `flock.telegram.miniApp.peek`: the app may Peek at a child's pane (on by default). */
+  telegramMiniAppPeek: boolean;
   /** CH-1: `flock.defaults.childBashTimeoutSec`: the timeout (s) a child's shell call without one gets; 0 is off. */
   childBashTimeoutSec: number;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
@@ -188,6 +190,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   let telegramBaseUrl = DEFAULT_BASE_URL;
   let telegramMiniAppUrl: string | undefined;
   let telegramMiniAppLaunchProfiles: string[] | undefined;
+  let telegramMiniAppPeek = true;
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
@@ -222,7 +225,11 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     // TG-7: the relay's URL only; its secret lives in the Keychain or the environment.
     if (telegram.miniApp !== undefined) {
       const miniApp = requireObject(telegram.miniApp, source, "flock.telegram.miniApp");
-      rejectUnsupportedKeys(miniApp, ["url", "launchProfiles"], source, "flock.telegram.miniApp");
+      rejectUnsupportedKeys(miniApp, ["url", "launchProfiles", "peek"], source, "flock.telegram.miniApp");
+      if (miniApp.peek !== undefined) {
+        if (typeof miniApp.peek !== "boolean") invalidStatusConfig(source, "flock.telegram.miniApp.peek must be true or false");
+        telegramMiniAppPeek = miniApp.peek as boolean;
+      }
       if (miniApp.url !== undefined) telegramMiniAppUrl = parseHttpsUrl(miniApp.url, source, "flock.telegram.miniApp.url", "the relay secret goes with every push");
       if (miniApp.launchProfiles !== undefined) {
         const list = miniApp.launchProfiles;
@@ -255,6 +262,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     telegramBaseUrl,
     ...(telegramMiniAppUrl ? { telegramMiniAppUrl } : {}),
     ...(telegramMiniAppLaunchProfiles ? { telegramMiniAppLaunchProfiles } : {}),
+    telegramMiniAppPeek,
     childBashTimeoutSec,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),

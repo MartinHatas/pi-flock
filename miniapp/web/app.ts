@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, BUILD_ID, type GoalOp, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, BUILD_ID, type PaneArtifact, type GoalOp, type SettingName, type RelayStamp, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
 import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
@@ -9,7 +9,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, flockSettingsView, settingConfirmText, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -468,13 +468,14 @@ const actions = new ActionClient({
 const act = (key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, texts?: GuardTexts) => actions.send(key, sessionId, body, said, card, texts);
 
 // ── M3: artifacts, fetched on demand ──
-type Spec = { what: "diff" | "report" | "timeline" | "conversation"; child: string; commit?: string; eventAt?: number };
+type Spec = { what: "diff" | "report" | "timeline" | "conversation" | "pane"; child: string; commit?: string; eventAt?: number };
 const specKey = (sessionId: string, spec: Spec) => `fetch:${sessionId}|${spec.what}|${spec.child}|${spec.commit ?? ""}|${spec.eventAt ?? ""}`;
 /** Fetched artifacts (artifacts.ts): kept a while, pruned and capped; failed downloads are errors to retry. */
 const store = new ArtifactStore();
 
 /** A fetch's body: MA-1's conversation has no child (`eventAt`: the items before it). */
-const fetchBody = (spec: Spec): ActionBody => (spec.what === "conversation" ? { kind: "fetch", what: "conversation", ...(spec.eventAt ? { eventAt: spec.eventAt } : {}) } : { kind: "fetch", ...spec, what: spec.what });
+const fetchBody = (spec: Spec): ActionBody => (spec.what === "conversation" ? { kind: "fetch", what: "conversation", ...(spec.eventAt ? { eventAt: spec.eventAt } : {}) }
+  : spec.what === "pane" ? { kind: "fetch", what: "pane", child: spec.child } : { kind: "fetch", ...spec, what: spec.what });
 
 /** The fetch is done: its artifact from the relay; a failed download is an error (Try again), a 404 asks Pi again once. */
 async function loadArtifact(key: string, actionId: string, sessionId: string, artifactId: string, what: Spec["what"], before?: number): Promise<void> {
@@ -1571,12 +1572,16 @@ function childScreen(route: Extract<Route, { view: "child" }>): HTMLElement[] {
       h("div", { class: "hero-glyph", "aria-hidden": "true" }, child.emoji),
       h("h1", { tabindex: "-1" }, child.name),
       h("p", { class: "hero-label" }, child.label),
+      // MA-11: what it does now; the time counted here (the clock below).
+      ((line) => (line ? h("p", { class: "activity-line", role: "status", "data-key": "activity" }, line.text, line.elapsed ? [" · ", h("span", { "data-since": String(line.since) }, line.elapsed)] : null) : null))(activityLine(row?.activity, Date.now())),
       h("p", { class: "hint" }, pill(child.profile, "pill-dim"), " · running ", elapsed(child.elapsedSec, snapshot.updatedAt)))
     : header(route.child, "closed");
   const overview = () => !child ? [emptyState("🫡", "Closed", "This child is no longer running: its timeline is still here.")] : [
-    (row?.reportAt || row?.commit) ? h("div", { class: "row-actions", "data-key": "links" },
-      row.reportAt ? h("button", { class: "btn btn-quiet", "data-act": "open-report", "data-id": route.id, "data-child": route.child, "data-at": row.reportAt }, "📨 Latest report") : null,
-      row.commit ? h("button", { class: "btn btn-quiet", "data-act": "open-diff", "data-id": route.id, "data-child": route.child, "data-commit": row.commit }, "🧾 View diff") : null) : null,
+    (row?.reportAt || row?.commit || snapshot.peek) ? h("div", { class: "row-actions", "data-key": "links" },
+      // MA-11: its pane, on request (only where Pi allows Peek).
+      snapshot.peek ? h("button", { class: "btn btn-quiet", "data-act": "open-peek", "data-id": route.id, "data-child": route.child }, "👁 Peek") : null,
+      row?.reportAt ? h("button", { class: "btn btn-quiet", "data-act": "open-report", "data-id": route.id, "data-child": route.child, "data-at": row?.reportAt }, "📨 Latest report") : null,
+      row?.commit ? h("button", { class: "btn btn-quiet", "data-act": "open-diff", "data-id": route.id, "data-child": route.child, "data-commit": row?.commit }, "🧾 View diff") : null) : null,
     (child.order || child.ref) ? h("dl", { class: "card facts", "data-key": "facts" },
       child.order ? [h("dt", {}, "Order"), h("dd", {}, child.order)] : null,
       child.ref ? [h("dt", {}, "Branch"), h("dd", { class: "mono" }, child.ref)] : null) : null,
@@ -1693,6 +1698,27 @@ function reportScreen(route: Extract<Route, { view: "report" }>): HTMLElement[] 
 /** The diff viewer's state per diff: files the user expanded or folded, lines allowed, and the user's wrap and size. */
 const diffState = new Map<string, { expanded: Set<string>; folded: Set<string>; budget: number }>();
 const diffPrefs = { wrap: false, size: 12 };
+
+// ── MA-11: Peek (model.ts peekView): a child's pane as captured on request; text size and wrap as in the diff ──
+function peekScreen(route: Extract<Route, { view: "peek" }>): HTMLElement[] {
+  const spec: Spec = { what: "pane", child: route.child };
+  const { artifact, key } = artifactFor<PaneArtifact>(route.id, spec);
+  const banner = h("div", { class: "banner banner-warn", role: "note", "data-key": "sensitive" }, "⚠️ May contain sensitive output (what a tool printed): redacted, not stored.");
+  if (!artifact) return [header(`Peek · ${route.child}`), (networkBanner(route.id) ?? offlineBanner(route.id))!, banner, fetching(route.id, spec, key, 6)].filter(Boolean) as HTMLElement[];
+  const view = peekView(artifact, undefined, Date.now());
+  if (view.state !== "shown") return [header(`Peek · ${route.child}`)];
+  return [
+    header(`Peek · ${route.child}`, ["captured ", h("span", { "data-ago": String(artifact.at) }, ago(artifact.at, Date.now())), view.truncated ? " · its oldest lines left out" : ""]),
+    (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    banner,
+    h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
+      h("button", { class: "chip-btn", "data-act": "peek-refresh", "aria-label": "Capture again" }, "↻ Refresh"),
+      h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
+      h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
+      h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "1", "aria-label": "Larger text", disabled: diffPrefs.size >= 18 }, "A+")),
+    h("pre", { class: `card pane-view mono${diffPrefs.wrap ? " wrap" : ""}`, "aria-label": `${route.child}'s pane`, "data-key": `pane-${artifact.at}` }, view.lines.length ? view.lines.join("\n") : "(empty)"),
+  ].filter(Boolean) as HTMLElement[];
+}
 
 function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   const spec: Spec = { what: "diff", child: route.child, commit: route.commit };
@@ -1953,9 +1979,9 @@ function renderStatus(): void {
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
-    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : route.view === "launch" ? launchScreen(route) : diffScreen(route);
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : route.view === "launch" ? launchScreen(route) : route.view === "peek" ? peekScreen(route) : diffScreen(route);
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
-    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : `d-${route.id}-${route.child}-${route.commit}`;
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : route.view === "peek" ? `p-${route.id}-${route.child}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
   morphChildren(root, next);
@@ -1969,7 +1995,7 @@ function render(moved = false): void {
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "peek" ? `Peek ${route.child} · Flock` : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (route.view === "launch") syncLaunchForm(route.id);
   if (sheet) syncSheet();
   else syncBottom();
@@ -2131,6 +2157,19 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
   "open-remote": () => go({ view: "remote" }),
+  "open-peek": (el) => go({ view: "peek", id: el.dataset.id!, child: el.dataset.child! }),
+  // MA-11: a new capture: the one shown goes, the view asks Pi again (never on its own).
+  "peek-refresh": () => {
+    const route = top();
+    if (route.view !== "peek") return;
+    const key = specKey(route.id, { what: "pane", child: route.child });
+    const tracked = actions.tracked.get(key);
+    if (tracked && !pendingView(tracked).settled) return;
+    haptic("light");
+    actions.drop(key);
+    store.drop(key);
+    render();
+  },
   setting: (el) => changeSetting(el),
   // MA-10: a goal op (complete asks first; Retry asks it again).
   "goal-op": async (el) => {
@@ -2272,6 +2311,8 @@ setInterval(() => {
   const now = Date.now();
   for (const el of root.querySelectorAll<HTMLElement>(".elapsed")) el.textContent = formatElapsed(Number(el.dataset.sec) + (now - Number(el.dataset.at)) / 1000);
   for (const el of root.querySelectorAll<HTMLElement>("[data-ago]")) el.textContent = ago(Number(el.dataset.ago), now);
+  // MA-11: an activity's time, counted here.
+  for (const el of root.querySelectorAll<HTMLElement>("[data-since]")) el.textContent = shortSpan(now - Number(el.dataset.since));
   // MA-7: freshness ages here too (no request: the relay's stamps and events only).
   tickHealth();
 }, 1_000);

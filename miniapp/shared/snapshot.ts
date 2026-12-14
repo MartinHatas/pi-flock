@@ -62,7 +62,15 @@ export type SnapshotChild = {
   reportAt?: number;
   /** rv-49: a flock-worktree child's branch is merged into the default branch (false until checked); none outside a worktree. */
   merged?: boolean;
+  /** MA-11: what it does now, from its activity file. */
+  activity?: ChildActivity;
 };
+/**
+ * MA-11: a child's activity: the tool it runs (since it started), else a line of what it writes (plain, redacted, ≤ 200,
+ * since its turn went active), else since when it waits (idle). The app counts the time itself.
+ */
+export type ChildActivity = { tool?: string; line?: string; since?: number };
+export const ACTIVITY_LINE_MAX = 200;
 export type FeedItem = { at: number; child?: string; kind: string; text: string };
 /**
  * M2: how the app can settle a needs-you item. `ref` is the item's outbox ref (`<child>/<q-N>`, `lead/<toolCallId>`,
@@ -112,6 +120,8 @@ export type Snapshot = {
   launch?: LaunchOptions;
   /** rv-54: the last snapshot before publishing ended (telegram off): it takes no actions (the relay answers 409). */
   accepting?: false;
+  /** MA-11: Peek (a child's pane) may be fetched: flock on, actions on, `flock.telegram.miniApp.peek` not off. */
+  peek?: true;
 } & RelayStamp;
 /**
  * MA-7: pi-flock's version and its Telegram poller proto (TG-2c); the lead's model id and context use (whole percent),
@@ -182,6 +192,8 @@ export type ActionRequest = { id: string } & (
   | { kind: "close"; child: string }
   // M3: an artifact built on demand (docs/miniapp.md#artifacts-m3); `done`'s message is its artifact id.
   | { kind: "fetch"; what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }
+  // MA-11: Peek: the child's pane, its last ~60 lines, captured now (redacted at Pi's door).
+  | { kind: "fetch"; what: "pane"; child: string; commit?: undefined; eventAt?: undefined }
   // MA-1: the lead's conversation, the items before `eventAt` when given ("Load earlier").
   | { kind: "fetch"; what: "conversation"; child?: undefined; commit?: undefined; eventAt?: number }
   // MA-8: ask the lead to launch a child (shared/launch.ts): the lead decides and launches, never the app.
@@ -277,7 +289,7 @@ export function actionProblem(body: unknown): string | undefined {
       if (typeof body.child !== "string" || !body.child || body.child.length > 80) return "child is required";
       if (body.what === "diff") return typeof body.commit === "string" && /^[0-9a-f]{7,40}$/i.test(body.commit) ? undefined : "a diff needs a hex commit";
       if (body.what === "report") return Number.isSafeInteger(body.eventAt) && (body.eventAt as number) > 0 ? undefined : "a report needs eventAt";
-      return body.what === "timeline" ? undefined : "what must be diff, report, timeline or conversation";
+      return body.what === "timeline" || body.what === "pane" ? undefined : "what must be diff, report, timeline, pane or conversation";
     default:
       return "unknown kind";
   }
@@ -300,9 +312,9 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
       ...(body.name !== undefined ? { name: body.name as string } : {}), task: body.task as string,
     };
     case "fetch": return body.what === "conversation" ? { id, kind: "fetch", what: "conversation", ...(body.eventAt !== undefined ? { eventAt: body.eventAt as number } : {}) } : {
-      id, kind: "fetch", what: body.what as "diff" | "report" | "timeline", child: body.child as string,
+      id, kind: "fetch", what: body.what as "diff" | "report" | "timeline" | "pane", child: body.child as string,
       ...(body.what === "diff" ? { commit: body.commit as string } : {}), ...(body.what === "report" ? { eventAt: body.eventAt as number } : {}),
-    };
+    } as ActionRequest;
     default: return { id, kind: "stop" };
   }
 }
@@ -341,7 +353,9 @@ export type OrderMeta = { from: "diff"; comments: number; commit: string };
 export type TimelineArtifact = { kind: "timeline"; child: string; items: TimelineItem[]; truncated?: true };
 /** MA-1: the conversation, oldest first; `truncated`: earlier items exist (fetch them with `eventAt` = the first's `at`). */
 export type ConversationArtifact = { kind: "conversation"; items: ConversationItem[]; truncated?: boolean };
-export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact | ConversationArtifact;
+/** MA-11: a child's pane, its last lines (plain, redacted), captured `at`; `truncated`: its oldest lines went (≤ 32 KB). */
+export type PaneArtifact = { kind: "pane"; child: string; at: number; lines: string[]; truncated?: true };
+export type Artifact = DiffArtifact | ReportArtifact | TimelineArtifact | ConversationArtifact | PaneArtifact;
 
 /** Children per tone family, for the session cards. */
 export function snapshotCounts(snapshot: Pick<Snapshot, "children">): Counts {

@@ -17,6 +17,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Launch a child (MA-8)](#launch-a-child-ma-8)
 - [Switches and the review gate (MA-9)](#switches-and-the-review-gate-ma-9)
 - [Goal management (MA-10)](#goal-management-ma-10)
+- [Live child activity and Peek (MA-11)](#live-child-activity-and-peek-ma-11)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -191,10 +192,10 @@ Diffs, reports and timelines stay on the laptop (size, sensitivity): the snapsho
 `POST /api/v1/app/sessions/:sessionId/actions` (as in [M2](#actions-m2): initData ≤ 1 h, idempotent ids, 30 a minute, online only) with
 
 ```json
-{ "id": "<uuid>", "kind": "fetch", "what": "diff" | "report" | "timeline", "child": "<name>", "commit": "<hex, 7-40>", "eventAt": <ms> }
+{ "id": "<uuid>", "kind": "fetch", "what": "diff" | "report" | "timeline" | "pane", "child": "<name>", "commit": "<hex, 7-40>", "eventAt": <ms> }
 ```
 
-`diff` needs `commit` (a report's, from the snapshot: `children[].commit`, a review card's `needsYou[].commit`, a timeline item's); `report` needs `eventAt` (the report's event time: `children[].reportAt`, `needsYou[].reportAt`, a Feed report line's `at`, a timeline item's); `timeline` needs only `child`. Anything else is `400`.
+`diff` needs `commit` (a report's, from the snapshot: `children[].commit`, a review card's `needsYou[].commit`, a timeline item's); `report` needs `eventAt` (the report's event time: `children[].reportAt`, `needsYou[].reportAt`, a Feed report line's `at`, a timeline item's); `timeline` needs only `child`; MA-11 `pane` (Peek: the child's pane, captured now) needs only `child`. Anything else is `400`.
 
 Status: `queued` → `picked` → **`building`** (Pi posts it as progress before the build) → `done` with `message` = the artifact id, or `rejected` with why: `unknown child: x`, `commit unknown: 0a1b2c3 isn't one of api's reports`, `report unknown: it is no longer in the session's event log`, `checkout is gone: …`, `the artifact is over 1 MB`.
 
@@ -473,6 +474,20 @@ The session goal, run from the phone as with `/fl goal`: the Goal segment's cont
 - **Where it shows:** the outcome under the check's row, or under Pause/Resume and Complete, with Retry. Read-only (the reason shown) when the session is offline, the relay unreachable, or publishing off.
 - **Audit:** a `remote` entry `goal` with target `<op>` or `<op> #<n>`, the check's number as `/fl goal` shows it (`📲 Mini App · goal accept #3 · done`).
 
+## Live child activity and Peek (MA-11)
+
+What a child is doing right now, and, on request, what its pane shows.
+
+| The activity line | Running a tool (dark) | Peek | Peek, wrapped (dark) |
+| --- | --- | --- | --- |
+| ![Activity](img/miniapp-ma11-1-activity-light.jpg) | ![Running](img/miniapp-ma11-2-activity-running-dark.jpg) | ![Peek](img/miniapp-ma11-3-peek-light.jpg) | ![Peek wrapped](img/miniapp-ma11-4-peek-wrap-dark.jpg) |
+
+- **The activity line** on a child's screen: `Running bash · 42 s` (the tool it runs, since it started), `Writing · <the tail of what it writes>` (its turn active), `idle · 3 min` (waiting). The snapshot's `children[].activity` (`{ tool?, line?, since? }`) comes from the child's activity file, as the panel reads it; `line` is plain (no ANSI or control characters), redacted with the door's secrets and cut to 200. The app counts the time itself (its 1 s clock). Activity changes push through the existing on-change path, still at most one snapshot per 2 s per session.
+- **Peek** (`👁 Peek` on a running child, gate reviewers included): a new fetch, `{ kind: "fetch", what: "pane", child }`, captured only when asked (never polled): `tmux capture-pane -p -J -S -60 -t <pane>` through `execFile` (no shell), ANSI and control characters stripped, redacted as a whole (a key over several lines too) with the door's secrets and every credential pattern, then cut to 32 KB as sent (the oldest lines go first; `its oldest lines left out`). The view: monospace, the diff's Wrap and text size, `captured N s ago`, ↻ Refresh for a new capture, and a banner that stays: `⚠️ May contain sensitive output (what a tool printed): redacted, not stored.` The app keeps a capture a minute in memory; the relay keeps artifacts 10 min in memory; neither writes it anywhere.
+- **Pi refuses** (with why): Peek switched off on this Pi, flock off, publishing off, the child not running or without a pane, or tmux failing to read it.
+- **The risk, plainly:** a pane shows whatever a tool printed: environment variables, file contents, tokens. Redaction removes the door's own secrets by value and what looks like a credential (keys, tokens, `NAME=value` secrets, private keys, URLs with passwords); it can't know every secret. If that isn't acceptable on a machine, turn Peek off: `flock.telegram.miniApp.peek: false` (on by default) refuses it in Pi and drops the snapshot's `peek` flag, so the app shows no button.
+- **Audit:** a Peek is a read: one line in `telegram.log` (`read miniapp fetch pane web done`), no `remote` event.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -511,6 +526,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `state`: `starting`, `active`, `working`, `waiting`, `idle`, `stalled`, `asking`, `approval`, `reported`, `leadReading`, `nextQueued`, `parked`, `reportedLocal`, `ready`, `unmerged`, `interrupted` or `failed`, as on the panel.
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
+- `children[].activity` (MA-11, optional): `{ tool?, line?, since? }`, as in [Live child activity](#live-child-activity-and-peek-ma-11); `peek` (MA-11, optional): `true` where the app may Peek.
 - `accepting` (rv-54, optional): `false` on the last snapshot before publishing ended (telegram off from the app): the relay takes no actions for it.
 - `launch` (MA-8, optional, only where the app may act and the lead can launch): `{ profiles: [{ name, description?, worktree? }], cwds: [{ path: "…/<basename>", key }], templates: [{ id, label, sections }] }`, as in [Launch a child](#launch-a-child-ma-8).
 - `pi` (MA-7, optional): `{ version, proto, model?, contextPct? }`: pi-flock's version, its Telegram poller proto (TG-2c), the lead's model id and its context use in whole percent, when Pi knows them (unknown right after a compaction: left out). No push time: freshness is the relay's `receivedAt`.
