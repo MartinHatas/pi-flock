@@ -271,7 +271,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-7 | Health and freshness: I know whether what I see is live (last push, model, context %, Health screen, stale banner) | done (42c2e0d) | S, Now; new snapshot block `pi {version, proto, model, contextPct}` |
 | MA-8 | Launch a child from the phone: a form (profile allowlist, recent cwd, worktree, task) sent through the lead's approval | done (7d22635) | L, Next; depends on MA-6 (biometrics); through the lead, no direct launch |
 | MA-9 | Switches and review gate in Settings: autospawn, autoclose, review mode, rounds, emoji, publishing, each a confirmed action | done (82631d9) | S, Next |
-| MA-10 | Goal management: accept/reject checks, pause/resume, complete, as action `goal {op}` | review | S, Next; same path as `/fl goal` |
+| MA-10 | Goal management: accept/reject checks, pause/resume, complete, as action `goal {op}` | done (d07e5c2) | S, Next; same path as `/fl goal` |
 | MA-11 | Live child activity: the current tool line with its duration, plus `Peek` at the last ~60 pane lines | todo | M, Next; Peek is an on-request artifact (M3) |
 | MA-12 | Notification settings: ring / silent / off per kind, quiet hours with a time zone | todo | M, Next; stored on Pi, applied by the TG-4 publisher |
 | MA-13 | Unread synced with the TUI: opening a child marks it seen everywhere; mark all seen | todo | S, Next |
