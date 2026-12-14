@@ -5,11 +5,13 @@ import { logLine, readJson, writePrivate } from "./files.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
+import { DEFAULT_NOTIFY, NEEDS_DECISION, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-4: what a publishing session sends its topic, through one paced queue (docs/telegram.md#events-out-tg-4).
  * Ringing (`disable_notification: false`): a child's question to you, a launch approval, a review-gate decision, the
- * lead's reply at the end of a turn. Silent: one line per flock event. Items with buttons get a short key in
+ * lead's reply at the end of a turn. Silent: one line per flock event. MA-12: per kind as the session's settings say
+ * (`mode`: ring, silent, or off: not sent), read at each send; settlement edits of sent messages go whatever the mode. Items with buttons get a short key in
  * `outbox/<sessionId>.json`; their callback_data is `q:<key>:<i>|reply`, `a:<key>:y|n`, `g:<key>:review|skip|user`
  * (TG-5 reads them). Resolved in the TUI, the message is edited to say so and loses its keyboard.
  */
@@ -101,7 +103,10 @@ export type PublisherOptions = {
   onOk: () => void;
   /** MA-3: the Mini App's URL for a focus (none: no Mini App, or not https): ringing messages get `📲 Open in app`. */
   appUrl?: (focus: AppFocus) => string | undefined;
+  /** MA-12: what a message of this kind does now (quiet hours applied); none: TG-4's defaults. */
+  mode?: (kind: NotifyKind) => NotifyMode;
 };
+const NOTIFY_OF: Record<AskKind | "question" | "lead", NotifyKind> = { question: "child-question", lead: "lead-question", approval: "approval", gate: "gate" };
 
 export class Publisher {
   private readonly o: PublisherOptions;
@@ -150,7 +155,8 @@ export class Publisher {
   questions(open: OpenQuestion[], settled: (ref: string) => string, ring = true): void {
     const live = new Set(open.map((question) => question.ref));
     this.retire();
-    if (ring) for (const question of open) {
+    // MA-12: off: no new ones go (a sent one is still settled below).
+    if (ring && this.modeOf("child-question") !== "off") for (const question of open) {
       if (this.openKey(question.ref)) continue;
       const text = `❓ ${escapeHtml(question.child)}: ${escapeHtml(cut(question.question, 3500))}`;
       this.ringWithButtons("question", question.ref, text, (key) => [...choiceRows("q", key, question.options, question.freeText), ...this.app({ ref: question.ref })], question.options.slice(0, MAX_OPTIONS));
@@ -179,7 +185,7 @@ export class Publisher {
 
   /** rv-29: the lead's own question to you: its choices (several picks show as plain buttons for now) and ✍ reply. */
   lead(ref: string, question: LeadQuestion): void {
-    if (this.openKey(ref)) return;
+    if (this.openKey(ref) || this.modeOf("lead-question") === "off") return;
     const details = question.details?.trim() ? `\n${cut(question.details.trim(), 800)}` : "";
     this.ringWithButtons("lead", ref, escapeHtml(`❓ lead: ${cut(question.question, 2500)}${details}`), (key) => [...choiceRows("u", key, question.options, true), ...this.app({ ref })], question.options.slice(0, MAX_OPTIONS));
   }
@@ -205,8 +211,8 @@ export class Publisher {
 
   /** The lead's reply at the end of a turn: Telegram HTML, plain text if refused, a .md file when too long. */
   reply(markdown: string): void {
-    if (!markdown.trim()) return;
-    this.push({ ring: true, run: () => this.sendReply(markdown) });
+    if (!markdown.trim() || this.modeOf("lead-reply") === "off") return;
+    this.push({ ring: true, run: () => (this.modeOf("lead-reply") === "off" ? Promise.resolve() : this.sendReply(markdown)) });
   }
 
   /** One silent line (a flock event). */
@@ -220,12 +226,21 @@ export class Publisher {
     // MA-3: a report line also opens the report in the app.
     const report = !!child && !!extras?.report && !!this.o.appUrl?.({ report: { child, at: extras.ts } });
     const buttons = !!child && !!extras && (extras.details || !!extras.sha || report);
+    if (this.modeOf("events") === "off") return;
     this.push({ ring: false, run: async () => {
+      const mode = this.modeOf("events");
+      if (mode === "off") return;
       const key = this.newKey();
       const entry = { details: !!extras?.details, ...(extras?.sha ? { sha: extras.sha } : {}), ...(report ? { report: true } : {}) };
-      const sent = await this.send({ text: line, disable_notification: true, ...(buttons ? { reply_markup: { inline_keyboard: this.eventKeyboard(key, { ...entry, ref: child!, event: extras!.ts }, false) } } : {}) });
+      const sent = await this.send({ text: line, disable_notification: mode !== "ring", ...(buttons ? { reply_markup: { inline_keyboard: this.eventKeyboard(key, { ...entry, ref: child!, event: extras!.ts }, false) } } : {}) });
       if (child) this.write(key, { kind: "event", ref: child, messageId: sent.message_id, text: buttons ? line : "", open: false, edited: true, at: Date.now(), thread: this.o.thread(), chat: this.o.chatId, ...(buttons ? { event: extras!.ts, ...entry } : {}) });
     } });
+  }
+
+  /** MA-12: what a message of `kind` does now; a decision (approval, gate) is never off: silent at least. */
+  private modeOf(kind: NotifyKind): NotifyMode {
+    const mode = this.o.mode?.(kind) ?? DEFAULT_NOTIFY.kinds[kind];
+    return mode === "off" && NEEDS_DECISION.has(kind) ? "silent" : mode;
   }
 
   /** TG-6: an event line shown with its full text (`full`), or back to its one line; its buttons follow. */
@@ -362,7 +377,10 @@ export class Publisher {
     this.push({ ring: true, key, run: async () => {
       entry.inFlight = true;
       try {
-        const sent = await this.send({ text, parse_mode: "HTML", disable_notification: false, reply_markup: { inline_keyboard: rows } });
+        // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
+        const mode = this.modeOf(NOTIFY_OF[kind as keyof typeof NOTIFY_OF] ?? "child-question");
+        if (mode === "off") return;
+        const sent = await this.send({ text, parse_mode: "HTML", disable_notification: mode !== "ring", reply_markup: { inline_keyboard: rows } });
         // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
         // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
         if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
@@ -424,19 +442,20 @@ export class Publisher {
     if ([...html].length > TEXT_MAX) return this.sendDocument(markdown);
     // MA-3: the reply opens the Lead tab.
     const markup = this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {};
+    const silent = this.modeOf("lead-reply") !== "ring";
     try {
-      await this.send({ text: html, parse_mode: "HTML", disable_notification: false, ...markup });
+      await this.send({ text: html, parse_mode: "HTML", disable_notification: silent, ...markup });
     } catch (error) {
       if (!/can't parse entities/i.test((error as Error).message)) throw error;
       if ([...markdown].length > TEXT_MAX) return this.sendDocument(markdown);
-      await this.send({ text: markdown, disable_notification: false, ...markup });
+      await this.send({ text: markdown, disable_notification: silent, ...markup });
     }
   }
 
   private async sendDocument(markdown: string): Promise<void> {
     await this.o.client.call(
       "sendDocument",
-      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: false, ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
+      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: this.modeOf("lead-reply") !== "ring", ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
       { file: { field: "document", name: "reply.md", content: markdown }, timeoutMs: 60_000 },
     );
   }

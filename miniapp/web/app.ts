@@ -5,11 +5,12 @@ import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./action
 import { ArtifactStore } from "./artifacts.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
+import type { NotifyChange, NotifyKind, NotifyMode, QuietHours } from "../shared/notify.ts";
 import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryCheck, secondFactor, type BiometricLike, type GuardTexts } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, notifyView, notifyConfirmText, quietDraft, notifySaid, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -1116,6 +1117,96 @@ async function changeSetting(el: HTMLElement): Promise<void> {
   await act(`${id}:setting:${name}`, id, { kind: "setting", name, value }, `${name} ${value}`, undefined, { confirm, reason: `${name} ${value}` });
 }
 
+// ── MA-12: Settings › Notifications (model.ts notifyView: what Pi applies, read from the snapshot) ──
+const deviceTz = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
+})();
+const allZones = (): string[] => {
+  try {
+    return (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
+  } catch {
+    return [];
+  }
+};
+/** Quiet hours being edited, per session, until saved or cancelled. */
+const quietDrafts = new Map<string, QuietHours>();
+const notifyKey = (id: string, what: string) => `${id}:notify:${what}`;
+const sameQuiet = (a: QuietHours | null | undefined, b: QuietHours | null | undefined) => (!a && !b) || (!!a && !!b && a.start === b.start && a.end === b.end && a.tz === b.tz);
+function notifyCards(): HTMLElement[] {
+  return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.notify).map(({ summary, snapshot }) => {
+    const id = summary.sessionId;
+    const view = notifyView(snapshot!)!;
+    const off = view.disabled ?? actBlocked(summary.online, state.network, takesActions(snapshot));
+    const editing = quietDrafts.get(id);
+    const shown = editing ?? view.quiet;
+    const zones = [...new Set([shown?.tz, deviceTz, ...allZones()].filter((zone): zone is string => !!zone))];
+    const quietKey = notifyKey(id, "quiet");
+    return h("section", { class: "card settings notify-settings", "aria-label": `Notifications · ${summary.title}`, "data-key": `notify-${id}` },
+      h("h2", {}, `Notifications · ${summary.title}`),
+      h("p", { class: "hint", "data-key": "about" }, "What reaches Telegram: 🔔 ring, 🔕 silent, or off (not sent; this app still shows it)."),
+      view.rows.map((row) => {
+        const key = notifyKey(id, row.type);
+        const lockedOff = row.options.find((option) => option.disabled)?.disabled;
+        return h("div", { class: "setting-row", "data-key": row.type },
+          h("div", { class: "setting-choice", "data-key": "control" },
+            h("p", { class: "setting-label", id: `nl-${id}-${row.type}` }, row.label),
+            h("div", { class: "filter-row segmented", role: "radiogroup", "aria-labelledby": `nl-${id}-${row.type}` }, row.options.map((option) =>
+              h("button", { class: "chip-btn", role: "radio", "aria-checked": String(row.mode === option.mode), "data-act": "notify", "data-id": id, "data-type": row.type, "data-mode": option.mode,
+                disabled: !!(off ?? option.disabled), ...(option.disabled ? { "aria-label": `${option.label}: ${option.disabled}` } : {}), "data-key": option.mode }, option.label)))),
+          h("p", { class: "hint setting-hint", "data-key": "hint" }, off ?? (lockedOff ? `${row.hint} It needs a decision: never off.` : row.hint)),
+          actions.tracked.has(key) ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null);
+      }),
+      h("div", { class: "setting-row quiet-row", "data-key": "quiet" },
+        h("button", { class: "switch-row", role: "switch", "aria-checked": String(!!shown), "data-act": "quiet-toggle", "data-id": id, disabled: !!off, "data-key": "control" },
+          h("span", {}, "Quiet hours"), h("span", { class: `toggle${shown ? " on" : ""}`, "aria-hidden": "true" })),
+        shown ? h("div", { class: "quiet-fields", "data-key": "fields" },
+          h("label", { class: "quiet-field", "data-key": "start" }, "From", h("input", { type: "time", class: "field", "data-quiet": "start", "data-id": id, value: shown.start, disabled: !!off })),
+          h("label", { class: "quiet-field", "data-key": "end" }, "Until", h("input", { type: "time", class: "field", "data-quiet": "end", "data-id": id, value: shown.end, disabled: !!off })),
+          h("label", { class: "quiet-field quiet-tz", "data-key": "tz" }, "Time zone", h("select", { class: "field", "data-quiet": "tz", "data-id": id, disabled: !!off },
+            zones.map((zone) => h("option", { value: zone, selected: zone === shown.tz }, zone === deviceTz ? `${zone} (this device)` : zone))))) : null,
+        h("p", { class: "hint setting-hint", "data-key": "hint" }, view.quiet ? `Now ${view.quiet.start}–${view.quiet.end} ${view.quiet.tz}: a ring is silent then; answers still work.` : "A ring is silent in these hours; answers still work."),
+        editing ? h("div", { class: "row-actions", "data-key": "save" },
+          h("button", { class: "btn btn-primary quiet-save", "data-act": "quiet-save", "data-id": id, disabled: !!off || sameQuiet(editing, view.quiet) }, "Save quiet hours"),
+          h("button", { class: "btn btn-quiet", "data-act": "quiet-cancel", "data-id": id }, "Cancel")) : null,
+        actions.tracked.has(quietKey) ? h("div", { "data-key": "outcome" }, pendingLine(quietKey)) : null));
+  });
+}
+/** One kind's mode: a confirm only when it turns off (Retry asks it again); pending and result on its row. */
+async function changeNotify(el: HTMLElement): Promise<void> {
+  const id = el.dataset.id!;
+  const type = el.dataset.type as NotifyKind;
+  const mode = el.dataset.mode as NotifyMode;
+  const snapshot = state.sessions.get(id)?.data;
+  const row = snapshot && notifyView(snapshot)?.rows.find((item) => item.type === type);
+  if (!row || row.mode === mode || row.options.find((option) => option.mode === mode)?.disabled || blockedFor(id)) return;
+  const change: NotifyChange = { type, mode };
+  const confirm = notifyConfirmText(change, summaryOf(id)?.title ?? snapshot!.title);
+  if (confirm && !(await confirmAsk(confirm))) return;
+  await act(notifyKey(id, type), id, { kind: "notify", type, mode }, notifySaid(change), undefined, confirm ? { confirm, reason: notifySaid(change) } : undefined);
+}
+async function saveQuiet(id: string, quiet: QuietHours | null): Promise<void> {
+  if (blockedFor(id)) return;
+  quietDrafts.delete(id);
+  await act(notifyKey(id, "quiet"), id, { kind: "notify", quiet }, notifySaid({ quiet }));
+}
+root.addEventListener("input", (event) => {
+  const el = event.target as HTMLInputElement | HTMLSelectElement;
+  const field = el.dataset?.quiet as keyof QuietHours | undefined;
+  const id = el.dataset?.id;
+  if (!field || !id || !el.value) return;
+  const saved = state.sessions.get(id)?.data?.notify?.quiet;
+  const draft = { ...quietDraft(quietDrafts.get(id) ?? saved, deviceTz), [field]: el.value };
+  const first = !quietDrafts.has(id);
+  quietDrafts.set(id, draft);
+  if (first) return render();
+  const save = el.closest(".notify-settings")?.querySelector<HTMLButtonElement>(".quiet-save");
+  if (save) save.disabled = sameQuiet(draft, saved) || !!blockedFor(id);
+});
+
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
@@ -1153,6 +1244,8 @@ function settingsScreen(): HTMLElement[] {
       h("button", { class: "nav-row", "data-act": "open-remote", "data-key": "remote" }, h("span", {}, "Remote actions (24 h)"), icon(ICONS.chevron))),
     // MA-9: each online session's switches, as its snapshot says (changed through the lead's own /fl setters).
     ...flockSettingsCards(),
+    // MA-12: what rings on Telegram, per online session (kept on its Pi, applied by its publisher).
+    ...notifyCards(),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -2181,6 +2274,24 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     render();
   },
   setting: (el) => changeSetting(el),
+  notify: (el) => changeNotify(el),
+  // MA-12: on: edit 22:00–07:30 in the device's zone (Save sends it); off: none (saved) or the draft dropped.
+  "quiet-toggle": (el) => {
+    const id = el.dataset.id!;
+    const saved = state.sessions.get(id)?.data?.notify?.quiet;
+    if (quietDrafts.has(id) && !saved) quietDrafts.delete(id);
+    else if (saved) void saveQuiet(id, null);
+    else quietDrafts.set(id, quietDraft(null, deviceTz));
+    render();
+  },
+  "quiet-save": (el) => {
+    const draft = quietDrafts.get(el.dataset.id!);
+    if (draft) void saveQuiet(el.dataset.id!, draft);
+  },
+  "quiet-cancel": (el) => {
+    quietDrafts.delete(el.dataset.id!);
+    render();
+  },
   // MA-10: a goal op (complete asks first; Retry asks it again).
   "goal-op": async (el) => {
     const id = el.dataset.id!;

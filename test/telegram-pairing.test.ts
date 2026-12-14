@@ -140,7 +140,7 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
   const said = () => notes.map((note) => note.text).join("\n");
 
   it("subcommands", () => {
-    assert.deepEqual(TELEGRAM_SUBCOMMANDS.map((sub) => sub.name), ["status", "pair", "revoke", "on", "off", "relay-secret"]);
+    assert.deepEqual(TELEGRAM_SUBCOMMANDS.map((sub) => sub.name), ["status", "pair", "revoke", "on", "off", "notify", "relay-secret"]);
   });
 
   it("status: base URL host, token source, bot username, paired yes/no, poller none; never the token", async () => {

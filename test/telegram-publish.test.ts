@@ -14,6 +14,7 @@ import { markdownToHtml } from "../pi-extension/telegram/markdown.ts";
 import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { Poller, readLock, stopPoller } from "../pi-extension/telegram/poller.ts";
 import type { TopicHost, TopicState } from "../pi-extension/telegram/topic.ts";
+import { DEFAULT_NOTIFY, type NotifySettings } from "../miniapp/shared/notify.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -134,6 +135,23 @@ describe("TG-4: what the topic gets", () => {
     telegramOut.done("launch-9", "✓ approved in TUI");
     await sleep(800);
     assert.deepEqual(sent().map((req) => req.params.text), ["first"]);
+  });
+
+  it("MA-12: the topic asks the session's notify settings at each send (quiet hours too)", async () => {
+    let settings: NotifySettings = { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off", "lead-reply": "silent" }, quiet: null };
+    topicHost = { ...host(), notify: () => settings };
+    await on();
+    telegramOut.event("never sent");
+    telegramOut.reply("quietly");
+    await until(() => sent().length === 1);
+    assert.deepEqual([sent()[0].params.text, sent()[0].params.disable_notification], ["quietly", true]);
+    // Quiet all day long in UTC (00:00–23:59): a ring is silent.
+    settings = { kinds: { ...DEFAULT_NOTIFY.kinds }, quiet: { start: "00:00", end: "23:59", tz: "UTC" } };
+    const quiet = new Date().getUTCHours() * 60 + new Date().getUTCMinutes() < 23 * 60 + 59;
+    telegramOut.reply("at night");
+    await until(() => sent().length === 2);
+    assert.equal(sent()[1].params.disable_notification, quiet);
+    assert.ok(!sent().some((req) => req.params.text === "never sent"));
   });
 
   it("the lead's reply at the end of a turn rings, as Telegram HTML; rejected HTML goes again as plain text", async () => {

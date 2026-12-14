@@ -1,3 +1,4 @@
+import { NEEDS_DECISION, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
 import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, type ChildActivity, type PaneArtifact, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
@@ -909,6 +910,47 @@ export function settingConfirmText(name: SettingName, value: string, session: st
   const text = SETTING_WARNS[key] ? `${head}\n\n${tail}` : `${head}${tail ? ` ${tail}` : ""}`;
   return text.length <= 256 ? text : text.slice(0, 256);
 }
+
+// ── MA-12: Settings › Notifications (the snapshot's `notify`: what Pi applies, never what was asked) ──
+
+const NOTIFY_TEXT: Record<NotifyKind, { label: string; hint: string; plural: string }> = {
+  "child-question": { label: "A child's question", hint: "A child asks you something.", plural: "children's questions" },
+  "lead-question": { label: "The lead's question", hint: "The lead asks you something.", plural: "the lead's questions" },
+  approval: { label: "Launch approvals", hint: "A launch waits for your yes.", plural: "launch approvals" },
+  gate: { label: "Review gate", hint: "Done work waits for review, skip or the lead.", plural: "review-gate decisions" },
+  "lead-reply": { label: "The lead's reply", hint: "The lead's answer at the end of a turn.", plural: "the lead's replies" },
+  events: { label: "Flock events", hint: "One line per launch, report, close.", plural: "flock events" },
+};
+export const NOTIFY_MODE_LABEL: Record<NotifyMode, string> = { ring: "🔔 ring", silent: "🔕 silent", off: "off" };
+export type NotifyRow = { type: NotifyKind; label: string; hint: string; mode: NotifyMode; options: Array<{ mode: NotifyMode; label: string; disabled?: string }> };
+export type NotifyView = { rows: NotifyRow[]; quiet: QuietHours | null; disabled?: string };
+/** The session's notification settings as rows; none from an older Pi (no card). `disabled`: publishing off. */
+export function notifyView(snapshot: Pick<Snapshot, "notify" | "accepting" | "switches">): NotifyView | undefined {
+  const notify = snapshot.notify;
+  if (!notify) return undefined;
+  return {
+    rows: NOTIFY_KINDS.map((type) => ({
+      type, label: NOTIFY_TEXT[type].label, hint: NOTIFY_TEXT[type].hint, mode: notify.kinds[type],
+      options: NOTIFY_MODES.map((mode) => ({ mode, label: NOTIFY_MODE_LABEL[mode], ...(mode === "off" && NEEDS_DECISION.has(type) ? { disabled: "needs a decision: ring or silent" } : {}) })),
+    })),
+    quiet: notify.quiet,
+    ...(takesActions(snapshot) ? {} : { disabled: PUBLISHING_OFF }),
+  };
+}
+/** The confirm, only when a change turns something off (it stops reaching Telegram); within Telegram's 256. */
+export function notifyConfirmText(change: NotifyChange, session: string): string | undefined {
+  if ("quiet" in change || change.mode !== "off") return undefined;
+  const tail = "The app still shows them; ring or silent brings them back.";
+  const room = 256 - tail.length - 60 - NOTIFY_TEXT[change.type].plural.length;
+  const where = session.length > room ? `${session.slice(0, Math.max(8, room) - 1)}…` : session;
+  return `Stop sending ${NOTIFY_TEXT[change.type].plural} to Telegram for ${where}? ${tail}`;
+}
+/** Quiet hours to edit: as set, else 22:00–07:30 in the device's zone (UTC when it says none). */
+export function quietDraft(quiet: QuietHours | null | undefined, deviceTz: string | undefined): QuietHours {
+  return quiet ? { ...quiet } : { start: "22:00", end: "07:30", tz: deviceTz || "UTC" };
+}
+/** What was asked, for the pending line: `events off`, `quiet hours 22:00–07:30`, `quiet hours off`. */
+export const notifySaid = (change: NotifyChange) => ("quiet" in change ? `quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end}` : "off"}` : `${change.type} ${change.mode}`);
 
 // ── MA-10: the goal's controls (the snapshot's goal; changed through the lead's /fl goal) ──
 

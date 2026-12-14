@@ -1,4 +1,5 @@
 import { launchProblem, type LaunchOptions, type LaunchRequest } from "./launch.ts";
+import { notifyOf, notifyShapeProblem, type NotifyChange, type NotifySettings } from "./notify.ts";
 /**
  * TG-7: the Mini App's data, shared by the Pi side (pi-extension/telegram/miniapp.ts builds and pushes it), the relay
  * (miniapp/relay stores and serves it) and the web app (miniapp/web renders it). docs/miniapp.md documents it.
@@ -120,6 +121,8 @@ export type Snapshot = {
   launch?: LaunchOptions;
   /** rv-54: the last snapshot before publishing ended (telegram off): it takes no actions (the relay answers 409). */
   accepting?: false;
+  /** MA-12: what rings on Telegram for this session (shared/notify.ts), as Pi applies it; absent from an older Pi. */
+  notify?: NotifySettings;
   /** MA-11: Peek (a child's pane) may be fetched: flock on, actions on, `flock.telegram.miniApp.peek` not off. */
   peek?: true;
 } & RelayStamp;
@@ -203,6 +206,8 @@ export type ActionRequest = { id: string } & (
   // MA-10: the goal, through `/fl goal`'s own handler; `check`: 0-based, for accept and reject only.
   // rv-55: `rev` the goal's revision as seen; `checkText` the check's text as seen (its first 80), for accept and reject.
   | { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string }
+  // MA-12: what rings (shared/notify.ts): `{type, mode}` or `{quiet}`, exactly one.
+  | ({ kind: "notify" } & NotifyChange)
 );
 export type ActionKind = ActionRequest["kind"];
 /** MA-10: what the app may do to the goal (`/fl goal check|uncheck <n>`, `pause`, `resume`, `complete`). */
@@ -279,6 +284,8 @@ export function actionProblem(body: unknown): string | undefined {
       }
       return body.check === undefined && body.checkText === undefined ? undefined : `no check for ${body.op}`;
     }
+    case "notify":
+      return notifyShapeProblem(body);
     case "setting": {
       if (typeof body.name !== "string" || !Object.hasOwn(SETTING_VALUES, body.name)) return `name must be one of ${Object.keys(SETTING_VALUES).join(", ")}`;
       const values = SETTING_VALUES[body.name as SettingName];
@@ -305,6 +312,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "steer": return { id, kind: "steer", text: body.text as string };
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
+    case "notify": return { id, kind: "notify", ...notifyOf(body) };
     case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
     case "goal": return { id, kind: "goal", op: body.op as GoalOp, rev: body.rev as string, ...(body.check !== undefined ? { check: body.check as number, checkText: body.checkText as string } : {}) };
     case "launch-request": return {

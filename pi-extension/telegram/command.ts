@@ -1,3 +1,4 @@
+import { inQuiet, NOTIFY_KINDS } from "../../miniapp/shared/notify.ts";
 import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, PairingBinding, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
 import { lockIsFree, PACKAGE_VERSION, POLLER_PROTO, pollWanted, POLLER_TIMING, protoOf, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
@@ -24,6 +25,7 @@ export const TELEGRAM_SUBCOMMANDS = [
   { name: "revoke", description: "Forget the paired Telegram user" },
   { name: "on", description: "Publish this session to its own topic, with a pinned status card" },
   { name: "off", description: "Stop publishing; the topic stays" },
+  { name: "notify", description: "What rings: ring, silent or off per kind, and quiet hours (changed in the Mini App)" },
   { name: "relay-secret", description: "Make the Mini App relay's secret (Keychain) and show its hash for the relay" },
 ] as const;
 
@@ -130,7 +132,21 @@ export async function runTelegram(args: string, ui: TelegramUi, deps: TelegramDe
   if (sub === "on") return topicOn(ui, deps);
   if (sub === "off") return topicOff(ui);
   if (sub === "relay-secret") return relaySecretCommand(ui, deps);
-  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off|relay-secret.`, "warning");
+  if (sub === "notify") return notifyStatus(ui, deps);
+  ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off|notify|relay-secret.`, "warning");
+}
+
+/** MA-12: what rings for this session (changed in the Mini App: Settings › Notifications). */
+function notifyStatus(ui: TelegramUi, deps: TelegramDeps): void {
+  const settings = deps.topic?.notify?.();
+  if (!settings) return ui.notify("Notification settings are for lead sessions only.", "warning");
+  const quiet = settings.quiet;
+  ui.notify([
+    "🔔 Telegram notifications (this session): ring, silent, or off (not sent; the Mini App still shows it)",
+    ...NOTIFY_KINDS.map((kind) => `  ${kind.padEnd(15)} ${settings.kinds[kind]}`),
+    quiet ? `  quiet hours ${quiet.start}–${quiet.end} ${quiet.tz}${inQuiet(quiet, Date.now()) ? " (now: a ring is silent)" : ""}` : "  quiet hours none",
+    "Change them in the Mini App: Settings › Notifications.",
+  ].join("\n"), "info");
 }
 
 /** This session's TopicSession in the paired chat, or why there is none. */

@@ -10,6 +10,7 @@ import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, detachTopic, readTopics, registerTopic } from "./inbox.ts";
 import { cardKeyboard, focusAppUrl, menuButton, type AppFocus, type MiniAppPusher } from "./miniapp.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { effectiveMode, type NotifySettings } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-3: a lead session's own topic in the paired private chat. Opt-in (`/fl telegram on`), saved in the session
@@ -58,6 +59,8 @@ export type TopicHost = {
   /** TG-7 M2: how a needs-you item ended, by its ref, once it is no longer open. */
   settled?(ref: string): string | undefined;
   /** TG-7 M3: builds what a Mini App `fetch` asks for, checked against this session's own data (miniapp-artifacts.ts). */
+  /** MA-12: what rings (the session's `flock-notify`), read at each send; none: TG-4's defaults. */
+  notify?(): NotifySettings;
   artifact?(spec: import("../../miniapp/shared/snapshot.ts").FetchSpec, signal?: AbortSignal, secrets?: readonly string[]): Promise<{ artifact: import("../../miniapp/shared/snapshot.ts").Artifact } | { error: string }>;
 };
 
@@ -179,6 +182,8 @@ export class TopicSession {
       client: this.o.client, dir, chatId: this.o.chatId, thread: () => this.state!.threadId, sessionId: host.sessionId, ...this.o.publish,
       // MA-3: with the Mini App configured, ringing messages open it at what they are about.
       ...(this.o.miniApp ? { appUrl: (focus: AppFocus) => focusAppUrl(this.o.miniApp!.url, host.sessionId, focus) } : {}),
+      // MA-12: per kind, quiet hours turning a ring silent, as the session says now.
+      ...(host.notify ? { mode: (kind) => effectiveMode(host.notify!(), kind, Date.now()) } : {}),
       onError: (what, error) => this.problem(what, error),
       onOk: () => telegramOk("topic"),
     });

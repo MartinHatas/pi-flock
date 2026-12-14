@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-12): notification settings. Per session and kind of message (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`): ring, silent or off (not sent to Telegram; the app still shows it); approval and gate never off. Quiet hours (`HH:MM`–`HH:MM` in an IANA zone, across midnight, DST-safe) turn a ring silent. Stored on Pi as the session entry `flock-notify`, changed by a new action `notify` (`{type, mode}` or `{quiet}`), shown in the snapshot's `notify`, applied by the TG-4 publisher at each send; settlement edits of sent messages always go. Settings › Notifications in the app (a confirm only when turning something off); `/fl telegram notify` in the TUI. Audited as `setting` `notify <type>=<mode>`. Redeploy the relay.
+
 ## [0.16.0] - 2026-12-14
 
 ## [0.15.0] - 2026-12-14

@@ -1,5 +1,6 @@
 import { settingAllowed, type ActionResultStatus, type Artifact, type FetchSpec, type QueuedAction, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
+import { notifyChangeProblem, notifyTarget, type NotifyChange } from "../../miniapp/shared/notify.ts";
 import { audited, type AuditInput, type AuditSet } from "./remote-audit.ts";
 
 /**
@@ -68,6 +69,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "stop": return { action: "stop" };
     case "close": return { action: "close", target: action.child };
     case "setting": return { action: "setting", target: `${action.name}=${action.value}` };
+    // MA-12: as a setting: `notify events=off`, `notify quiet=22:00-07:30 Europe/Prague`, `notify quiet=off`.
+    case "notify": return { action: "setting", target: notifyTarget(changeOf(action)) };
     // MA-10: the op, and the check by its number (1-based, as /fl goal shows it).
     case "goal": return { action: "goal", target: action.check !== undefined ? `${action.op} #${action.check + 1}` : action.op };
     // MA-8: the profile (and, once resolved, the dir's basename); never the task.
@@ -108,6 +111,15 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
         const { status, message, after, final } = host.remote.setting(action.name, action.value);
         return { status, message, ...(after ? { after } : {}), ...(final ? { final } : {}) };
       }
+      case "notify": {
+        // MA-12: the values checked here too (never trust the relay): approval and gate never off, a real time zone.
+        const change = changeOf(action);
+        const problem = notifyChangeProblem(change);
+        if (problem) return { status: "rejected", message: problem };
+        if (!host.remote.notify) return { status: "rejected", message: "this Pi can't change notifications from the app" };
+        const { status, message } = host.remote.notify(change);
+        return { status, message };
+      }
       case "launch-request": {
         // MA-8: through the lead: a message it decides on (its policy, its approval dialog); never a launch from here.
         if (!host.remote.launchRequest) return { status: "rejected", message: "this Pi can't take launch requests from the app" };
@@ -142,6 +154,9 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
     return { status: "error", message: oneLine((error as Error).message) };
   }
 }
+
+/** MA-12: the change alone (no id, kind or relay fields). */
+const changeOf = (action: Extract<QueuedAction, { kind: "notify" }>): NotifyChange => ("quiet" in action ? { quiet: action.quiet } : { type: action.type, mode: action.mode });
 
 /** M3: an artifact, checked and built by the host; a build that fails says why (`checkout is gone: …`). */
 async function fetchArtifact(action: Extract<QueuedAction, { kind: "fetch" }>, host: ActionHost, signal?: AbortSignal): Promise<ActionOutcome> {

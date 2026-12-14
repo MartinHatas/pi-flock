@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { ACTIVITY_LINE_MAX, type ChildActivity, FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type PiInfo, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { LaunchOptions } from "../../miniapp/shared/launch.ts";
+import type { NotifySettings } from "../../miniapp/shared/notify.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
 import { childRows, sortWidgetRows, worktreeMerged } from "./panel.ts";
@@ -75,6 +76,8 @@ export type SnapshotInput = {
   launch?: LaunchOptions;
   /** MA-11: Peek may be asked for (flock on and `flock.telegram.miniApp.peek` not off). */
   peek?: boolean;
+  /** MA-12: what rings on Telegram for this session (shared/notify.ts). */
+  notify?: NotifySettings;
 };
 
 /**
@@ -198,6 +201,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     ...(input.actions && input.launch ? { launch: input.launch } : {}),
     // MA-11: Peek may be asked for (flock on, actions on, not switched off).
     ...(input.actions && input.peek ? { peek: true as const } : {}),
+    ...(input.notify ? { notify: { kinds: { ...input.notify.kinds }, quiet: input.notify.quiet ? { ...input.notify.quiet } : null } } : {}),
     // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).
     ...(input.pi ? { pi: {
       version: text(input.pi.version, 40), proto: input.pi.proto,

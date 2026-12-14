@@ -18,6 +18,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Switches and the review gate (MA-9)](#switches-and-the-review-gate-ma-9)
 - [Goal management (MA-10)](#goal-management-ma-10)
 - [Live child activity and Peek (MA-11)](#live-child-activity-and-peek-ma-11)
+- [Notification settings (MA-12)](#notification-settings-ma-12)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -156,6 +157,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
 | `goal` | `op` (`accept`, `reject`, `pause`, `resume`, `complete`), `rev` (the goal's revision as seen, 12 hex), `check` (0-based index) and `checkText` (its text as seen, ≤ 80), for accept and reject only; `complete` only with initData at most 10 min old (else `401 {"error": "sign in again"}`) | MA-10: the goal through `/fl goal`'s own handler, checked against it as it is ([Goal management](#goal-management-ma-10)). |
 | `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
+| `notify` | `type` (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`) and `mode` (`ring`, `silent`, `off`), **or** `quiet`: `{ start, end, tz }` (`HH:MM`, an IANA zone name) or `null`; exactly one of the two | MA-12: what rings on Telegram ([Notification settings](#notification-settings-ma-12)). The relay checks the shape; Pi the values (approval and gate never off, a real zone, start ≠ end). |
 | `launch-request` | `profile` (an agent name), `cwdKey` (12 hex), `worktree` (boolean), `name?` (lowercase, ≤ 48), `task` (1–8000 characters) | MA-8: asks the lead to launch a child; checked against the session's own lists and sent to the lead as the operator's message; `done` is "sent to the lead", never "launched" ([Launch a child](#launch-a-child-ma-8)). |
 
 `status` goes `queued` → `picked` (Pi took it) → `done` \| `already` (settled elsewhere first: `message` says how, `already answered: answered in TUI: v1`) \| `rejected` (not done: no longer waiting, not running, not the paired user) \| `error`; or `expired` when Pi took it but answered nothing, or didn't take it, within 2 min.
@@ -488,6 +490,21 @@ What a child is doing right now, and, on request, what its pane shows.
 - **The risk, plainly:** a pane shows whatever a tool printed: environment variables, file contents, tokens. Redaction removes the door's own secrets by value and what looks like a credential (keys, tokens, `NAME=value` secrets, private keys, URLs with passwords); it can't know every secret. If that isn't acceptable on a machine, turn Peek off: `flock.telegram.miniApp.peek: false` (on by default) refuses it in Pi and drops the snapshot's `peek` flag, so the app shows no button.
 - **Audit:** a Peek is a read: one line in `telegram.log` (`read miniapp fetch pane web done`), no `remote` event.
 
+## Notification settings (MA-12)
+
+What rings on Telegram, per session: set in the app, kept on Pi, applied by its [publisher](telegram.md#notifications-ma-12).
+
+| Settings › Notifications | Turning one off asks first (dark) | Quiet hours | Saved (dark) |
+| --- | --- | --- | --- |
+| ![Notifications](img/miniapp-ma12-1-notifications-light.jpg) | ![Confirm off](img/miniapp-ma12-2-confirm-off-dark.jpg) | ![Quiet hours](img/miniapp-ma12-3-quiet-edit-light.jpg) | ![Saved](img/miniapp-ma12-4-quiet-saved-dark.jpg) |
+
+- **Per kind** (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`): `🔔 ring` (`disable_notification: false`), `🔕 silent`, or `off` (not sent to Telegram; this app still shows it). Defaults as TG-4 had it: all ring, events silent. `off` is disabled for approvals and the review gate (they need a decision: ring or silent); Pi refuses it too.
+- **Quiet hours:** From and Until (`<input type="time">`) and a time zone (`<select>` of IANA names, the device's first: `Intl.DateTimeFormat().resolvedOptions().timeZone`), saved with **Save quiet hours**; the switch off removes them. Inside them a ring is silent; answers and buttons still work. A window may cross midnight (`22:00–07:30`: from 22:00 up to, not including, 07:30); it is the zone's wall clock, so DST changes need nothing. Pi checks the zone with `Intl.DateTimeFormat` (an unknown one is refused) and that start and end differ.
+- **Confirm** only when a change turns something off (`Stop sending flock events to Telegram for <session>? The app still shows them; …`); Retry asks it again. Everything else goes at once. Pending and the result show under the row tapped; the selection is always the snapshot's (`notify`), never what was asked.
+- **Pi:** the action `notify` (`{ type, mode }` or `{ quiet }`, [Actions](#actions)): values checked (never trusting the relay), saved as a session entry `flock-notify` `{ v: 1, kinds, quiet }` (a resume or `/reload` reads it back; unknown or bad values fall back to the defaults, a decision never off), applied at the publisher's next send, and the snapshot pushed. `/fl telegram notify` shows them in the TUI (editing stays in the app).
+- **Audit:** a `remote` entry `setting` with target `notify <type>=<mode>`, `notify quiet=22:00-07:30 Europe/Prague` or `notify quiet=off`.
+- **Snapshot:** `notify: { kinds, quiet }` (`quiet`: `{ start, end, tz }` or `null`); absent from an older Pi, and then the card isn't shown.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -527,6 +544,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
 - `children[].activity` (MA-11, optional): `{ tool?, line?, since? }`, as in [Live child activity](#live-child-activity-and-peek-ma-11); `peek` (MA-11, optional): `true` where the app may Peek.
+- `notify` (MA-12, optional): `{ kinds, quiet }`, as in [Notification settings](#notification-settings-ma-12).
 - `accepting` (rv-54, optional): `false` on the last snapshot before publishing ended (telegram off from the app): the relay takes no actions for it.
 - `launch` (MA-8, optional, only where the app may act and the lead can launch): `{ profiles: [{ name, description?, worktree? }], cwds: [{ path: "…/<basename>", key }], templates: [{ id, label, sections }] }`, as in [Launch a child](#launch-a-child-ma-8).
 - `pi` (MA-7, optional): `{ version, proto, model?, contextPct? }`: pi-flock's version, its Telegram poller proto (TG-2c), the lead's model id and its context use in whole percent, when Pi knows them (unknown right after a compaction: left out). No push time: freshness is the relay's `receivedAt`.
