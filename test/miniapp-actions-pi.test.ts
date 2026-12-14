@@ -40,7 +40,7 @@ function remote(calls: Call[], questions = new Set(["web/q-2"])): RemoteActions 
       questions.delete(ref);
       return "done";
     },
-    stop: () => (calls.push(["stop"]), "🛑 Stopped the lead's turn."),
+    stop: () => (calls.push(["stop"]), { status: "done" as const, message: "🛑 Stopped the lead's turn." }),
     status: () => "", children: () => "", goal: () => "", detail: () => undefined, diff: async () => ({ error: "none" }),
   };
 }

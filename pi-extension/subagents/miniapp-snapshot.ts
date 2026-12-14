@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
+import { FEED_MAX, RECENT_MAX, RECENT_TEXT_MAX, REMOTE_EXCERPT_MAX, REMOTE_MAX, REMOTE_MESSAGE_MAX, SETTLED_MAX, SNAPSHOT_MAX_BYTES, type ChildState, type ConversationItem, type NeedsYou, type RemoteEntry, type Snapshot, type SnapshotChild } from "../../miniapp/shared/snapshot.ts";
 import { parseReportFields } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
@@ -126,6 +126,12 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     }),
   ].slice(0, NEEDS_MAX);
   const goal = input.panel.goal;
+  // MA-6: the last REMOTE_MAX remote actions, every text redacted again with the door's secrets.
+  const remote: RemoteEntry[] = input.events.flatMap((event) => (event.kind === "remote" && event.remote ? [event.remote] : [])).slice(-REMOTE_MAX).map((entry) => ({
+    ...entry, action: text(entry.action, 40),
+    ...(entry.target ? { target: text(entry.target, 80) } : {}), ...(entry.ref ? { ref: text(entry.ref, 120) } : {}),
+    ...(entry.message ? { message: text(entry.message, REMOTE_MESSAGE_MAX) } : {}), ...(entry.excerpt ? { excerpt: text(entry.excerpt, REMOTE_EXCERPT_MAX) } : {}),
+  }));
   let snapshot: Snapshot = {
     v: 1,
     sessionId: input.sessionId,
@@ -135,9 +141,11 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     switches: { flock: input.panel.flockOn, autospawn: input.panel.autoSpawn, autoclose: !!input.panel.autoClose, review: input.panel.reviewMode ?? "off", telegram: input.panel.telegram ?? "off" },
     ...(goal ? { goal: { objective: text(goal.objective, 500), status: goal.status, checks: goal.criteria.map((criterion, i) => ({ text: text(criterion), accepted: !!goal.accepted?.[i] })) } } : {}),
     children,
-    feed: input.events.slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
+    // MA-6: the audit trail goes as `remote`, not in the Feed.
+    feed: input.events.filter((event) => event.kind !== "remote").slice(-FEED_MAX).map((event) => ({ at: event.ts, ...(event.child ? { child: text(event.child, 80) } : {}), kind: event.kind, text: text(event.text) })),
     unread: input.unread,
     needsYou,
+    ...(remote.length ? { remote } : {}),
     ...(input.settled?.length ? { settled: input.settled.slice(-SETTLED_MAX).map(([ref, how]) => ({ ref, text: text(how) })) } : {}),
     ...(input.busy !== undefined ? { lead: { busy: input.busy, ...(input.conversation?.length ? { recent: input.conversation.slice(-RECENT_MAX).map((item) => {
       // rv-45 5: a cut preview says so: the app shows the whole text from the conversation artifact.

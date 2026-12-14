@@ -11,7 +11,8 @@ import { SyncedStore, type CloudLike, type LocalLike, type SyncedCodec } from ".
 export type ChipTarget = "lead" | "child-order" | "lead-about-child";
 export type Chip = { id: string; label: string; text: string; target: ChipTarget };
 /** `sendNow`: a tap sends (after a confirm) instead of filling the compose box. */
-export type ChipSet = { v: 1; savedAt: number; sendNow: boolean; chips: Chip[] };
+/** `bioApprovals` (MA-6): "Require biometrics for approvals" (guard.ts); off when absent. */
+export type ChipSet = { v: 1; savedAt: number; sendNow: boolean; chips: Chip[]; bioApprovals?: boolean };
 export const CHIPS_MAX = 12;
 export const CHIP_LABEL_MAX = 24;
 export const CHIP_TEXT_MAX = 1000;
@@ -93,7 +94,7 @@ export function moveChip(set: ChipSet, id: string, by: -1 | 1, now: number): Chi
   [chips[from], chips[to]] = [chips[to], chips[from]];
   return { ...set, savedAt: now, chips };
 }
-export const resetChips = (set: ChipSet, now: number): ChipSet => ({ ...defaultChips(now), sendNow: set.sendNow });
+export const resetChips = (set: ChipSet, now: number): ChipSet => ({ ...defaultChips(now), sendNow: set.sendNow, ...(set.bioApprovals ? { bioApprovals: true } : {}) });
 
 export const encodeChips = (set: ChipSet) => JSON.stringify(set);
 /** A saved set (`v: 1`), its invalid chips dropped; anything else is none. */
@@ -102,7 +103,7 @@ export function decodeChips(raw: string | null | undefined): ChipSet | undefined
     const value = JSON.parse(raw ?? "") as Partial<ChipSet>;
     if (value.v !== 1 || typeof value.savedAt !== "number" || !Array.isArray(value.chips)) return undefined;
     const chips = value.chips.filter((chip): chip is Chip => typeof chip?.id === "string" && typeof chip.label === "string" && typeof chip.text === "string" && !validateChip(chip)).slice(0, CHIPS_MAX);
-    return { v: 1, savedAt: value.savedAt, sendNow: value.sendNow === true, chips };
+    return { v: 1, savedAt: value.savedAt, sendNow: value.sendNow === true, chips, ...(value.bioApprovals === true ? { bioApprovals: true } : {}) };
   } catch {
     return undefined;
   }

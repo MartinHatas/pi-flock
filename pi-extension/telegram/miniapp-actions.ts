@@ -1,5 +1,6 @@
 import type { ActionResultStatus, Artifact, FetchSpec, QueuedAction } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
+import { audited, type AuditInput, type AuditSet } from "./remote-audit.ts";
 
 /**
  * TG-7 M2: a Mini App action, run through the same RemoteActions as the topic's buttons and text (TG-5): the first
@@ -21,6 +22,8 @@ export type ActionHost = {
   answered?: (ref: string, resolution: string) => void;
   /** M3: builds what a `fetch` asks for (miniapp-artifacts.ts), checked against Pi's own data; none: fetch is refused. */
   artifact?: (spec: FetchSpec, signal?: AbortSignal) => Promise<{ artifact: Artifact } | { error: string }>;
+  /** MA-6: a `fetch` (a read): one line in telegram.log, never an audit event. */
+  read?: (kind: string, target: string | undefined, result: string) => void;
 };
 /** M3 `artifact`: what to upload (the pusher answers `done` with its id once the relay has it). */
 export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact };
@@ -32,7 +35,40 @@ const short = (text: string) => oneLine(text).slice(0, 300);
 const VIA = "Mini App" as const;
 const GATE_WORD = { review: "review", skip: "skip", lead: "lead decides" } as const;
 
-export function runAction(action: QueuedAction, host: ActionHost, signal?: AbortSignal): ActionOutcome | Promise<ActionOutcome> {
+/**
+ * MA-6: runs it (run below) through audited() (rv-50): every kind but `fetch` (a read: telegram.log) is exactly one
+ * audit entry with its user, its action, what it was about and how it went (gone or past Pi's deadline: `expired`).
+ * `refused` (rv-50): Pi's own deadline or a stopped session decided it before it could run: on the record, not run.
+ */
+export function runAction(action: QueuedAction, host: ActionHost, signal?: AbortSignal, refused?: ActionOutcome): ActionOutcome | Promise<ActionOutcome> {
+  if (action.kind === "fetch") {
+    const outcome = refused ?? run(action, host, signal);
+    const what = `${action.what}${action.what === "conversation" ? "" : ` ${action.child}`}`;
+    void Promise.resolve(outcome).then((done) => host.read?.("fetch", what, refused && /^expired\b/.test(refused.message) ? "expired" : done.status)).catch(() => {});
+    return outcome;
+  }
+  return audited(host.remote.audit?.bind(host.remote), { surface: "miniapp", userId: action.userId, ...about(action) }, (note, set) => {
+    const outcome = refused ?? (run(action, host, signal, set) as ActionOutcome);
+    note(outcome.status === "rejected" && (outcome.message === NO_LONGER || /^expired\b/.test(outcome.message)) ? "expired" : outcome.status, outcome.message);
+    return outcome;
+  });
+}
+
+/** What an action is, for its audit entry (an answer's choice label is set while it runs, before delivery). */
+function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInput, "surface" | "userId" | "result"> {
+  const child = (ref: string) => (ref.includes("/") && !ref.startsWith("lead/") ? { target: ref.slice(0, ref.lastIndexOf("/")) } : {});
+  switch (action.kind) {
+    case "steer": return { action: "steer", text: action.text };
+    case "order": return { action: "order", target: action.child, text: action.text };
+    case "stop": return { action: "stop" };
+    case "close": return { action: "close", target: action.child };
+    case "approve": return { action: action.yes ? "approve" : "decline", ref: action.ref };
+    case "gate": return { action: action.decision === "lead" ? "lead-decides" : action.decision, ref: action.ref };
+    case "answer": return { action: "answer", ref: action.ref, ...child(action.ref), ...(action.text ? { text: action.text } : {}) };
+  }
+}
+
+function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?: AuditSet): ActionOutcome | Promise<ActionOutcome> {
   if (action.userId !== host.pairedUserId()) return { status: "rejected", message: "not the paired Telegram user" };
   if (!host.live()) return { status: "rejected", message: "this session no longer publishes to Telegram" };
   try {
@@ -48,7 +84,8 @@ export function runAction(action: QueuedAction, host: ActionHost, signal?: Abort
         return problem ? { status: "rejected", message: problem } : { status: "done", message: `✓ order sent to ${action.child}` };
       }
       case "stop":
-        return { status: "done", message: host.remote.stop() };
+        // rv-50: an idle lead: `already`, with why.
+        return host.remote.stop();
       case "close": {
         // MA-5: refused with why (busy, a review running); a close that fails on the laptop is an error (thrown).
         const problem = host.remote.close ? host.remote.close(action.child) : "this Pi can't close children from the app";
@@ -63,6 +100,8 @@ export function runAction(action: QueuedAction, host: ActionHost, signal?: Abort
         if (action.choice !== undefined) {
           const label = host.choices(action.ref)?.[action.choice];
           if (label === undefined) return gone(host, action.ref);
+          // rv-50: resolved before delivery (which takes the question, its choices with it): the excerpt keeps it.
+          set?.({ text: label });
           return answer(host, action.ref, lead ? { kind: "lead", text: label, index: action.choice, via: VIA } : { kind: "question", text: label, via: VIA }, label);
         }
         const text = inert((action.text ?? "").trim());
@@ -105,4 +144,5 @@ const already = (host: ActionHost, ref: string): ActionOutcome => {
   return { status: "already", message: `already answered${how ? `: ${how.replace(/^[✓✗]\s*/, "")}` : ""}` };
 };
 /** Not open any more: settled (say how), else no longer waiting at all. */
-const gone = (host: ActionHost, ref: string): ActionOutcome => (host.settled(ref) ? already(host, ref) : { status: "rejected", message: "no longer waiting" });
+const NO_LONGER = "no longer waiting";
+const gone = (host: ActionHost, ref: string): ActionOutcome => (host.settled(ref) ? already(host, ref) : { status: "rejected", message: NO_LONGER });

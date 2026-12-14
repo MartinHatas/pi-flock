@@ -12,6 +12,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Open in app (MA-3)](#open-in-app-ma-3)
 - [Quick actions (MA-4)](#quick-actions-ma-4)
 - [Close a child (MA-5)](#close-a-child-ma-5)
+- [Audit trail and second confirmation (MA-6)](#audit-trail-and-second-confirmation-ma-6)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -340,6 +341,36 @@ Close a finished child from the phone, the TUI's own way. A new action kind, `cl
 - **App:** `Close <child>` on its screen (or why it can't be now), and `Close` on its row in the Children list. A confirm: `Close api? Its pane and session close; the worktree stays.`, with `⚠️ <branch> is not merged` whenever its branch isn't (rv-49: the snapshot's `merged`, whatever the state: reported, failed and interrupted children too), and `⚠️ api is stalled: closing ends its current turn.` for a stalled one. The outcome shows where it was tapped (the child's bar, or under its row), with Retry when it failed.
 - **The Feed:** `api ○ closed from the Mini App` (the TUI's close note says `closed from the Mini App` too); with open work, `api ⚠ closed from the Mini App with open work: …` (rv-49).
 
+## Audit trail and second confirmation (MA-6)
+
+What was done remotely is on the record, and the risky actions take more than one tap.
+
+| Remote actions | Dark | Biometrics (stubbed) | Hold to confirm | Holding (dark) | Settings | A toast over a sheet |
+| --- | --- | --- | --- | --- | --- | --- |
+| ![Remote](img/miniapp-ma6-1-remote-light.jpg) | ![Remote dark](img/miniapp-ma6-2-remote-dark.jpg) | ![Biometrics](img/miniapp-ma6-3-biometric-light.jpg) | ![Hold](img/miniapp-ma6-4-hold-light.jpg) | ![Holding](img/miniapp-ma6-5-holding-dark.jpg) | ![Settings](img/miniapp-ma6-6-settings-light.jpg) | ![Toast](img/miniapp-ma6-7-toast-light.jpg) |
+
+### The audit trail
+
+- **Actions:** every state-changing remote action is one `remote` flock event in the lead's session (a TUI-only entry, never sent to the model): Telegram text (`steer`), a reply (`order`, `answer`), a button (`answer`, `approve`, `decline`, `review`, `skip`, `lead-decides`), `/stop`; every Mini App action but `fetch` (`steer`, `order`, `answer`, `approve`, `decline`, the gate's three, `stop`, `close`). A press on something already settled or gone is on the record too (`already`, `expired`), and so is an app action refused for another user (with that user's id). rv-50: each runs through one wrapper (`audited()` in `remote-audit.ts`), so every action is exactly one entry however it ends: a delivery that throws is `error` with its message, an app action Pi turned down before running it (past its 2 min deadline: `expired`; publishing stopped: `rejected`) too, and an idle `stop` is `already` with Pi's reason (`The lead is idle: nothing to stop.`). A choice keeps its label as the excerpt, resolved before delivery.
+- **Entry:** `{ at, surface: "telegram" | "miniapp", action, target?, ref?, userId, result: "done" | "already" | "rejected" | "error" | "expired", message?, excerpt? }`. `target` is the child it is about, `ref` the item it settled. `message` is Pi's reason, only when not done (redacted, ≤ 120). `excerpt` is the user's own words for `steer`, `order` and `answer` only: the first 60 characters, redacted before the cut. No other user text is kept.
+- **Reads** are no event: the app's `fetch` (report, diff, timeline, conversation), Telegram's ⓘ details and 🧾 diff, and `/status`, `/children`, `/goal` each write one line to the local `telegram.log` (`read telegram details api done`: surface, kind, target, result, no content), once the lookup has answered (rv-50: details gone `expired`, a diff that failed `rejected`, a throw `error`). It never goes to the relay.
+- **The TUI Feed** shows them as compact lines, the reason when there is one, else the excerpt: `📲 Mini App · close db · done`, `💬 Telegram · answer api/q-2 · already: already answered`, `💬 Telegram · steer · done: “run the e2e suite”`. They have no child, so they mark nothing unread, and the topic never echoes them.
+- **The snapshot** carries the last 50 as `remote` (oldest first), every text redacted again with the door's secrets; the app's Feed keeps flock events only.
+- **The app:** **Remote actions (24 h)**, from the 🛡 in the tabs' header and from Settings: the last 24 h of every session, grouped by session (the most recent first), filterable by surface (Telegram, Mini App) and result. A tap opens what it was about while it is still there: its card when still waiting, else its child, else (the lead's) the session; gone: a toast says so.
+
+### The second confirmation
+
+- **Risky actions:** decline a launch, stop the lead, close a child, and launch (MA-8) or any action later marked risky. They are confirmed first (`showConfirm`, saying what they do: an unmerged branch, a stalled turn), then:
+  - with Telegram's **biometrics** (`BiometricManager`, Bot API 7.2) available and access granted (asked the first time), a fingerprint or face check with a short reason (`Close db`); a cancel or a failure sends nothing;
+  - otherwise (no biometrics on the device, or access denied in Telegram), close and stop need a **1.5 s hold** as well (`Hold to close db`; let go early, Cancel, the backdrop or Back: nothing); a decline is the confirm alone.
+- **Settings › Safety › Require biometrics for approvals** (off by default, kept with the quick actions in CloudStorage through `SyncedStore`): approvals and answers then need the biometrics too, else a confirm. rv-50: until the setting has been read (a fresh device waiting on Telegram's storage) it counts as on, and a failed action's **Retry** passes the guard again as the policy is then, still with its first id (never twice on the relay).
+- **Never stuck (rv-50):** Telegram's biometrics are initialised once, bounded (3 s) and exception-safe; a throw or no answer means no biometrics, so the confirm and the hold apply. Access and authentication dialogs are bounded too (60 s); an authentication that fails, throws or doesn't answer sends nothing. A hold fires only while held: letting go, the key coming up, the button losing focus, Escape, Cancel, the backdrop or Back all end it with nothing sent.
+- **Client-side only.** The biometrics and the hold are a check on this phone, nothing more: the relay and Pi decide nothing from them, and a request without them is as valid as one with. The real gate stays Telegram's signed `initData` (at most 1 h old for an action) and the pairing, checked by the relay and by Pi for every action.
+
+### Toasts
+
+A toast is its own live region after the sheet (outside the page, which goes inert under a sheet), drawn at once and stacked over it, at the top while a sheet is open: a refusal shows while its editor stays open.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -377,6 +408,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `goal` is absent without a goal; `order`, `branch` and `commit` without one.
 - `state`: `starting`, `active`, `working`, `waiting`, `idle`, `stalled`, `asking`, `approval`, `reported`, `leadReading`, `nextQueued`, `parked`, `reportedLocal`, `ready`, `unmerged`, `interrupted` or `failed`, as on the panel.
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
+- `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
 - A review's `verdict` is `OK`, `OK with notes`, `BLOCK` or `unknown` once done, else its state: `starting`, `running`, `failed`, `lost`.
 - `feed`: the last 50 flock events, oldest first, each the Feed's own line (`kind` as in the Feed: `report`, `review`, `question`, `order`, …).
 - `needsYou`: what waits on you, at most 20: a child's question to you, a child's launch approval in its pane, and the TUI's launch approvals (`approval`), review decisions (`review`) and the lead's own question (`lead`).
@@ -407,6 +439,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 | Script injection in the app | The app renders every text as a text node (no `innerHTML`). `Content-Security-Policy: default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org` (Telegram Web shows Mini Apps in a frame; the `<style>` it may inject there is refused, which only costs cosmetics), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
 | Too much on the relay | 256 KB per snapshot, 2 `PUT`s per second per session, 10 app requests per second per user, 4 streams per user, offline sessions dropped after 24 h, nothing on disk. The container runs as `node`, read-only root filesystem, no capabilities. |
 | What a snapshot could leak | See [Snapshot v1](#snapshot-v1): basename cwd, scrubbed one-line texts, no bodies. |
+| Someone with your unlocked phone (MA-6) | Decline, stop and close need a confirm and then biometrics (or a 1.5 s hold without them); approvals and answers too with **Require biometrics for approvals**. A check on the phone only: it raises the bar for a casual tap, never for a request made outside the app, which the initData and the pairing below decide. Every remote action, refused ones included, is a `remote` event in the lead's Feed and on the app's Remote actions screen. |
 | Someone acts as you (M2) | An action needs initData at most **1 h** old (a stolen or cached one stops working soon), verified as above, for `FLOCK_ALLOWED_USER_ID`. The relay passes the verified `userId` with the action, and Pi runs it only when that is the user its pairing was made with and the pairing still holds; else `rejected`. |
 | An action replayed or doubled (M2) | The app's `id` is the idempotency key: the same id is queued once, and its first result counts; the app's Retry of a POST whose answer was lost sends the same id and body. An action past its 2 min is neither handed out by the relay nor run by Pi (its own clock, a 5 s margin): it expires instead of running late. |
 | Too many actions, or huge ones (M2) | 30 a minute per user, texts ≤ 4000, bodies ≤ 16 KB; only while the session is online (`409` otherwise). |
@@ -460,7 +493,8 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
 | `miniapp/shared/diff-order.ts` | MA-2: the diff-comments order body (`diffOrderBody`, the 4000 cap, `leadFallback`) and Pi's read of it (`diffOrderMeta`). |
 | `miniapp/web/synced.ts` | rv-48: `SyncedStore`, the device copy and CloudStorage by key (drafts, quick actions): no cloud write before a cloud read; the newer copy wins. |
-| `miniapp/web/chips.ts` | MA-4: quick actions: defaults, placeholders, routing, the editor's limits, `ChipStore`. |
+| `miniapp/web/chips.ts` | MA-4: quick actions: defaults, placeholders, routing, the editor's limits, `ChipStore` (MA-6: and "Require biometrics for approvals"). |
+| `miniapp/web/guard.ts` | MA-6: the second confirmation: risky kinds, biometrics, confirm, hold. |
 | `miniapp/web/comments.ts` | MA-2: line numbers from hunk headers, the quote's context, drafts (24 h, CloudStorage), the older-commit warning, the confirm. |
 | `pi-extension/subagents/miniapp-conversation.ts` | MA-1: `conversationItems` (the branch's user messages with their source, the lead's final texts), `conversationArtifact`, the source marker. |
 | `pi-extension/subagents/miniapp-artifacts.ts` | M3: `buildArtifact` (checked against Pi's own records), `parseUnifiedDiff`, `parseNumstat`, `reportSections`, the timeline. |
@@ -468,6 +502,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `pi-extension/subagents/miniapp-snapshot.ts` | Builds the Snapshot from the panel's rows, the goal and the event log, and scrubs it. |
 | `pi-extension/telegram/snapshot-redact.ts` | `redactText` (credentials, local paths), `redactSnapshot` (every string of a snapshot) and `redactForRelay` (the door: every body Pi sends the relay). |
 | `pi-extension/telegram/miniapp.ts` | The pusher (throttle, keepalive, DELETE, M2's action poll), the relay secret and `relay-secret`, the menu and card buttons. |
-| `pi-extension/telegram/miniapp-actions.ts` | M2: `runAction`, an action through RemoteActions with the user and pairing checks. |
+| `pi-extension/telegram/miniapp-actions.ts` | M2: `runAction`, an action through RemoteActions with the user and pairing checks (MA-6: and its audit entry). |
+| `pi-extension/telegram/remote-audit.ts` | MA-6: the audit entry (excerpt, reason), its Feed line, the reads' log line. |
 
 The relay has no dependencies beyond Node; esbuild (a dev dependency) only builds it.

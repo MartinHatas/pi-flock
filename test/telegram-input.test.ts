@@ -34,7 +34,7 @@ describe("TG-5: the topic's input", () => {
     steer: (text) => void calls.push(`steer ${text}`),
     order: (child, text) => (calls.push(`order ${child}: ${text}`), child === "gone" ? "gone isn't running: nothing sent." : undefined),
     answer: (ref: string, value: RemoteAnswer) => (calls.push(`answer ${ref} ${JSON.stringify(value)}`), result),
-    stop: () => (calls.push("stop"), "⏹ Stopped the lead's turn."),
+    stop: () => (calls.push("stop"), { status: "done" as const, message: "⏹ Stopped the lead's turn." }),
     status: () => "🦆 flock on · 1 open",
     children: () => "◆5 api · active",
     goal: () => "active: Ship v2",
@@ -557,7 +557,11 @@ describe("TG-5: first answer wins (the TUI's own dialogs)", () => {
     idle = false;
     actions.steer("second");
     assert.deepEqual(sent, [["first", undefined], ["second", { deliverAs: "steer" }]]);
-    assert.equal(actions.stop(), "🛑 Stopped the lead's turn.");
+    assert.deepEqual(actions.stop(), { status: "done", message: "🛑 Stopped the lead's turn." });
+    assert.deepEqual(notes, ["abort"]);
+    // rv-50: idle, nothing stopped: `already`, with why.
+    idle = true;
+    assert.deepEqual(actions.stop(), { status: "already", message: "The lead is idle: nothing to stop." });
     assert.deepEqual(notes, ["abort"]);
     assert.equal(actions.answer("ghost/q-1", { kind: "question", text: "x" }), "unknown");
     assert.match(actions.order("ghost", "do it")!, /isn't running/);

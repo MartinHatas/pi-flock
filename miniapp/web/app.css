@@ -453,7 +453,8 @@ ol.md-list { list-style: decimal; }
 .focus-flash { outline: 3px solid var(--accent); outline-offset: 2px; animation: focus-flash 2.4s ease-out; }
 @keyframes focus-flash { 0%, 40% { box-shadow: 0 0 0 6px var(--accent-soft); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { .focus-flash { animation: none; } }
-.toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--tabbar-h) + 16px + var(--pad-bottom)); z-index: 60; margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-size: 15px; text-align: center; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); }
+/* MA-6: its own element after the sheet, over it (a refusal shows while a sheet is open); at the top then. */
+#toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--tabbar-h) + 16px + var(--pad-bottom)); z-index: 60; margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-size: 15px; text-align: center; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); }
 
 /* MA-4: quick actions: a scrollable row of chips above the message box; their editor in Settings. */
 .qa-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
@@ -490,3 +491,32 @@ ol.md-list { list-style: decimal; }
 .close-row { display: grid; gap: 4px; margin: 4px 0 16px; }
 .close-row .hint { margin: 0; text-align: center; }
 .danger-text { color: var(--danger); }
+#toast[hidden] { display: none; }
+.sheet-open #toast { bottom: auto; top: calc(16px + var(--pad-top)); }
+
+/* MA-6: Remote actions (24 h), the Safety settings, the hold-to-confirm. */
+.filter-row { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 8px; scrollbar-width: none; }
+.filter-row::-webkit-scrollbar { display: none; }
+.filter-row .chip-btn { flex: none; min-height: 36px; }
+.remote-group h2 { margin: 0 0 4px; font-size: 15px; }
+.remote-list { list-style: none; margin: 0; padding: 0; }
+.remote-list li + li { border-top: 1px solid var(--sep); }
+.remote-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 0; text-align: left; color: var(--text); }
+.remote-icon { flex: none; font-size: 18px; }
+.remote-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.remote-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.remote-note { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.remote-at { font-size: 12px; }
+.remote-result.tone-ok { background: var(--done-bg); color: var(--done); }
+.remote-result.tone-dim { background: var(--ready-bg); color: var(--ready); }
+.remote-result.tone-warn { background: var(--question-bg); color: var(--question); }
+.remote-result.tone-bad { background: var(--failed-bg); color: var(--failed); }
+.nav-row { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; padding: 8px 0; font-size: 16px; color: var(--accent); text-align: left; }
+.settings .switch-row + .hint { margin: 6px 0 4px; font-size: 13px; }
+.hold-sheet { gap: 12px; }
+.hold-btn { position: relative; overflow: hidden; min-height: 56px; border-radius: 14px; background: var(--failed-bg); color: var(--failed); font-size: 17px; font-weight: 700; -webkit-touch-callout: none; user-select: none; touch-action: none; }
+.hold-fill { position: absolute; inset: 0; width: 0; background: var(--failed); opacity: 0.25; }
+.hold-btn.holding .hold-fill { width: 100%; transition: width 1.5s linear; }
+.hold-label { position: relative; }
+.hold-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

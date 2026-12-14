@@ -4,6 +4,7 @@ import { logLine, readJson } from "./files.ts";
 import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
+import { answerResult, audited, readLine, type AuditInput } from "./remote-audit.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -32,8 +33,8 @@ export type RemoteActions = {
   /** An open item by its outbox ref; the first answer wins. */
   /** `sent`: an answer for a question in a child's pane, which decides there (its note says who won). */
   answer(ref: string, value: RemoteAnswer): "done" | "sent" | "already" | "unknown";
-  /** `/stop`: what happened. */
-  stop(): string;
+  /** `/stop`: what happened (rv-50: `already` when the lead was idle, nothing stopped). */
+  stop(): { status: "done" | "already"; message: string };
   status(): string;
   children(): string;
   goal(): string;
@@ -41,6 +42,8 @@ export type RemoteActions = {
   detail(child: string, ts: number): string | undefined;
   /** TG-6: a report's diff (`sha`) from the child's checkout. */
   diff(child: string, sha: string, signal: AbortSignal): Promise<{ stat: string; diff?: string; note?: string } | { error: string }>;
+  /** MA-6: a state-changing remote action as taken (remote-audit.ts): one `remote` flock event. */
+  audit?(entry: AuditInput): void;
 };
 
 export type ConsumerOptions = {
@@ -60,6 +63,8 @@ export type ConsumerOptions = {
 
 const HELP = "Commands: /status · /stop · /children · /goal. Anything else you write goes to the lead; a reply to a message about a child goes to that child; a reply to a question answers it.";
 const PREFIX_KIND: Record<string, OutboxEntry["kind"]> = { q: "question", u: "lead", a: "approval", g: "gate" };
+/** MA-6: a gate button's audit action (`user`: the TG-4 label's alias for lead). */
+const GATE_ACTION: Record<string, string> = { review: "review", skip: "skip", lead: "lead-decides", user: "lead-decides" };
 const childOf = (entry: OutboxEntry) => (entry.kind === "question" ? entry.ref.slice(0, entry.ref.lastIndexOf("/")) : entry.kind === "event" ? entry.ref : undefined);
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -195,22 +200,34 @@ export class Consumer {
     // A reply to a question or to a message about a child is that, whatever it starts with (rv-36: `/tmp` is an answer).
     const replyTo = message.reply_to_message?.message_id;
     const entry = replyTo === undefined ? undefined : this.o.publisher.entryFor(replyTo);
+    // rv-50: every action through audited(): one entry however it ends (a throw: `error`, then logged by tick()).
+    const record = this.o.actions.audit?.bind(this.o.actions);
+    const base = { surface: "telegram" as const, userId: pairing.userId, text };
     if (entry?.open && (entry.kind === "question" || entry.kind === "lead")) {
-      const result = this.o.actions.answer(entry.ref, entry.kind === "question" ? { kind: "question", text } : { kind: "lead", text });
-      if (result === "done" || result === "sent") {
-        if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${oneLine(text).slice(0, 300)}` : `✓ answered in Telegram: ${oneLine(text).slice(0, 300)}`);
-        return this.react(message.message_id, "👍");
-      }
-      return this.o.publisher.say(result === "already" ? `already answered${entry.resolution ? `: ${entry.resolution}` : ""}` : "no longer waiting", message.message_id);
+      return audited(record, { ...base, action: "answer", ref: entry.ref, ...(childOf(entry) ? { target: childOf(entry) } : {}) }, (note) => {
+        const result = this.o.actions.answer(entry.ref, entry.kind === "question" ? { kind: "question", text } : { kind: "lead", text });
+        note(answerResult(result), result === "already" ? "already answered" : result === "unknown" ? "no longer waiting" : undefined);
+        if (result === "done" || result === "sent") {
+          if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${oneLine(text).slice(0, 300)}` : `✓ answered in Telegram: ${oneLine(text).slice(0, 300)}`);
+          return this.react(message.message_id, "👍");
+        }
+        return this.o.publisher.say(result === "already" ? `already answered${entry.resolution ? `: ${entry.resolution}` : ""}` : "no longer waiting", message.message_id);
+      });
     }
     const child = entry && childOf(entry);
     if (child) {
-      const problem = this.o.actions.order(child, text);
-      if (problem) return this.o.publisher.say(problem, message.message_id);
-      return this.react(message.message_id, "👍");
+      return audited(record, { ...base, action: "order", target: child }, (note) => {
+        const problem = this.o.actions.order(child, text);
+        note(problem ? "rejected" : "done", problem);
+        if (problem) return this.o.publisher.say(problem, message.message_id);
+        return this.react(message.message_id, "👍");
+      });
     }
-    if (/^\/\w+(@\w+)?(\s|$)/.test(text)) return this.command(text, message.message_id);
-    this.o.actions.steer(text);
+    if (/^\/\w+(@\w+)?(\s|$)/.test(text)) return this.command(text, message.message_id, pairing.userId);
+    audited(record, { ...base, action: "steer" }, (note) => {
+      this.o.actions.steer(text);
+      note("done");
+    });
     this.react(message.message_id, "👍");
   }
 
@@ -225,36 +242,44 @@ export class Consumer {
     const entry = match ? this.o.publisher.entry(match[2]) : undefined;
     // rv-36: the press must come from the very message the key was sent with, in this chat.
     const same = !!entry && query.message?.message_id === entry.messageId && query.message?.chat.id === this.o.chatId;
-    if (!match || !entry || !same || entry.kind !== PREFIX_KIND[match[1]]) return void (await answer("no longer waiting", true));
-    if (!entry.open) return void (await answer(`already answered${entry.resolution ? `: ${entry.resolution}` : ""}`, true));
-    const [, prefix, , arg] = match;
-    let value: RemoteAnswer;
-    let said: string;
-    if (prefix === "q" || prefix === "u") {
-      if (arg === "reply") return void (await answer("reply to this message with your answer"));
-      const index = Number(arg);
-      const label = entry.options?.[index];
-      if (label === undefined) return void (await answer("no longer waiting", true));
-      value = prefix === "q" ? { kind: "question", text: label } : { kind: "lead", text: label, index };
-      said = label;
-    } else if (prefix === "a") {
-      value = { kind: "approval", yes: arg === "y" };
-      said = arg === "y" ? "yes" : "no";
-    } else {
-      const action = arg === "user" ? "lead" : arg;
-      if (action !== "review" && action !== "skip" && action !== "lead") return void (await answer("no longer waiting", true));
-      value = { kind: "gate", action };
-      said = action === "lead" ? "lead decides" : action;
-    }
-    if (!this.live()) return;
-    const result = this.o.actions.answer(entry.ref, value);
-    if (result === "done" || result === "sent") {
-      if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${said}` : `✓ answered in Telegram: ${said}`);
-      return void (await answer(result === "sent" ? `sent to its pane: ${said}` : `✓ ${said}`));
-    }
-    if (result === "unknown") this.o.publisher.done(entry.ref, "✗ no longer waiting");
-    const now = this.o.publisher.entry(match[2]);
-    await answer(result === "already" ? `already answered${now?.resolution ? `: ${now.resolution}` : ""}` : "no longer waiting", true);
+    // ✍ reply: an instruction, not an action (the reply that follows is).
+    if (match && same && entry!.kind === PREFIX_KIND[match[1]] && entry!.open && (match[1] === "q" || match[1] === "u") && match[3] === "reply") return void (await answer("reply to this message with your answer"));
+    // MA-6/rv-50: what the press would do (`decline`, `skip`, …), on the record exactly once whatever comes of it.
+    const kind = !match ? "button" : match[1] === "a" ? (match[3] === "n" ? "decline" : "approve") : match[1] === "g" ? GATE_ACTION[match[3]] ?? "gate" : "answer";
+    return audited(this.o.actions.audit?.bind(this.o.actions), { surface: "telegram", userId, action: kind, ...(entry ? { ref: entry.ref, ...(childOf(entry) ? { target: childOf(entry) } : {}) } : {}) }, async (note, set) => {
+      const gone = async () => (note("expired", "no longer waiting"), void (await answer("no longer waiting", true)));
+      if (!match || !entry || !same || entry.kind !== PREFIX_KIND[match[1]]) return gone();
+      if (!entry.open) return void (note("already", "already answered"), await answer(`already answered${entry.resolution ? `: ${entry.resolution}` : ""}`, true));
+      const [, prefix, , arg] = match;
+      let value: RemoteAnswer;
+      let said: string;
+      if (prefix === "q" || prefix === "u") {
+        const index = Number(arg);
+        const label = entry.options?.[index];
+        if (label === undefined) return gone();
+        value = prefix === "q" ? { kind: "question", text: label } : { kind: "lead", text: label, index };
+        said = label;
+        set({ text: label });
+      } else if (prefix === "a") {
+        value = { kind: "approval", yes: arg === "y" };
+        said = arg === "y" ? "yes" : "no";
+      } else {
+        const action = arg === "user" ? "lead" : arg;
+        if (action !== "review" && action !== "skip" && action !== "lead") return gone();
+        value = { kind: "gate", action };
+        said = action === "lead" ? "lead decides" : action;
+      }
+      if (!this.live()) return note("rejected", "this session no longer reads Telegram");
+      const result = this.o.actions.answer(entry.ref, value);
+      note(answerResult(result), result === "already" ? "already answered" : result === "unknown" ? "no longer waiting" : undefined);
+      if (result === "done" || result === "sent") {
+        if (entry.kind === "question") this.o.publisher.done(entry.ref, result === "sent" ? `${PENDING_MARK} sent to its pane: ${said}` : `✓ answered in Telegram: ${said}`);
+        return void (await answer(result === "sent" ? `sent to its pane: ${said}` : `✓ ${said}`));
+      }
+      if (result === "unknown") this.o.publisher.done(entry.ref, "✗ no longer waiting");
+      const now = this.o.publisher.entry(match[2]);
+      await answer(result === "already" ? `already answered${now?.resolution ? `: ${now.resolution}` : ""}` : "no longer waiting", true);
+    });
   }
 
   /**
@@ -281,23 +306,41 @@ export class Consumer {
     };
     const entry = this.o.publisher.entry(key);
     const same = !!entry && entry.kind === "event" && message?.message_id === entry.messageId && message?.chat.id === this.o.chatId;
-    if (!entry || !same || entry.event === undefined || !this.live()) return ack("no longer available", true);
+    // MA-6: a read: one line in telegram.log (never an event, never its content); rv-50: what came of it, once known.
+    const read = (result: "done" | "expired" | "rejected" | "error") => logLine(this.o.dir, readLine("telegram", prefix === "d" ? "details" : "diff", entry?.ref, result));
+    if (!entry || !same || entry.event === undefined || !this.live()) return (read("expired"), ack("no longer available", true));
     if (prefix === "d") {
-      if (!entry.details) return ack("no longer available", true);
+      if (!entry.details) return (read("expired"), ack("no longer available", true));
       if (less) {
+        read("done");
         this.o.publisher.showEvent(key, undefined);
         return ack("less");
       }
-      const detail = this.o.actions.detail(entry.ref, entry.event);
-      if (!detail) return ack("no longer available", true);
+      let detail: string | undefined;
+      try {
+        detail = this.o.actions.detail(entry.ref, entry.event);
+      } catch (error) {
+        read("error");
+        throw error;
+      }
+      if (!detail) return (read("expired"), ack("no longer available", true));
+      read("done");
       const full = `${entry.text}\n\n${detail}`;
       if ([...full].length > TEXT_MAX) return upload("sent as a file", () => this.o.publisher.document(detail, `${entry.ref}-details.md`, entry.text, entry.messageId, signal));
       this.o.publisher.showEvent(key, full);
       return ack("details");
     }
-    if (!entry.sha) return ack("no longer available", true);
+    if (!entry.sha) return (read("expired"), ack("no longer available", true));
     // git is aborted when this consumer stops (off, reload, quit, a changed pairing).
-    const result = await this.o.actions.diff(entry.ref, entry.sha, signal);
+    let result: Awaited<ReturnType<RemoteActions["diff"]>>;
+    try {
+      result = await this.o.actions.diff(entry.ref, entry.sha, signal);
+    } catch (error) {
+      read("error");
+      throw error;
+    }
+    // Its reason may name a path: the log has the result only.
+    read("error" in result ? "rejected" : "done");
     if (!this.live()) return;
     // The press is answered once, with the reason when there is no diff.
     if ("error" in result) return ack(result.error, true);
@@ -306,17 +349,34 @@ export class Consumer {
     return upload("the diff is on its way", () => this.o.publisher.document(diff, `${entry.ref}-${entry.sha!.slice(0, 7)}.diff`, result.stat, entry.messageId, signal));
   }
 
-  private async command(text: string, messageId: number): Promise<void> {
+  private async command(text: string, messageId: number, userId: number): Promise<void> {
     const name = text.slice(1).split(/[\s@]/)[0].toLowerCase();
     const { actions, publisher } = this.o;
-    if (name === "status") {
-      await this.o.refreshCard();
-      if (!this.live()) return;
-      return publisher.say(actions.status(), messageId);
+    // MA-6: `/stop` is an action (audited); `/status`, `/children` and `/goal` are reads (telegram.log, once answered).
+    const read = (result: "done" | "error") => logLine(this.o.dir, readLine("telegram", name, undefined, result));
+    if (name === "status" || name === "children" || name === "goal") {
+      let said: string;
+      try {
+        if (name === "status") {
+          await this.o.refreshCard();
+          if (!this.live()) return;
+        }
+        said = name === "status" ? actions.status() : name === "children" ? actions.children() : actions.goal();
+      } catch (error) {
+        read("error");
+        throw error;
+      }
+      read("done");
+      return publisher.say(said, messageId);
     }
-    if (name === "stop") return publisher.say(actions.stop(), messageId);
-    if (name === "children") return publisher.say(actions.children(), messageId);
-    if (name === "goal") return publisher.say(actions.goal(), messageId);
+    if (name === "stop") {
+      // rv-50: an idle lead has nothing to stop: `already`, with Pi's reason.
+      return audited(actions.audit?.bind(actions), { surface: "telegram", userId, action: "stop" }, (note) => {
+        const outcome = actions.stop();
+        note(outcome.status, outcome.message);
+        return publisher.say(outcome.message, messageId);
+      });
+    }
     publisher.say(HELP, messageId);
   }
 

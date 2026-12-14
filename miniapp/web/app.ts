@@ -3,10 +3,11 @@ import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff
 import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftComment, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
+import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryTexts, secondFactor, type BiometricLike } from "./guard.ts";
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, type RemoteFilter, type RemoteRow, conversationNext, conversationPage, conversationRecent, conversationView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -36,6 +37,8 @@ type WebApp = {
   BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void };
   MainButton?: BottomButton; SecondaryButton?: BottomButton;
   HapticFeedback?: { notificationOccurred(type: string): void; selectionChanged(): void; impactOccurred(style: string): void };
+  /** MA-6 (Bot API 7.2): the second confirmation's biometrics (guard.ts). */
+  BiometricManager?: BiometricLike;
   CloudStorage?: { getItem(key: string, cb: (error: unknown, value?: string) => void): void; setItem(key: string, value: string, cb?: (error: unknown) => void): void; removeItem?(key: string, cb?: (error: unknown) => void): void };
 };
 const tg: WebApp | undefined = (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
@@ -73,8 +76,6 @@ const state = {
   stack: (cardFocus?.report ? [{ view: "tabs", tab: "sessions" }, { view: "session", id: cardFocus.sessionId, seg: "children", auto: true }] : deepLink) as Route[],
   /** The opening route was decided (deep link, or once data and prefs are in). */
   placed: deepLink.length > 1 || !!cardFocus,
-  /** MA-3: a short note at the bottom (a focused card that already settled). */
-  toast: undefined as string | undefined,
   list: { loading: true } as Loaded<SessionSummary[]>,
   sessions: new Map<string, Loaded<Snapshot>>(),
   denied: !tg?.initData,
@@ -139,6 +140,7 @@ const ICONS = {
   send: "M4 12l16-8-6 16-2.5-6.5z",
   stop: "M7 7h10v10H7z",
   chevron: "M9 6l6 6-6 6",
+  shield: "M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z|M9 12l2 2 4-4",
   settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z|M12 2v3|M12 19v3|M2 12h3|M19 12h3|M4.9 4.9l2.1 2.1|M17 17l2.1 2.1|M4.9 19.1L7 17|M17 7l2.1-2.1",
 };
 
@@ -233,7 +235,9 @@ async function refresh(): Promise<void> {
   const route = top();
   const wanted = new Set((state.list.data ?? []).filter((row) => row.online || row.needsYou > 0).map((row) => row.sessionId));
   if (cardFocus) wanted.add(cardFocus.sessionId);
-  if (route.view !== "tabs" && route.view !== "settings") wanted.add(route.id);
+  if (!noSession(route)) wanted.add(route.id);
+  // MA-6: the audit screen reads every session's trail.
+  if (route.view === "remote") for (const row of state.list.data ?? []) wanted.add(row.sessionId);
   await Promise.all([...wanted].map(loadSession));
   state.refreshing = false;
   afterLoad();
@@ -292,12 +296,15 @@ function landFocus(): void {
 }
 let flashKey: string | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+/** MA-6: its own live region after the sheet (outside the page, which goes inert under a sheet), drawn at once, over it. */
+const toastEl = document.getElementById("toast") as HTMLElement;
 function showToast(text: string): void {
-  state.toast = text;
+  toastEl.textContent = text;
+  toastEl.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    state.toast = undefined;
-    render();
+    toastEl.hidden = true;
+    toastEl.textContent = "";
   }, 4_000);
 }
 
@@ -545,17 +552,21 @@ function savePrefs(): void {
 // ── Navigation ──
 const scrolls = new Map<string, number>();
 const routeKey = (route: Route) => JSON.stringify(route);
+/** Screens of no one session: the tabs, Settings, Remote actions (MA-6). */
+const noSession = (route: Route): route is Extract<Route, { view: "tabs" | "settings" | "remote" }> => route.view === "tabs" || route.view === "settings" || route.view === "remote";
 function go(route: Route): void {
   scrolls.set(routeKey(top()), window.scrollY);
   state.stack.push(route);
   state.placed = true;
   haptic("selection");
-  if (route.view !== "tabs" && route.view !== "settings" && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
+  if (route.view === "remote") void refresh();
+  else if (!noSession(route) && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
   savePrefs();
   render(true);
   window.scrollTo(0, 0);
 }
 function back(): void {
+  if (holdCancel) return holdCancel();
   if (sheet) return closeSheet();
   if (state.stack.length < 2) return;
   state.stack.pop();
@@ -677,10 +688,18 @@ function sendSheet(): void {
     haptic("success");
     return closeSheet();
   }
+  // MA-6: with "Require biometrics for approvals" on, an answer passes it first (the sheet stays open until it does).
+  if (target.kind === "answer") {
+    void guard("answer", `Send this answer?\n\n${short(text)}`, `Answer ${card?.child ?? "the lead"}`).then((ok) => {
+      if (!ok || sheet?.key !== key) return;
+      closeSheet();
+      void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
+    });
+    return;
+  }
   closeSheet();
   if (target.kind === "steer") sendSteer(sessionId, key, text, `“${short(text)}”`);
   else if (target.kind === "order") void act(key, sessionId, { kind: "order", child: target.child, text }, `order to ${target.child}`);
-  else void act(key, sessionId, { kind: "answer", ref: target.ref, text }, `“${short(text)}”`, card);
 }
 const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
 /** A steer or new turn from the app (the compose sheet, a quick action). */
@@ -748,6 +767,135 @@ function openChipEditor(chip: Chip | undefined, opener: HTMLElement): void {
   openSheet({ target: { kind: "steer" }, sessionId: "", key: "chip-edit", text: edit.text, opener, chip: { chip: { ...edit }, isNew: !chip } });
 }
 
+// ── MA-6: the second confirmation (guard.ts) and the audit trail ──
+const biometric = (): BiometricLike | undefined => (supports("7.2") ? tg?.BiometricManager : undefined);
+/** Telegram's confirm holds 256 characters. */
+const confirmText = (text: string) => (text.length > 256 ? `${text.slice(0, 255)}…` : text);
+/** May it go: the confirm, biometrics or a hold as `kind` needs (a client-side check only: Pi's gate is initData + pairing). */
+async function guard(kind: string, confirm: string, reason: string): Promise<boolean> {
+  // rv-50: the setting not read yet (a fresh device) counts as on.
+  const passed = await secondFactor(kind, { confirm: confirmText(confirm), reason }, { bio: biometric(), bioApprovals: approvalsProtected(chipStore), confirm: confirmAsk, hold: holdAsk });
+  if (passed === false && kind !== "none") haptic("warning");
+  return passed !== false;
+}
+/** What the device offers, for Settings. */
+function biometricNote(): string {
+  const bio = biometric();
+  if (!bio) return "This Telegram has no biometrics: approvals and answers then ask for a confirm. Close and stop always need a confirm and a 1.5 s hold.";
+  if (!bio.isInited || !bio.isBiometricAvailable) return "No biometrics on this device: approvals and answers then ask for a confirm. Close and stop always need a confirm and a 1.5 s hold.";
+  if (bio.isAccessRequested && !bio.isAccessGranted) return "Biometrics are turned off for Flock in Telegram's settings: a confirm (and a hold for close and stop) instead.";
+  return "Decline, stop and close always ask for your fingerprint or face (a confirm and a 1.5 s hold without them). On: approvals and answers too. A check on this phone only: Pi trusts Telegram's signed sign-in and the pairing.";
+}
+/** Hold the button 1.5 s (let go early: nothing); Cancel, the backdrop or Back: nothing. Never over a sheet. */
+let holdCancel: (() => void) | undefined;
+function holdAsk(reason: string): Promise<boolean> {
+  // One at a time: an earlier one still open goes as cancelled.
+  holdCancel?.();
+  return new Promise((resolve) => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    // rv-50: fires only while held (Hold); let go, key up or focus lost first: nothing.
+    const hold = new Hold(HOLD_MS, () => (haptic("success"), done(true)));
+    const done = (ok: boolean) => {
+      hold.release();
+      holdCancel = undefined;
+      sheetRoot.hidden = true;
+      sheetRoot.replaceChildren();
+      document.body.classList.remove("sheet-open");
+      root.inert = false;
+      render();
+      opener?.focus({ preventScroll: true });
+      resolve(ok);
+    };
+    const button = h("button", { class: "hold-btn", "aria-describedby": "hold-help" }, h("span", { class: "hold-fill", "aria-hidden": "true" }), h("span", { class: "hold-label" }, `Hold to ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`));
+    const start = () => {
+      if (hold.holding) return;
+      button.classList.add("holding");
+      haptic("light");
+      hold.press();
+    };
+    const let_go = () => {
+      button.classList.remove("holding");
+      hold.release();
+    };
+    button.addEventListener("pointerdown", (event) => (event.preventDefault(), start()));
+    for (const type of ["pointerup", "pointerleave", "pointercancel", "blur"]) button.addEventListener(type, let_go);
+    button.addEventListener("contextmenu", (event) => event.preventDefault());
+    button.addEventListener("keydown", (event) => {
+      if ((event.key === " " || event.key === "Enter") && !event.repeat) (event.preventDefault(), start());
+    });
+    button.addEventListener("keyup", (event) => (event.key === " " || event.key === "Enter") && let_go());
+    const cancel = h("button", { class: "btn btn-quiet hold-cancel" }, "Cancel");
+    cancel.addEventListener("click", () => done(false));
+    const panel = h("section", { class: "sheet hold-sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "hold-title" },
+      h("div", { class: "sheet-grip", "aria-hidden": "true" }),
+      h("h2", { id: "hold-title", class: "sheet-title" }, reason),
+      h("p", { id: "hold-help", class: "hint" }, "Press and hold for 1.5 seconds. Let go to stop."),
+      button, cancel);
+    const backdrop = h("div", { class: "sheet-backdrop" }, panel);
+    backdrop.addEventListener("click", (event) => event.target === backdrop && done(false));
+    holdCancel = () => done(false);
+    sheetRoot.replaceChildren(backdrop);
+    sheetRoot.hidden = false;
+    document.body.classList.add("sheet-open");
+    root.inert = true;
+    tg?.BackButton?.show();
+    button.focus();
+  });
+}
+
+// What the device offers is known once Telegram has answered init (Settings says it); drawn after the module has run.
+// rv-50: one bounded, exception-safe init, shared with the guard (a throw or no answer: no biometrics, the fallback).
+void (() => {
+  const bio = biometric();
+  if (bio) void initBiometrics(bio).then(() => render());
+})();
+
+let remoteFilter: RemoteFilter = { surface: "all", result: "all" };
+const SURFACES: Array<[RemoteFilter["surface"], string]> = [["all", "All"], ["telegram", "💬 Telegram"], ["miniapp", "📲 Mini App"]];
+const RESULTS: Array<[RemoteFilter["result"], string]> = [["all", "Any result"], ["done", "Done"], ["already", "Already"], ["rejected", "Refused"], ["error", "Error"], ["expired", "Expired"]];
+const RESULT_TONE: Record<string, string> = { done: "ok", already: "dim", rejected: "warn", expired: "warn", error: "bad" };
+function remoteScreen(): HTMLElement[] {
+  const groups = remoteGroups(loadedSessions(), remoteFilter, Date.now());
+  const filters = (act: string, options: Array<[string, string]>, current: string, label: string) => h("div", { class: "filter-row", role: "group", "aria-label": label, "data-key": act },
+    options.map(([value, text]) => h("button", { class: "chip-btn", "data-act": act, "data-value": value, "aria-pressed": String(value === current), "data-key": value }, text)));
+  return [
+    header("Remote actions", "The last 24 h, from Telegram and this app. Biometrics and holds are checks on this phone only."),
+    networkBanner(),
+    filters("remote-surface", SURFACES, remoteFilter.surface, "Where from"),
+    filters("remote-result", RESULTS, remoteFilter.result, "Result"),
+    state.list.loading && !state.list.data ? skeleton(3) : groups.length ? h("div", { "data-key": "groups" }, groups.map((group) =>
+      h("section", { class: "card remote-group", "aria-label": group.title, "data-key": group.sessionId },
+        h("h2", {}, group.title),
+        h("ul", { class: "remote-list", role: "list" }, group.entries.map((row) => remoteRow(row)))))) :
+      emptyState("🛡", "Nothing done remotely", remoteFilter.surface === "all" && remoteFilter.result === "all" ? "Answers, approvals, orders, stops and closes from Telegram or this app show here for 24 h." : "Nothing matches these filters."),
+  ].filter(Boolean) as HTMLElement[];
+}
+function remoteRow(row: RemoteRow): HTMLElement {
+  const note = row.message ?? (row.excerpt ? `“${row.excerpt}”` : undefined);
+  return h("li", { "data-key": row.key }, h("button", { class: "remote-row", "data-act": "remote-open", "data-key-ref": row.key },
+    h("span", { class: "remote-icon", "aria-hidden": "true" }, row.surface === "telegram" ? "💬" : "📲"),
+    h("span", { class: "remote-main" },
+      h("span", { class: "remote-title" }, remoteTitle(row)),
+      note && h("span", { class: "hint remote-note" }, note)),
+    h("span", { class: "remote-side" },
+      h("span", { class: `pill remote-result tone-${RESULT_TONE[row.result] ?? "dim"}` }, row.result),
+      h("span", { class: "hint remote-at" }, ago(row.at, Date.now())))));
+}
+function openRemote(key: string): void {
+  for (const group of remoteGroups(loadedSessions(), remoteFilter, Date.now())) {
+    const row = group.entries.find((item) => item.key === key);
+    if (!row) continue;
+    const outcome = remoteOpen(row, group.sessionId, state.sessions.get(group.sessionId)?.data, cards());
+    if ("toast" in outcome) return (haptic("warning"), showToast(outcome.toast));
+    if ("child" in outcome) return go({ view: "child", id: group.sessionId, child: outcome.child });
+    if ("session" in outcome) return go({ view: "session", id: outcome.session, seg: "lead" });
+    cardFocus = { kind: "card", sessionId: group.sessionId, ref: row.ref! };
+    state.stack = [{ view: "tabs", tab: "needs" }];
+    render(true);
+    return landFocus();
+  }
+}
+
 function settingsScreen(): HTMLElement[] {
   const set = chipStore.get();
   const note = chipStore.note();
@@ -776,6 +924,13 @@ function settingsScreen(): HTMLElement[] {
       h("div", { class: "row-actions" },
         h("button", { class: "btn btn-primary", "data-act": "chip-edit", disabled: full }, waiting ? "Add a quick action" : full ? `At most ${CHIPS_MAX}` : "Add a quick action"),
         h("button", { class: "btn btn-quiet", "data-act": "chips-reset", disabled: waiting }, "Reset to defaults"))),
+    // MA-6: the second confirmation, and the audit trail.
+    h("section", { class: "card settings", "aria-labelledby": "safety-title", "data-key": "safety" },
+      h("h2", { id: "safety-title" }, "Safety"),
+      h("button", { class: "switch-row", role: "switch", "aria-checked": String(!!set.bioApprovals), "data-act": "bio-approvals", "data-key": "bio", disabled: waiting, "aria-describedby": "bio-help" },
+        h("span", {}, "Require biometrics for approvals"), h("span", { class: `toggle${set.bioApprovals ? " on" : ""}`, "aria-hidden": "true" })),
+      h("p", { id: "bio-help", class: "hint" }, biometricNote()),
+      h("button", { class: "nav-row", "data-act": "open-remote", "data-key": "remote" }, h("span", {}, "Remote actions (24 h)"), icon(ICONS.chevron))),
   ].filter(Boolean) as HTMLElement[];
 }
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
@@ -800,7 +955,8 @@ sheetRoot.addEventListener("change", (event) => {
   }
 });
 sheetRoot.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeSheet();
+  // rv-50: Escape cancels a hold too (it isn't a sheet).
+  if (event.key === "Escape") return holdCancel ? holdCancel() : closeSheet();
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) sendSheet();
 });
 
@@ -818,6 +974,8 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean } = {}) {
     h("div", { class: "head-row" },
       h("h1", { tabindex: "-1" }, title),
       // MA-4: Settings (quick actions), from the tabs.
+      // MA-6: what was done remotely (24 h).
+      opts.refresh && h("button", { class: "icon-btn", "data-act": "open-remote", "aria-label": "Remote actions (24 h)" }, icon(ICONS.shield)),
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-settings", "aria-label": "Settings" }, icon(ICONS.settings)),
       opts.refresh && h("button", { class: `icon-btn${state.refreshing ? " spinning" : ""}`, "data-act": "refresh", "aria-label": "Refresh" }, icon(ICONS.refresh))),
     sub && h("p", { class: "sub" }, sub));
@@ -1508,12 +1666,11 @@ function renderStatus(): void {
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
-    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : diffScreen(route);
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : diffScreen(route);
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
-    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : `d-${route.id}-${route.child}-${route.commit}`;
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
-  const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null,
-    state.toast ? h("p", { class: "toast", role: "status", "aria-live": "polite", "data-key": "toast" }, state.toast) : null);
+  const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
   morphChildren(root, next);
   for (const bar of root.querySelectorAll<HTMLElement>(".progress-bar")) bar.style.width = `${bar.dataset.pct}%`;
   // CSSOM, not a style attribute (the CSP allows no inline styles).
@@ -1525,7 +1682,7 @@ function render(moved = false): void {
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (sheet) syncSheet();
   else syncBottom();
   renderStatus();
@@ -1569,11 +1726,12 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     haptic("light");
     return refresh();
   },
-  choice: (el) => {
+  choice: async (el) => {
     const card = findCard(el.dataset.card!);
     const index = Number(el.dataset.choice);
     const label = card?.action?.choices?.[index];
     if (!card?.action || label === undefined) return;
+    if (!(await guard("answer", `Answer “${label}”?\n\n${card.text}`, `Answer ${card.child ?? "the lead"}`))) return;
     return act(card.key, card.sessionId, { kind: "answer", ref: card.action.ref, choice: index }, label, card);
   },
   write: (el) => {
@@ -1585,7 +1743,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const card = findCard(el.dataset.card!);
     if (!card?.action) return;
     const yes = el.dataset.yes === "1";
-    if (!yes && !(await confirmAsk(`Decline this launch?\n\n${card.text}`))) return;
+    // MA-6: a decline is risky (a confirm, then biometrics when there are); an approval only with the setting on.
+    if (!(await guard(guardKind({ kind: "approve", yes }), `${yes ? "Approve" : "Decline"} this launch?\n\n${card.text}`, `${yes ? "Approve" : "Decline"} the launch`))) return;
     return act(card.key, card.sessionId, { kind: "approve", ref: card.action.ref, yes }, yes ? "approve" : "decline", card);
   },
   gate: async (el) => {
@@ -1602,14 +1761,15 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   stop: async (el) => {
     const id = el.dataset.id!;
-    if (!(await confirmAsk("Stop the lead's current turn?"))) return;
+    if (!(await guard("stop", "Stop the lead's current turn?", "Stop the lead"))) return;
     return act(`${id}:stop`, id, { kind: "stop" }, "stop");
   },
   retry: (el) => {
     const pending = actions.tracked.get(el.dataset.keyRef!);
     if (!pending) return;
     // rv-43: a POST that may not have arrived goes again as itself (same id and body): never twice on the relay.
-    if (pending.status === "failed") return actions.retry(pending.key);
+    // rv-50: through the guard again, as the policy is now (the setting may have gone on since).
+    if (pending.status === "failed") return actions.retry(pending.key, (body) => guard(guardKind(body), retryTexts(body, pending.said).confirm, retryTexts(body, pending.said).reason));
     // Pi settled it (expired, an error): ask again from the top, the card's buttons are back.
     const card = pending.card ?? findCard(pending.key);
     actions.drop(pending.key);
@@ -1675,6 +1835,11 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),
   "open-settings": () => go({ view: "settings" }),
+  "open-remote": () => go({ view: "remote" }),
+  "remote-surface": (el) => ((remoteFilter = { ...remoteFilter, surface: el.dataset.value as RemoteFilter["surface"] }), haptic("selection"), render()),
+  "remote-result": (el) => ((remoteFilter = { ...remoteFilter, result: el.dataset.value as RemoteFilter["result"] }), haptic("selection"), render()),
+  "remote-open": (el) => openRemote(el.dataset.keyRef!),
+  "bio-approvals": () => void chipStore.set({ ...chipStore.get(), bioApprovals: !chipStore.get().bioApprovals, savedAt: Date.now() }),
   // MA-5: close a child, after a confirm (an unmerged branch warned); the outcome shows where it was tapped.
   "close-child": async (el) => {
     const id = el.dataset.id!;
@@ -1682,7 +1847,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     if (!child) return;
     const problem = closeProblem(child);
     if (problem) return showToast(problem);
-    if (!(await confirmAsk(closeConfirmText(child)))) return;
+    if (!(await guard("close", closeConfirmText(child), `Close ${child.name}`))) return;
     await act(`${id}:close:${child.name}`, id, { kind: "close", child: child.name }, `close ${child.name}`);
   },
   // wo-18: Telegram's storage asked again (a fresh device waits for it before any edit).

@@ -131,6 +131,7 @@ export function focusAppUrl(url: string, sessionId: string, focus: AppFocus): st
 export const cardKeyboard = (url: string, sessionId: string) => ({ inline_keyboard: [[{ text: "📊 dashboard", web_app: { url: sessionAppUrl(url, sessionId) } }]] });
 
 const STOPPED = { status: "rejected" as const, message: "this session stopped publishing to Telegram" };
+const EXPIRED = { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" };
 /** An action's outcome; M3 `artifact`: uploaded first, then the action is answered `done` with its id. */
 type Outcome = { status: ActionResultStatus; message: string; artifact?: object };
 
@@ -155,7 +156,8 @@ export type PusherOptions = {
   deleteReserveMs?: number;
   /** M2: runs the app's actions (miniapp-actions.ts runAction, bound to this session); none: read-only. */
   /** rv-45 `secrets`: the door's own (the relay secret and `secrets`), for an artifact's redaction before its cuts. */
-  actions?: { run(action: QueuedAction, signal?: AbortSignal, secrets?: readonly string[]): Outcome | Promise<Outcome>; waitSec?: number };
+  /** `refused` (rv-50): one Pi turned down before running it (past its deadline, publishing stopped): on the record, never run. */
+  actions?: { run(action: QueuedAction, signal?: AbortSignal, secrets?: readonly string[]): Outcome | Promise<Outcome>; refused?(action: QueuedAction, outcome: Outcome): Outcome | Promise<Outcome>; waitSec?: number };
 };
 
 export class MiniAppPusher {
@@ -242,8 +244,8 @@ export class MiniAppPusher {
           // M3: a fetch says it is building (the app shows it) before the build, which may take a while.
           if (!late && !stopped() && action.kind === "fetch") await this.result(action.id, { status: "building", message: "" });
           // rv-44: checked again after each wait: a quit during the progress POST or the build runs and uploads nothing.
-          let outcome: Outcome = late ? { status: "rejected" as const, message: "expired: it waited over 2 min before Pi could run it" }
-            : stopped() ? STOPPED : await this.o.actions!.run(action, signal, await this.doorSecrets());
+          const refusal = late ? EXPIRED : stopped() ? STOPPED : undefined;
+          let outcome: Outcome = refusal ? await (this.o.actions!.refused?.(action, refusal) ?? refusal) : await this.o.actions!.run(action, signal, await this.doorSecrets());
           if (outcome.artifact) outcome = stopped() ? STOPPED : await this.upload(outcome.artifact, signal);
           await this.result(action.id, outcome);
           if (outcome.status === "done" && action.kind !== "fetch" && !signal.aborted) this.pushNow();

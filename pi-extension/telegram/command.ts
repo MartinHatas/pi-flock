@@ -9,7 +9,8 @@ import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
 import { logLine } from "./files.ts";
 import { MiniAppPusher, newRelaySecret, urlHost, type ExecInput } from "./miniapp.ts";
-import { runAction } from "./miniapp-actions.ts";
+import { runAction, type ActionHost } from "./miniapp-actions.ts";
+import { readLine } from "./remote-audit.ts";
 
 /**
  * TG-1: `/fl telegram status|pair|revoke`, the one door between flock and the bot (docs/telegram.md). TG-2: a lead
@@ -160,6 +161,15 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
   const host = deps.topic;
   const app = deps.miniApp;
+  /** M2: what the app's actions run against: the topic's own RemoteActions and fences (lead sessions with input only). */
+  const actionHost = (secrets?: readonly string[]): ActionHost => ({
+    remote: deps.remote!, pairedUserId: () => pairing.userId, live: () => session.publishing && binding.holds(),
+    choices: (ref) => host.choices?.(ref), settled: (ref) => host.settled?.(ref), answered: (ref, resolution) => session.edits?.done(ref, resolution),
+    // MA-6: a fetch is a read: telegram.log only (never the relay, never its content).
+    read: (kind, target, result) => logLine(dir, readLine("miniapp", kind, target, result)),
+    // rv-45: built with the door's own secrets, so nothing is cut before they are gone.
+    ...(host.artifact ? { artifact: (spec, abort) => host.artifact!(spec, abort, secrets) } : {}),
+  });
   // TG-7: the relay pusher runs while this session publishes; the bot token is cut out of what it sends and logs.
   const miniApp = app && host.snapshot ? {
     url: app.url,
@@ -167,12 +177,9 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
       url: app.url, sessionId: host.sessionId, active: () => session.publishing, build: (secrets) => host.snapshot!(secrets), secret: app.secret, fetch: app.fetch,
       everyMs: app.everyMs, keepaliveMs: app.keepaliveMs, log: (line) => logLine(dir, redact(line, found.token)), secrets: () => [found.token],
       // M2: the app's actions, through the topic's own RemoteActions and fences (lead sessions with input only).
-      ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal, secrets) => runAction(action, {
-        remote: deps.remote!, pairedUserId: () => pairing.userId, live: () => session.publishing && binding.holds(),
-        choices: (ref) => host.choices?.(ref), settled: (ref) => host.settled?.(ref), answered: (ref, resolution) => session.edits?.done(ref, resolution),
-        // rv-45: built with the door's own secrets, so nothing is cut before they are gone.
-        ...(host.artifact ? { artifact: (spec, abort) => host.artifact!(spec, abort, secrets) } : {}),
-      }, signal) } } : {}),
+      ...(deps.remote ? { actions: { waitSec: app.actionsWaitSec, run: (action, signal, secrets) => runAction(action, actionHost(secrets), signal),
+        // rv-50: one Pi turned down before it ran (its deadline, publishing stopped): on the record all the same.
+        refused: (action, outcome) => runAction(action, actionHost(), undefined, { status: outcome.status, message: outcome.message }) } } : {}),
     }),
   } : undefined;
   const session: TopicSession = new TopicSession({ client, dir, chatId: pairing.chatId, host, notify: (text, type) => ui.notify(text, type), everyMs: deps.cardEveryMs, publish: deps.publish, binding, remote: deps.remote, inboxEveryMs: deps.inboxEveryMs, miniApp });

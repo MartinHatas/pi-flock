@@ -1,4 +1,4 @@
-import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
  * TG-7: the Mini App's view-model: what each view shows, from the relay's data, with no DOM (test/miniapp-web.test.ts).
@@ -19,7 +19,9 @@ export type Route =
   | { view: "diff"; id: string; child: string; commit: string }
   | { view: "report"; id: string; child: string; at: number }
   // MA-4: the app's settings (quick actions).
-  | { view: "settings" };
+  | { view: "settings" }
+  // MA-6: what was done remotely, the last 24 h.
+  | { view: "remote" };
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 
@@ -719,3 +721,33 @@ export function closeConfirmText(child: SnapshotChild): string {
   return cut(warnings.length ? `${head}\n\n${warnings.join("\n")}` : head, 256);
 }
 
+
+// ── MA-6: Remote actions (24 h) ──
+
+export const REMOTE_WINDOW_MS = 24 * 3600_000;
+export type RemoteFilter = { surface: "all" | RemoteSurface; result: "all" | RemoteResult };
+export type RemoteRow = RemoteEntry & { key: string };
+export type RemoteGroup = { sessionId: string; title: string; entries: RemoteRow[] };
+
+/** `close db`, `answer api/q-2`, `steer the lead`. */
+export const remoteTitle = (entry: RemoteEntry) => `${entry.action}${entry.ref ?? entry.target ? ` ${entry.ref ?? entry.target}` : entry.action === "steer" || entry.action === "stop" ? " the lead" : ""}`;
+
+/** The last 24 h by session (the one with the newest first), newest first, as filtered; sessions with none left out. */
+export function remoteGroups(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, filter: RemoteFilter, now: number): RemoteGroup[] {
+  return sessions.flatMap(({ summary, snapshot }) => {
+    const entries = (snapshot?.remote ?? []).map((entry, i): RemoteRow => ({ ...entry, key: `${summary.sessionId}:${entry.at}:${i}` }))
+      .filter((entry) => entry.at >= now - REMOTE_WINDOW_MS && (filter.surface === "all" || entry.surface === filter.surface) && (filter.result === "all" || entry.result === filter.result))
+      .sort((a, b) => b.at - a.at);
+    return entries.length ? [{ sessionId: summary.sessionId, title: summary.title, entries }] : [];
+  }).sort((a, b) => b.entries[0].at - a.entries[0].at);
+}
+
+/** What a tap opens while it is still there: the item's card, else its child, else (the lead's) the session; or why not. */
+export function remoteOpen(entry: RemoteEntry, sessionId: string, snapshot: Snapshot | undefined, cards: readonly NeedsCard[]): { card: string } | { child: string } | { session: string } | { toast: string } {
+  if (!snapshot) return { toast: "that session is gone" };
+  const card = entry.ref ? cards.find((item) => item.sessionId === sessionId && item.action?.ref === entry.ref) : undefined;
+  if (card) return { card: card.key };
+  if (entry.target) return snapshot.children.some((child) => child.name === entry.target) ? { child: entry.target } : { toast: `${entry.target} is no longer there` };
+  if (entry.ref) return { toast: `${entry.ref} is no longer waiting` };
+  return { session: sessionId };
+}
