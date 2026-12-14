@@ -56,6 +56,8 @@ export type SnapshotInput = {
   phases: Map<string, string>;
   events: readonly FlockEvent[];
   unread: number;
+  /** MA-13: the TUI's children with unread events (DX-3). */
+  unreadChildren?: readonly string[];
   /** Launch approvals, review decisions and the lead's own question waiting in the TUI, by their outbox ref. */
   waiting: Iterable<{ ref?: string; kind: "approval" | "gate" | "lead"; text: string; since?: number; options?: string[]; child?: string; commit?: string }>;
   /** M2: the lead is in a turn (the app's message steers it) or idle (it starts one). */
@@ -145,6 +147,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       ...(worktreeMerged(agent) !== undefined ? { merged: worktreeMerged(agent) } : {}),
       // MA-11: what it does now (its activity file, as the panel reads it).
       ...((activity) => (activity ? { activity } : {}))(snapshotActivity(agent.activity, input.secrets)),
+      ...(input.unreadChildren?.includes(agent.name) ? { unread: true as const } : {}),
     };
   });
   const choices = (options: readonly string[] | undefined) => (options?.length ? { choices: options.map((option) => text(option, 120)) } : {});

@@ -73,7 +73,7 @@ export const humanId = (id: string) => id.replace(/^wo-(\d+)$/, "order $1").repl
 
 export const stateOf = (state: string): { emoji: string; tone: Tone } => CHILD_STATES[state as ChildState] ?? { emoji: "•", tone: "ready" };
 
-export type SessionCard = { id: string; title: string; online: boolean; needsYou: number; updated: string; counts: Array<{ emoji: string; n: number; label: string }> };
+export type SessionCard = { id: string; title: string; online: boolean; needsYou: number; unread: number; updated: string; counts: Array<{ emoji: string; n: number; label: string }> };
 
 /** Sessions that need you first, then online ones, then the newest. */
 export function sessionCards(list: SessionSummary[], now: number): SessionCard[] {
@@ -84,6 +84,8 @@ export function sessionCards(list: SessionSummary[], now: number): SessionCard[]
       title: row.title,
       online: row.online,
       needsYou: row.needsYou,
+      // MA-13: the TUI's unread children (0 from a relay before it).
+      unread: row.unread ?? 0,
       updated: ago(row.updatedAt, now),
       counts: ([["🦆", row.counts.working, "working"], ["❓", row.counts.asking, "asking"], ["📨", row.counts.reported, "reported"], ["🏁", row.counts.done, "done"], ["🍳", row.counts.failed, "failed"]] as const)
         .filter(([, n]) => n > 0).map(([emoji, n, label]) => ({ emoji, n, label })),
@@ -102,6 +104,8 @@ export function reviewChip(review: SnapshotChild["reviews"][number]): ReviewChip
 export type ChildRow = {
   name: string; emoji: string; tone: Tone; label: string; profile: string; elapsedSec: number;
   questions: number; toUser: boolean; review?: ReviewChip; ref?: string; order?: string;
+  /** MA-13: the TUI has it unread. */
+  unread: boolean;
 };
 
 export function childRow(child: SnapshotChild): ChildRow {
@@ -112,6 +116,7 @@ export function childRow(child: SnapshotChild): ChildRow {
     ...(review ? { review: reviewChip(review) } : {}),
     ...(child.branch || child.commit ? { ref: `${child.branch ?? ""}${child.commit ? `@${child.commit.slice(0, 7)}` : ""}` } : {}),
     ...(child.order ? { order: humanId(child.order) } : {}),
+    unread: !!child.unread,
   };
 }
 

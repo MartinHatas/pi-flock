@@ -45,6 +45,12 @@ function hasCommand(command: string): boolean {
  * True when running inside tmux with the tmux binary on PATH.
  * `TMUX` is set by tmux in every process it spawns (shell or pane).
  */
+/**
+ * How long a tmux call may take before it is given up (best effort: the pane may be gone). One object, so a test on a
+ * loaded machine can raise them (test/approval.test.ts): a fake tmux's shell may start slower than any real call.
+ */
+export const TMUX_TIMEOUT = { callMs: 2000, writeMs: 5000 };
+
 export function isTmuxAvailable(): boolean {
   return !!process.env.TMUX && hasCommand("tmux");
 }
@@ -320,7 +326,7 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
 export function readPanePhase(surface: string): string | undefined {
   requireTmux();
   try {
-    const value = execFileSync("tmux", ["show-options", "-pqv", "-t", surface, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+    const value = execFileSync("tmux", ["show-options", "-pqv", "-t", surface, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: TMUX_TIMEOUT.callMs }).trim();
     // A phase is a word (child-phase.ts); anything else is unknown (and never reaches a tmux format).
     return /^[a-z]+$/.test(value) ? value : undefined;
   } catch {
@@ -496,12 +502,12 @@ export function focusSurface(surface: string): void {
 export function focusLeadPane(pane = process.env.TMUX_PANE): boolean {
   if (!pane || !/^%\d+$/.test(pane)) return false;
   const leads = (scope: string[]) =>
-    execFileSync("tmux", ["list-panes", ...scope, "-t", pane, "-F", "#{pane_id} #{window_id} #{@pi-lead}"], { encoding: "utf8", timeout: 2000 })
+    execFileSync("tmux", ["list-panes", ...scope, "-t", pane, "-F", "#{pane_id} #{window_id} #{@pi-lead}"], { encoding: "utf8", timeout: TMUX_TIMEOUT.callMs })
       .split("\n").map((line) => line.trim().split(" ")).filter(([, , lead]) => lead === "1");
   try {
     const [id, window] = leads([])[0] ?? leads(["-s"])[0] ?? [];
     if (!id) return false;
-    execFileSync("tmux", ["select-window", "-t", window, ";", "select-pane", "-t", id], { stdio: "ignore", timeout: 2000 });
+    execFileSync("tmux", ["select-window", "-t", window, ";", "select-pane", "-t", id], { stdio: "ignore", timeout: TMUX_TIMEOUT.callMs });
     return true;
   } catch {
     return false;
@@ -518,7 +524,7 @@ export function ringBell(message: string, pane = process.env.TMUX_PANE): void {
   if (process.stdout.isTTY) process.stdout.write("\x07");
   if (!pane) return;
   // display-message expands formats: `#` must be doubled.
-  execFile("tmux", ["display-message", "-t", pane, message.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#", "##")], { timeout: 2000 }, () => {});
+  execFile("tmux", ["display-message", "-t", pane, message.replace(/[\x00-\x1f\x7f]/g, " ").replaceAll("#", "##")], { timeout: TMUX_TIMEOUT.callMs }, () => {});
 }
 
 /** `badge`: a reviewer's `rv-2 ▸ api` in its subject child's colour, instead of its own `◆12 name`. */
@@ -546,12 +552,12 @@ export function setChildReviewMark(surface: string, mark: { phase: ReviewPhase; 
     ? ["set-option", "-p", "-t", surface, "@pi-child-review", mark.phase, ";", "set-option", "-p", "-t", surface, "@pi-child-review-text", safeLabel(mark.text)]
     : ["set-option", "-p", "-u", "-t", surface, "@pi-child-review", ";", "set-option", "-p", "-u", "-t", surface, "@pi-child-review-text"];
   // A failed write is tried again on the next tick.
-  execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) reviewMarks.delete(surface); });
+  execFile("tmux", args, { timeout: TMUX_TIMEOUT.callMs }, (error) => { if (error) reviewMarks.delete(surface); });
 }
 
 /** A child reads its own pane's review mark (its card); undefined when none or unreadable. */
 export function readChildReviewMark(pane: string, done: (mark: { phase: ReviewPhase; text: string } | undefined) => void): void {
-  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-review}\t#{@pi-child-review-text}"], { timeout: 2000 }, (error, stdout) => {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-review}\t#{@pi-child-review-text}"], { timeout: TMUX_TIMEOUT.callMs }, (error, stdout) => {
     const [phase, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
     done(!error && phase in REVIEW_PALETTE ? { phase: phase as ReviewPhase, text } : undefined);
   });
@@ -572,12 +578,12 @@ export function setChildStepMark(surface: string, step: ReportedStep | undefined
   const args = step
     ? ["set-option", "-p", "-t", surface, "@pi-child-step", step, ";", "set-option", "-p", "-t", surface, "@pi-child-step-text", safeLabel(text)]
     : ["set-option", "-p", "-u", "-t", surface, "@pi-child-step", ";", "set-option", "-p", "-u", "-t", surface, "@pi-child-step-text"];
-  execFile("tmux", args, { timeout: 2000 }, (error) => { if (error) stepMarks.delete(surface); });
+  execFile("tmux", args, { timeout: TMUX_TIMEOUT.callMs }, (error) => { if (error) stepMarks.delete(surface); });
 }
 
 /** A child reads its own pane's step mark and its text; undefined when none, unknown or unreadable. */
 export function readChildStepMark(pane: string, done: (mark: { step: ReportedStep; text: string } | undefined) => void): void {
-  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-step}\t#{@pi-child-step-text}"], { timeout: 2000 }, (error, stdout) => {
+  execFile("tmux", ["display-message", "-p", "-t", pane, "#{@pi-child-step}\t#{@pi-child-step-text}"], { timeout: TMUX_TIMEOUT.callMs }, (error, stdout) => {
     const [step, text = ""] = String(stdout ?? "").replace(/\n$/, "").split("\t");
     done(!error && (REPORTED_STEPS as readonly string[]).includes(step.trim()) ? { step: step.trim() as ReportedStep, text } : undefined);
   });
@@ -620,7 +626,7 @@ export function setLeadAutoSpawn(on: boolean): void {
   const pane = process.env.TMUX_PANE;
   if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
   try {
-    execFileSync("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-autospawn", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-autospawn"], { stdio: "ignore", timeout: 2000 });
+    execFileSync("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-autospawn", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-autospawn"], { stdio: "ignore", timeout: TMUX_TIMEOUT.callMs });
   } catch {} // The pane may be gone: children then ask, as with autospawn off.
 }
 
@@ -631,7 +637,7 @@ export function setLeadAutoSpawn(on: boolean): void {
 export function setLeadEmoji(on: boolean): void {
   const pane = process.env.TMUX_PANE;
   if (!pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION || !isTmuxAvailable()) return;
-  execFile("tmux", ["set-option", "-p", "-t", pane, "@pi-lead-emoji", on ? "on" : "off"], { timeout: 2000 }, () => {});
+  execFile("tmux", ["set-option", "-p", "-t", pane, "@pi-lead-emoji", on ? "on" : "off"], { timeout: TMUX_TIMEOUT.callMs }, () => {});
 }
 
 /**
@@ -642,13 +648,13 @@ let emojiMarked: boolean | undefined;
 export function setChildEmojiMark(pane: string | undefined, on: boolean): void {
   if (!pane || !/^%\d+$/.test(pane) || on === emojiMarked) return;
   emojiMarked = on;
-  execFile("tmux", ["set-option", "-p", ...(on ? [] : ["-u"]), "-t", pane, "@pi-child-emoji", ...(on ? ["1"] : [])], { timeout: 2000 }, (error) => { if (error) emojiMarked = undefined; });
+  execFile("tmux", ["set-option", "-p", ...(on ? [] : ["-u"]), "-t", pane, "@pi-child-emoji", ...(on ? ["1"] : [])], { timeout: TMUX_TIMEOUT.callMs }, (error) => { if (error) emojiMarked = undefined; });
 }
 
 /** The lead pane's emoji switch, async; undefined when it has none (an older lead) or on any error. */
 export function readLeadEmoji(pane: string | undefined, done: (on: boolean | undefined) => void): void {
   if (!pane || !/^%\d+$/.test(pane)) return done(undefined);
-  execFile("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-emoji"], { timeout: 2000 }, (error, stdout) => {
+  execFile("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-emoji"], { timeout: TMUX_TIMEOUT.callMs }, (error, stdout) => {
     const value = String(stdout ?? "").trim();
     done(!error && (value === "on" || value === "off") ? value === "on" : undefined);
   });
@@ -658,7 +664,7 @@ export function readLeadEmoji(pane: string | undefined, done: (on: boolean | und
 export function leadAutoSpawn(pane = process.env.PI_SUBAGENT_LEAD_PANE): boolean {
   if (!pane || !/^%\d+$/.test(pane) || !isTmuxAvailable()) return false;
   try {
-    return execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-autospawn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim() === "1";
+    return execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-lead-autospawn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: TMUX_TIMEOUT.callMs }).trim() === "1";
   } catch {
     return false;
   }
@@ -693,7 +699,7 @@ export function syncLeadAttention(retry = true): void {
   const on = leadDialogsWaiting > 0;
   if (leadAttentionWriting || on === leadAttentionShown || !pane || !/^%\d+$/.test(pane) || process.env.PI_SUBAGENT_SESSION) return;
   leadAttentionWriting = true;
-  execFile("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-attention", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-attention"], { timeout: 5000 }, (error) => {
+  execFile("tmux", on ? ["set-option", "-p", "-t", pane, "@pi-lead-attention", "1"] : ["set-option", "-p", "-u", "-t", pane, "@pi-lead-attention"], { timeout: TMUX_TIMEOUT.writeMs }, (error) => {
     leadAttentionWriting = false;
     leadAttentionShown = error ? undefined : on;
     // Success: catch up with any change made meanwhile. Failure: one retry.
@@ -875,7 +881,7 @@ export function readChildPanes(): Array<{ surface: string; metadata: string }> {
  * so no caller mistakes a child for gone.
  */
 export function allChildPaneStates(socket?: string): Array<{ cwd?: unknown; owner?: unknown; name?: unknown; sessionFile?: unknown }> {
-  const result = spawnSync("tmux", [...(socket ? ["-S", socket] : []), "list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: 5000 });
+  const result = spawnSync("tmux", [...(socket ? ["-S", socket] : []), "list-panes", "-a", "-F", "#{@pi-child-state}"], { encoding: "utf8", timeout: TMUX_TIMEOUT.writeMs });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" && !socket) return [];
   if (result.error) throw result.error;
   if (result.status !== 0) {

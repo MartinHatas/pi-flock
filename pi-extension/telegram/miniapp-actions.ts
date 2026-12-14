@@ -71,6 +71,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "setting": return { action: "setting", target: `${action.name}=${action.value}` };
     // MA-12: as a setting: `notify events=off`, `notify quiet=22:00-07:30 Europe/Prague`, `notify quiet=off`.
     case "notify": return { action: "setting", target: notifyTarget(changeOf(action)) };
+    // MA-13: the child, or `all`.
+    case "seen": return { action: "seen", target: action.all ? "all" : action.child };
     // MA-10: the op, and the check by its number (1-based, as /fl goal shows it).
     case "goal": return { action: "goal", target: action.check !== undefined ? `${action.op} #${action.check + 1}` : action.op };
     // MA-8: the profile (and, once resolved, the dir's basename); never the task.
@@ -110,6 +112,11 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
         if (!host.remote.setting) return { status: "rejected", message: "this Pi can't change settings from the app" };
         const { status, message, after, final } = host.remote.setting(action.name, action.value);
         return { status, message, ...(after ? { after } : {}), ...(final ? { final } : {}) };
+      }
+      case "seen": {
+        if (!host.remote.seen) return { status: "rejected", message: "this Pi can't mark seen from the app" };
+        const { status, message } = host.remote.seen(action.all ? { all: true } : { child: action.child });
+        return { status, message };
       }
       case "notify": {
         // MA-12: the values checked here too (never trust the relay): approval and gate never off, a real time zone.

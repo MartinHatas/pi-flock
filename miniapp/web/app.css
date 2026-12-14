@@ -581,3 +581,9 @@ ol.md-list { list-style: decimal; }
 .quiet-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
 .quiet-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--hint); }
 .quiet-tz { grid-column: 1 / -1; }
+
+/* MA-13: the TUI's unread */
+.unread-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; flex: none; }
+.row.unread .name { font-weight: 700; }
+.pill-unread { background: var(--accent-soft); color: var(--accent); }
+.mark-seen { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 0 10px; }

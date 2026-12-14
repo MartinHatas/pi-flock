@@ -65,6 +65,8 @@ export type SnapshotChild = {
   merged?: boolean;
   /** MA-11: what it does now, from its activity file. */
   activity?: ChildActivity;
+  /** MA-13: the TUI has unread events of it (DX-3's flag: no count); absent when it has none. */
+  unread?: true;
 };
 /**
  * MA-11: a child's activity: the tool it runs (since it started), else a line of what it writes (plain, redacted, ≤ 200,
@@ -176,7 +178,8 @@ export type Counts = { children: number; working: number; asking: number; report
  * `ageMs`, how long ago that was when it answered (skew-free for the app); `relay.version`, its build.
  */
 export type RelayStamp = { receivedAt?: number; ageMs?: number; relay?: { version: string } };
-export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts } & RelayStamp;
+/** MA-13 `unread`: the snapshot's (the TUI's children with unread events); absent from a relay before it. */
+export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts; unread?: number } & RelayStamp;
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
 /** MA-7: `receivedAt` with every PUT's event; `keepalive`: the same body again (only fresher: nothing to fetch). */
 export type SessionEvent = { sessionId: string; updatedAt: number; online?: boolean; removed?: boolean; receivedAt?: number; keepalive?: true };
@@ -208,6 +211,9 @@ export type ActionRequest = { id: string } & (
   | { kind: "goal"; op: GoalOp; rev: string; check?: number; checkText?: string }
   // MA-12: what rings (shared/notify.ts): `{type, mode}` or `{quiet}`, exactly one.
   | ({ kind: "notify" } & NotifyChange)
+  // MA-13: seen as the TUI marks it: one child (opening it), or all (`M`).
+  | { kind: "seen"; child: string; all?: undefined }
+  | { kind: "seen"; all: true; child?: undefined }
 );
 export type ActionKind = ActionRequest["kind"];
 /** MA-10: what the app may do to the goal (`/fl goal check|uncheck <n>`, `pause`, `resume`, `complete`). */
@@ -286,6 +292,10 @@ export function actionProblem(body: unknown): string | undefined {
     }
     case "notify":
       return notifyShapeProblem(body);
+    case "seen": {
+      const child = typeof body.child === "string" && body.child.length > 0 && body.child.length <= 80;
+      return (child && body.all === undefined) || (body.all === true && body.child === undefined) ? undefined : "seen takes child or all: true";
+    }
     case "setting": {
       if (typeof body.name !== "string" || !Object.hasOwn(SETTING_VALUES, body.name)) return `name must be one of ${Object.keys(SETTING_VALUES).join(", ")}`;
       const values = SETTING_VALUES[body.name as SettingName];
@@ -313,6 +323,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
     case "notify": return { id, kind: "notify", ...notifyOf(body) };
+    case "seen": return body.all === true ? { id, kind: "seen", all: true } : { id, kind: "seen", child: body.child as string };
     case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
     case "goal": return { id, kind: "goal", op: body.op as GoalOp, rev: body.rev as string, ...(body.check !== undefined ? { check: body.check as number, checkText: body.checkText as string } : {}) };
     case "launch-request": return {
