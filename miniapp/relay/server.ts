@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACTION_EXPIRE_MS, ACTION_ID, actionOf, actionProblem, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
+  ACTION_EXPIRE_MS, ACTION_ID, actionOf, actionProblem, ARTIFACT_MAX_BYTES, ARTIFACT_TTL_MS, ARTIFACTS_TOTAL_BYTES, RESULT_STATUSES, SESSION_ID, SNAPSHOT_MAX_BYTES, snapshotCounts, snapshotProblem,
   type ActionEvent, type ActionStatus, type QueuedAction, type SessionEvent, type SessionSummary, type Snapshot,
 } from "../shared/snapshot.ts";
 import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
@@ -13,7 +13,8 @@ import { ACTION_MAX_AGE_SEC, verifyInitData } from "./initdata.ts";
  * TG-7: the relay between Pi (behind a filter that only lets it call out) and the Mini App on the phone. Pi PUTs
  * snapshots with a bearer secret; the app reads them with its Telegram initData. In memory only. docs/miniapp.md.
  * M2: the app POSTs actions (fresh initData only), Pi long-polls them and posts each result, which reaches the app over
- * SSE (`event: action`) or `GET …/actions/:id`.
+ * SSE (`event: action`) or `GET …/actions/:id`. M3: Pi PUTs artifacts (a diff, a report, a timeline) a `fetch` asked for;
+ * the app GETs them; in memory, 10 min, 20 MB in all.
  */
 
 export const ONLINE_MS = 90_000;
@@ -61,6 +62,8 @@ export type RelayOptions = {
 
 type Stored = { raw: string; snapshot: Snapshot; receivedAt: number; online: boolean };
 type Action = { action: QueuedAction; status: ActionStatus; message?: string; at: number };
+/** Not settled yet: queued, taken by Pi, or (M3) an artifact being built. */
+const pending = (status: ActionStatus) => status === "queued" || status === "picked" || status === "building";
 type Static = { type: string; body: Buffer; etag: string };
 
 const DEFAULT_WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "web");
@@ -108,6 +111,24 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const putLimit = rateLimit(PUT_PER_SEC);
   const getLimit = rateLimit(GET_PER_SEC);
   const actLimit = rateLimit(ACTIONS_PER_MIN, 60_000);
+  /** M3: artifacts by `<sessionId>/<artifactId>`, oldest first (Map order), and their total size. */
+  const artifacts = new Map<string, { body: string; size: number; at: number }>();
+  let artifactBytes = 0;
+  const dropArtifact = (key: string) => {
+    const found = artifacts.get(key);
+    if (!found) return;
+    artifacts.delete(key);
+    artifactBytes -= found.size;
+  };
+  const dropArtifacts = (sessionId: string) => {
+    for (const key of [...artifacts.keys()]) if (key.startsWith(`${sessionId}/`)) dropArtifact(key);
+  };
+  /** An artifact past its 10 min is gone at once, sweep or not. */
+  const artifactOf = (key: string) => {
+    const found = artifacts.get(key);
+    if (found && now() - found.at > ARTIFACT_TTL_MS) dropArtifact(key);
+    return artifacts.get(key);
+  };
   /** M2: per session, its actions by id (insertion order is queue order), and Pi's waiting long poll. */
   const actions = new Map<string, Map<string, Action>>();
   const waiters = new Map<string, Set<(taken: QueuedAction[]) => void>>();
@@ -133,7 +154,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   };
   /** rv-43: an action past its 2 min expires now, whenever it is looked at, not only at the next sweep. */
   const expireIfDue = (sessionId: string, entry: Action, at = now()) => {
-    if ((entry.status !== "queued" && entry.status !== "picked") || at - entry.at <= ACTION_EXPIRE_MS) return;
+    if (!pending(entry.status) || at - entry.at <= ACTION_EXPIRE_MS) return;
     entry.message = entry.status === "queued" ? "Pi didn't take it within 2 min" : "Pi didn't answer within 2 min";
     entry.status = "expired";
     emitAction(sessionId, entry);
@@ -160,7 +181,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   };
   const dropActions = (sessionId: string) => {
     for (const entry of actions.get(sessionId)?.values() ?? []) {
-      if (entry.status !== "queued" && entry.status !== "picked") continue;
+      if (!pending(entry.status)) continue;
       entry.status = "expired";
       entry.message = "the session ended";
       emitAction(sessionId, entry);
@@ -178,6 +199,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
       if (at - stored.receivedAt > EXPIRE_MS) {
         sessions.delete(id);
         dropActions(id);
+        dropArtifacts(id);
         emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
       } else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
         stored.online = false;
@@ -190,6 +212,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
         if (at - entry.at > ACTION_KEEP_MS) list.delete(id);
       }
     }
+    for (const [key, artifact] of artifacts) if (at - artifact.at > ARTIFACT_TTL_MS) dropArtifact(key);
     putLimit.prune(at);
     getLimit.prune(at);
     actLimit.prune(at);
@@ -199,17 +222,39 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     void res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
   const empty = (res: ServerResponse, status: number, headers: Record<string, string> = {}) => void res.writeHead(status, { "cache-control": "no-store", ...headers }).end();
 
+  /**
+   * The body, or undefined over `max`. rv-44: a declared length over it is refused before a byte is read, a chunked
+   * body stops being read at the limit; either way the caller answers 413 with `tooLarge`, which closes the connection
+   * (the rest is never read). Callers check auth first.
+   */
+  /** The body, or `undefined` past `max`: a declared length over it is never read, a streamed one stops at it (rv-44). */
   async function readBody(req: IncomingMessage, max = SNAPSHOT_MAX_BYTES): Promise<string | undefined> {
     if (Number(req.headers["content-length"] ?? 0) > max) return undefined;
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > max) return undefined;
-      chunks.push(chunk as Buffer);
-    }
-    return Buffer.concat(chunks).toString("utf8");
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const onData = (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= max) return void chunks.push(chunk);
+        // Paused, not destroyed: the socket must stay up to carry the 413 (tooLarge closes it).
+        req.pause();
+        req.off("data", onData);
+        resolve(undefined);
+      };
+      req.on("data", onData);
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
   }
+  /**
+   * 413, and the connection closed with it: what is left of the body is never read. A client still sending may see a
+   * reset before it reads the 413 (TCP's way with unread data).
+   */
+  const tooLarge = (req: IncomingMessage, res: ServerResponse) => {
+    const socket = req.socket;
+    res.on("finish", () => socket?.destroy());
+    empty(res, 413, { connection: "close" });
+  };
 
   async function piSession(req: IncomingMessage, res: ServerResponse, id: string) {
     if (!piAllowed(req)) return empty(res, 401);
@@ -217,12 +262,13 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
       const stored = sessions.get(id);
       if (sessions.delete(id)) emit({ sessionId: id, updatedAt: stored!.snapshot.updatedAt, removed: true });
       dropActions(id);
+      dropArtifacts(id);
       return empty(res, 204);
     }
     if (req.method !== "PUT") return empty(res, 405, { allow: "PUT, DELETE" });
     if (!putLimit.allow(id, now())) return empty(res, 429, { "retry-after": "1" });
     const body = await readBody(req);
-    if (body === undefined) return empty(res, 413, { connection: "close" });
+    if (body === undefined) return tooLarge(req, res);
     let snapshot: unknown;
     try {
       snapshot = JSON.parse(body);
@@ -289,18 +335,54 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     const entry = actions.get(sessionId)?.get(actionId);
     if (!entry) return json(res, 404, { error: "not found" });
     expireIfDue(sessionId, entry);
-    const body = parse((await readBody(req, ACTION_BODY_MAX)) ?? "");
+    const text = await readBody(req, ACTION_BODY_MAX);
+    if (text === undefined) return tooLarge(req, res);
+    const body = parse(text);
     const status = (body as { status?: unknown } | undefined)?.status;
     const message = (body as { message?: unknown } | undefined)?.message;
-    if (!RESULT_STATUSES.includes(status as never) || (message !== undefined && typeof message !== "string")) return json(res, 400, { error: "status must be done, already, rejected or error; message a string" });
-    // The first result counts (a retry of the same result is fine).
-    if (entry.status === "queued" || entry.status === "picked") {
+    const progress = status === "building";
+    if ((!RESULT_STATUSES.includes(status as never) && !progress) || (message !== undefined && typeof message !== "string")) return json(res, 400, { error: "status must be building, done, already, rejected or error; message a string" });
+    // The first result counts (a retry of the same result is fine); `building` is progress, before it.
+    if (pending(entry.status) && !(progress && entry.status === "building")) {
       entry.status = status as ActionStatus;
       if (typeof message === "string" && message) entry.message = message.slice(0, 500);
       else delete entry.message;
       emitAction(sessionId, entry);
     }
     empty(res, 204);
+  }
+
+  /** M3, Pi: `PUT …/artifacts/:artifactId`, JSON, at most 1 MB; the oldest go when all of them pass 20 MB. */
+  async function piArtifact(req: IncomingMessage, res: ServerResponse, sessionId: string, artifactId: string) {
+    if (!piAllowed(req)) return empty(res, 401);
+    if (req.method !== "PUT") return empty(res, 405, { allow: "PUT" });
+    if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return empty(res, 415);
+    // rv-44: a late upload (the session was deleted at quit) never brings it back.
+    if (!sessions.has(sessionId)) return json(res, 404, { error: "not found" });
+    const body = await readBody(req, ARTIFACT_MAX_BYTES);
+    if (body === undefined) return tooLarge(req, res);
+    if (parse(body) === undefined) return json(res, 400, { error: "invalid JSON" });
+    const key = `${sessionId}/${artifactId}`;
+    dropArtifact(key);
+    const size = Buffer.byteLength(body);
+    for (const oldest of artifacts.keys()) {
+      if (artifactBytes + size <= ARTIFACTS_TOTAL_BYTES) break;
+      dropArtifact(oldest);
+    }
+    artifacts.set(key, { body, size, at: now() });
+    artifactBytes += size;
+    empty(res, 204);
+  }
+
+  /** M3, app: `GET …/artifacts/:artifactId` (initData, 24 h). */
+  function appArtifact(req: IncomingMessage, res: ServerResponse, sessionId: string, artifactId: string) {
+    const user = appUser(req);
+    if (user === undefined) return empty(res, 401);
+    if (req.method !== "GET") return empty(res, 405, { allow: "GET" });
+    if (!getLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "1" });
+    const found = artifactOf(`${sessionId}/${artifactId}`);
+    if (!found) return json(res, 404, { error: "not found" });
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(found.body);
   }
 
   /** M2, app: `POST …/sessions/:id/actions` (fresh initData) and `GET …/actions/:id`. */
@@ -322,7 +404,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (!stored) return json(res, 404, { error: "not found" });
     if (now() - stored.receivedAt > ONLINE_MS) return json(res, 409, { error: "the session is offline" });
     const raw = await readBody(req, ACTION_BODY_MAX);
-    if (raw === undefined) return empty(res, 413, { connection: "close" });
+    if (raw === undefined) return tooLarge(req, res);
     const body = parse(raw);
     const problem = actionProblem(body);
     if (problem) return json(res, 400, { error: problem });
@@ -365,6 +447,15 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   /** The path's template for the log: never the session id, a query, a header or a body. */
   function route(path: string): { template: string; run: (req: IncomingMessage, res: ServerResponse) => unknown } {
     if (path === "/healthz") return { template: "/healthz", run: (_req, res) => void res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" }).end("ok\n") };
+    const artifact = /^\/api\/v1\/(pi|app)\/sessions\/([^/]+)\/artifacts\/([^/]+)$/.exec(path);
+    if (artifact) {
+      const [side, id, artifactId] = [artifact[1], decodeURIComponent(artifact[2]), decodeURIComponent(artifact[3])];
+      const valid = SESSION_ID.test(id) && ACTION_ID.test(artifactId);
+      return {
+        template: `/api/v1/${side}/sessions/:sessionId/artifacts/:artifactId`,
+        run: (req, res) => (!valid ? json(res, 404, { error: "not found" }) : side === "pi" ? piArtifact(req, res, id, artifactId) : appArtifact(req, res, id, artifactId)),
+      };
+    }
     const piAct = /^\/api\/v1\/pi\/sessions\/([^/]+)\/actions(?:\/([^/]+)\/result)?$/.exec(path);
     if (piAct) {
       const [id, actionId] = [decodeURIComponent(piAct[1]), piAct[2] === undefined ? undefined : decodeURIComponent(piAct[2])];

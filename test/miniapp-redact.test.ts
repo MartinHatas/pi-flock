@@ -13,6 +13,10 @@ import { FAKE } from "./fake-secrets.ts";
 /** [text as it may show up, substrings that must not leave Pi]. Synthetic values only. */
 const CASES: Array<[string, string[]]> = [
   [`OPENAI_API_KEY=${FAKE.openai}`, [FAKE.openai, "AbCdEf0123456789"]],
+  // rv-44: values still redacted beside the call/identifier exemption.
+  ["const token = 'abcd1234efgh5678';", ["abcd1234efgh5678"]],
+  ["API_KEY=abcdefghijklmnop", ["abcdefghijklmnop"]],
+  ["DB_PASSWORD: s3cr3t-Value_9", ["s3cr3t-Value_9"]],
   [`AWS_SECRET_ACCESS_KEY=${FAKE.awsSecret}`, ["wJalrXUtnFEMI", "bPxRfiCYEXAMPLEKEY"]],
   [`AWS_ACCESS_KEY_ID: ${FAKE.awsKeyId}`, [FAKE.awsKeyId]],
   [`key id ${FAKE.awsKeyId2} in the log`, [FAKE.awsKeyId2]],
@@ -70,8 +74,12 @@ describe("Mini App snapshot redaction (rv-40)", () => {
     });
   }
 
-  it("keeps what isn't a secret: Feed lines, URLs, slash commands, fractions, a commit", () => {
-    for (const plain of ["api reported done on order 3 · feat/TG-7@4f2a9c1", "see https://example.com/a/b?q=1", "/fl → c to close", "2/5 checks", "commit 4f2a9c1e88d0b1a2c3d4e5f60718293a4b5c6d7e"]) {
+  it("keeps what isn't a secret: Feed lines, URLs, slash commands, fractions, a commit; code that only names where a secret comes from", () => {
+    for (const plain of [
+      "api reported done on order 3 · feat/TG-7@4f2a9c1", "see https://example.com/a/b?q=1", "/fl → c to close", "2/5 checks", "commit 4f2a9c1e88d0b1a2c3d4e5f60718293a4b5c6d7e",
+      // rv-44: a plain call or an identifier path is no secret.
+      "const token = getToken();", "token = process.env.API_TOKEN", "auth: config.token,", "const password = this.vault.read();", "apiKey: opts.apiKey",
+    ]) {
       assert.ok(built(plain).includes(JSON.stringify(plain).slice(1, -1)), plain);
     }
   });

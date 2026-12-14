@@ -23,7 +23,13 @@ const NAME = String.raw`[A-Za-z0-9_.-]*(?:${NAMES})[A-Za-z0-9_.-]*`;
  */
 const VALUE = String.raw`(?:(?:Bearer|Basic|Digest|Token)\s+)?(?:"(?:[^"\\]|\\[\s\S]?)*"?|'(?:[^'\\]|\\[\s\S]?)*'?|[^\s,;&)}\]]+)`;
 
-const quoted = (value: string) => (/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED);
+/**
+ * rv-44: code that only says where a secret comes from (`getToken()`, `process.env.API_TOKEN`, `config.token`) is no
+ * secret: a call (the match stops at its `(`) or a dotted identifier path, with no random-looking part, stays.
+ */
+const codeRef = (value: string) =>
+  /^[A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)+\(?|\()$/.test(value) && !value.split(/[.(]/).some((part) => part.length >= 16 && looksRandom(part));
+const quoted = (value: string) => (codeRef(value) ? value : /^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED);
 const lastSegment = (path: string, separator: RegExp) => `…/${path.split(separator).filter(Boolean).at(-1) ?? ""}`;
 /** Long enough, and upper, lower and digits all in it: a key, not a word or a branch name. */
 const looksRandom = (run: string) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run);

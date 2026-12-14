@@ -1,4 +1,4 @@
-import type { ActionResultStatus, QueuedAction } from "../../miniapp/shared/snapshot.ts";
+import type { ActionResultStatus, Artifact, QueuedAction } from "../../miniapp/shared/snapshot.ts";
 import { inert, type RemoteActions, type RemoteAnswer } from "./consumer.ts";
 
 /**
@@ -19,8 +19,11 @@ export type ActionHost = {
   settled: (ref: string) => string | undefined;
   /** A child's question answered here: its Telegram message is settled too (as TG-5 does for its own answers). */
   answered?: (ref: string, resolution: string) => void;
+  /** M3: builds what a `fetch` asks for (miniapp-artifacts.ts), checked against Pi's own data; none: fetch is refused. */
+  artifact?: (spec: { what: "diff" | "report" | "timeline"; child: string; commit?: string; eventAt?: number }, signal?: AbortSignal) => Promise<{ artifact: Artifact } | { error: string }>;
 };
-export type ActionOutcome = { status: ActionResultStatus; message: string };
+/** M3 `artifact`: what to upload (the pusher answers `done` with its id once the relay has it). */
+export type ActionOutcome = { status: ActionResultStatus; message: string; artifact?: Artifact };
 
 /** One line, never cut here: the relay's door redacts it first (redactForRelay), and only then is it cut. */
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -29,11 +32,13 @@ const short = (text: string) => oneLine(text).slice(0, 300);
 const VIA = "Mini App" as const;
 const GATE_WORD = { review: "review", skip: "skip", lead: "lead decides" } as const;
 
-export function runAction(action: QueuedAction, host: ActionHost): ActionOutcome {
+export function runAction(action: QueuedAction, host: ActionHost, signal?: AbortSignal): ActionOutcome | Promise<ActionOutcome> {
   if (action.userId !== host.pairedUserId()) return { status: "rejected", message: "not the paired Telegram user" };
   if (!host.live()) return { status: "rejected", message: "this session no longer publishes to Telegram" };
   try {
     switch (action.kind) {
+      case "fetch":
+        return fetchArtifact(action, host, signal);
       case "steer":
         host.remote.steer(inert(action.text.trim()));
         return { status: "done", message: "✓ sent to the lead" };
@@ -58,6 +63,20 @@ export function runAction(action: QueuedAction, host: ActionHost): ActionOutcome
         return answer(host, action.ref, lead ? { kind: "lead", text, via: VIA } : { kind: "question", text, via: VIA }, text);
       }
     }
+  } catch (error) {
+    return { status: "error", message: oneLine((error as Error).message) };
+  }
+}
+
+/** M3: an artifact, checked and built by the host; a build that fails says why (`checkout is gone: …`). */
+async function fetchArtifact(action: Extract<QueuedAction, { kind: "fetch" }>, host: ActionHost, signal?: AbortSignal): Promise<ActionOutcome> {
+  if (!host.artifact) return { status: "rejected", message: "this Pi can't build artifacts" };
+  const { what, child, commit, eventAt } = action;
+  try {
+    const built = await host.artifact({ what, child, ...(commit ? { commit } : {}), ...(eventAt ? { eventAt } : {}) }, signal);
+    // Off, a reload or a revoke while it was built: nothing goes.
+    if (signal?.aborted || !host.live()) return { status: "rejected", message: "this session stopped publishing to Telegram" };
+    return "error" in built ? { status: "rejected", message: built.error } : { status: "done", message: "", artifact: built.artifact };
   } catch (error) {
     return { status: "error", message: oneLine((error as Error).message) };
   }

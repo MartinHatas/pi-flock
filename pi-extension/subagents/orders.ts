@@ -9,6 +9,7 @@ import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports,
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { canWrite, fixedReview, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
+import { resolveCommit } from "./report-diff.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
 import { formatElapsed } from "./renderers.ts";
@@ -818,7 +819,10 @@ function isLateReport(running: RunningSubagent, { re, status, followUp }: OrderR
 /** A terminal report for the lead; `apply` closes its order and records it as the latest report. `trailer`: the review gate's line, rendered as `reviewChip`. */
 function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?: string, reviewChip?: ReviewChip): ParentMessage & { apply?: () => void; re?: string } {
   const { name, agent, cwd, intent } = running;
-  const { aborted, re, status, fields, followUp } = payload;
+  const { aborted, re, status, followUp } = payload;
+  // rv-44: the commit kept whole (resolved in the child's checkout), so a short sha in the report never stands for another.
+  const short = payload.fields?.commit && payload.fields.commit.length < 40 && cwd ? resolveCommit(cwd, payload.fields.commit) : undefined;
+  const fields = short && payload.fields ? { ...payload.fields, commit: short } : payload.fields;
   if (isLateReport(running, payload)) {
     return {
       message: {

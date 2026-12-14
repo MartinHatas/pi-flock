@@ -24,7 +24,8 @@ let approvalQueue: Promise<unknown> = Promise.resolve();
  * TG-4: who else hears about a launch approval or a review decision waiting for the user (index.ts: the session's
  * Telegram topic): `open` when it starts waiting, `done` with how it ended. Plain text; the tap never blocks a dialog.
  */
-export type DialogTap = { open(kind: "approval" | "gate", ref: string, text: string): void; done(ref: string, text: string): void };
+/** TG-7 M3 `about`: a review decision's child and commit (the Mini App offers its diff and report beside it). */
+export type DialogTap = { open(kind: "approval" | "gate", ref: string, text: string, about?: { child?: string; commit?: string }): void; done(ref: string, text: string): void };
 let tap: DialogTap | undefined;
 export const setDialogTap = (next: DialogTap | undefined) => void (tap = next);
 let tapped = 0;
@@ -236,7 +237,8 @@ export function approvePane(ctx: ApprovalContext, signal: AbortSignal | undefine
  * One finished child turn that may be reviewed: the dialog title (`<child> · <wo-N> · round N (last: …)`), its summary
  * lines, its diff (stat, then patch) for `d`, and the review mode for the footer.
  */
-export type ReviewAsk = { title: string; lines: string[]; diff?: () => string[]; mode?: string };
+/** TG-7 M3 `child`, `sha`: what is up for review (the Mini App's gate card links its diff and report). */
+export type ReviewAsk = { title: string; lines: string[]; diff?: () => string[]; mode?: string; child?: string; sha?: string };
 /**
  * The user's review decision; `always` also switches the review gate to always; `lead`: the lead decides this one, as
  * in auto. `headless`: no UI could ask. `aborted`: the lead session ended (or its review work was aborted) before the
@@ -356,7 +358,7 @@ export function askReview(ctx: ApprovalContext, request: ReviewAsk, events?: Eve
   if (signal?.aborted) return Promise.resolve(ABORTED);
   if (!ctx.hasUI) return Promise.resolve({ action: "skip", headless: true });
   const ref = `review-${++tapped}`;
-  tell(() => tap?.open("gate", ref, [`🙋 Review ${displayText(request.title)}?`, ...request.lines.map(displayText).filter(Boolean).slice(0, 8)].join("\n")));
+  tell(() => tap?.open("gate", ref, [`🙋 Review ${displayText(request.title)}?`, ...request.lines.map(displayText).filter(Boolean).slice(0, 8)].join("\n"), { ...(request.child ? { child: request.child } : {}), ...(request.sha ? { commit: request.sha } : {}) }));
   // TG-5: as for launches, Telegram may decide it; the first answer wins and the dialog closes if Telegram did.
   const remote = new AbortController();
   const dialogSignal = signal ? AbortSignal.any([signal, remote.signal]) : remote.signal;

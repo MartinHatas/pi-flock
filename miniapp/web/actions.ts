@@ -69,7 +69,8 @@ export class ActionClient {
    */
   async reconcile(olderThanMs = 0): Promise<void> {
     const now = Date.now();
-    await Promise.all([...this.tracked].filter(([, tracked]) => ["queued", "picked", "failed"].includes(tracked.status) && now - tracked.at >= olderThanMs).map(async ([key, tracked]) => {
+    // rv-44: `building` too: a fetch whose final event was missed would wait forever.
+    await Promise.all([...this.tracked].filter(([, tracked]) => ["queued", "picked", "building", "failed"].includes(tracked.status) && now - tracked.at >= olderThanMs).map(async ([key, tracked]) => {
       let response: Response;
       try {
         response = await (this.o.fetch ?? fetch)(this.url(`sessions/${encodeURIComponent(tracked.sessionId)}/actions/${encodeURIComponent(tracked.id)}`), { headers: this.o.headers(), cache: "no-store" });
