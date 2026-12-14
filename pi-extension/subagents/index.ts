@@ -133,6 +133,7 @@ import { NOT_OPEN } from "../telegram/publisher.ts";
 import { buildSnapshot } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
+import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX } from "../../miniapp/shared/snapshot.ts";
 import type { Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
@@ -1373,8 +1374,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const open = new Set([...runningSubagents.values()].map((child) => child.name));
       return dashboardView(undefined, undefined, undefined, sessionDir && sessionId ? closedChildren(getArtifactDir(sessionDir, sessionId), open) : []);
     },
-    message: (ctx, name, kind, text, re) => {
-      const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re });
+    message: (ctx, name, kind, text, re, meta) => {
+      const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re, ...(meta ? { meta } : {}) });
       if ("error" in result.details) ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
     },
     // The subagent_message path: same approval, ids and report tracking as the lead's own reopen.
@@ -1537,8 +1538,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     order: (child, text, via) => {
       if (![...runningSubagents.values()].some((item) => item.name === child)) return `${child} isn't running: nothing sent.`;
-      flockHost.message(ctx, child, "order", text);
-      ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${oneLine(text).slice(0, 100)}`, "info");
+      // MA-2: diff comments from the app: the order's event says so (from diff, N comments).
+      const meta = via === "Mini App" ? diffOrderMeta(text) : undefined;
+      flockHost.message(ctx, child, "order", text, undefined, meta);
+      ctx.ui.notify(`↪ from ${answeredFrom(via)} → ${child}: ${meta ? `${meta.comments} diff comment${meta.comments === 1 ? "" : "s"}` : oneLine(text).slice(0, 100)}`, "info");
       return undefined;
     },
     answer: (ref, value) => {

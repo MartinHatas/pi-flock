@@ -1,4 +1,6 @@
-import type { ActionEvent, Artifact, ConversationArtifact, ConversationItem, DiffArtifact, ReportArtifact, SessionEvent, SessionSummary, Snapshot, TimelineArtifact } from "../shared/snapshot.ts";
+import { ACTION_TEXT_MAX, type ActionEvent, type Artifact, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type SessionEvent, type SessionSummary, type Snapshot, type TimelineArtifact } from "../shared/snapshot.ts";
+import { DIFF_ORDER_TOO_LONG, diffOrderBody, leadFallback } from "../shared/diff-order.ts";
+import { decodeDrafts, diffConfirmText, draftsAfterSend, draftsKey, encodeDrafts, numberLines, olderCommit, quoteContext, removeDraft, upsertDraft, type DraftSet, type NumberedLine } from "./comments.ts";
 import { ActionClient, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import {
@@ -326,6 +328,9 @@ const actions = new ActionClient({
   uuid,
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
+    // MA-2: a diff-comments send: its drafts go only once it is done (else they stay, with its reason).
+    const sent = draftSends.get(key);
+    if (sent && now.status !== before && !draftsAfterSend(drafts.get(sent), now.status)) setDrafts(sent, undefined);
     // M3: a fetch's progress belongs to its view; once done, its artifact is fetched from the relay.
     if (key.startsWith("fetch:")) {
       if (now.status === "done" && before !== "done") void loadArtifact(key, now.sessionId, now.message ?? "", (now.body as { what: Spec["what"] }).what, (now.body as { eventAt?: number }).eventAt);
@@ -508,7 +513,8 @@ function replace(route: Route): void {
 }
 
 // ── Compose sheet ──
-type Sheet = { target: ComposeTarget; sessionId: string; key: string; text: string; opener?: HTMLElement; card?: NeedsCard; context?: string };
+/** MA-2 `quote`: a comment's line with ±2 around it; `draft`: where it is kept. */
+type Sheet = { target: ComposeTarget; sessionId: string; key: string; text: string; opener?: HTMLElement; card?: NeedsCard; context?: string; quote?: NumberedLine[]; draft?: { key: string; child: string; t: NumberedLine["t"]; s: string } };
 let sheet: Sheet | undefined;
 const sessionBusy = (id: string) => !!state.sessions.get(id)?.data?.lead?.busy;
 const sheetView = (open: Sheet) => composeView(open.target, open.text, { busy: sessionBusy(open.sessionId), online: !!summaryOf(open.sessionId)?.online, network: state.network });
@@ -544,12 +550,16 @@ function buildSheet(open: Sheet): HTMLElement {
       h("div", { class: "sheet-grip", "aria-hidden": "true" }),
       h("h2", { id: "sheet-title", class: "sheet-title" }, view.title),
       open.context && h("p", { class: "sheet-context" }, open.context),
+      open.quote && open.target.kind === "comment" && h("div", { class: "sheet-quote dhunks", "aria-label": "The line and its context" }, open.quote.map((line) =>
+        h("div", { class: `dl ${line.t === "+" ? "add" : line.t === "-" ? "del" : "ctx"}${line.anchor === (open.target as { anchor: string }).anchor ? " target" : ""}` },
+          h("span", { class: "dnum-static" }, String(line.line)), h("span", { class: "dsign", "aria-hidden": "true" }, line.t), h("span", { class: "dtext" }, line.s)))),
       h("label", { class: "sr", for: "compose" }, view.title),
       h("textarea", { id: "compose", rows: "4", maxlength: "4200", placeholder: view.placeholder, "aria-describedby": "compose-help" }),
       h("p", { id: "compose-help", class: "sheet-help" }, h("span", { class: "sheet-reason" }), h("span", { class: "sheet-count" })),
       useBottomButtons() ? null : h("div", { class: "sheet-actions" },
         h("button", { class: "btn btn-quiet", "data-act": "sheet-cancel" }, "Cancel"),
-        h("button", { class: "btn btn-primary", "data-act": "sheet-send" }, view.label))));
+        h("button", { class: "btn btn-primary", "data-act": "sheet-send" }, view.label)),
+      open.target.kind === "comment" && open.target.editing && h("button", { class: "link sheet-delete", "data-act": "comment-delete", "data-file": open.target.file, "data-anchor": open.target.anchor }, "Delete comment")));
 }
 /** The sheet's count, reason and send button (Telegram's MainButton when it has one). */
 function syncSheet(): void {
@@ -567,9 +577,14 @@ function syncSheet(): void {
 }
 function sendSheet(): void {
   if (!sheet || !sheetView(sheet).canSend) return;
-  const { target, sessionId, key, card } = sheet;
+  const { target, sessionId, key, card, draft } = sheet;
   const text = sheet.text.trim();
   closeSheet();
+  if (target.kind === "comment") {
+    if (draft) setDrafts(draft.key, upsertDraft(drafts.get(draft.key), { file: target.file, anchor: target.anchor, line: target.line, t: draft.t, quote: draft.s, note: text }, Date.now()));
+    haptic("success");
+    return;
+  }
   if (target.kind === "steer") {
     void act(key, sessionId, { kind: "steer", text }, `“${short(text)}”`);
     // rv-45: at once as a grey bubble, tied to its action; the stored message replaces it.
@@ -1024,6 +1039,14 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   diffState.set(key, local);
   const view = diffView(artifact, local.expanded, local.budget);
   const gate = gateOf(route);
+  // MA-2: this diff's draft comments, and what sending them would do.
+  const dkey = draftsKey(route.id, route.child, artifact.commit);
+  loadDrafts(dkey);
+  const set = drafts.get(dkey);
+  const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
+  const older = olderCommit(artifact.commit, row?.commit);
+  const sendKey = `${route.id}:difforder:${dkey}`;
+  const blocked = set ? actBlocked(!!summaryOf(route.id)?.online, state.network) : undefined;
   return [
     h("header", { class: "head", "data-key": "head" },
       h("p", { class: "eyebrow" }, `${route.child} · ${artifact.base ? `${artifact.base}…` : ""}${artifact.commit.slice(0, 7)}`),
@@ -1031,7 +1054,12 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
       h("p", { class: "sub" }, h("span", { class: "add-text" }, `+${view.summary.added}`), " ", h("span", { class: "del-text" }, `−${view.summary.removed}`), ` · ${view.summary.files} file${view.summary.files === 1 ? "" : "s"}`)),
     networkBanner()!,
     gate ? pendingLine(gate.key) : null,
+    actions.tracked.has(sendKey) ? h("div", { "data-key": "send-outcome" }, pendingLine(sendKey)) : null,
     view.banner ? banner("warn", `✂️ ${view.banner}`, "trunc") : null,
+    older ? banner("warn", `🕰 ${older}`, "older") : null,
+    set && !row?.canOrder ? banner("dim", `💤 ${route.child} isn't running: your comments go to the lead instead.`, "to-lead") : null,
+    set && blocked ? banner("dim", `Sending is off: ${blocked}`, "send-off") : null,
+    draftNotes.get(dkey) ? banner("warn", draftNotes.get(dkey)!, "draft-note") : null,
     h("div", { class: "diff-tools", role: "group", "aria-label": "Display", "data-key": "tools" },
       h("button", { class: "chip-btn", "data-act": "diff-wrap", "aria-pressed": String(diffPrefs.wrap) }, "↩ Wrap"),
       h("button", { class: "chip-btn", "data-act": "diff-size", "data-delta": "-1", "aria-label": "Smaller text", disabled: diffPrefs.size <= 10 }, "A−"),
@@ -1046,7 +1074,7 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
       const body = file.binary ? h("p", { class: "hint dnote" }, "Binary file: not shown.")
         : file.statOnly ? h("p", { class: "hint dnote" }, "Too large to include: the stat only.")
         : file.collapsed ? h("button", { class: "dmore", "data-act": "expand-file", "data-file": file.file }, `Large file: show its ${file.lines} lines`)
-        : hunksView(file.hunks, file.shown);
+        : hunksView(file.file, file.hunks, file.shown, set);
       return h("section", { class: "dfile", id: `df-${i}`, "data-key": file.file },
         h("button", { class: "dfile-head", "data-act": "fold-file", "data-file": file.file, "aria-expanded": String(!folded) },
           h("span", { class: "mono dfile-name" }, file.file), h("span", { class: "add-text" }, `+${file.added}`), h("span", { class: "del-text" }, `−${file.removed}`),
@@ -1058,16 +1086,115 @@ function diffScreen(route: Extract<Route, { view: "diff" }>): HTMLElement[] {
   ].filter(Boolean) as HTMLElement[];
 }
 
-/** A file's hunks, the first `shown` lines. */
-function hunksView(hunks: DiffArtifact["files"][number]["hunks"], shown: number): HTMLElement {
+/**
+ * A file's hunks, the first `shown` lines. MA-2: each line's number is a button (Comment on it: a tap, the keyboard,
+ * a screen reader); a long press on the line does the same; a line's draft comment shows under it, with a dot.
+ */
+function hunksView(file: string, hunks: DiffArtifact["files"][number]["hunks"], shown: number, set: DraftSet | undefined): HTMLElement {
   let left = shown;
-  return h("div", { class: "dhunks" }, hunks.map((hunk) => {
+  const numbered = numberLines(hunks);
+  return h("div", { class: "dhunks" }, hunks.map((hunk, index) => {
     if (left <= 0) return null;
-    const lines = hunk.lines.slice(0, left);
+    const lines = numbered.filter((line) => line.hunk === index).slice(0, left);
     left -= lines.length;
     return h("div", { class: "dhunk" }, h("div", { class: "dhh mono" }, hunk.header),
-      lines.map((line) => h("div", { class: `dl ${line.t === "+" ? "add" : line.t === "-" ? "del" : "ctx"}` }, h("span", { class: "dsign", "aria-hidden": "true" }, line.t), h("span", { class: "dtext" }, line.s))));
+      lines.map((line) => {
+        const draft = set?.comments.find((item) => item.file === file && item.anchor === line.anchor);
+        const where = `${file} line ${line.line}${line.t === "-" ? " (removed)" : ""}`;
+        return [
+          h("div", { class: `dl ${line.t === "+" ? "add" : line.t === "-" ? "del" : "ctx"}${draft ? " commented" : ""}`, "data-file": file, "data-anchor": line.anchor, "data-key": line.anchor },
+            h("button", { class: "dnum", "data-act": "comment", "data-file": file, "data-anchor": line.anchor, "aria-label": `${draft ? "Edit the comment on" : "Comment on"} ${where}` }, String(line.line)),
+            h("span", { class: "dsign", "aria-hidden": "true" }, line.t), h("span", { class: "dtext" }, line.s)),
+          draft && h("div", { class: "dcomment", "data-key": `c-${line.anchor}` },
+            h("span", { class: "dcomment-dot", "aria-hidden": "true" }),
+            h("p", { class: "dcomment-note" }, h("span", { class: "sr" }, `Your comment on ${where}: `), draft.note),
+            h("div", { class: "dcomment-actions" },
+              h("button", { class: "link", "data-act": "comment", "data-file": file, "data-anchor": line.anchor, "aria-label": `Edit the comment on ${where}` }, "Edit"),
+              h("button", { class: "link danger", "data-act": "comment-delete", "data-file": file, "data-anchor": line.anchor, "aria-label": `Delete the comment on ${where}` }, "Delete"))),
+        ];
+      }));
   }));
+}
+
+// ── MA-2: draft comments on a diff (comments.ts): kept per (session, child, commit) in CloudStorage for 24 h ──
+const drafts = new Map<string, DraftSet>();
+const draftsAsked = new Set<string>();
+/** A send's action key → its drafts' key (cleared once it is done). */
+const draftSends = new Map<string, string>();
+/** Why drafts aren't kept on Telegram, or why a send was refused. */
+const draftNotes = new Map<string, string>();
+const cloud = () => (tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined);
+function loadDrafts(key: string): void {
+  if (draftsAsked.has(key)) return;
+  draftsAsked.add(key);
+  const got = (raw: string | null | undefined) => {
+    const set = decodeDrafts(raw ?? undefined, Date.now());
+    if (set && !drafts.has(key)) drafts.set(key, set);
+    render();
+  };
+  const store = cloud();
+  if (store) store.getItem(key, (error, value) => got(error ? undefined : value));
+  else got(localStorage.getItem(key));
+}
+function setDrafts(key: string, set: DraftSet | undefined): void {
+  if (set) drafts.set(key, set);
+  else drafts.delete(key);
+  const text = set ? encodeDrafts(set) : "";
+  if (text === undefined) draftNotes.set(key, "Too many comments to keep on Telegram: they stay until the app closes.");
+  else {
+    draftNotes.delete(key);
+    const store = cloud();
+    if (store) store.setItem(key, text);
+    else if (text) localStorage.setItem(key, text);
+    else localStorage.removeItem(key);
+  }
+  render();
+}
+/** The comment sheet for a diff line: the line with ±2 around it; its draft to edit, if it has one. */
+function openComment(el: HTMLElement): void {
+  const route = top();
+  if (route.view !== "diff") return;
+  const artifact = store.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }), "diff") as DiffArtifact | undefined;
+  const file = artifact?.files.find((item) => item.file === el.dataset.file);
+  if (!artifact || !file) return;
+  const lines = numberLines(file.hunks);
+  const line = lines.find((item) => item.anchor === el.dataset.anchor);
+  if (!line) return;
+  const key = draftsKey(route.id, route.child, artifact.commit);
+  const draft = drafts.get(key)?.comments.find((item) => item.file === file.file && item.anchor === line.anchor);
+  haptic("selection");
+  openSheet({
+    target: { kind: "comment", file: file.file, anchor: line.anchor, line: line.line, editing: !!draft }, sessionId: route.id, key: `${route.id}:comment`, text: draft?.note ?? "", opener: el,
+    quote: quoteContext(lines, line.anchor), draft: { key, child: route.child, t: line.t, s: line.s },
+  });
+}
+/** Send the drafts: one order to the child (or, when it isn't running, a steer to the lead), after a confirm. */
+async function sendComments(route: Extract<Route, { view: "diff" }>): Promise<void> {
+  const artifact = store.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }), "diff") as DiffArtifact | undefined;
+  if (!artifact) return;
+  const key = draftsKey(route.id, route.child, artifact.commit);
+  const set = drafts.get(key);
+  if (!set) return;
+  const blocked = actBlocked(!!summaryOf(route.id)?.online, state.network);
+  if (blocked) return void haptic("error");
+  const row = state.sessions.get(route.id)?.data?.children.find((item) => item.name === route.child);
+  const toLead = !row?.canOrder;
+  // In the diff's order: by file, then line.
+  const order = new Map(artifact.files.map((file, i) => [file.file, i]));
+  const comments = [...set.comments].sort((a, b) => (order.get(a.file) ?? 0) - (order.get(b.file) ?? 0) || a.line - b.line);
+  const body = diffOrderBody({ branch: row?.branch ?? route.child, commit: artifact.commit, comments });
+  const text = "text" in body ? (toLead ? leadFallback(route.child, body.text) : body.text) : "";
+  if (!text || text.length > ACTION_TEXT_MAX) {
+    draftNotes.set(key, DIFF_ORDER_TOO_LONG);
+    haptic("error");
+    return render();
+  }
+  draftNotes.delete(key);
+  if (!(await confirmAsk(diffConfirmText({ child: route.child, commit: artifact.commit, comments, toLead })))) return;
+  const sendKey = `${route.id}:difforder:${key}`;
+  draftSends.set(sendKey, key);
+  const n = `${comments.length} comment${comments.length === 1 ? "" : "s"}`;
+  await act(sendKey, route.id, toLead ? { kind: "steer", text } : { kind: "order", child: route.child, text }, toLead ? `${n} to the lead` : `${n} to ${route.child}`);
 }
 
 // ── M3: the view's context action: Telegram's BottomButton and SecondaryButton (else a bar of our own) ──
@@ -1085,7 +1212,9 @@ function bottomFor(route: Route): BottomButtons & { gateKey?: string } {
   const previous = state.stack.at(-2);
   const fromReport = previous?.view === "report" && previous.child === route.child;
   const reportAt = reportAtFor(route);
-  return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport }), ...bound };
+  const artifact = store.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }), "diff") as DiffArtifact | undefined;
+  const comments = artifact ? drafts.get(draftsKey(route.id, route.child, artifact.commit))?.comments.length ?? 0 : 0;
+  return { ...bottomButtons(route, { ...(gateOpen ? { gate: gateOpen } : {}), ...(reportAt ? { reportAt } : {}), fromReport, comments }), ...bound };
 }
 
 /** Outside Telegram (no BottomButton): the same actions as a bar of our own. */
@@ -1117,6 +1246,7 @@ async function runBottom(name: string | undefined, gateKey: string | undefined):
   const route = top();
   if (!name || (route.view !== "report" && route.view !== "diff")) return;
   if (name === "back") return back();
+  if (name === "send-comments" && route.view === "diff") return sendComments(route);
   if (name === "open-diff" && route.view === "report") {
     const report = reportOf(route);
     if (report?.commit) go({ view: "diff", id: route.id, child: route.child, commit: report.commit });
@@ -1318,6 +1448,16 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "sheet-send": () => sendSheet(),
   "sheet-cancel": () => closeSheet(),
   "sheet-close": () => closeSheet(),
+  comment: (el) => openComment(el),
+  "comment-delete": async (el) => {
+    const route = top();
+    if (route.view !== "diff") return;
+    const artifact = store.get(specKey(route.id, { what: "diff", child: route.child, commit: route.commit }), "diff") as DiffArtifact | undefined;
+    if (!artifact || !(await confirmAsk("Delete this comment?"))) return;
+    const key = draftsKey(route.id, route.child, artifact.commit);
+    if (sheet) closeSheet();
+    setDrafts(key, removeDraft(drafts.get(key), el.dataset.file!, el.dataset.anchor!, Date.now()));
+  },
 };
 const onActivate = (event: Event) => {
   const target = event.target as Element;
@@ -1332,6 +1472,34 @@ const onActivate = (event: Event) => {
 };
 root.addEventListener("click", onActivate);
 sheetRoot.addEventListener("click", onActivate);
+// MA-2: a long press on a diff line comments on it (its number button does the same with a tap or the keyboard).
+let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | undefined;
+let pressed = false;
+root.addEventListener("pointerdown", (event) => {
+  const line = (event.target as Element).closest<HTMLElement>(".dl[data-anchor]");
+  if (!line || (event.target as Element).closest("button")) return;
+  clearTimeout(press?.timer);
+  press = { x: event.clientX, y: event.clientY, timer: setTimeout(() => {
+    press = undefined;
+    pressed = true;
+    openComment(line);
+  }, 500) };
+});
+const unpress = () => {
+  clearTimeout(press?.timer);
+  press = undefined;
+};
+root.addEventListener("pointermove", (event) => {
+  if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) unpress();
+});
+root.addEventListener("pointerup", unpress);
+root.addEventListener("pointercancel", unpress);
+// The click that ends a long press isn't a tap.
+root.addEventListener("click", (event) => {
+  if (!pressed) return;
+  pressed = false;
+  event.stopPropagation();
+}, true);
 
 // The clock: elapsed times and "ago" tick here, without a render.
 setInterval(() => {

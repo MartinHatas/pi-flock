@@ -2,6 +2,7 @@ import { humanIds, modelText, oneLine, shortModel } from "./display.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import type { ReportStatus } from "./reports.ts";
 import { live } from "./state.ts";
+import type { OrderMeta } from "../../miniapp/shared/snapshot.ts";
 
 /**
  * DX-1: the lead's flock event log. Every message a child sends the lead, and every order, answer, info or cancel the
@@ -14,7 +15,8 @@ import { live } from "./state.ts";
 export type FlockEventKind = "report" | "result" | "review" | "gate" | "question" | "answer" | "order" | "info" | "status" | "undelivered" | "takeover" | "close" | "note" | "error";
 /** `envelope`: a report's handoff envelope (its file in the child's `.reports/`), so the feed opens that report, not its order's latest. */
 /** `commit`: a report's parsed `Branch/commit:` sha, whole (TG-6b: the Telegram diff button's, never read back from `text`). */
-export type FlockEvent = { v: 1; ts: number; kind: FlockEventKind; level: "info" | "warn" | "error"; child?: string; re?: string; text: string; detail?: string; envelope?: string; commit?: string };
+/** `meta` (MA-2): an order made of diff comments in the Mini App. */
+export type FlockEvent = { v: 1; ts: number; kind: FlockEventKind; level: "info" | "warn" | "error"; child?: string; re?: string; text: string; detail?: string; envelope?: string; commit?: string; meta?: OrderMeta };
 export type FlockEventInput = Omit<FlockEvent, "v" | "ts"> & { ts?: number };
 
 export const EVENT_ENTRY = "flock_event";
@@ -51,8 +53,8 @@ function index(event: FlockEvent): void {
 /** Record one event: a `flock_event` entry in the lead's session and the in-memory index; returns it. A child records nothing. */
 export function recordEvent(e: FlockEventInput): FlockEvent | undefined {
   if (isChild()) return;
-  const { ts, kind, level, child, re, text, detail, envelope, commit } = e;
-  const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}), ...(envelope ? { envelope } : {}), ...(commit ? { commit } : {}) };
+  const { ts, kind, level, child, re, text, detail, envelope, commit, meta } = e;
+  const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}), ...(envelope ? { envelope } : {}), ...(commit ? { commit } : {}), ...(meta ? { meta } : {}) };
   try {
     live.pi?.appendEntry(EVENT_ENTRY, event);
   } catch {} // Not saved: still in this session's feed.
@@ -228,7 +230,9 @@ export function sendEvent(from: "you" | "lead", child: string, kind: string | un
 /** Record the event for a message sent to the lead; `extra` overrides fields the message can't tell (a status line's child). */
 export function recordMessage(message: Message, extra: Partial<FlockEventInput> = {}): FlockEvent | undefined {
   const event = messageEvent(message);
-  return event && recordEvent({ ...event, ...extra });
+  // MA-2: a diff-comments order reads as one (its first line is only the body's `## Goal`).
+  const meta = extra.meta ? { text: `${event?.text.replace(/ · .*$/, "")} (from diff, ${extra.meta.comments} comment${extra.meta.comments === 1 ? "" : "s"})` } : {};
+  return event && recordEvent({ ...event, ...meta, ...extra });
 }
 
 /** The lead's own send, from a tool result: a spawn, an order/answer/info/cancel or reopen, a review decision; a failed send is an error. */

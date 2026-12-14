@@ -1,0 +1,105 @@
+import type { DiffFile } from "../shared/snapshot.ts";
+import type { DiffComment } from "../shared/diff-order.ts";
+import type { Pending } from "./model.ts";
+
+/**
+ * MA-2: the diff viewer's comments, without a DOM (test/miniapp-diff-comments.test.ts): line numbers from the hunk
+ * headers, the drafts kept per (session, child, commit) for 24 h, what a send leaves of them, the older-commit warning
+ * and the confirm. app.ts renders them and keeps the drafts in CloudStorage.
+ */
+
+/** A diff line with its number: new-file for `+` and context, old-file for `-`; `anchor` (`n12`, `o11`) is unique in its file. */
+export type NumberedLine = { t: "+" | "-" | " "; s: string; line: number; anchor: string; hunk: number; index: number };
+
+export function numberLines(hunks: DiffFile["hunks"]): NumberedLine[] {
+  return hunks.flatMap((hunk, h) => {
+    const head = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(hunk.header);
+    let old = Number(head?.[1] ?? 0);
+    let now = Number(head?.[2] ?? 0);
+    return hunk.lines.map((line, index): NumberedLine => {
+      const number = line.t === "-" ? old++ : now++;
+      if (line.t === " ") old++;
+      return { t: line.t, s: line.s, line: number, anchor: `${line.t === "-" ? "o" : "n"}${number}`, hunk: h, index };
+    });
+  });
+}
+
+/** The line and up to `around` lines either side, within its hunk: the comment sheet's quote. */
+export function quoteContext(lines: readonly NumberedLine[], anchor: string, around = 2): NumberedLine[] {
+  const at = lines.findIndex((line) => line.anchor === anchor);
+  if (at < 0) return [];
+  return lines.slice(Math.max(0, at - around), at + around + 1).filter((line) => line.hunk === lines[at].hunk);
+}
+
+export type DraftComment = DiffComment & { anchor: string };
+/** One diff's drafts; `savedAt`: the last change (they go 24 h after it). */
+export type DraftSet = { savedAt: number; comments: DraftComment[] };
+export const DRAFTS_KEEP_MS = 24 * 3_600_000;
+/** CloudStorage holds at most this many characters per value. */
+const CLOUD_VALUE_MAX = 4096;
+
+/** A CloudStorage key for one (session, child, commit): `dc_` and a hash (keys allow `A-Za-z0-9_-`, ≤ 128). */
+export function draftsKey(sessionId: string, child: string, commit: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (const char of `${sessionId}\u0000${child}\u0000${commit}`) {
+    a = Math.imul(a ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    b = Math.imul(b ^ char.charCodeAt(0), 0x85ebca6b) >>> 0;
+  }
+  return `dc_${a.toString(36)}${b.toString(36)}`;
+}
+
+/** A new comment, or its edit (same file and line: kept in its place). */
+export function upsertDraft(set: DraftSet | undefined, comment: DraftComment, now: number): DraftSet {
+  const comments = set?.comments ?? [];
+  const at = comments.findIndex((item) => item.file === comment.file && item.anchor === comment.anchor);
+  return { savedAt: now, comments: at < 0 ? [...comments, comment] : comments.map((item, i) => (i === at ? comment : item)) };
+}
+export function removeDraft(set: DraftSet | undefined, file: string, anchor: string, now: number): DraftSet | undefined {
+  const comments = (set?.comments ?? []).filter((item) => item.file !== file || item.anchor !== anchor);
+  return comments.length ? { savedAt: now, comments } : undefined;
+}
+/** For CloudStorage; too long for it: none (kept in memory only, with a warning). */
+export function encodeDrafts(set: DraftSet): string | undefined {
+  const text = JSON.stringify({ v: 1, ...set });
+  return text.length <= CLOUD_VALUE_MAX ? text : undefined;
+}
+export function decodeDrafts(raw: string | undefined, now: number): DraftSet | undefined {
+  try {
+    const value = JSON.parse(raw ?? "") as { v?: number; savedAt?: number; comments?: DraftComment[] };
+    if (value.v !== 1 || typeof value.savedAt !== "number" || !Array.isArray(value.comments) || !value.comments.length) return;
+    if (now - value.savedAt >= DRAFTS_KEEP_MS) return;
+    return { savedAt: value.savedAt, comments: value.comments.filter((item) => typeof item?.file === "string" && typeof item.anchor === "string" && typeof item.note === "string") };
+  } catch {
+    return;
+  }
+}
+
+/** After a send: the drafts go only once the order is done; anything else keeps them (its reason shows). */
+export const draftsAfterSend = (set: DraftSet | undefined, status: Pending["status"]) => (status === "done" ? undefined : set);
+
+/** The child has moved on since this diff: say so (sending still works). */
+export function olderCommit(diffCommit: string, latest: string | undefined): string | undefined {
+  if (!latest) return;
+  const a = diffCommit.toLowerCase();
+  const b = latest.toLowerCase();
+  return a.startsWith(b) || b.startsWith(a) ? undefined : `comments are on an older commit (${a.slice(0, 7)}); the child is at ${b.slice(0, 7)}`;
+}
+
+const clip = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
+};
+/** The confirm before sending: the child, the short commit, how many, the first two. */
+export function diffConfirmText({ child, commit, comments, toLead }: { child: string; commit: string; comments: readonly DiffComment[]; toLead: boolean }): string {
+  const n = comments.length;
+  const what = `${n} comment${n === 1 ? "" : "s"}`;
+  // Telegram's confirm holds at most 256 characters.
+  return clip256([
+    toLead ? `Send ${what} to the lead (${child} isn't running)?` : `Send ${what} to ${child} as one order?`,
+    `${child} · ${commit.slice(0, 7)}`,
+    ...comments.slice(0, 2).map((item) => `${item.file}:${item.line} · ${clip(item.note, 50)}`),
+    ...(n > 2 ? [`and ${n - 2} more`] : []),
+  ].join("\n"));
+}
+const clip256 = (text: string) => (text.length <= 256 ? text : `${text.slice(0, 255)}…`);

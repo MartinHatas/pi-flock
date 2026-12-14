@@ -223,7 +223,7 @@ function timelineArtifact(child: string, events: readonly FlockEvent[], reviews:
     const base = { at: event.ts, kind, ...(kind !== "note" && event.re ? { id: event.re } : {}), title: event.text };
     if (kind === "order") {
       const fixes = event.re ? orders?.get(event.re)?.fixes : undefined;
-      return { ...base, ...(fixes ? { fixes } : {}) };
+      return { ...base, ...(fixes ? { fixes } : {}), ...(event.meta ? { meta: event.meta } : {}) };
     }
     if (kind === "report") return { ...base, status: parseReportFields(event.detail ?? "").status, ...(event.commit ? { commit: event.commit } : {}) };
     if (kind === "review") {
