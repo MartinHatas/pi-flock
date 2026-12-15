@@ -12,7 +12,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, notifyView, notifyConfirmText, quietDraft, notifySaid, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -1172,6 +1172,77 @@ const allZones = (): string[] => {
 const quietDrafts = new Map<string, QuietHours>();
 const notifyKey = (id: string, what: string) => `${id}:notify:${what}`;
 const sameQuiet = (a: QuietHours | null | undefined, b: QuietHours | null | undefined) => (!a && !b) || (!!a && !!b && a.start === b.start && a.end === b.end && a.tz === b.tz);
+// ── MA-14: Usage (model.ts usageView) and Settings › Budget ──
+function usageCard(id: string, snapshot: Snapshot): HTMLElement | null {
+  const view = usageView(snapshot.cost);
+  if (!view) return null;
+  return h("section", { class: "card usage", "aria-label": "Usage", "data-key": "usage" },
+    h("div", { class: "usage-head", "data-key": "head" },
+      h("h2", {}, "Usage"),
+      h("p", { class: "usage-totals" }, h("span", {}, h("b", {}, view.today), " today"), h("span", {}, h("b", {}, view.week), " this week"))),
+    h("ol", { class: "usage-rows", "data-key": "rows" }, view.rows.map((row) => h("li", { class: `usage-row${row.lead ? " lead" : ""}`, "data-key": row.lead ? "\u0000lead" : row.name },
+      h("span", { class: "usage-name" }, row.name),
+      h("span", { class: "usage-bar", "aria-hidden": "true" }, h("i", { "data-pct": String(row.pct) })),
+      h("span", { class: "usage-amounts" }, h("span", { class: "hint" }, row.today), " · ", row.week)))),
+    h("p", { class: "hint usage-foot", "data-key": "foot" }, view.note ?? "Pi's own accounting: today and this week (from Monday), in the operator's time zone.",
+      " ", h("button", { class: "link", "data-act": "open-settings", "data-key": "budget-link" }, snapshot.cost?.budget ? "Budget…" : "Set a budget…")));
+}
+/** The limits being edited, per session (the fields' text), until saved. */
+const budgetDrafts = new Map<string, { daily: string; weekly: string }>();
+function budgetCards(): HTMLElement[] {
+  return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.cost).map(({ summary, snapshot }) => {
+    const id = summary.sessionId;
+    const off = actBlocked(summary.online, state.network, takesActions(snapshot));
+    const saved = budgetView(snapshot!.cost);
+    const draft = budgetDrafts.get(id) ?? saved;
+    const key = `${id}:budget`;
+    const field = (period: "daily" | "weekly", label: string) => h("label", { class: "budget-field", "data-key": period }, label,
+      h("span", { class: "budget-input" }, "$", h("input", { type: "number", inputmode: "decimal", min: "0.01", step: "0.01", class: "field", "data-budget": period, "data-id": id, value: draft[period], placeholder: "none", disabled: !!off })));
+    const changed = draft.daily !== saved.daily || draft.weekly !== saved.weekly;
+    return h("section", { class: "card settings budget-settings", "aria-label": `Budget · ${summary.title}`, "data-key": `budget-${id}` },
+      h("h2", {}, `Budget · ${summary.title}`),
+      h("p", { class: "hint", "data-key": "about" }, "A daily and a weekly limit for this session (USD). At 80 % and 100 % Telegram rings once each (Notifications › Budget warnings) and a banner shows here. Empty: no limit."),
+      h("div", { class: "budget-fields", "data-key": "fields" }, field("daily", "Daily"), field("weekly", "Weekly")),
+      h("div", { class: "row-actions", "data-key": "save" },
+        h("button", { class: "btn btn-primary", "data-act": "budget-save", "data-id": id, disabled: !!off || !changed }, "Save budget"),
+        h("button", { class: "btn btn-quiet", "data-act": "budget-none", "data-id": id, disabled: !!off || (!saved.daily && !saved.weekly) }, "No budget")),
+      off ? h("p", { class: "hint", "data-key": "off" }, off) : null,
+      actions.tracked.has(key) ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null);
+  });
+}
+/** Empty is none; anything else a positive amount (else it isn't sent: Pi would refuse it anyway). */
+const budgetValue = (text: string): number | null | undefined => {
+  if (!text.trim()) return null;
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : undefined;
+};
+async function saveBudget(id: string, none = false): Promise<void> {
+  if (blockedFor(id)) return;
+  const saved = budgetView(state.sessions.get(id)?.data?.cost);
+  const draft = none ? { daily: "", weekly: "" } : budgetDrafts.get(id) ?? saved;
+  const daily = budgetValue(draft.daily);
+  const weekly = budgetValue(draft.weekly);
+  if (daily === undefined || weekly === undefined) return showToast("A budget is a positive amount in dollars, or empty for none.");
+  budgetDrafts.delete(id);
+  const said = `budget daily ${daily ?? "none"}, weekly ${weekly ?? "none"}`;
+  await act(`${id}:budget`, id, { kind: "budget", daily, weekly }, said);
+}
+root.addEventListener("input", (event) => {
+  const el = event.target as HTMLInputElement;
+  const period = el.dataset?.budget as "daily" | "weekly" | undefined;
+  const id = el.dataset?.id;
+  if (!period || !id) return;
+  const first = !budgetDrafts.has(id);
+  budgetDrafts.set(id, { ...(budgetDrafts.get(id) ?? budgetView(state.sessions.get(id)?.data?.cost)), [period]: el.value });
+  if (first) render();
+  else {
+    const card = el.closest(".budget-settings");
+    const saved = budgetView(state.sessions.get(id)?.data?.cost);
+    const draft = budgetDrafts.get(id)!;
+    const save = card?.querySelector<HTMLButtonElement>("[data-act=budget-save]");
+    if (save) save.disabled = !!blockedFor(id) || (draft.daily === saved.daily && draft.weekly === saved.weekly);
+  }
+});
 function notifyCards(): HTMLElement[] {
   return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.notify).map(({ summary, snapshot }) => {
     const id = summary.sessionId;
@@ -1193,7 +1264,7 @@ function notifyCards(): HTMLElement[] {
             h("div", { class: "filter-row segmented", role: "radiogroup", "aria-labelledby": `nl-${id}-${row.type}` }, row.options.map((option) =>
               h("button", { class: "chip-btn", role: "radio", "aria-checked": String(row.mode === option.mode), "data-act": "notify", "data-id": id, "data-type": row.type, "data-mode": option.mode,
                 disabled: !!(off ?? option.disabled), ...(option.disabled ? { "aria-label": `${option.label}: ${option.disabled}` } : {}), "data-key": option.mode }, option.label)))),
-          h("p", { class: "hint setting-hint", "data-key": "hint" }, off ?? (lockedOff ? `${row.hint} It needs a decision: never off.` : row.hint)),
+          h("p", { class: "hint setting-hint", "data-key": "hint" }, off ?? (lockedOff ? `${row.hint} It ${lockedOff.replace(/: ring or silent$/, "")}: never off.` : row.hint)),
           actions.tracked.has(key) ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null);
       }),
       h("div", { class: "setting-row quiet-row", "data-key": "quiet" },
@@ -1282,6 +1353,8 @@ function settingsScreen(): HTMLElement[] {
     ...flockSettingsCards(),
     // MA-12: what rings on Telegram, per online session (kept on its Pi, applied by its publisher).
     ...notifyCards(),
+    // MA-14: each online session's budget.
+    ...budgetCards(),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -1453,7 +1526,9 @@ function sessionsTab(): HTMLElement[] {
             // MA-13: the TUI's unread children.
             card.unread > 0 && pill(`• ${card.unread} unread`, "pill-unread")),
           h("div", { class: "counts" }, card.counts.length ? card.counts.map((count) => h("span", { class: "count" }, `${count.emoji} ${count.n} ${count.label}`)) : h("span", { class: "hint" }, "no children")),
-          h("div", { class: "card-foot" }, card.online ? "online · " : "offline · ", agoText(data.find((row) => row.sessionId === card.id)!.updatedAt)),
+          h("div", { class: "card-foot" }, card.online ? "online · " : "offline · ", agoText(data.find((row) => row.sessionId === card.id)!.updatedAt),
+            // MA-14: what it cost today.
+            card.cost ? [" · ", h("span", { class: "card-cost" }, card.cost)] : null),
           h("span", { class: "chevron" }, icon(ICONS.chevron))))))
       : emptyState("🪺", "No lead sessions yet", "In a lead's pane: /fl telegram on. Its flock shows up here.")
     : loading ? skeleton(3) : emptyState("📡", "Can't reach the relay", "Retrying every few seconds.", h("button", { class: "btn btn-primary", "data-act": "refresh" }, "Retry"));
@@ -1614,7 +1689,9 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
       view.unread > 0 ? h("button", { class: "btn btn-quiet", "data-act": "seen-all", "data-id": route.id, disabled: !!blockedFor(route.id), "data-key": "btn" }, `✓ Mark all seen · ${view.unread} unread`) : null,
       actions.tracked.has(seenKey) ? h("div", { "data-key": "outcome" }, pendingLine(seenKey)) : null) : null;
     return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null, markAll,
-      view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet.")];
+      view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet."),
+      // MA-14: what the flock cost, below its children.
+      usageCard(route.id, snapshot)];
   })();
   const segLabel = { lead: "Lead conversation", children: "Children", goal: "Goal", feed: "Feed" }[route.seg];
   // The Lead's floating controls over the compose bar: new messages while scrolled up, and the way to its top.
@@ -1633,6 +1710,8 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
       : name === "children" ? seg("children", "Children", view.children.filter((row) => row.unread).length || undefined) : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined)))),
     (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    // MA-14: 80 % of a budget warns, 100 % is over.
+    ((alert) => (alert ? h("div", { class: `banner budget-banner ${alert.tone === "over" ? "banner-over" : "banner-warn"}`, role: "status", "data-key": "budget" }, alert.text) : null))(budgetBanner(snapshot.cost)),
     launchTracksView(route.id, snapshot),
     h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `seg-${route.seg}`, "data-key": `panel-${route.seg}` },
       h("h2", { class: "sr", id: "panel-title", tabindex: "-1", "data-key": "panel-title" }, segLabel), panel),
@@ -2164,6 +2243,7 @@ function render(moved = false): void {
   }
   measureShell();
   for (const bar of root.querySelectorAll<HTMLElement>(".progress-bar")) bar.style.width = `${bar.dataset.pct}%`;
+  for (const bar of root.querySelectorAll<HTMLElement>(".usage-bar > i")) bar.style.width = `${bar.dataset.pct}%`;
   // CSSOM, not a style attribute (the CSP allows no inline styles).
   document.documentElement.style.setProperty("--diff-size", `${diffPrefs.size}px`);
   if (moved) root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
@@ -2384,6 +2464,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   setting: (el) => changeSetting(el),
   notify: (el) => changeNotify(el),
   // MA-12: on: edit 22:00–07:30 in the device's zone (Save sends it); off: none (saved) or the draft dropped.
+  "budget-save": (el) => void saveBudget(el.dataset.id!),
+  "budget-none": (el) => void saveBudget(el.dataset.id!, true),
   "seen-all": (el) => void act(`${el.dataset.id!}:seen:all`, el.dataset.id!, { kind: "seen", all: true }, "mark all seen"),
   "quiet-toggle": (el) => {
     const id = el.dataset.id!;

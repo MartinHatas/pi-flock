@@ -1,5 +1,6 @@
 import { launchProblem, type LaunchOptions, type LaunchRequest } from "./launch.ts";
 import { notifyOf, notifyShapeProblem, type NotifyChange, type NotifySettings } from "./notify.ts";
+import { budgetOf, budgetShapeProblem, type BudgetChange, type SnapshotCost } from "./cost.ts";
 /**
  * TG-7: the Mini App's data, shared by the Pi side (pi-extension/telegram/miniapp.ts builds and pushes it), the relay
  * (miniapp/relay stores and serves it) and the web app (miniapp/web renders it). docs/miniapp.md documents it.
@@ -127,6 +128,8 @@ export type Snapshot = {
   accepting?: false;
   /** MA-12: what rings on Telegram for this session (shared/notify.ts), as Pi applies it; absent from an older Pi. */
   notify?: NotifySettings;
+  /** MA-14: what the flock cost today and this week (shared/cost.ts), the budget and its alert; absent from an older Pi. */
+  cost?: SnapshotCost;
   /** MA-11: Peek (a child's pane) may be fetched: flock on, actions on, `flock.telegram.miniApp.peek` not off. */
   peek?: true;
 } & RelayStamp;
@@ -181,7 +184,8 @@ export type Counts = { children: number; working: number; asking: number; report
  */
 export type RelayStamp = { receivedAt?: number; ageMs?: number; relay?: { version: string } };
 /** MA-13 `unread`: the snapshot's (the TUI's children with unread events); absent from a relay before it. */
-export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts; unread?: number } & RelayStamp;
+/** MA-14 `cost`: the snapshot's total today and this week (USD). */
+export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts; unread?: number; cost?: { today: number; week: number } } & RelayStamp;
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
 /** MA-7: `receivedAt` with every PUT's event; `keepalive`: the same body again (only fresher: nothing to fetch). */
 export type SessionEvent = { sessionId: string; updatedAt: number; online?: boolean; removed?: boolean; receivedAt?: number; keepalive?: true };
@@ -216,6 +220,8 @@ export type ActionRequest = { id: string } & (
   // MA-13: seen as the TUI marks it: one child (opening it), or all (`M`).
   | { kind: "seen"; child: string; all?: undefined }
   | { kind: "seen"; all: true; child?: undefined }
+  // MA-14: the session's budget: daily and/or weekly, a positive number (USD) or null (none).
+  | ({ kind: "budget" } & BudgetChange)
 );
 export type ActionKind = ActionRequest["kind"];
 /** MA-10: what the app may do to the goal (`/fl goal check|uncheck <n>`, `pause`, `resume`, `complete`). */
@@ -294,6 +300,8 @@ export function actionProblem(body: unknown): string | undefined {
     }
     case "notify":
       return notifyShapeProblem(body);
+    case "budget":
+      return budgetShapeProblem(body);
     case "seen": {
       const child = typeof body.child === "string" && body.child.length > 0 && body.child.length <= 80;
       return (child && body.all === undefined) || (body.all === true && body.child === undefined) ? undefined : "seen takes child or all: true";
@@ -325,6 +333,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "order": return { id, kind: "order", child: body.child as string, text: body.text as string };
     case "close": return { id, kind: "close", child: body.child as string };
     case "notify": return { id, kind: "notify", ...notifyOf(body) };
+    case "budget": return { id, kind: "budget", ...budgetOf(body) };
     case "seen": return body.all === true ? { id, kind: "seen", all: true } : { id, kind: "seen", child: body.child as string };
     case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
     case "goal": return { id, kind: "goal", op: body.op as GoalOp, rev: body.rev as string, ...(body.check !== undefined ? { check: body.check as number, checkText: body.checkText as string } : {}) };

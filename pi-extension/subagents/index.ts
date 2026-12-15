@@ -147,6 +147,8 @@ import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
+import { BUDGET_ENTRY, BUDGET_MAX, periodStarts, type Budget, type BudgetAlert, type BudgetChange, type SnapshotCost } from "../../miniapp/shared/cost.ts";
+import { BudgetAlerts, buildCost, entryCosts, SessionFileCosts, type CostItem } from "./cost.ts";
 import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
@@ -295,6 +297,86 @@ function notifySettings(ctx: ExtensionContext): NotifySettings {
   const session = ctx.sessionManager.getSessionId?.() ?? "";
   if (notifyCache?.session !== session) notifyCache = { session, settings: savedNotify(sessionHistory(ctx), ctx.sessionManager.getSessionId?.()) };
   return notifyCache.settings;
+}
+
+// ── MA-14: cost and usage (cost.ts) ──
+/** The session's budget changes (`flock-budget`, its own: `session`), folded over: null is "none", absent "as configured". */
+export function savedBudget(entries: readonly any[], sessionId: string | undefined): BudgetChange {
+  const change: BudgetChange = {};
+  for (const entry of entries) {
+    if (!sessionId || entry?.type !== "custom" || entry.customType !== BUDGET_ENTRY || entry.data?.v !== 1 || entry.data.session !== sessionId) continue;
+    for (const period of ["daily", "weekly"] as const) {
+      const value = entry.data[period];
+      if (value === null || (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= BUDGET_MAX)) change[period] = value;
+    }
+  }
+  return change;
+}
+/** The budget in effect: the session's changes over config.json's `flock.telegram.miniApp.budget`. */
+const effectiveBudget = (change: BudgetChange): Budget => {
+  const budget: Budget = {};
+  for (const period of ["daily", "weekly"] as const) {
+    const value = change[period] !== undefined ? change[period] : statusConfig.telegramMiniAppBudget[period];
+    if (value) budget[period] = value;
+  }
+  return budget;
+};
+const usd = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const budgetText = (budget: Budget) => `daily ${budget.daily ? usd(budget.daily) : "none"}, weekly ${budget.weekly ? usd(budget.weekly) : "none"}`;
+let budgetCache: { session: string; change: BudgetChange } | undefined;
+const BUDGET_ALERT_ENTRY = "flock-budget-alert";
+/** The budget's warnings of this session (what was sent is kept in the session: a reload doesn't ring again). */
+let budgetAlerts: BudgetAlerts | undefined;
+const alertText = (alert: BudgetAlert, title: string) => {
+  const when = alert.period === "daily" ? "today's" : "this week's";
+  return alert.level === 100 ? `🛑 Budget: ${when} ${usd(alert.limit)} is spent (${usd(alert.spent)}) · ${title}` : `💸 Budget: 80 % of ${when} ${usd(alert.limit)} spent (${usd(alert.spent)}) · ${title}`;
+};
+/** MA-14: crossing 80 % or 100 % of a limit rings once per period (MA-12 kind `budget`, never off); the TUI hears it too. */
+function checkBudget(ctx: ExtensionContext): void {
+  if (process.env.PI_SUBAGENT_SESSION) return;
+  const budget = effectiveBudget(budgetChange(ctx));
+  if (!budget.daily && !budget.weekly) return;
+  const sessionId = ctx.sessionManager.getSessionId?.();
+  if (!sessionId) return;
+  budgetAlerts ??= new BudgetAlerts(
+    sessionHistory(ctx).flatMap((entry) => (entry?.type === "custom" && entry.customType === BUDGET_ALERT_ENTRY && entry.data?.session === sessionId && typeof entry.data.key === "string" ? [entry.data.key] : [])),
+    (key) => live.pi?.appendEntry(BUDGET_ALERT_ENTRY, { v: 1, session: sessionId, key }),
+  );
+  const now = Date.now();
+  const cost = costFor(ctx, now);
+  const title = topicTitle(readGoal(ctx)?.ticket, ctx.cwd ?? process.cwd());
+  for (const alert of budgetAlerts.check(cost, periodStarts(now, cost.tz))) {
+    const text = alertText(alert, title);
+    telegramOut.budget(text);
+    ctx.ui.notify(text, "warning");
+  }
+}
+function budgetChange(ctx: ExtensionContext): BudgetChange {
+  const session = ctx.sessionManager.getSessionId?.() ?? "";
+  if (budgetCache?.session !== session) budgetCache = { session, change: savedBudget(sessionHistory(ctx), ctx.sessionManager.getSessionId?.()) };
+  return budgetCache.change;
+}
+/** Children's session files, read as they grow; the lead's items, again only when its session moved on. */
+const childCosts = new SessionFileCosts();
+let leadCosts: { key: string; items: CostItem[] } | undefined;
+/** The zone "today" and "week" are in: MA-12's quiet-hours zone, else the system's. */
+const operatorZone = (ctx: ExtensionContext) => notifySettings(ctx).quiet?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+function costFor(ctx: ExtensionContext, now = Date.now()): SnapshotCost {
+  const session = ctx.sessionManager;
+  const key = `${session.getSessionId?.()}|${session.getLeafId?.()}|${(session.getEntries?.() ?? session.getBranch()).length}`;
+  if (leadCosts?.key !== key) leadCosts = { key, items: entryCosts(sessionHistory(ctx)) };
+  // Running children (gate reviewers too: they cost), then the closed ones whose session files are still there.
+  const files = new Map<string, string>();
+  for (const child of runningSubagents.values()) if (child.sessionFile && !files.has(child.name)) files.set(child.name, child.sessionFile);
+  const sessionDir = session.getSessionDir?.();
+  const sessionId = session.getSessionId?.();
+  if (sessionDir && sessionId) for (const [name, entry] of Object.entries(readNameRegistry(getArtifactDir(sessionDir, sessionId)))) if (!files.has(name) && typeof entry.sessionFile === "string") files.set(name, entry.sessionFile);
+  const contextPct = piInfo(ctx).contextPct;
+  return buildCost({
+    lead: leadCosts.items, now, tz: operatorZone(ctx), budget: effectiveBudget(budgetChange(ctx)), ...(contextPct !== undefined ? { contextPct } : {}),
+    // shortcut: every closed child of the session is read (its file, once, then as it grows); cap the list if sessions get huge.
+    children: [...files].map(([name, file]) => ({ name, items: childCosts.items(file) })),
+  });
 }
 
 /** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
@@ -486,6 +568,12 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const questions = openUserQuestions();
     telegramOut.questions(questions, questionSettled);
     pushTopicState(questions.length);
+    // MA-14: the budget, with the panel's tick (a child's turn costs too).
+    if (live.ctx) {
+      try {
+        checkBudget(live.ctx);
+      } catch {} // a ctx from before /reload throws: the next tick has the new one
+    }
     return (telegramState = telegramIndicator());
   };
   onTelegramChange(() => updateWidget());
@@ -563,6 +651,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi: piInfo(ctx),
       peek: isOrchestrating() && statusConfig.telegramMiniAppPeek,
       notify: notifySettings(ctx),
+      // MA-14: what it cost, today and this week.
+      cost: costFor(ctx),
       // rv-53: only where the lead can launch (flock on).
       ...(telegramRemote && isOrchestrating() ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
@@ -603,6 +693,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     live.ctx = ctx;
     // MA-12: read again from this session's branch.
     notifyCache = undefined;
+    // MA-14: likewise the budget, its alerts, and the lead's costs.
+    budgetCache = undefined;
+    budgetAlerts = undefined;
+    leadCosts = undefined;
     // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
     loadEvents(ctx.sessionManager.getBranch());
     // Handoffs belong to the session that sent them; their files are read again for this one.
@@ -1823,6 +1917,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       markSeen(child);
       updateWidget();
       return { status: "done", message: `✓ ${child} seen` };
+    },
+    // MA-14: the session's budget: saved over the config; the alerts follow the new limits.
+    budget: (change) => {
+      for (const period of ["daily", "weekly"] as const) {
+        const value = change[period];
+        if (value !== undefined && value !== null && !(typeof value === "number" && Number.isFinite(value) && value > 0 && value <= BUDGET_MAX)) return { status: "rejected", message: `the ${period} budget must be a positive number of dollars (at most ${BUDGET_MAX}) or none` };
+      }
+      const before = effectiveBudget(budgetChange(ctx));
+      const next = { ...budgetChange(ctx), ...change };
+      const after = effectiveBudget(next);
+      if (before.daily === after.daily && before.weekly === after.weekly) return { status: "already", message: `the budget is already ${budgetText(after)}` };
+      pi.appendEntry(BUDGET_ENTRY, { v: 1, session: ctx.sessionManager.getSessionId?.(), ...change });
+      budgetCache = { session: ctx.sessionManager.getSessionId?.() ?? "", change: next };
+      ctx.ui.notify(`↪ from the Mini App: budget ${budgetText(after)}`, "info");
+      return { status: "done", message: `✓ budget: ${budgetText(after)}` };
     },
     // MA-12: what rings on Telegram: checked (never trust the relay), saved in the session, applied at the next send.
     notify: (change) => {

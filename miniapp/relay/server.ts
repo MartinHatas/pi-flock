@@ -218,7 +218,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const stamp = (stored: Stored, at: number) => ({ receivedAt: stored.receivedAt, ageMs: Math.max(0, at - stored.receivedAt), relay: { version } });
   const summary = (id: string, stored: Stored, at: number): SessionSummary => ({
     sessionId: id, title: stored.snapshot.title, updatedAt: stored.snapshot.updatedAt, online: at - stored.receivedAt <= ONLINE_MS,
-    needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot), unread: stored.snapshot.unread, ...stamp(stored, at),
+    needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot), unread: stored.snapshot.unread,
+    ...(stored.snapshot.cost ? { cost: { today: stored.snapshot.cost.total.today, week: stored.snapshot.cost.total.week } } : {}), ...stamp(stored, at),
   });
 
   const sweep = () => {

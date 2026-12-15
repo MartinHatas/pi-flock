@@ -8,6 +8,7 @@ import { answerResult, audited, readLine, type AuditInput } from "./remote-audit
 import type { LaunchRequest } from "../../miniapp/shared/launch.ts";
 import type { GoalOp, Snapshot } from "../../miniapp/shared/snapshot.ts";
 import type { NotifyChange } from "../../miniapp/shared/notify.ts";
+import type { BudgetChange } from "../../miniapp/shared/cost.ts";
 
 /**
  * TG-5: the session's topic as a remote control (docs/telegram.md#messages-in-tg-5). A publishing lead reads its inbox
@@ -66,6 +67,8 @@ export type RemoteActions = {
   notify?(change: NotifyChange): { status: "done" | "already" | "rejected"; message: string };
   /** MA-13: seen as the TUI marks it (DX-3's markSeen for a child, HL-1's `M` for all). The app's only. */
   seen?(target: { child: string } | { all: true }): { status: "done" | "already" | "rejected"; message: string };
+  /** MA-14: the session's budget (null: none), saved in the session over the config. The app's only. */
+  budget?(change: BudgetChange): { status: "done" | "already" | "rejected"; message: string };
 };
 
 export type ConsumerOptions = {

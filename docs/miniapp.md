@@ -21,6 +21,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Notification settings (MA-12)](#notification-settings-ma-12)
 - [Unread synced with the TUI (MA-13)](#unread-synced-with-the-tui-ma-13)
 - [Session layout: an app shell](#session-layout-an-app-shell)
+- [Cost and usage (MA-14)](#cost-and-usage-ma-14)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -121,7 +122,7 @@ The base is the relay's origin. Every response carries the [security headers](#s
 
 | Request | Response |
 | --- | --- |
-| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, unread, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-13 `unread`: the snapshot's (children the TUI has unread). MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
+| `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, unread, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-13 `unread`: the snapshot's (children the TUI has unread). MA-14 `cost`: `{ today, week }`, the snapshot's total. MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
 | `GET /api/v1/app/sessions/:sessionId` | `200` the Snapshot with the same `receivedAt`, `ageMs` and `relay` first (MA-7); `404` `{"error": "not found"}`. |
 | `GET /api/v1/app/events` | `200` `text/event-stream`. One `data:` line per change: `{ sessionId, updatedAt, receivedAt }` when a snapshot changed, `{ sessionId, updatedAt, receivedAt, keepalive: true }` for a keepalive (MA-7: the same body again, about every 30 s: the app only marks it fresh and fetches nothing), `{ sessionId, updatedAt, online: false }` when it went offline, `{ sessionId, updatedAt, removed: true }` when deleted or expired. A comment every 25 s keeps proxies from closing it; the relay ends a stream after 30 min (the app reconnects). At most 4 streams per user. |
 
@@ -159,6 +160,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
 | `goal` | `op` (`accept`, `reject`, `pause`, `resume`, `complete`), `rev` (the goal's revision as seen, 12 hex), `check` (0-based index) and `checkText` (its text as seen, ≤ 80), for accept and reject only; `complete` only with initData at most 10 min old (else `401 {"error": "sign in again"}`) | MA-10: the goal through `/fl goal`'s own handler, checked against it as it is ([Goal management](#goal-management-ma-10)). |
 | `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
+| `budget` | `daily` and/or `weekly`: a positive number (USD, at most 1,000,000) or `null` (none) | MA-14: this session's budget ([Cost and usage](#cost-and-usage-ma-14)). |
 | `seen` | `child` (1–80 characters) **or** `all: true`; exactly one | MA-13: seen as the TUI marks it ([Unread](#unread-synced-with-the-tui-ma-13)): a child (the dashboard's focus), or all (`M`). |
 | `notify` | `type` (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`) and `mode` (`ring`, `silent`, `off`), **or** `quiet`: `{ start, end, tz }` (`HH:MM`, an IANA zone name) or `null`; exactly one of the two | MA-12: what rings on Telegram ([Notification settings](#notification-settings-ma-12)). The relay checks the shape; Pi the values (approval and gate never off, a real zone, start ≠ end). |
 | `launch-request` | `profile` (an agent name), `cwdKey` (12 hex), `worktree` (boolean), `name?` (lowercase, ≤ 48), `task` (1–8000 characters) | MA-8: asks the lead to launch a child; checked against the session's own lists and sent to the lead as the operator's message; `done` is "sent to the lead", never "launched" ([Launch a child](#launch-a-child-ma-8)). |
@@ -536,6 +538,23 @@ A session opens with its controls in reach, whatever the conversation's length.
 - **Keyboard and sizes:** `scroll-padding` keeps a focused field clear of the sticky top and the bar as it scrolls into view (on focus, Telegram's `viewportChanged`, a resize); in landscape the sticky top keeps the title and segments only; 320 px fits. Smooth scrolls are instant with reduced motion.
 - **Other long screens** (Feed, Settings, Remote actions): their title row stays at the top.
 
+## Cost and usage (MA-14)
+
+What the flock costs, today and this week, and a budget that warns before it is blown.
+
+| The Usage card (Children) | The budget banner (dark) | Settings › Budget | Sessions: today's total (dark) |
+| --- | --- | --- | --- |
+| ![Usage](img/miniapp-ma14-1-usage-light.jpg) | ![Banner](img/miniapp-ma14-2-banner-dark.jpg) | ![Budget](img/miniapp-ma14-3-budget-light.jpg) | ![Sessions](img/miniapp-ma14-4-sessions-dark.jpg) |
+
+- **Source:** Pi's own accounting, nothing estimated here: the `usage.cost.total` Pi records with each assistant message (and tool results, `usage` entries, summaries), summed as Pi's footer sums it (`footer.ts` `sessionCost`), by each entry's time. The lead: its session's entries (every branch: spend is spend). Each child: its session file (`<child>.jsonl`), running or closed while the file exists, read as it grows (only the new bytes). A gate reviewer is a child too.
+- **Limits:** a model Pi has no price for records usage at $0: those turns are **unpriced**, shown as `unknown` (nothing else) or `≥ $x` (a floor), never guessed. A child whose session file is gone no longer counts. What a provider bills (discounts, credits, cached-token pricing differences) may differ from Pi's table.
+- **Periods:** today from local midnight, the week from Monday 00:00, in the operator's zone: MA-12's quiet-hours zone, else the system's; DST days are their real length.
+- **Snapshot:** `cost: { lead: { today, week, contextPct? }, children: [{ name, today, week }], total: { today, week }, currency: "USD", tz, budget?: { daily?, weekly? }, alert? }` (`unpriced: true` on a row with unpriced usage this week; children by this week's cost, at most 40; `alert`: the highest level crossed now, `{ period, level: 80 | 100, spent, limit }`). The relay's session list carries `cost: { today, week }` (the total).
+- **Budget:** config `flock.telegram.miniApp.budget: { daily?, weekly? }` (USD), per session; the app's **Settings › Budget** changes this session's (`budget { daily?, weekly? }`: a positive amount or null for none; saved as the session entry `flock-budget`, over the config). Audited as a `setting`: `budget daily=20 weekly=none`.
+- **Warnings:** crossing 80 % and 100 % of a period's limit sends one Telegram message each per period (`💸 Budget: 80 % of today's $20.00 spent ($16.40) · <session>`, `🛑 Budget: today's $20.00 is spent ($20.15) · …`), checked with the panel's tick; a jump past both sends the 100 % one only. What was sent is kept in the session (`flock-budget-alert`): a reload doesn't ring again. MA-12's new kind **`budget`** (Budget warnings): ring by default, silent possible (quiet hours too), never off. The TUI shows the same line; the app shows a banner on the session screen while a level is crossed.
+- **Shown:** the Usage card under the Children segment's list (today and this week, the lead and each child by cost with a bar against the costliest, the unpriced note, a link to the budget); today's total on the session's card in Sessions.
+- **Security:** amounts aren't secrets, but they go through the door like everything else (names redacted and cut, the snapshot budget).
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -575,6 +594,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
 - `children[].activity` (MA-11, optional): `{ tool?, line?, since? }`, as in [Live child activity](#live-child-activity-and-peek-ma-11); `peek` (MA-11, optional): `true` where the app may Peek.
+- `cost` (MA-14, optional): as in [Cost and usage](#cost-and-usage-ma-14).
 - `children[].unread` (MA-13, optional): `true` when the TUI has the child unread; `children[].unreadAt` (rv-58, optional): then its newest event's time (ms).
 - `notify` (MA-12, optional): `{ kinds, quiet }`, as in [Notification settings](#notification-settings-ma-12).
 - `accepting` (rv-54, optional): `false` on the last snapshot before publishing ended (telegram off from the app): the relay takes no actions for it.

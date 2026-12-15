@@ -5,7 +5,7 @@ import { logLine, readJson, writePrivate } from "./files.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
-import { DEFAULT_NOTIFY, NEEDS_DECISION, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
+import { DEFAULT_NOTIFY, NEVER_OFF, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-4: what a publishing session sends its topic, through one paced queue (docs/telegram.md#events-out-tg-4).
@@ -215,6 +215,13 @@ export class Publisher {
     this.push({ ring: true, run: () => (this.modeOf("lead-reply") === "off" ? Promise.resolve() : this.sendReply(markdown)) });
   }
 
+  /** MA-14: a budget warning (80 % or 100 % of a period's limit): as the `budget` kind says, never off. */
+  budget(text: string): void {
+    this.push({ ring: true, run: async () => {
+      await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
+    } });
+  }
+
   /** One silent line (a flock event). */
   /**
    * One silent line (a flock event). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
@@ -247,7 +254,7 @@ export class Publisher {
     } catch (error) {
       logLine(this.o.dir, `notify settings unreadable (${kind}): ${(error as Error).message}; the default goes`);
     }
-    return mode === "off" && NEEDS_DECISION.has(kind) ? "silent" : mode;
+    return mode === "off" && NEVER_OFF.has(kind) ? "silent" : mode;
   }
 
   /** TG-6: an event line shown with its full text (`full`), or back to its one line; its buttons follow. */

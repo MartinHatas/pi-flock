@@ -84,6 +84,8 @@ export const telegramOut = {
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
   reply: (markdown: string) => out()?.reply(markdown),
   event: (text: string, child?: string, extras?: EventExtras) => out()?.event(text, child, extras),
+  /** MA-14: a budget warning (rings as the `budget` kind says; never off). */
+  budget: (text: string) => out()?.budget(text),
   /** TG-6: the session's state in its topic's name (publishing only; throttled there). */
   topicState: (state: string) => (process.env.PI_SUBAGENT_SESSION ? undefined : topicSession?.setState(state)),
   /** TG-7: the flock may have changed: the Mini App's snapshot goes to the relay (publishing and configured only; throttled there). */

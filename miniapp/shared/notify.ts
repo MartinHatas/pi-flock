@@ -4,13 +4,17 @@
  * Shared: the relay checks an action's shape here; Pi checks its values (the time zone, approval and gate never off).
  */
 
-export const NOTIFY_KINDS = ["child-question", "lead-question", "approval", "gate", "lead-reply", "events"] as const;
+export const NOTIFY_KINDS = ["child-question", "lead-question", "approval", "gate", "lead-reply", "events", "budget"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 /** `ring` (a sound), `silent` (no sound), `off` (not sent to Telegram; the app still shows it). */
 export const NOTIFY_MODES = ["ring", "silent", "off"] as const;
 export type NotifyMode = (typeof NOTIFY_MODES)[number];
 /** A decision is needed: ring or silent, never off. */
 export const NEEDS_DECISION: ReadonlySet<NotifyKind> = new Set(["approval", "gate"]);
+/** Never off, and why: a decision is needed (approval, gate), or MA-14's budget warning must reach you. */
+export const NEVER_OFF: ReadonlyMap<NotifyKind, string> = new Map([
+  ["approval", "needs a decision"], ["gate", "needs a decision"], ["budget", "must reach you"],
+] as Array<[NotifyKind, string]>);
 /** `HH:MM` (24 h) local to `tz` (IANA); a window may cross midnight; start and end differ. */
 export type QuietHours = { start: string; end: string; tz: string };
 export type NotifySettings = { kinds: Record<NotifyKind, NotifyMode>; quiet: QuietHours | null };
@@ -19,7 +23,7 @@ export type NotifyChange = { type: NotifyKind; mode: NotifyMode } | { quiet: Qui
 export const NOTIFY_ENTRY = "flock-notify";
 
 export const DEFAULT_NOTIFY: NotifySettings = {
-  kinds: { "child-question": "ring", "lead-question": "ring", approval: "ring", gate: "ring", "lead-reply": "ring", events: "silent" },
+  kinds: { "child-question": "ring", "lead-question": "ring", approval: "ring", gate: "ring", "lead-reply": "ring", events: "silent", budget: "ring" },
   quiet: null,
 };
 
@@ -77,7 +81,7 @@ export function notifyChangeProblem(change: NotifyChange): string | undefined {
   }
   if (!has(NOTIFY_KINDS, change.type)) return `unknown kind: ${String(change.type).slice(0, 40)}`;
   if (!has(NOTIFY_MODES, change.mode)) return `unknown mode: ${String(change.mode).slice(0, 20)}`;
-  return change.mode === "off" && NEEDS_DECISION.has(change.type) ? `${change.type} needs a decision: ring or silent, never off` : undefined;
+  return change.mode === "off" && NEVER_OFF.has(change.type) ? `${change.type} ${NEVER_OFF.get(change.type)}: ring or silent, never off` : undefined;
 }
 
 /** The settings with one change (checked first: notifyChangeProblem). */
@@ -106,7 +110,7 @@ export function parseNotify(data: unknown): NotifySettings | undefined {
   const saved = isObject(data.kinds) ? data.kinds : {};
   for (const kind of NOTIFY_KINDS) {
     const mode = saved[kind];
-    if (has(NOTIFY_MODES, mode) && !(mode === "off" && NEEDS_DECISION.has(kind))) kinds[kind] = mode;
+    if (has(NOTIFY_MODES, mode) && !(mode === "off" && NEVER_OFF.has(kind))) kinds[kind] = mode;
   }
   const quiet = isObject(data.quiet) && notifyChangeProblem({ quiet: data.quiet as QuietHours }) === undefined
     ? { start: data.quiet.start as string, end: data.quiet.end as string, tz: data.quiet.tz as string } : null;

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-14): cost and usage. The snapshot's `cost` (Pi's own accounting: the `usage.cost.total` it records, summed as its footer does, for the lead and each child session still on disk, today and this week in the operator's zone; unpriced models show as unknown, never guessed) feeds a Usage card on the Children segment and today's total on the Sessions list. A budget per session (config `flock.telegram.miniApp.budget: {daily?, weekly?}`, or the app's Settings › Budget: new action `budget`, audited as a setting) rings once at 80 % and once at 100 % per period (new MA-12 kind `budget`, never off) and shows a banner. Redeploy the relay.
+
 ## [0.17.1] - 2026-12-15
 
 - Mini App: the session screen is an app shell. The header and segments stay at the top and the compose bar at the bottom, so the controls are always in reach; the Lead opens at its newest message, the other segments at their top, each keeping its place for the visit (and the session its last segment). Scrolled up, a new reply shows **↓ N new messages** instead of jumping; **⤒ Earlier** goes to the top; Load earlier keeps the first bubble in place; a focused field stays clear of the bars when the keyboard opens. Feed, Settings and Remote actions keep their title row at the top. Redeploy the relay (web).
