@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-15
+
 - Mini App (rv-60): budget warnings are also checked when a solo lead's turn settles, when the budget changes, when a child's costs come in and when publishing starts; a warning is kept as sent only once Telegram took it (unsent ones stay due). A fork's copied usage is its parent's, not the fork's. A DST change that skips midnight starts the day at the change. Costing is cheap when asked often: 15-minute buckets with cached totals, the lead read only when Pi's entry count moves, children's files caught up in chunks off the panel's path. Today's and the week's unpriced flags are separate. The relay lists only finite totals.
 - Mini App (MA-14): cost and usage. The snapshot's `cost` (Pi's own accounting: the `usage.cost.total` it records, summed as its footer does, for the lead and each child session still on disk, today and this week in the operator's zone; unpriced models show as unknown, never guessed) feeds a Usage card on the Children segment and today's total on the Sessions list. A budget per session (config `flock.telegram.miniApp.budget: {daily?, weekly?}`, or the app's Settings › Budget: new action `budget`, audited as a setting) rings once at 80 % and once at 100 % per period (new MA-12 kind `budget`, never off) and shows a banner. Redeploy the relay.
 
