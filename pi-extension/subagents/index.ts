@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { approvePane, dialogsSettled, setDialogTap } from "./approval.ts";
 import { lastAssistantText } from "./child-report.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -41,6 +41,7 @@ import {
 
 import {
   closedChildren,
+  nameRegistryPath,
   readNameRegistry,
   readSubagentLoadout,
   registerNameOrThrow,
@@ -148,7 +149,7 @@ import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { BUDGET_ENTRY, BUDGET_MAX, periodStarts, type Budget, type BudgetAlert, type BudgetChange, type SnapshotCost } from "../../miniapp/shared/cost.ts";
-import { BudgetAlerts, buildCost, entryCosts, SessionFileCosts, type CostItem } from "./cost.ts";
+import { BudgetAlerts, buildCost, LeadCosts, ringBudget, SessionFileCosts, type LeadSession } from "./cost.ts";
 import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
@@ -230,7 +231,11 @@ function liveChildCwds(): string[] {
 }
 
 /** Entrypoint seam for tests; every other helper is imported from its own module. */
-export const __test__ = { liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot };
+export const __test__ = {
+  /** rv-60: the budget's check and its Telegram send. */
+  checkBudget: (ctx: ExtensionContext) => checkBudget(ctx), costFor: (ctx: ExtensionContext) => costFor(ctx), childCostsIdle: () => childCosts.idle(), childCosts: () => childCosts,
+  setBudgetSend: (send: typeof budgetSend) => { budgetSend = send; },
+  liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
 function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {
@@ -326,56 +331,94 @@ const budgetText = (budget: Budget) => `daily ${budget.daily ? usd(budget.daily)
 let budgetCache: { session: string; change: BudgetChange } | undefined;
 const BUDGET_ALERT_ENTRY = "flock-budget-alert";
 /** The budget's warnings of this session (what was sent is kept in the session: a reload doesn't ring again). */
-let budgetAlerts: BudgetAlerts | undefined;
+let budgetAlerts: { session: string; alerts: BudgetAlerts } | undefined;
 const alertText = (alert: BudgetAlert, title: string) => {
   const when = alert.period === "daily" ? "today's" : "this week's";
   return alert.level === 100 ? `🛑 Budget: ${when} ${usd(alert.limit)} is spent (${usd(alert.spent)}) · ${title}` : `💸 Budget: 80 % of ${when} ${usd(alert.limit)} spent (${usd(alert.spent)}) · ${title}`;
 };
-/** MA-14: crossing 80 % or 100 % of a limit rings once per period (MA-12 kind `budget`, never off); the TUI hears it too. */
-function checkBudget(ctx: ExtensionContext): void {
-  if (process.env.PI_SUBAGENT_SESSION) return;
+/** rv-60: how a warning goes to Telegram (a promise of whether it went; undefined while nothing publishes). Tests replace it. */
+let budgetSend: (text: string) => Promise<boolean> | undefined = (text) => telegramOut.budget(text);
+/** Warnings the TUI was shown in this process (a warning not sent yet is due again: the TUI hears it once). */
+const budgetNoticed = new Set<string>();
+/**
+ * MA-14: crossing 80 % or 100 % of a limit rings once per period (MA-12 kind `budget`, never off); the TUI hears it too.
+ * rv-60: checked with the panel's tick, when the lead's turn settles, when the budget changes, when a child's costs come
+ * in and when publishing starts; a warning counts as sent only once Telegram took it.
+ */
+function checkBudget(ctx: ExtensionContext): Promise<void> {
+  if (process.env.PI_SUBAGENT_SESSION) return Promise.resolve();
   const budget = effectiveBudget(budgetChange(ctx));
-  if (!budget.daily && !budget.weekly) return;
+  if (!budget.daily && !budget.weekly) return Promise.resolve();
   const sessionId = ctx.sessionManager.getSessionId?.();
-  if (!sessionId) return;
-  budgetAlerts ??= new BudgetAlerts(
-    sessionHistory(ctx).flatMap((entry) => (entry?.type === "custom" && entry.customType === BUDGET_ALERT_ENTRY && entry.data?.session === sessionId && typeof entry.data.key === "string" ? [entry.data.key] : [])),
-    (key) => live.pi?.appendEntry(BUDGET_ALERT_ENTRY, { v: 1, session: sessionId, key }),
-  );
+  if (!sessionId) return Promise.resolve();
+  if (budgetAlerts?.session !== sessionId) budgetAlerts = {
+    session: sessionId,
+    alerts: new BudgetAlerts(sessionHistory(ctx).flatMap((entry) => (entry?.type === "custom" && entry.customType === BUDGET_ALERT_ENTRY && entry.data?.session === sessionId && typeof entry.data.key === "string" ? [entry.data.key] : []))),
+  };
   const now = Date.now();
   const cost = costFor(ctx, now);
   const title = topicTitle(readGoal(ctx)?.ticket, ctx.cwd ?? process.cwd());
-  for (const alert of budgetAlerts.check(cost, periodStarts(now, cost.tz))) {
-    const text = alertText(alert, title);
-    telegramOut.budget(text);
-    ctx.ui.notify(text, "warning");
-  }
+  return ringBudget(budgetAlerts.alerts, cost, periodStarts(now, cost.tz), {
+    text: (alert) => alertText(alert, title),
+    send: (text) => budgetSend(text),
+    persist: (key) => live.pi?.appendEntry(BUDGET_ALERT_ENTRY, { v: 1, session: sessionId, key }),
+    notice: (text, key) => {
+      if (budgetNoticed.has(`${sessionId}|${key}`)) return;
+      budgetNoticed.add(`${sessionId}|${key}`);
+      ctx.ui.notify(text, "warning");
+    },
+  });
 }
 function budgetChange(ctx: ExtensionContext): BudgetChange {
   const session = ctx.sessionManager.getSessionId?.() ?? "";
   if (budgetCache?.session !== session) budgetCache = { session, change: savedBudget(sessionHistory(ctx), ctx.sessionManager.getSessionId?.()) };
   return budgetCache.change;
 }
-/** Children's session files, read as they grow; the lead's items, again only when its session moved on. */
-const childCosts = new SessionFileCosts();
-let leadCosts: { key: string; items: CostItem[] } | undefined;
+/**
+ * Children's session files, caught up off the caller's path (a closed one's once); new costs in: the budget and the
+ * snapshot follow. The lead's ledger, from the entries appended since the last look.
+ */
+const childCosts = new SessionFileCosts({
+  changed: () => {
+    if (live.ctx) void checkBudget(live.ctx).catch(() => {});
+    telegramOut.snapshot();
+  },
+});
+const leadCosts = new LeadCosts();
 /** The zone "today" and "week" are in: MA-12's quiet-hours zone, else the system's. */
 const operatorZone = (ctx: ExtensionContext) => notifySettings(ctx).quiet?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+/** rv-60: the registry's children with session files, read again only when the file changed. */
+let registryFiles: { path: string; stamp: string; files: Array<[string, string]> } | undefined;
+function closedChildFiles(sessionDir: string, sessionId: string): Array<[string, string]> {
+  const dir = getArtifactDir(sessionDir, sessionId);
+  const path = nameRegistryPath(dir);
+  let stamp = "none";
+  try {
+    const stat = statSync(path);
+    stamp = `${stat.mtimeMs}|${stat.size}`;
+  } catch {}
+  if (registryFiles?.path === path && registryFiles.stamp === stamp) return registryFiles.files;
+  const files = Object.entries(readNameRegistry(dir)).flatMap(([name, entry]) => (typeof entry.sessionFile === "string" ? [[name, entry.sessionFile] as [string, string]] : []));
+  registryFiles = { path, stamp, files };
+  return files;
+}
+/** rv-60: the lead's context %, asked again only when its session moved on (Pi's count of entries). */
+let contextCache: { key: string; pct?: number } | undefined;
 function costFor(ctx: ExtensionContext, now = Date.now()): SnapshotCost {
   const session = ctx.sessionManager;
-  const key = `${session.getSessionId?.()}|${session.getLeafId?.()}|${(session.getEntries?.() ?? session.getBranch()).length}`;
-  if (leadCosts?.key !== key) leadCosts = { key, items: entryCosts(sessionHistory(ctx)) };
+  const lead = leadCosts.update(session as LeadSession);
+  const contextKey = `${session.getSessionId?.()}|${(session as LeadSession).getEntryCount?.() ?? Math.random()}`;
+  if (contextCache?.key !== contextKey) contextCache = { key: contextKey, pct: piInfo(ctx).contextPct };
   // Running children (gate reviewers too: they cost), then the closed ones whose session files are still there.
-  const files = new Map<string, string>();
-  for (const child of runningSubagents.values()) if (child.sessionFile && !files.has(child.name)) files.set(child.name, child.sessionFile);
+  const children = new Map<string, { file: string; running: boolean }>();
+  for (const child of runningSubagents.values()) if (child.sessionFile && !children.has(child.name)) children.set(child.name, { file: child.sessionFile, running: true });
   const sessionDir = session.getSessionDir?.();
   const sessionId = session.getSessionId?.();
-  if (sessionDir && sessionId) for (const [name, entry] of Object.entries(readNameRegistry(getArtifactDir(sessionDir, sessionId)))) if (!files.has(name) && typeof entry.sessionFile === "string") files.set(name, entry.sessionFile);
-  const contextPct = piInfo(ctx).contextPct;
+  if (sessionDir && sessionId) for (const [name, file] of closedChildFiles(sessionDir, sessionId)) if (!children.has(name)) children.set(name, { file, running: false });
+  const contextPct = contextCache.pct;
   return buildCost({
-    lead: leadCosts.items, now, tz: operatorZone(ctx), budget: effectiveBudget(budgetChange(ctx)), ...(contextPct !== undefined ? { contextPct } : {}),
-    // shortcut: every closed child of the session is read (its file, once, then as it grows); cap the list if sessions get huge.
-    children: [...files].map(([name, file]) => ({ name, items: childCosts.items(file) })),
+    lead, now, tz: operatorZone(ctx), budget: effectiveBudget(budgetChange(ctx)), ...(contextPct !== undefined ? { contextPct } : {}),
+    children: [...children].map(([name, { file, running }]) => ({ name, ledger: childCosts.ledger(file, running) })),
   });
 }
 
@@ -571,12 +614,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // MA-14: the budget, with the panel's tick (a child's turn costs too).
     if (live.ctx) {
       try {
-        checkBudget(live.ctx);
+        void checkBudget(live.ctx).catch(() => {});
       } catch {} // a ctx from before /reload throws: the next tick has the new one
     }
     return (telegramState = telegramIndicator());
   };
-  onTelegramChange(() => updateWidget());
+  onTelegramChange(() => {
+    updateWidget();
+    // rv-60: publishing (again): a warning not sent before goes now.
+    if (live.ctx) void checkBudget(live.ctx).catch(() => {});
+  });
   // TG-4: the lead's flock events, launch approvals, review decisions and turn-end replies go to its topic while it
   // publishes (telegramOut does nothing otherwise, and nothing in a child pane).
   if (!process.env.PI_SUBAGENT_SESSION) {
@@ -607,6 +654,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     pi.on("agent_end", (event) => { reply = lastAssistantText((event as { messages?: any[] }).messages) || undefined; });
     pi.on("agent_settled", () => {
       if (reply) telegramOut.reply(reply);
+      // rv-60: a solo lead has no panel tick: its turn's cost is checked as it settles.
+      if (live.ctx) void checkBudget(live.ctx).catch(() => {});
       reply = undefined;
       // MA-1: the reply reaches the Mini App's Lead segment now, not at the next keepalive.
       telegramOut.snapshot();
@@ -696,7 +745,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // MA-14: likewise the budget, its alerts, and the lead's costs.
     budgetCache = undefined;
     budgetAlerts = undefined;
-    leadCosts = undefined;
     // DX-1: the feed's events and the seen marks, from this branch, before reconnects send anything.
     loadEvents(ctx.sessionManager.getBranch());
     // Handoffs belong to the session that sent them; their files are read again for this one.
@@ -1931,6 +1979,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       pi.appendEntry(BUDGET_ENTRY, { v: 1, session: ctx.sessionManager.getSessionId?.(), ...change });
       budgetCache = { session: ctx.sessionManager.getSessionId?.() ?? "", change: next };
       ctx.ui.notify(`↪ from the Mini App: budget ${budgetText(after)}`, "info");
+      // rv-60: a limit set below what is spent warns now.
+      void checkBudget(ctx).catch(() => {});
       return { status: "done", message: `✓ budget: ${budgetText(after)}` };
     },
     // MA-12: what rings on Telegram: checked (never trust the relay), saved in the session, applied at the next send.

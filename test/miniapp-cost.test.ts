@@ -11,7 +11,7 @@ import { describe, it } from "node:test";
 import { actionOf, actionProblem, type QueuedAction } from "../miniapp/shared/snapshot.ts";
 import { budgetAlert, budgetLevel, periodStarts, type SnapshotCost } from "../miniapp/shared/cost.ts";
 import { DEFAULT_NOTIFY, notifyChangeProblem, parseNotify } from "../miniapp/shared/notify.ts";
-import { BudgetAlerts, buildCost, costRow, entryCosts, SessionFileCosts } from "../pi-extension/subagents/cost.ts";
+import { BudgetAlerts, buildCost, costRow, entryCosts, ringBudget, SessionFileCosts } from "../pi-extension/subagents/cost.ts";
 import { runAction, type ActionHost } from "../pi-extension/telegram/miniapp-actions.ts";
 import type { RemoteActions } from "../pi-extension/telegram/consumer.ts";
 import type { AuditInput } from "../pi-extension/telegram/remote-audit.ts";
@@ -59,27 +59,31 @@ describe("MA-14: today and this week in the operator's zone", () => {
     const row = costRow(entryCosts(entries), starts);
     assert.deepEqual(row, { today: 0.85, week: 2.6 });
     const unpriced = costRow(entryCosts([...entries, assistant(Date.parse("2026-12-16T08:40:00Z"), undefined)]), starts);
-    assert.deepEqual(unpriced, { today: 0.85, week: 2.6, unpriced: true });
-    assert.deepEqual(costRow(entryCosts([assistant(Date.parse("2026-12-16T08:40:00Z"), 0)]), starts), { today: 0, week: 0, unpriced: true }, "tokens at $0: no price known");
+    assert.deepEqual(unpriced, { today: 0.85, week: 2.6, unpriced: true, unpricedToday: true });
+    assert.deepEqual(costRow(entryCosts([assistant(Date.parse("2026-12-16T08:40:00Z"), 0)]), starts), { today: 0, week: 0, unpriced: true, unpricedToday: true }, "tokens at $0: no price known");
     assert.deepEqual(costRow(entryCosts([assistant(Date.parse("2026-12-10T08:40:00Z"), undefined)]), starts), { today: 0, week: 0 }, "unpriced last week: not this week's");
   });
 
-  it("a child's session file read as it grows (only the new lines); closed ones count while their file exists", () => {
+  it("a child's session file read as it grows (only the new lines); closed ones count while their file exists", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ma14-"));
     try {
       const file = join(dir, "api.jsonl");
       const now = Date.parse("2026-12-16T09:00:00Z");
       writeFileSync(file, `${JSON.stringify({ type: "session", id: "x" })}\n${JSON.stringify(assistant(now - 60_000, 0.2))}\n`);
       const files = new SessionFileCosts();
-      assert.equal(files.items(file).length, 1);
+      const starts = periodStarts(now, PRAGUE);
+      const today = async () => { files.ledger(file); await files.idle(); return files.ledger(file).row(starts).today; };
+      assert.equal(await today(), 0.2);
       appendFileSync(file, `${JSON.stringify(assistant(now - 30_000, 0.3))}\n{"type":"message","mess`);
-      assert.equal(files.items(file).length, 2, "a partial line waits");
+      assert.equal(await today(), 0.5, "a partial line waits");
       appendFileSync(file, `age":{"role":"assistant","content":[],"usage":{"input":1,"cost":{"total":0.5}},"timestamp":${now}},"timestamp":"${new Date(now).toISOString()}"}\n`);
-      assert.equal(files.items(file).length, 3);
-      assert.deepEqual(files.items(join(dir, "gone.jsonl")), [], "no file: nothing");
+      assert.equal(await today(), 1);
+      files.ledger(join(dir, "gone.jsonl"));
+      await files.idle();
+      assert.deepEqual(files.ledger(join(dir, "gone.jsonl")).row(starts), { today: 0, week: 0 }, "no file: nothing");
       const cost = buildCost({
         lead: entryCosts([assistant(now - 1_000, 1)]), contextPct: 42, now, tz: PRAGUE,
-        children: [{ name: "api", items: files.items(file) }, { name: "db", items: [] }, { name: "web", items: entryCosts([assistant(now - 2_000, 2)]) }],
+        children: [{ name: "api", ledger: files.ledger(file) }, { name: "db", items: [] }, { name: "web", items: entryCosts([assistant(now - 2_000, 2)]) }],
         budget: { daily: 5 },
       });
       assert.deepEqual(cost.lead, { today: 1, week: 1, contextPct: 42 });
@@ -107,22 +111,27 @@ describe("MA-14: the budget", () => {
     assert.equal(budgetAlert({ today: 1, week: 1 }, {}), undefined);
   });
 
-  it("80 % and 100 % ring once each per period; a jump past both sends the 100 % only; a new day starts over", () => {
+  it("80 % and 100 % ring once each per period; a jump past both sends the 100 % only; a new day starts over", async () => {
     const fired: string[] = [];
-    const alerts = new BudgetAlerts([], (key) => void fired.push(key));
+    const alerts = new BudgetAlerts([]);
+    const sent: string[] = [];
+    const ring = async (cost: SnapshotCost, starts: ReturnType<typeof periodStarts>) => {
+      const before = sent.length;
+      await ringBudget(alerts, cost, starts, { text: (alert) => `${alert.period}:${alert.level}`, send: async (text) => (sent.push(text), true), persist: (key) => void fired.push(key) });
+      return sent.slice(before).map((text) => text.split(":"));
+    };
     const cost = (today: number, week: number): SnapshotCost => ({ lead: { today, week }, children: [], total: { today, week }, currency: "USD", tz: "UTC", budget: { daily: 10, weekly: 100 } });
     const day1 = periodStarts(Date.parse("2026-12-16T09:00:00Z"), "UTC");
-    assert.deepEqual(alerts.check(cost(5, 5), day1), []);
-    assert.deepEqual(alerts.check(cost(8.5, 8.5), day1).map((alert) => [alert.period, alert.level]), [["daily", 80]]);
-    assert.deepEqual(alerts.check(cost(9, 9), day1), [], "once");
-    assert.deepEqual(alerts.check(cost(10.5, 10.5), day1).map((alert) => [alert.period, alert.level]), [["daily", 100]]);
-    assert.deepEqual(alerts.check(cost(12, 12), day1), []);
+    assert.deepEqual(await ring(cost(5, 5), day1), []);
+    assert.deepEqual(await ring(cost(8.5, 8.5), day1), [["daily", "80"]]);
+    assert.deepEqual(await ring(cost(9, 9), day1), [], "once");
+    assert.deepEqual(await ring(cost(10.5, 10.5), day1), [["daily", "100"]]);
+    assert.deepEqual(await ring(cost(12, 12), day1), []);
     const day2 = periodStarts(Date.parse("2026-12-17T09:00:00Z"), "UTC");
-    assert.deepEqual(alerts.check(cost(11, 85), day2).map((alert) => [alert.period, alert.level]), [["daily", 100], ["weekly", 80]], "a jump past both: 100 % only");
+    assert.deepEqual(await ring(cost(11, 85), day2), [["daily", "100"], ["weekly", "80"]], "a jump past both: 100 % only");
     assert.deepEqual(fired, ["daily:2026-12-16:80", "daily:2026-12-16:100", "daily:2026-12-17:80", "daily:2026-12-17:100", "weekly:2026-12-14:80"]);
     // What was fired is kept (a session entry): a reload doesn't ring again.
-    const again = new BudgetAlerts(fired, () => assert.fail("rang again"));
-    assert.deepEqual(again.check(cost(11, 85), day2), []);
+    assert.deepEqual(new BudgetAlerts(fired).due(cost(11, 85), day2), []);
   });
 
   it("MA-12: a new kind `budget`, ring by default, never off", () => {
@@ -204,7 +213,7 @@ describe("MA-14: the app", () => {
   const cost: SnapshotCost = {
     lead: { today: 1.2, week: 6.5, contextPct: 42 }, currency: "USD", tz: PRAGUE,
     children: [{ name: "api", today: 0.8, week: 4 }, { name: "web", today: 0.004, week: 2, unpriced: true }, { name: "db", today: 0, week: 0 }],
-    total: { today: 2.004, week: 12.5, unpriced: true }, budget: { daily: 2.5, weekly: 50 }, alert: { period: "daily", level: 80, spent: 2.004, limit: 2.5 },
+    total: { today: 2.004, week: 12.5, unpriced: true, unpricedToday: true }, budget: { daily: 2.5, weekly: 50 }, alert: { period: "daily", level: 80, spent: 2.004, limit: 2.5 },
   };
 
   it("money: cents, under a cent, unknown", () => {

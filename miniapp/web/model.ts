@@ -999,9 +999,10 @@ export function usageView(cost: SnapshotCost | undefined): UsageView | undefined
   const rows = [{ name: "Lead", ...cost.lead, lead: true as const }, ...cost.children];
   const max = Math.max(0, ...rows.map((row) => row.week));
   return {
-    today: formatUsd(cost.total.today, !!cost.total.unpriced), week: formatUsd(cost.total.week, !!cost.total.unpriced),
+    // rv-60: each period its own unpriced flag (yesterday's unpriced turn doesn't make today unknown).
+    today: formatUsd(cost.total.today, !!cost.total.unpricedToday), week: formatUsd(cost.total.week, !!cost.total.unpriced),
     rows: rows.map((row) => ({
-      name: row.name, today: formatUsd(row.today, !!row.unpriced), week: formatUsd(row.week, !!row.unpriced), pct: max ? Math.round((row.week / max) * 100) : 0,
+      name: row.name, today: formatUsd(row.today, !!row.unpricedToday), week: formatUsd(row.week, !!row.unpriced), pct: max ? Math.round((row.week / max) * 100) : 0,
       ...("lead" in row && row.lead ? { lead: true as const } : {}),
     })),
     ...(cost.total.unpriced ? { note: "Some turns used a model with no price in Pi: counted as unknown, never guessed." } : {}),

@@ -6,8 +6,11 @@
  * action's shape here; the app formats with it.
  */
 
-/** Today and this week, in USD; `unpriced`: this week had usage without a price (the amounts are a floor). */
-export type CostRow = { today: number; week: number; unpriced?: true };
+/**
+ * Today and this week, in USD; `unpriced`: this week had usage without a price (its amount is a floor); rv-60
+ * `unpricedToday`: today had (today's amount is a floor).
+ */
+export type CostRow = { today: number; week: number; unpriced?: true; unpricedToday?: true };
 export type Budget = { daily?: number; weekly?: number };
 /** The app's change: a limit (a positive number), none (null), or as it is (absent). */
 export type BudgetChange = { daily?: number | null; weekly?: number | null };
@@ -51,23 +54,41 @@ export function periodStarts(now: number, tz: string): { day: number; week: numb
   };
 }
 
+/** One formatter per zone (making one costs far more than using it). */
+const formatters = new Map<string, Intl.DateTimeFormat>();
 function localParts(at: number, tz: string) {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(at));
+  let format = formatters.get(tz);
+  if (!format) formatters.set(tz, (format = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23" })));
+  const parts = format.formatToParts(new Date(at));
   const part = (type: string) => Number(parts.find((item) => item.type === type)?.value ?? 0);
-  return { y: part("year"), m: part("month"), d: part("day"), h: part("hour") % 24, min: part("minute"), s: part("second") };
+  return { y: part("year"), m: part("month"), d: part("day") };
 }
 const localDate = (at: number, tz: string) => localParts(at, tz);
-/** The zone's offset at `at` (local wall clock minus UTC), in ms. */
-const offsetAt = (at: number, tz: string) => {
+/** A local date as a number that orders as dates do. */
+const dateNumber = (at: number, tz: string) => {
   const p = localParts(at, tz);
-  return Date.UTC(p.y, p.m - 1, p.d, p.h, p.min, p.s) - Math.floor(at / 1000) * 1000;
+  return Date.UTC(p.y, p.m - 1, p.d);
 };
-/** The instant of local midnight of that date (the offset of that moment: DST days too). */
+const midnights = new Map<string, number>();
+/**
+ * rv-60: the first instant of that local date: its midnight, or, where a DST change skips midnight (America/Havana,
+ * 2026-03-08: 00:00 → 01:00), the change itself. Found by bisection (to the second) over the 52 h it can be in; cached.
+ */
 function midnight(y: number, m: number, d: number, tz: string): number {
-  const wall = Date.UTC(y, m - 1, d);
-  let at = wall - offsetAt(wall, tz);
-  at = wall - offsetAt(at, tz);
-  return at;
+  const key = `${tz}|${y}-${m}-${d}`;
+  const known = midnights.get(key);
+  if (known !== undefined) return known;
+  const target = Date.UTC(y, m - 1, d);
+  let lo = target - 26 * 3_600_000;
+  let hi = target + 26 * 3_600_000;
+  while (hi - lo > 1000) {
+    const mid = Math.floor((lo + hi) / 2000) * 1000;
+    if (dateNumber(mid, tz) >= target) hi = mid;
+    else lo = mid;
+  }
+  if (midnights.size > 256) midnights.clear();
+  midnights.set(key, hi);
+  return hi;
 }
 
 /** 0, 80 or 100: how much of `limit` is spent. */
