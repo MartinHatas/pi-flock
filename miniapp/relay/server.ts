@@ -219,7 +219,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const summary = (id: string, stored: Stored, at: number): SessionSummary => ({
     sessionId: id, title: stored.snapshot.title, updatedAt: stored.snapshot.updatedAt, online: at - stored.receivedAt <= ONLINE_MS,
     needsYou: stored.snapshot.needsYou.length, counts: snapshotCounts(stored.snapshot), unread: stored.snapshot.unread,
-    ...(stored.snapshot.cost ? { cost: { today: stored.snapshot.cost.total.today, week: stored.snapshot.cost.total.week } } : {}), ...stamp(stored, at),
+    // MA-14: the total, when the snapshot has a well-formed one (never trusted to be there).
+    ...(typeof stored.snapshot.cost?.total?.today === "number" && typeof stored.snapshot.cost.total.week === "number" ? { cost: { today: stored.snapshot.cost.total.today, week: stored.snapshot.cost.total.week } } : {}), ...stamp(stored, at),
   });
 
   const sweep = () => {
