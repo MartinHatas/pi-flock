@@ -1,4 +1,5 @@
-import { NEEDS_DECISION, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
+import type { SnapshotCost } from "../shared/cost.ts";
+import { NEVER_OFF, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
 import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, type ChildActivity, type PaneArtifact, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
@@ -73,7 +74,7 @@ export const humanId = (id: string) => id.replace(/^wo-(\d+)$/, "order $1").repl
 
 export const stateOf = (state: string): { emoji: string; tone: Tone } => CHILD_STATES[state as ChildState] ?? { emoji: "•", tone: "ready" };
 
-export type SessionCard = { id: string; title: string; online: boolean; needsYou: number; unread: number; updated: string; counts: Array<{ emoji: string; n: number; label: string }> };
+export type SessionCard = { id: string; title: string; online: boolean; needsYou: number; unread: number; cost?: string; updated: string; counts: Array<{ emoji: string; n: number; label: string }> };
 
 /** Sessions that need you first, then online ones, then the newest. */
 export function sessionCards(list: SessionSummary[], now: number): SessionCard[] {
@@ -86,6 +87,8 @@ export function sessionCards(list: SessionSummary[], now: number): SessionCard[]
       needsYou: row.needsYou,
       // MA-13: the TUI's unread children (0 from a relay before it).
       unread: row.unread ?? 0,
+      // MA-14: today's total (none from an older Pi or relay).
+      ...(row.cost ? { cost: `${formatUsd(row.cost.today)} today` } : {}),
       updated: ago(row.updatedAt, now),
       counts: ([["🦆", row.counts.working, "working"], ["❓", row.counts.asking, "asking"], ["📨", row.counts.reported, "reported"], ["🏁", row.counts.done, "done"], ["🍳", row.counts.failed, "failed"]] as const)
         .filter(([, n]) => n > 0).map(([emoji, n, label]) => ({ emoji, n, label })),
@@ -925,6 +928,7 @@ const NOTIFY_TEXT: Record<NotifyKind, { label: string; hint: string; plural: str
   gate: { label: "Review gate", hint: "Done work waits for review, skip or the lead.", plural: "review-gate decisions" },
   "lead-reply": { label: "The lead's reply", hint: "The lead's answer at the end of a turn.", plural: "the lead's replies" },
   events: { label: "Flock events", hint: "One line per launch, report, close.", plural: "flock events" },
+  budget: { label: "Budget warnings", hint: "80 % and 100 % of a daily or weekly budget, once each.", plural: "budget warnings" },
 };
 export const NOTIFY_MODE_LABEL: Record<NotifyMode, string> = { ring: "🔔 ring", silent: "🔕 silent", off: "off" };
 export type NotifyRow = { type: NotifyKind; label: string; hint: string; mode: NotifyMode; options: Array<{ mode: NotifyMode; label: string; disabled?: string }> };
@@ -936,7 +940,7 @@ export function notifyView(snapshot: Pick<Snapshot, "notify" | "accepting" | "sw
   return {
     rows: NOTIFY_KINDS.map((type) => ({
       type, label: NOTIFY_TEXT[type].label, hint: NOTIFY_TEXT[type].hint, mode: notify.kinds[type],
-      options: NOTIFY_MODES.map((mode) => ({ mode, label: NOTIFY_MODE_LABEL[mode], ...(mode === "off" && NEEDS_DECISION.has(type) ? { disabled: "needs a decision: ring or silent" } : {}) })),
+      options: NOTIFY_MODES.map((mode) => ({ mode, label: NOTIFY_MODE_LABEL[mode], ...(mode === "off" && NEVER_OFF.has(type) ? { disabled: `${NEVER_OFF.get(type)}: ring or silent` } : {}) })),
     })),
     quiet: notify.quiet,
     ...(takesActions(snapshot) ? {} : { disabled: PUBLISHING_OFF }),
@@ -974,6 +978,48 @@ export function syncQuietInputs(inputs: Iterable<QuietInput>, shownFor: (id: str
 }
 /** What was asked, for the pending line: `events off`, `quiet hours 22:00–07:30`, `quiet hours off`. */
 export const notifySaid = (change: NotifyChange) => ("quiet" in change ? `quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end}` : "off"}` : `${change.type} ${change.mode}`);
+
+// ── MA-14: cost and usage (the snapshot's `cost`: Pi's own accounting) ──
+
+/**
+ * Dollars as the app shows them: cents, `<$0.01` for less, `unknown` when nothing was priced, `≥ $x` when some usage had
+ * no price (`unpriced`: the amount is a floor).
+ */
+export function formatUsd(value: number, unpriced = false): string {
+  if (unpriced && value === 0) return "unknown";
+  if (value > 0 && value < 0.005) return "<$0.01";
+  const text = `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return unpriced ? `≥ ${text}` : text;
+}
+export type UsageRow = { name: string; today: string; week: string; pct: number; lead?: true };
+export type UsageView = { today: string; week: string; rows: UsageRow[]; note?: string; contextPct?: number };
+/** The Usage card: today and this week, the lead and its children by cost (a bar each, relative to the costliest). */
+export function usageView(cost: SnapshotCost | undefined): UsageView | undefined {
+  if (!cost) return undefined;
+  const rows = [{ name: "Lead", ...cost.lead, lead: true as const }, ...cost.children];
+  const max = Math.max(0, ...rows.map((row) => row.week));
+  return {
+    // rv-60: each period its own unpriced flag (yesterday's unpriced turn doesn't make today unknown).
+    today: formatUsd(cost.total.today, !!cost.total.unpricedToday), week: formatUsd(cost.total.week, !!cost.total.unpriced),
+    rows: rows.map((row) => ({
+      name: row.name, today: formatUsd(row.today, !!row.unpricedToday), week: formatUsd(row.week, !!row.unpriced), pct: max ? Math.round((row.week / max) * 100) : 0,
+      ...("lead" in row && row.lead ? { lead: true as const } : {}),
+    })),
+    ...(cost.total.unpriced ? { note: "Some turns used a model with no price in Pi: counted as unknown, never guessed." } : {}),
+    ...(cost.lead.contextPct !== undefined ? { contextPct: cost.lead.contextPct } : {}),
+  };
+}
+/** The budget banner: 80 % warns, 100 % is over. */
+export function budgetBanner(cost: SnapshotCost | undefined): { tone: "warn" | "over"; text: string } | undefined {
+  const alert = cost?.alert;
+  if (!alert) return undefined;
+  const when = alert.period === "daily" ? "today's" : "this week's";
+  return alert.level === 100
+    ? { tone: "over", text: `🛑 Over ${when} budget: ${formatUsd(alert.spent)} of ${formatUsd(alert.limit)}` }
+    : { tone: "warn", text: `⚠️ 80 % of ${when} budget: ${formatUsd(alert.spent)} of ${formatUsd(alert.limit)}` };
+}
+/** Settings › Budget: the limits as Pi applies them, as the fields show them (empty: none). */
+export const budgetView = (cost: SnapshotCost | undefined) => ({ daily: cost?.budget?.daily !== undefined ? String(cost.budget.daily) : "", weekly: cost?.budget?.weekly !== undefined ? String(cost.budget.weekly) : "" });
 
 // ── MA-10: the goal's controls (the snapshot's goal; changed through the lead's /fl goal) ──
 

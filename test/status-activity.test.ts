@@ -35,6 +35,7 @@ describe("status.ts", () => {
       reviewMaxRounds: 1,
       telegramBaseUrl: "https://api.telegram.org",
       telegramMiniAppPeek: true,
+      telegramMiniAppBudget: {},
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
     });
@@ -130,6 +131,7 @@ describe("status.ts", () => {
       reviewMaxRounds: 1,
       telegramBaseUrl: "https://api.telegram.org",
       telegramMiniAppPeek: true,
+      telegramMiniAppBudget: {},
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
     });
@@ -151,8 +153,10 @@ describe("status.ts", () => {
         reviewMaxRounds: 1,
         telegramBaseUrl: "https://api.telegram.org",
       telegramMiniAppPeek: true,
+      telegramMiniAppBudget: {},
       telegramBaseUrl: "https://api.telegram.org",
       telegramMiniAppPeek: true,
+      telegramMiniAppBudget: {},
         flockDefaults: FLOCK_DEFAULTS,
         childBashTimeoutSec: 7200,
       });

@@ -137,7 +137,7 @@ button.card:active, .row:active { transform: scale(0.985); }
 
 .session-card { padding-right: 40px; min-height: 64px; }
 .session-card.has-needs { box-shadow: inset 3px 0 0 var(--question), var(--shadow); }
-.card-top { display: flex; align-items: center; gap: 8px; }
+.card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-title { font-weight: 600; font-size: 17px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 2px; font-size: 14px; color: var(--sub); }
 .card-foot { font-size: 13px; color: var(--hint); }
@@ -628,3 +628,27 @@ ol.md-list { list-style: decimal; }
 .row.unread .name { font-weight: 700; }
 .pill-unread { background: var(--accent-soft); color: var(--accent); }
 .mark-seen { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 0 10px; }
+
+/* MA-14: cost and usage */
+.card-cost { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+.banner-over { background: var(--failed-bg, rgba(255, 59, 48, 0.12)); color: var(--failed); font-weight: 600; }
+.usage { margin-top: 12px; }
+.usage-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.usage-head h2 { margin: 0; }
+.usage-totals { display: flex; gap: 12px; font-size: 14px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.usage-totals b { color: var(--text); font-size: 17px; }
+.usage-rows { display: grid; gap: 8px; }
+.usage-row { display: grid; grid-template-columns: minmax(0, 7.5em) 1fr auto; align-items: center; gap: 10px; font-size: 14px; }
+.usage-row.lead .usage-name { font-weight: 600; }
+.usage-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-bar { height: 6px; border-radius: 3px; background: var(--ready-bg); overflow: hidden; }
+.usage-bar > i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent); }
+.usage-amounts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-foot { margin-top: 10px; font-size: 13px; }
+.budget-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+.budget-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--hint); }
+.budget-input { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 16px; }
+.budget-input .field { flex: 1; min-width: 0; }
+@media (max-width: 340px) {
+  .usage-row { grid-template-columns: minmax(0, 5.5em) 1fr auto; font-size: 13px; }
+}

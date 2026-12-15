@@ -4,6 +4,7 @@ import { ACTIVITY_LINE_MAX, type ChildActivity, FEED_MAX, RECENT_MAX, RECENT_TEX
 import { parseReportFields } from "./child-report.ts";
 import type { LaunchOptions } from "../../miniapp/shared/launch.ts";
 import type { NotifySettings } from "../../miniapp/shared/notify.ts";
+import type { SnapshotCost } from "../../miniapp/shared/cost.ts";
 import type { FlockEvent } from "./events.ts";
 import type { Goal } from "./goal.ts";
 import { childRows, sortWidgetRows, worktreeMerged } from "./panel.ts";
@@ -80,6 +81,8 @@ export type SnapshotInput = {
   peek?: boolean;
   /** MA-12: what rings on Telegram for this session (shared/notify.ts). */
   notify?: NotifySettings;
+  /** MA-14: the session's cost (cost.ts buildCost). */
+  cost?: SnapshotCost;
 };
 
 /**
@@ -117,6 +120,8 @@ export function activityTail(raw: string | undefined, secrets: readonly string[]
 export const checkSeen = (criterion: string) => scrub(criterion).slice(0, 80);
 
 /** The Snapshot, built at `now` cut to SNAPSHOT_CLOCK_MS (its `updatedAt`), at most SNAPSHOT_MAX_BYTES. */
+/** MA-14: the cost card's children at most (by this week's cost). */
+export const COST_CHILDREN_MAX = 40;
 export function buildSnapshot(input: SnapshotInput): Snapshot {
   const now = Math.floor(input.now / SNAPSHOT_CLOCK_MS) * SNAPSHOT_CLOCK_MS;
   const text = (value: string, max?: number) => scrub(value, input.secrets, max);
@@ -204,6 +209,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     ...(input.actions && input.launch ? { launch: input.launch } : {}),
     // MA-11: Peek may be asked for (flock on, actions on, not switched off).
     ...(input.actions && input.peek ? { peek: true as const } : {}),
+    // MA-14: names as everywhere (plain, redacted); at most COST_CHILDREN_MAX children, the costliest (the total has all).
+    ...(input.cost ? { cost: { ...input.cost, children: input.cost.children.slice(0, COST_CHILDREN_MAX).map((child) => ({ ...child, name: text(child.name, 80) })) } } : {}),
     ...(input.notify ? { notify: { kinds: { ...input.notify.kinds }, quiet: input.notify.quiet ? { ...input.notify.quiet } : null } } : {}),
     // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).
     ...(input.pi ? { pi: {

@@ -248,6 +248,7 @@ What the table above rings is the default; each session can change it from the M
 | `gate` | a review-gate decision | ring | no: ring or silent |
 | `lead-reply` | the lead's reply at the end of a turn (and its `reply.md`) | ring | yes |
 | `events` | every other flock event line | silent | yes |
+| `budget` | MA-14: a budget warning (80 % and 100 % of a daily or weekly limit, once each per period) | ring | no: ring or silent |
 
 - **ring:** `disable_notification: false`; **silent:** `true`; **off:** not sent at all (the Mini App still shows it). The mode is read when a message goes: one queued as ring goes silent if it changed meanwhile, and one turned off meanwhile doesn't go (a child question goes later if its kind is turned back on while it is open).
 - **Quiet hours** `{ start, end, tz }` (`HH:MM`, IANA zone): inside them a ring goes silent. The zone's wall clock decides (DST included); a window may cross midnight; `end` is not in it.

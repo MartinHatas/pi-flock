@@ -5,7 +5,7 @@ import { logLine, readJson, writePrivate } from "./files.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
-import { DEFAULT_NOTIFY, NEEDS_DECISION, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
+import { DEFAULT_NOTIFY, NEVER_OFF, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-4: what a publishing session sends its topic, through one paced queue (docs/telegram.md#events-out-tg-4).
@@ -56,7 +56,8 @@ export const DIFF_LABEL = "🧾 diff";
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
-type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<void> };
+/** rv-60 `drop`: told when it leaves the queue without running (off, stop). */
+type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<void>; drop?: () => void };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
@@ -215,6 +216,25 @@ export class Publisher {
     this.push({ ring: true, run: () => (this.modeOf("lead-reply") === "off" ? Promise.resolve() : this.sendReply(markdown)) });
   }
 
+  /**
+   * MA-14: a budget warning (80 % or 100 % of a period's limit): as the `budget` kind says, never off. rv-60: whether it
+   * reached Telegram (false: failed, or dropped by off or a stop), so an unsent warning isn't taken for sent.
+   */
+  budget(text: string): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      this.push({ ring: true, drop: () => resolve(false), run: async () => {
+        try {
+          await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
+          resolve(true);
+        } catch (error) {
+          resolve(false);
+          throw error;
+        }
+      } });
+    });
+  }
+
   /** One silent line (a flock event). */
   /**
    * One silent line (a flock event). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
@@ -247,7 +267,7 @@ export class Publisher {
     } catch (error) {
       logLine(this.o.dir, `notify settings unreadable (${kind}): ${(error as Error).message}; the default goes`);
     }
-    return mode === "off" && NEEDS_DECISION.has(kind) ? "silent" : mode;
+    return mode === "off" && NEVER_OFF.has(kind) ? "silent" : mode;
   }
 
   /** TG-6: an event line shown with its full text (`full`), or back to its one line; its buttons follow. */
@@ -309,6 +329,7 @@ export class Publisher {
    * stay: they are owed whether publishing is on or off (rv-33).
    */
   clear(): void {
+    for (const item of this.queue) if (item.edit === undefined) item.drop?.();
     this.queue = this.queue.filter((item) => item.edit !== undefined);
     for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
   }
@@ -316,6 +337,7 @@ export class Publisher {
   /** For good (reload, switch, a changed pairing): nothing more is sent; a send already on its way still records itself. */
   stop(): void {
     this.stopped = true;
+    for (const item of this.queue) item.drop?.();
     this.queue = [];
     for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
     this.wake?.();
@@ -472,7 +494,7 @@ export class Publisher {
   }
 
   private push(item: Item): void {
-    if (this.stopped) return;
+    if (this.stopped) return item.drop?.();
     this.queue.push(item);
     const over = this.queue.length - this.max;
     if (over > 0) {
@@ -500,7 +522,10 @@ export class Publisher {
           };
         });
         const item = this.queue.shift();
-        if (!item || this.stopped) break;
+        if (!item || this.stopped) {
+          item?.drop?.();
+          break;
+        }
         try {
           await item.run();
           this.o.onOk();

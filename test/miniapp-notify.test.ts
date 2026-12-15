@@ -258,7 +258,7 @@ describe("MA-12: the app's view-model", () => {
   it("a row per kind with ring/silent/off; off disabled for approval and gate (why); unknown on an older Pi", () => {
     const view = notifyView(withNotify({ ...DEFAULT_NOTIFY, kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" } }))!;
     assert.deepEqual(view.rows.map((row) => [row.type, row.mode]), [
-      ["child-question", "ring"], ["lead-question", "ring"], ["approval", "ring"], ["gate", "ring"], ["lead-reply", "ring"], ["events", "off"],
+      ["child-question", "ring"], ["lead-question", "ring"], ["approval", "ring"], ["gate", "ring"], ["lead-reply", "ring"], ["events", "off"], ["budget", "ring"],
     ]);
     const approval = view.rows.find((row) => row.type === "approval")!;
     assert.deepEqual(approval.options.map((option) => [option.mode, option.disabled]), [["ring", undefined], ["silent", undefined], ["off", "needs a decision: ring or silent"]]);

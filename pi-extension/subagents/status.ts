@@ -37,6 +37,8 @@ export interface StatusConfig {
   telegramMiniAppLaunchProfiles?: string[];
   /** MA-11: `flock.telegram.miniApp.peek`: the app may Peek at a child's pane (on by default). */
   telegramMiniAppPeek: boolean;
+  /** MA-14: `flock.telegram.miniApp.budget`: a daily and/or weekly limit in USD (each session; the app may change its own). */
+  telegramMiniAppBudget: { daily?: number; weekly?: number };
   /** CH-1: `flock.defaults.childBashTimeoutSec`: the timeout (s) a child's shell call without one gets; 0 is off. */
   childBashTimeoutSec: number;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
@@ -191,6 +193,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   let telegramMiniAppUrl: string | undefined;
   let telegramMiniAppLaunchProfiles: string[] | undefined;
   let telegramMiniAppPeek = true;
+  let telegramMiniAppBudget: { daily?: number; weekly?: number } = {};
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
@@ -225,7 +228,17 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     // TG-7: the relay's URL only; its secret lives in the Keychain or the environment.
     if (telegram.miniApp !== undefined) {
       const miniApp = requireObject(telegram.miniApp, source, "flock.telegram.miniApp");
-      rejectUnsupportedKeys(miniApp, ["url", "launchProfiles", "peek"], source, "flock.telegram.miniApp");
+      rejectUnsupportedKeys(miniApp, ["url", "launchProfiles", "peek", "budget"], source, "flock.telegram.miniApp");
+      if (miniApp.budget !== undefined) {
+        const budget = requireObject(miniApp.budget, source, "flock.telegram.miniApp.budget");
+        rejectUnsupportedKeys(budget, ["daily", "weekly"], source, "flock.telegram.miniApp.budget");
+        for (const period of ["daily", "weekly"] as const) {
+          const value = budget[period];
+          if (value === undefined) continue;
+          if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1_000_000) invalidStatusConfig(source, `flock.telegram.miniApp.budget.${period} must be a positive number (USD)`);
+          telegramMiniAppBudget = { ...telegramMiniAppBudget, [period]: value };
+        }
+      }
       if (miniApp.peek !== undefined) {
         if (typeof miniApp.peek !== "boolean") invalidStatusConfig(source, "flock.telegram.miniApp.peek must be true or false");
         telegramMiniAppPeek = miniApp.peek as boolean;
@@ -263,6 +276,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     ...(telegramMiniAppUrl ? { telegramMiniAppUrl } : {}),
     ...(telegramMiniAppLaunchProfiles ? { telegramMiniAppLaunchProfiles } : {}),
     telegramMiniAppPeek,
+    telegramMiniAppBudget,
     childBashTimeoutSec,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),

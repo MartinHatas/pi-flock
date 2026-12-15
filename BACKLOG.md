@@ -275,7 +275,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-11 | Live child activity: the current tool line with its duration, plus `Peek` at the last ~60 pane lines | done (314e57b) | M, Next; Peek is an on-request artifact (M3) |
 | MA-12 | Notification settings: ring / silent / off per kind, quiet hours with a time zone | done (5d85a48) | M, Next; stored on Pi, applied by the TG-4 publisher |
 | MA-13 | Unread synced with the TUI: opening a child marks it seen everywhere; mark all seen | done (ecb99d1) | S, Next |
-| MA-14 | Cost and usage per session and child, today and this week, with a budget warning that rings | todo | Later |
+| MA-14 | Cost and usage per session and child, today and this week, with a budget warning that rings | review | Later |
 | MA-15 | Opens instantly: the last snapshot cached in DeviceStorage, shown in under 300 ms, then refreshed | todo | Later |
 | MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | todo | Later |
 | MA-17 | Search and filters across the Feed and reports, with saved filters | todo | Later |
