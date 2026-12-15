@@ -512,8 +512,8 @@ const actions = new ActionClient({
   onChange: (key, before, now) => {
     // rv-53: a launch request's completion is kept here, whatever screen is up (the action goes 6 s after it settles).
     launchTracks.result(key, now.status);
-    // MA-16: a prune request's too.
-    pruneTracks.result(key, now.status);
+    // MA-16: a prune's action id (its receipt names it).
+    pruneTracks.result(key, now.id);
     // MA-7: the last action's round-trip, from its first send to done (Pi ran it and said so).
     if (now.status === "sending" && !sentAt.has(now.id)) sentAt.set(now.id, Date.now());
     if (now.status === "done" && before !== "done" && sentAt.has(now.id)) {
@@ -1488,12 +1488,12 @@ function worktreesScreen(route: Extract<Route, { view: "worktrees" }>): HTMLElem
     header(`Worktrees · ${title}`, `${count} worktree${count === 1 ? "" : "s"} · ${view.prunable} prunable`),
     (networkBanner(route.id) ?? offlineBanner(route.id))!,
     view.prunable ? h("div", { class: "prune-all", "data-key": "prune-all" },
-      h("button", { class: "btn btn-primary", "data-act": "prune-request", "data-id": route.id, disabled: !!blocked, "data-key": "btn" }, `Ask the lead to prune ${view.prunable} merged, clean worktree${view.prunable === 1 ? "" : "s"}`),
-      h("p", { class: "hint", "data-key": "hint" }, blocked ?? "It removes each worktree and its branch with flock's prune (never forced); your approval rules apply in the lead.")) : null,
+      h("button", { class: "btn btn-primary", "data-act": "prune-request", "data-id": route.id, disabled: !!blocked, "data-key": "btn" }, `Prune ${view.prunable} worktree${view.prunable === 1 ? "" : "s"}`),
+      h("p", { class: "hint", "data-key": "hint" }, blocked ?? "Pi removes each one and its branch with flock's prune (never forced), checking each again first: any that changed is skipped.")) : null,
     tracks.length ? h("div", { class: "stack prune-tracks", "data-key": "tracks" }, tracks.map((track) => h("section", { class: "card prune-track", "data-key": track.key },
-      h("p", { class: "launch-track-title" }, `🧹 Prune request · ${track.keys.length} worktree${track.keys.length === 1 ? "" : "s"}`),
+      h("p", { class: "launch-track-title" }, `🧹 Prune · ${track.keys.length} worktree${track.keys.length === 1 ? "" : "s"}`),
       actions.tracked.has(track.key) ? pendingLine(track.key) : null,
-      track.follow ? h("div", { class: `outcome ${track.follow === "pruned ✓" ? "outcome-ok" : "outcome-busy"}`, role: "status", "data-key": "follow" }, track.follow === "waiting" ? "Sent to the lead: waiting for it to prune them." : track.follow) : null))) : null,
+      track.follow ? h("div", { class: `outcome ${track.tone === "ok" ? "outcome-ok" : track.tone === "partial" ? "outcome-busy" : "outcome-error"}`, role: "status", "data-key": "follow" }, track.follow) : null))) : null,
     count ? null : emptyState("🌿", "No flock worktrees", "Children with worktree: true leave theirs here until they're pruned."),
     ...view.groups.map((group) => h("section", { class: "card worktrees", "aria-label": `Worktrees of ${group.repo}`, "data-key": `repo-${group.repo}` },
       h("h2", {}, group.repo),
@@ -1503,11 +1503,11 @@ function worktreesScreen(route: Extract<Route, { view: "worktrees" }>): HTMLElem
           h("p", { class: "hint worktree-branch" }, `⎇ ${row.branch}`, row.child ? [" · ", h("button", { class: "link", "data-act": "open-child", "data-id": route.id, "data-child": row.child }, row.child)] : null),
           h("span", { class: "chips" }, row.chips.map((chip) => pill(chip, chip === "prunable" ? "pill-ok" : chip === "merged" || chip === "clean" ? "pill-dim" : "pill-warn"))),
           row.reason ? h("p", { class: "hint worktree-reason" }, row.reason) : null),
-        row.prunable ? h("button", { class: "chip-btn", "data-act": "prune-request", "data-id": route.id, "data-key-ref": row.key, disabled: !!blocked, "aria-label": `Ask the lead to prune ${row.path}` }, "Prune") : null))))),
+        row.prunable ? h("button", { class: "chip-btn", "data-act": "prune-request", "data-id": route.id, "data-key-ref": row.key, disabled: !!blocked, "aria-label": `Prune ${row.path}` }, "Prune") : null))))),
     actions.tracked.has(key) && !tracks.length ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null,
   ].filter(Boolean) as HTMLElement[];
 }
-/** All prunable ones, or the one tapped: the guard first (MA-6: risky), then the request to the lead. */
+/** All prunable ones, or the one tapped: the guard first (MA-6: risky), then exactly their keys (rv-62), Pi prunes them. */
 async function requestPrune(id: string, one?: string): Promise<void> {
   const snapshot = state.sessions.get(id)?.data;
   const rows = (snapshot?.worktrees ?? []).filter((row) => row.prunable && (!one || row.key === one));
@@ -1516,7 +1516,8 @@ async function requestPrune(id: string, one?: string): Promise<void> {
   if (!(await guard("prune", texts.confirm, texts.reason))) return;
   const key = `${id}:prune`;
   pruneTracks.add(id, { key, keys: rows.map((row) => row.key), at: Date.now() });
-  await act(key, id, { kind: "prune-request", ...(one ? { keys: [one] } : {}) }, texts.reason.toLowerCase(), undefined, texts);
+  // rv-62: the confirmed keys, always: what the operator saw is what Pi prunes (never "whatever is prunable then").
+  await act(key, id, { kind: "prune-request", keys: rows.map((row) => row.key) }, texts.reason.toLowerCase(), undefined, texts);
 }
 
 function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: string; worktrees?: string } = {}) {

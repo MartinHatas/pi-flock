@@ -11,7 +11,8 @@ import {
   until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
+import { TMUX_TIMEOUT } from "../pi-extension/subagents/tmux-timeout.ts";
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -20,6 +21,12 @@ import * as paletteModule from "../pi-extension/subagents/palette.ts";
 import { queueInboxMessage, formatInboxMessage, isOrderText, ORCHESTRATOR_MARKER } from "../pi-extension/subagents/child-inbox.ts";
 import { childPhase, createBorderSpinner } from "../pi-extension/subagents/child-phase.ts";
 import { reportSaysDone, workOrderGoal, shouldAutoExitOnAgentEnd, findLatestAssistantError, runningChildrenCount } from "../pi-extension/subagents/child-report.ts";
+
+// A loaded machine starts the fake tmux's shell slowly: no tmux call of these tests may be given up on (a pane's phase
+// read or write that timed out was a missing log line); what the tests wait for is the call or the card, not a clock.
+const tmuxTimeouts = { ...TMUX_TIMEOUT };
+before(() => void Object.assign(TMUX_TIMEOUT, { callMs: 600_000, writeMs: 600_000 }));
+after(() => void Object.assign(TMUX_TIMEOUT, tmuxTimeouts));
 
 describe("subagent-done.ts", () => {
   describe("shouldAutoExitOnAgentEnd", () => {

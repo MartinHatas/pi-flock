@@ -1065,8 +1065,8 @@ export function worktreesView(snapshot: Pick<Snapshot, "worktrees">): WorktreeVi
 }
 /** The prune confirm: how many, which (as many as fit), and that it deletes; within Telegram's 256. */
 export function pruneConfirmText(rows: ReadonlyArray<{ path: string; branch: string }>, session: string): string {
-  const head = `Ask the lead to prune ${rows.length} worktree${rows.length === 1 ? "" : "s"} in ${session.length > 60 ? `${session.slice(0, 59)}…` : session}?`;
-  const tail = "It deletes the worktree and its branch; the lead skips any that changed.";
+  const head = `Prune ${rows.length} worktree${rows.length === 1 ? "" : "s"} in ${session.length > 60 ? `${session.slice(0, 59)}…` : session}?`;
+  const tail = "Each worktree and its branch are deleted (never forced); any that changed since is skipped.";
   let list = "";
   for (const [i, row] of rows.entries()) {
     const next = `${list ? `${list}, ` : ""}${row.path} (${row.branch})`;
@@ -1080,23 +1080,29 @@ export function pruneConfirmText(rows: ReadonlyArray<{ path: string; branch: str
   const text = `${head} ${list}\n\n${tail}`;
   return [...text].length <= 256 ? text : `${head}\n\n${tail}`;
 }
-/** A prune request's follow-up: sent (the action done), then pruned ✓ once its worktrees are gone from the snapshot. */
+/**
+ * A prune's follow-up, from Pi's receipt only (rv-62: a worktree missing from the list proves nothing: the list is
+ * capped, and a repo git can't read drops out): all removed, some (and why the others stayed), or none.
+ */
 export const PRUNE_TRACK_KEEP_MS = 30 * 60_000;
 export class PruneTracks {
-  private readonly bySession = new Map<string, Array<{ key: string; keys: string[]; at: number; sent: boolean }>>();
+  private readonly bySession = new Map<string, Array<{ key: string; keys: string[]; at: number; id?: string }>>();
   add(sessionId: string, track: { key: string; keys: string[]; at: number }): void {
-    this.bySession.set(sessionId, [...(this.bySession.get(sessionId) ?? []).filter((item) => item.key !== track.key && track.at - item.at < PRUNE_TRACK_KEEP_MS), { ...track, sent: false }]);
+    this.bySession.set(sessionId, [...(this.bySession.get(sessionId) ?? []).filter((item) => item.key !== track.key && track.at - item.at < PRUNE_TRACK_KEEP_MS), track]);
   }
-  result(key: string, status: string): void {
-    if (status !== "done") return;
-    for (const tracks of this.bySession.values()) for (const track of tracks) if (track.key === key) track.sent = true;
+  /** The action's id, once it is sent: its receipt names it. */
+  result(key: string, id: string): void {
+    for (const tracks of this.bySession.values()) for (const track of tracks) if (track.key === key) track.id = id;
   }
-  rows(sessionId: string, snapshot: Pick<Snapshot, "worktrees"> | undefined, now: number): Array<{ key: string; keys: string[]; follow?: string }> {
+  rows(sessionId: string, snapshot: Pick<Snapshot, "prunes"> | undefined, now: number): Array<{ key: string; keys: string[]; follow?: string; tone?: "ok" | "partial" | "none" }> {
     return (this.bySession.get(sessionId) ?? []).filter((track) => now - track.at < PRUNE_TRACK_KEEP_MS).map((track) => {
-      if (!track.sent) return { key: track.key, keys: track.keys };
-      const left = track.keys.filter((key) => snapshot?.worktrees?.some((row) => row.key === key)).length;
-      const gone = track.keys.length - left;
-      return { key: track.key, keys: track.keys, follow: !left ? "pruned ✓" : gone ? `partial: ${gone} of ${track.keys.length} pruned` : "waiting" };
+      const receipt = track.id ? snapshot?.prunes?.find((item) => item.id === track.id) : undefined;
+      if (!receipt) return { key: track.key, keys: track.keys };
+      const removed = receipt.removed.length;
+      const kept = receipt.skipped.map((item) => `${item.name || "a worktree"}: ${item.reason}`).join("; ");
+      if (removed === track.keys.length && !receipt.skipped.length) return { key: track.key, keys: track.keys, follow: `pruned ✓ ${receipt.removed.map((item) => item.name).join(", ")}`, tone: "ok" as const };
+      if (removed) return { key: track.key, keys: track.keys, follow: `pruned ${removed} of ${track.keys.length} · skipped ${kept}`, tone: "partial" as const };
+      return { key: track.key, keys: track.keys, follow: `nothing pruned · ${kept}`, tone: "none" as const };
     });
   }
 }

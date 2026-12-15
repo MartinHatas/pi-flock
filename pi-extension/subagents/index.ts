@@ -12,7 +12,7 @@ import type { RemoteActions } from "../telegram/consumer.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
-import { branchError, createIntentWorktree, flockWorktrees, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
+import { branchError, createIntentWorktree, flockWorktrees, flockWorktreesAsync, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteDefaultBranch, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -149,7 +149,7 @@ import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
 import { BUDGET_ENTRY, BUDGET_MAX, periodStarts, type Budget, type BudgetAlert, type BudgetChange, type SnapshotCost } from "../../miniapp/shared/cost.ts";
-import { pruneMessage, resolvePrune, snapshotWorktrees, WorktreeCache, worktreeRows } from "./miniapp-worktrees.ts";
+import { pruneConfirmed, WorktreeCache, worktreeRows } from "./miniapp-worktrees.ts";
 import type { FlockWorktree } from "./worktree.ts";
 import { BudgetAlerts, buildCost, LeadCosts, ringBudget, SessionFileCosts, type LeadSession } from "./cost.ts";
 import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
@@ -237,8 +237,8 @@ export const __test__ = {
   /** rv-60: the budget's check and its Telegram send. */
   checkBudget: (ctx: ExtensionContext) => checkBudget(ctx), costFor: (ctx: ExtensionContext) => costFor(ctx), childCostsIdle: () => childCosts.idle(), childCosts: () => childCosts,
   setBudgetSend: (send: typeof budgetSend) => { budgetSend = send; },
-  /** MA-16: the worktrees the session's list is made of (instead of git). */
-  setWorktrees: (list: (() => FlockWorktree[]) | undefined) => { worktreesOverride = list; },
+  /** MA-16: the worktrees the session's list is made of (instead of the scan). */
+  setWorktrees: (list: (() => FlockWorktree[] | Promise<FlockWorktree[]>) | undefined) => { worktreesOverride = list; },
   liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
@@ -427,7 +427,9 @@ function costFor(ctx: ExtensionContext, now = Date.now()): SnapshotCost {
 }
 
 /** MA-16: tests replace git's list. */
-let worktreesOverride: (() => FlockWorktree[]) | undefined;
+let worktreesOverride: (() => FlockWorktree[] | Promise<FlockWorktree[]>) | undefined;
+/** MA-16 rv-62: the receipts of the app's last prunes (at most 5), for the snapshot. */
+let pruneReceipts: import("../../miniapp/shared/snapshot.ts").PruneReceipt[] = [];
 
 /** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
 const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
@@ -713,6 +715,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       cost: costFor(ctx),
       // MA-16: the cached list (never git on this path).
       worktrees: miniAppWorktrees?.(ctx) ?? [],
+      prunes: pruneReceipts,
       // rv-53: only where the lead can launch (flock on).
       ...(telegramRemote && isOrchestrating() ? { launch: launchBlock(launchChoices(ctx)) } : {}),
       // rv-47: the door's own (the relay secret, the bot token, from wherever they were read), before any cut.
@@ -1579,16 +1582,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
    */
   let worktreeOwners: Array<{ name: string; cwd: string }> = [];
   const worktreeCache = new WorktreeCache({
-    compute: () => {
+    // rv-62: async (git never blocks the event loop) and strict (a repo git can't read, or a failed pane check, fails
+    // the scan: a prune is never checked against less than everything).
+    compute: async () => {
       const ctx = live.ctx;
       if (worktreesOverride) return worktreesOverride();
       if (!ctx) return [];
       worktreeOwners = childOwners(ctx);
-      return flockWorktrees(childCwds(ctx), liveChildCwds());
+      return flockWorktreesAsync(childCwds(ctx), liveChildCwds(), { strict: true });
     },
     changed: () => telegramOut.snapshot(),
   });
-  miniAppWorktrees = (ctx) => snapshotWorktrees(worktreeRows(worktreeCache.list(), ctx.sessionManager.getSessionId?.() ?? "", worktreeOwners));
+  miniAppWorktrees = (ctx) => worktreeRows(worktreeCache.list(), ctx.sessionManager.getSessionId?.() ?? "", worktreeOwners);
   const flockHost: FlockHost = {
     state: (ctx) => {
       const now = Date.now();
@@ -1909,18 +1914,19 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     },
     // MA-8: the app asks the lead to launch a child: checked against this session's own lists, then the operator's
     // message to the lead (marked as from the app, as a steer); the lead decides and calls `subagent` itself.
-    // MA-16: the app asks the lead to prune worktrees: resolved against the list as it is now (git, once), from this
-    // session's keys only; the lead prunes (its approval rules), never the app.
-    pruneRequest: (keys) => {
+    // MA-16 rv-62: the operator's confirmed worktrees, pruned by Pi through the TUI's own checked prune (flockHost.
+    // pruneWorktree: merged, clean, ignored files, a child in it, its branch, all again at removal; never forced), each
+    // found by its key (session, real path, branch) in a fresh, complete scan; a failed scan prunes nothing. No lead.
+    prune: async (keys, actionId) => {
       const scope = ctx.sessionManager.getSessionId?.() ?? "";
-      const resolved = resolvePrune(keys, worktreeRows(worktreeCache.fresh(), scope, worktreeOwners));
-      if ("error" in resolved) return { error: resolved.error };
-      const { text, display } = pruneMessage(resolved.rows);
-      pi.appendEntry(MESSAGE_SOURCE_ENTRY, { ...sourceMarker(text, "miniapp"), display });
-      pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
-      ctx.ui.notify(`↪ from the Mini App → lead: prune request (${resolved.rows.length} worktree${resolved.rows.length === 1 ? "" : "s"})`, "info");
+      const result = await pruneConfirmed(keys, () => worktreeCache.fresh(), scope, (worktree) => flockHost.pruneWorktree(ctx, worktree));
       worktreeCache.invalidate();
-      return { count: resolved.rows.length };
+      if ("error" in result) return { error: result.error };
+      const { removed, skipped } = result.receipt;
+      pruneReceipts = [...pruneReceipts, { id: actionId, at: Date.now(), removed, skipped }].slice(-5);
+      ctx.ui.notify(`↪ from the Mini App: pruned ${removed.length} worktree${removed.length === 1 ? "" : "s"}${removed.length ? ` (${removed.map((item) => item.name).join(", ")})` : ""}${skipped.length ? `, skipped ${skipped.length}` : ""}`, "info");
+      telegramOut.snapshot();
+      return { receipt: result.receipt };
     },
     launchRequest: (request) => {
       // rv-53: only a lead that can launch (flock on: its subagent tool).

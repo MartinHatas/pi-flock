@@ -30,6 +30,7 @@ import {
   type ReportStatus,
 } from "./reports.ts";
 import { focusLeadPane, paneBadge, readChildReviewMark, readChildStepMark, readLeadEmoji, ringBell, setChildEmojiMark } from "./tmux.ts";
+import { TMUX_TIMEOUT } from "./tmux-timeout.ts";
 import { emojiOn, setEmoji } from "./flair.ts";
 import { askInPane } from "./question-dialog.ts";
 import { PALETTE, reducedMotion, type ReportedStep, type ReviewPhase } from "./palette.ts";
@@ -87,7 +88,7 @@ export default function (pi: ExtensionAPI) {
     if (!pane || publishedPhase === published) return;
     publishedPhase = published;
     try {
-      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState, ";", "set-option", "-p", "-t", pane, "pane-border-style", `fg=${PALETTE[goalState].tmux}`, ";", "set-option", "-p", ...(unmerged ? ["-t", pane, "@pi-child-unmerged", "1"] : ["-u", "-t", pane, "@pi-child-unmerged"])], { stdio: "ignore", timeout: 2000 });
+      execFileSync("tmux", ["set-option", "-p", "-t", pane, "@pi-child-phase", goalState, ";", "set-option", "-p", "-t", pane, "pane-border-style", `fg=${PALETTE[goalState].tmux}`, ";", "set-option", "-p", ...(unmerged ? ["-t", pane, "@pi-child-unmerged", "1"] : ["-u", "-t", pane, "@pi-child-unmerged"])], { stdio: "ignore", timeout: TMUX_TIMEOUT.callMs });
     } catch {
       // Best effort: the pane may be gone or tmux unavailable.
     }
@@ -117,7 +118,7 @@ export default function (pi: ExtensionAPI) {
     const pane = process.env.TMUX_PANE;
     if (pane && Date.now() - focusCheckedAt >= 2000) {
       focusCheckedAt = Date.now();
-      execFile("tmux", ["display-message", "-p", "-t", pane, "#{pane_active}#{window_active}"], { timeout: 2000 }, (error, stdout) => {
+      execFile("tmux", ["display-message", "-p", "-t", pane, "#{pane_active}#{window_active}"], { timeout: TMUX_TIMEOUT.callMs }, (error, stdout) => {
         focused = !error && String(stdout).trim() === "11";
       });
     }
@@ -300,7 +301,7 @@ export default function (pi: ExtensionAPI) {
     const pane = process.env.TMUX_PANE;
     if (pane && !agentStarted && goalState === "ready") {
       try {
-        const previous = readPhase(execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim());
+        const previous = readPhase(execFileSync("tmux", ["show-options", "-pqv", "-t", pane, "@pi-child-phase"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: TMUX_TIMEOUT.callMs }).trim());
         if (previous === "done" || previous === "reported") {
           // An old pane's `review` is published again as `reported`.
           goalState = previous;

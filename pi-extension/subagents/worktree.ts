@@ -45,8 +45,8 @@ export function branchError(branch: string, cwd: string | undefined, pattern?: R
   if (format.status !== 0 || format.stdout.trim() !== branch) return `"${branch}" is not a valid Git branch name.`;
   if (pattern && !pattern.test(branch)) return `"${branch}" does not match the configured worktrees.branchPattern ${pattern.source}.`;
   if (!cwd) return undefined;
-  let entries: ReturnType<typeof worktreeEntries>;
-  try { entries = worktreeEntries(cwd); }
+  let entries: Array<{ path: string; branch?: string }>;
+  try { entries = runScanSync(worktreeEntriesG(cwd)); }
   catch (error) { return `Could not read the branches of ${cwd}: ${String((error as { stderr?: string }).stderr || (error as Error).message).trim()}`; }
   const holder = entries.find((entry) => entry.branch === branch);
   if (holder) return `Branch ${branch} is already checked out in ${holder.path}.`;
@@ -122,9 +122,60 @@ export async function isWorktreeMerged(cwd: string, sourceCwd: string, git: GitR
   }
 }
 
+// ── The flock worktree scan, once: each git call is yielded, so one code path runs synchronously (the TUI tab, the
+// prune's re-check) or asynchronously with timeouts (MA-16 rv-62: the Mini App's refresh, off Pi's event loop). ──
+/** A git call: its stdout (throws when it fails), or with `ok`, whether it succeeded. */
+type GitCall = { cwd: string; args: string[]; ok?: true };
+type GitScan<T> = Generator<GitCall, T, string | boolean>;
+function* gitOutG(cwd: string, ...args: string[]): GitScan<string> {
+  return (yield { cwd, args }) as string;
+}
+function* gitOkG(cwd: string, ...args: string[]): GitScan<boolean> {
+  return (yield { cwd, args, ok: true }) as boolean;
+}
+/** Runs a scan with blocking git calls. */
+export function runScanSync<T>(scan: GitScan<T>): T {
+  let step = scan.next();
+  while (!step.done) {
+    const call = step.value;
+    let value: string | boolean;
+    try {
+      value = call.ok ? gitOk(call.cwd, ...call.args) : gitOut(call.cwd, ...call.args);
+    } catch (error) {
+      step = scan.throw(error);
+      continue;
+    }
+    step = scan.next(value);
+  }
+  return step.value;
+}
+/** rv-62: how long one git call of an async scan may take. */
+export const GIT_SCAN_TIMEOUT_MS = 10_000;
+/** Runs a scan with async git calls (each with a timeout): the event loop stays free. */
+export async function runScanAsync<T>(scan: GitScan<T>, timeoutMs = GIT_SCAN_TIMEOUT_MS): Promise<T> {
+  let step = scan.next();
+  while (!step.done) {
+    const call = step.value;
+    let value: string | boolean;
+    try {
+      const out = await execFileAsync("git", ["-C", call.cwd, ...call.args], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
+      value = call.ok ? true : out.stdout.trim();
+    } catch (error) {
+      // A check that failed is a no (as gitOk); one that timed out is no answer: the scan fails.
+      if (call.ok && !(error as { killed?: boolean }).killed) value = false;
+      else {
+        step = scan.throw(error);
+        continue;
+      }
+    }
+    step = scan.next(value);
+  }
+  return step.value;
+}
+
 /** The repo's worktrees from `git worktree list`; the main checkout comes first. */
-function worktreeEntries(cwd: string): Array<{ path: string; branch?: string }> {
-  return gitOut(cwd, "worktree", "list", "--porcelain", "-z").split("\0\0").filter((record) => record.replace(/\0/g, "")).map((record) => {
+function* worktreeEntriesG(cwd: string): GitScan<Array<{ path: string; branch?: string }>> {
+  return (yield* gitOutG(cwd, "worktree", "list", "--porcelain", "-z")).split("\0\0").filter((record) => record.replace(/\0/g, "")).map((record) => {
     const fields = record.split("\0");
     return {
       path: fields.find((field) => field.startsWith("worktree "))?.slice("worktree ".length) ?? "",
@@ -137,10 +188,10 @@ function worktreeEntries(cwd: string): Array<{ path: string; branch?: string }> 
  * Why removing the worktree would lose files, or undefined when it is clean. `git worktree remove` deletes ignored files
  * without `--force`, so they count too; only a `node_modules` symlink is exempt (the prune unlinks it, leaving its target).
  */
-function dirtyReason(path: string): string | undefined {
+function* dirtyReasonG(path: string): GitScan<string | undefined> {
   const reasons = new Set<string>();
   try {
-    for (const line of gitOut(path, "status", "--porcelain", "--ignored", "--untracked-files=normal").split("\n")) {
+    for (const line of (yield* gitOutG(path, "status", "--porcelain", "--ignored", "--untracked-files=normal")).split("\n")) {
       if (!line) continue;
       const code = line.slice(0, 2);
       // A directory is listed with a trailing slash; a symlink never is.
@@ -156,9 +207,9 @@ function dirtyReason(path: string): string | undefined {
   return reasons.size ? [...reasons].join(", ") : undefined;
 }
 
-function inspectWorktree(root: string, target: string, path: string, branch: string, liveCwds: readonly string[]): FlockWorktree {
-  const dirty = dirtyReason(path);
-  const merged = gitOk(root, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
+function* inspectWorktreeG(root: string, target: string, path: string, branch: string, liveCwds: readonly string[]): GitScan<FlockWorktree> {
+  const dirty = yield* dirtyReasonG(path);
+  const merged = yield* gitOkG(root, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
   const live = liveCwds.some((cwd) => inside(canonicalDir(cwd), path));
   return { path, branch, root, target, merged, dirty, live };
 }
@@ -185,32 +236,46 @@ const ownsBranch = (path: string, branch: string) => branch.startsWith("pi-inten
 const isFlockEntry = (root: string, { path, branch }: { path: string; branch?: string }) =>
   !!branch && inWorktreesDir(root, path) && ownsBranch(path, branch);
 
-/** Flock-made worktrees of the repos containing `cwds`, once each (only the one holding `within`, if given); repos git can't read are skipped. */
-export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string[] = [], within?: string): FlockWorktree[] {
+/**
+ * Flock-made worktrees of the repos containing `cwds`, once each (only the one holding `within`, if given). A repo git
+ * can't read is skipped; rv-62 `strict`: it fails the scan instead (a dir that no longer exists is no repo: skipped).
+ */
+function* flockWorktreesG(cwds: Iterable<string>, liveCwds: readonly string[], within: string | undefined, strict: boolean): GitScan<FlockWorktree[]> {
   const found = new Map<string, FlockWorktree>();
   const roots = new Set<string>();
   for (const cwd of cwds) {
-    let entries: ReturnType<typeof worktreeEntries>;
-    try { entries = worktreeEntries(cwd); } catch { continue; }
+    let entries: Array<{ path: string; branch?: string }>;
+    try { entries = yield* worktreeEntriesG(cwd); } catch (error) {
+      if (strict && existsSync(cwd)) throw error;
+      continue;
+    }
     const root = entries[0]?.path;
     if (!root || roots.has(root)) continue;
     roots.add(root);
     let target: string;
-    try { target = gitOut(root, "branch", "--show-current") || "HEAD"; } catch { target = "HEAD"; }
+    try { target = (yield* gitOutG(root, "branch", "--show-current")) || "HEAD"; } catch { target = "HEAD"; }
     for (const { path, branch } of entries.slice(1)) {
       if (within && !inside(within, path)) continue;
-      if (isFlockEntry(root, { path, branch })) found.set(path, inspectWorktree(root, target, path, branch!, liveCwds));
+      if (isFlockEntry(root, { path, branch })) found.set(path, yield* inspectWorktreeG(root, target, path, branch!, liveCwds));
       // Flock made it, but it's on another branch now: listed so the user sees why it stays.
-      else if (!within && branch && inWorktreesDir(root, path) && markedBranch(path)) found.set(path, { ...inspectWorktree(root, target, path, branch, liveCwds), changed: true });
+      else if (!within && branch && inWorktreesDir(root, path) && markedBranch(path)) found.set(path, { ...(yield* inspectWorktreeG(root, target, path, branch, liveCwds)), changed: true });
     }
   }
   return [...found.values()];
+}
+/** Flock-made worktrees of the repos containing `cwds` (the TUI tab's list): blocking git calls. */
+export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string[] = [], within?: string): FlockWorktree[] {
+  return runScanSync(flockWorktreesG(cwds, liveCwds, within, false));
+}
+/** rv-62: the same scan, async (each git call with a timeout); `strict`: a repo git can't read fails it. */
+export function flockWorktreesAsync(cwds: Iterable<string>, liveCwds: readonly string[] = [], opts: { strict?: boolean; timeoutMs?: number } = {}): Promise<FlockWorktree[]> {
+  return runScanAsync(flockWorktreesG([...cwds], liveCwds, undefined, !!opts.strict), opts.timeoutMs);
 }
 
 /** Main checkout of the flock-made worktree `cwd` lies in; undefined outside one or when git can't read it. One `git worktree list`. */
 export function flockWorktreeRoot(cwd: string): string | undefined {
   try {
-    const [main, ...others] = worktreeEntries(cwd);
+    const [main, ...others] = runScanSync(worktreeEntriesG(cwd));
     const dir = canonicalDir(cwd);
     return main && others.some((entry) => isFlockEntry(main.path, entry) && inside(dir, entry.path)) ? main.path : undefined;
   } catch {
@@ -253,7 +318,7 @@ export function leftBehindLines(worktree: FlockWorktree): string[] {
  */
 export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly string[] = []): string | undefined {
   if (worktree.changed) return keepReason(worktree);
-  const now = inspectWorktree(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds);
+  const now = runScanSync(inspectWorktreeG(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds));
   const kept = keepReason(now);
   if (kept) return kept;
   // Still on the branch flock made: a switch since the list must not get someone's own branch deleted.

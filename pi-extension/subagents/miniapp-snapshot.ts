@@ -85,6 +85,8 @@ export type SnapshotInput = {
   cost?: SnapshotCost;
   /** MA-16: the flock's worktrees (miniapp-worktrees.ts: basenames, keys). */
   worktrees?: import("../../miniapp/shared/snapshot.ts").WorktreeRow[];
+  /** MA-16 rv-62: the app's last prunes' receipts. */
+  prunes?: import("../../miniapp/shared/snapshot.ts").PruneReceipt[];
 };
 
 /**
@@ -214,6 +216,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     // MA-14: names as everywhere (plain, redacted); at most COST_CHILDREN_MAX children, the costliest (the total has all).
     // MA-16: names as everywhere (plain, redacted, cut); keys and states as they are.
     ...(input.worktrees ? { worktrees: input.worktrees.slice(0, 50).map((row) => ({ ...row, repo: text(row.repo, 80), path: text(row.path, 120), branch: text(row.branch, 120), ...(row.child ? { child: text(row.child, 80) } : {}), ...(row.reason ? { reason: text(row.reason, 160) } : {}) })) } : {}),
+    ...(input.prunes?.length ? { prunes: input.prunes.slice(-5).map((receipt) => ({ ...receipt, removed: receipt.removed.map((item) => ({ ...item, name: text(item.name, 120) })), skipped: receipt.skipped.map((item) => ({ ...item, name: text(item.name, 120), reason: text(item.reason, 160) })) })) } : {}),
     ...(input.cost ? { cost: { ...input.cost, children: input.cost.children.slice(0, COST_CHILDREN_MAX).map((child) => ({ ...child, name: text(child.name, 80) })) } } : {}),
     ...(input.notify ? { notify: { kinds: { ...input.notify.kinds }, quiet: input.notify.quiet ? { ...input.notify.quiet } : null } } : {}),
     // MA-7: whole percent (a context that moves by less doesn't push a new snapshot).

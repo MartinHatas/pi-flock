@@ -1,4 +1,5 @@
 /** Lifecycle phase a child shows on its card and publishes on its tmux pane. */
+import { TMUX_TIMEOUT } from "./tmux-timeout.ts";
 import { execFile } from "node:child_process";
 import { PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase } from "./palette.ts";
 import type { ReportStatus } from "./reports.ts";
@@ -39,7 +40,7 @@ const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 export function createBorderSpinner(
   intervalMs = 250,
   // Tests pass a fake runner; `done` fires when the call finishes.
-  run: (args: string[], done: () => void) => void = (args, done) => void execFile("tmux", args, { timeout: 2000 }, done),
+  run: (args: string[], done: () => void) => void = (args, done) => void execFile("tmux", args, { timeout: TMUX_TIMEOUT.callMs }, done),
 ) {
   let timer: ReturnType<typeof setInterval> | null = null;
   let pane = "";
