@@ -73,6 +73,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "notify": return { action: "setting", target: notifyTarget(changeOf(action)) };
     // MA-13: the child, or `all`.
     case "seen": return { action: "seen", target: action.all ? "all" : action.child };
+    // MA-16: how many (asked; once resolved, how many go to the lead).
+    case "prune-request": return { action: "prune-request", target: action.keys ? String(action.keys.length) : "all" };
     // MA-14: as a setting: `budget daily=20 weekly=none`.
     case "budget": return { action: "setting", target: `budget ${(["daily", "weekly"] as const).filter((period) => action[period] !== undefined).map((period) => `${period}=${action[period] ?? "none"}`).join(" ")}` };
     // MA-10: the op, and the check by its number (1-based, as /fl goal shows it).
@@ -114,6 +116,14 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
         if (!host.remote.setting) return { status: "rejected", message: "this Pi can't change settings from the app" };
         const { status, message, after, final } = host.remote.setting(action.name, action.value);
         return { status, message, ...(after ? { after } : {}), ...(final ? { final } : {}) };
+      }
+      case "prune-request": {
+        // MA-16: through the lead: a message it acts on (its approval rules); never a prune from here.
+        if (!host.remote.pruneRequest) return { status: "rejected", message: "this Pi can't take prune requests from the app" };
+        const sent = host.remote.pruneRequest(action.keys);
+        if (sent.error !== undefined) return { status: "rejected", message: sent.error };
+        set?.({ target: String(sent.count) });
+        return { status: "done", message: `✓ sent to the lead: it prunes ${sent.count} worktree${sent.count === 1 ? "" : "s"}` };
       }
       case "budget": {
         if (!host.remote.budget) return { status: "rejected", message: "this Pi can't change the budget from the app" };

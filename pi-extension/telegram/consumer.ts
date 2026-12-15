@@ -69,6 +69,8 @@ export type RemoteActions = {
   seen?(target: { child: string } | { all: true }): { status: "done" | "already" | "rejected"; message: string };
   /** MA-14: the session's budget (null: none), saved in the session over the config. The app's only. */
   budget?(change: BudgetChange): { status: "done" | "already" | "rejected"; message: string };
+  /** MA-16: ask the lead to prune worktrees (keys from this session's list; none: every prunable one). The app's only. */
+  pruneRequest?(keys: string[] | undefined): { count: number; error?: undefined } | { error: string; count?: undefined };
 };
 
 export type ConsumerOptions = {

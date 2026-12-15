@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-16): worktrees and branches. The snapshot's `worktrees` (the TUI tab's source and prunable rule; basenames only; session-scoped keys; git off the push path, cached ≤ 60 s) feed a Worktrees screen (session header ⎇, Settings) grouped by repo with merged/clean/prunable chips and the reason kept. A new action `prune-request {keys?}` asks the lead to prune them (risky: the MA-6 guard; keys resolved against Pi's own list; a quoted, fenced list; audited), and the app follows it to "pruned ✓". Redeploy the relay.
+
 ## [0.19.0] - 2026-12-15
 
 - Mini App (rv-61): nothing is sent from cached data (the action client refuses actions, retries and every fetch for a cached session; views wait for live data); a session from a late cache read is loaded live when shown or opened; a failed refresh keeps the snapshot that shows and its own banner; a deep link waits for live data; Clear cache reports success only when every entry is gone (failed removals stay indexed and are retried), and another account's entries are wiped before anything is used.

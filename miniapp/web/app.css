@@ -656,3 +656,18 @@ ol.md-list { list-style: decimal; }
 /* MA-15: shown from the device's cache, until live data replaces it */
 .fresh-cached { background: var(--ready-bg); color: var(--sub); }
 .opened-hint { font-size: 12px; margin-top: 2px; }
+
+/* MA-16: worktrees */
+.wt-btn { font-size: 20px; font-weight: 600; color: var(--accent); }
+.prune-all { display: grid; gap: 6px; margin-bottom: 12px; }
+.worktrees { margin-top: 12px; }
+.worktree-rows { display: grid; }
+.worktree-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+.worktree-row + .worktree-row { border-top: 0.5px solid var(--sep); }
+.worktree-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.worktree-path { font-weight: 600; }
+.worktree-branch { overflow-wrap: anywhere; }
+.worktree-reason { font-size: 13px; }
+.pill-ok { background: var(--done-bg); color: var(--done); }
+.pill-warn { background: var(--question-bg); color: var(--question); }
+.prune-tracks { margin-bottom: 12px; }

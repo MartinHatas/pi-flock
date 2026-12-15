@@ -13,7 +13,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, CACHED_BLOCK, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, CACHED_BLOCK, notifyView, notifyConfirmText, worktreesView, pruneConfirmText, PruneTracks, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -512,6 +512,8 @@ const actions = new ActionClient({
   onChange: (key, before, now) => {
     // rv-53: a launch request's completion is kept here, whatever screen is up (the action goes 6 s after it settles).
     launchTracks.result(key, now.status);
+    // MA-16: a prune request's too.
+    pruneTracks.result(key, now.status);
     // MA-7: the last action's round-trip, from its first send to done (Pi ran it and said so).
     if (now.status === "sending" && !sentAt.has(now.id)) sentAt.set(now.id, Date.now());
     if (now.status === "done" && before !== "done" && sentAt.has(now.id)) {
@@ -1418,6 +1420,9 @@ function settingsScreen(): HTMLElement[] {
     ...notifyCards(),
     // MA-14: each online session's budget.
     ...budgetCards(),
+    // MA-16: each online session's worktrees.
+    ...loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.worktrees).map(({ summary, snapshot }) => h("section", { class: "card settings", "aria-label": `Worktrees · ${summary.title}`, "data-key": `wt-${summary.sessionId}` },
+      h("button", { class: "nav-row", "data-act": "open-worktrees", "data-id": summary.sessionId }, h("span", {}, `Worktrees · ${summary.title} (${snapshot!.worktrees!.filter((row) => row.prunable).length} prunable)`), icon(ICONS.chevron)))),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -1467,11 +1472,60 @@ const emptyState = (glyph: string, title: string, hint?: string, action?: HTMLEl
 const skeleton = (n: number, tall = false) => h("div", { class: "skeletons", "aria-busy": "true", "aria-label": "Loading" }, Array.from({ length: n }, (_, i) => h("div", { class: `skeleton${tall ? " tall" : ""}`, "data-key": `sk${i}` })));
 const banner = (tone: "warn" | "dim", text: Child, key: string) => h("div", { class: `banner banner-${tone}`, role: "status", "data-key": key }, text);
 
-function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: string } = {}) {
+// ── MA-16: Worktrees (model.ts worktreesView): the flock's, from its lead; pruned by the lead on request ──
+const pruneTracks = new PruneTracks();
+function worktreesScreen(route: Extract<Route, { view: "worktrees" }>): HTMLElement[] {
+  const snapshot = state.sessions.get(route.id)?.data;
+  const title = summaryOf(route.id)?.title ?? snapshot?.title ?? "Session";
+  if (!snapshot) return [header("Worktrees"), skeleton(3)];
+  const view = worktreesView(snapshot);
+  if (!view) return [header(`Worktrees · ${title}`), emptyState("⎇", "Not from this Pi", "Its pi-flock is older: update it to see its worktrees here.")];
+  const count = view.groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const blocked = blockedFor(route.id);
+  const key = `${route.id}:prune`;
+  const tracks = pruneTracks.rows(route.id, snapshot, Date.now());
+  return [
+    header(`Worktrees · ${title}`, `${count} worktree${count === 1 ? "" : "s"} · ${view.prunable} prunable`),
+    (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    view.prunable ? h("div", { class: "prune-all", "data-key": "prune-all" },
+      h("button", { class: "btn btn-primary", "data-act": "prune-request", "data-id": route.id, disabled: !!blocked, "data-key": "btn" }, `Ask the lead to prune ${view.prunable} merged, clean worktree${view.prunable === 1 ? "" : "s"}`),
+      h("p", { class: "hint", "data-key": "hint" }, blocked ?? "It removes each worktree and its branch with flock's prune (never forced); your approval rules apply in the lead.")) : null,
+    tracks.length ? h("div", { class: "stack prune-tracks", "data-key": "tracks" }, tracks.map((track) => h("section", { class: "card prune-track", "data-key": track.key },
+      h("p", { class: "launch-track-title" }, `🧹 Prune request · ${track.keys.length} worktree${track.keys.length === 1 ? "" : "s"}`),
+      actions.tracked.has(track.key) ? pendingLine(track.key) : null,
+      track.follow ? h("div", { class: `outcome ${track.follow === "pruned ✓" ? "outcome-ok" : "outcome-busy"}`, role: "status", "data-key": "follow" }, track.follow === "waiting" ? "Sent to the lead: waiting for it to prune them." : track.follow) : null))) : null,
+    count ? null : emptyState("🌿", "No flock worktrees", "Children with worktree: true leave theirs here until they're pruned."),
+    ...view.groups.map((group) => h("section", { class: "card worktrees", "aria-label": `Worktrees of ${group.repo}`, "data-key": `repo-${group.repo}` },
+      h("h2", {}, group.repo),
+      h("ul", { class: "worktree-rows", "data-key": "rows" }, group.rows.map((row) => h("li", { class: "worktree-row", "data-key": row.key },
+        h("div", { class: "worktree-main" },
+          h("p", { class: "worktree-path mono" }, row.path),
+          h("p", { class: "hint worktree-branch" }, `⎇ ${row.branch}`, row.child ? [" · ", h("button", { class: "link", "data-act": "open-child", "data-id": route.id, "data-child": row.child }, row.child)] : null),
+          h("span", { class: "chips" }, row.chips.map((chip) => pill(chip, chip === "prunable" ? "pill-ok" : chip === "merged" || chip === "clean" ? "pill-dim" : "pill-warn"))),
+          row.reason ? h("p", { class: "hint worktree-reason" }, row.reason) : null),
+        row.prunable ? h("button", { class: "chip-btn", "data-act": "prune-request", "data-id": route.id, "data-key-ref": row.key, disabled: !!blocked, "aria-label": `Ask the lead to prune ${row.path}` }, "Prune") : null))))),
+    actions.tracked.has(key) && !tracks.length ? h("div", { "data-key": "outcome" }, pendingLine(key)) : null,
+  ].filter(Boolean) as HTMLElement[];
+}
+/** All prunable ones, or the one tapped: the guard first (MA-6: risky), then the request to the lead. */
+async function requestPrune(id: string, one?: string): Promise<void> {
+  const snapshot = state.sessions.get(id)?.data;
+  const rows = (snapshot?.worktrees ?? []).filter((row) => row.prunable && (!one || row.key === one));
+  if (!rows.length || blockedFor(id)) return;
+  const texts = { confirm: pruneConfirmText(rows, summaryOf(id)?.title ?? snapshot!.title), reason: `Prune ${rows.length} worktree${rows.length === 1 ? "" : "s"}` };
+  if (!(await guard("prune", texts.confirm, texts.reason))) return;
+  const key = `${id}:prune`;
+  pruneTracks.add(id, { key, keys: rows.map((row) => row.key), at: Date.now() });
+  await act(key, id, { kind: "prune-request", ...(one ? { keys: [one] } : {}) }, texts.reason.toLowerCase(), undefined, texts);
+}
+
+function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: string; worktrees?: string } = {}) {
   return h("header", { class: "head", "data-key": "head" },
     h("div", { class: "head-row" },
       h("h1", { tabindex: "-1" }, title),
       // MA-8: ask the lead for a new child.
+      // MA-16: the session's worktrees.
+      opts.worktrees && h("button", { class: "icon-btn wt-btn", "data-act": "open-worktrees", "data-id": opts.worktrees, "aria-label": "Worktrees" }, "⎇"),
       opts.launch && h("button", { class: "icon-btn", "data-act": "open-launch", "data-id": opts.launch, "aria-label": "New child" }, icon(ICONS.plus)),
       // MA-4: Settings (quick actions), from the tabs.
       // MA-6: what was done remotely (24 h).
@@ -1782,7 +1836,7 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     // MA-7: how fresh, and the lead's model and context (subtle).
     header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt), " ", freshChip(route.id),
       snapshot.pi?.model || snapshot.pi?.contextPct !== undefined ? h("span", { class: "pi-line" }, [snapshot.pi.model, snapshot.pi.contextPct !== undefined ? `${snapshot.pi.contextPct}% context` : undefined].filter(Boolean).join(" · ")) : null],
-      { ...(snapshot.launch && online ? { launch: route.id } : {}) }),
+      { ...(snapshot.launch && online ? { launch: route.id } : {}), ...(snapshot.worktrees ? { worktrees: route.id } : {}) }),
     h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
       : name === "children" ? seg("children", "Children", view.children.filter((row) => row.unread).length || undefined) : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined)))),
@@ -2309,9 +2363,9 @@ function measureShell(): void {
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
-    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : route.view === "launch" ? launchScreen(route) : route.view === "peek" ? peekScreen(route) : diffScreen(route);
+    : route.view === "session" ? sessionScreen(route) : route.view === "child" ? childScreen(route) : route.view === "report" ? reportScreen(route) : route.view === "settings" ? settingsScreen() : route.view === "remote" ? remoteScreen() : route.view === "launch" ? launchScreen(route) : route.view === "peek" ? peekScreen(route) : route.view === "worktrees" ? worktreesScreen(route) : diffScreen(route);
   const screenKey = state.denied ? "denied" : route.view === "tabs" ? `tab-${route.tab}` : route.view === "session" ? `s-${route.id}`
-    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : route.view === "peek" ? `p-${route.id}-${route.child}` : `d-${route.id}-${route.child}-${route.commit}`;
+    : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : route.view === "peek" ? `p-${route.id}-${route.child}` : route.view === "worktrees" ? `w-${route.id}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
   // "Load earlier" (or a gap filled) adds bubbles above: the first bubble in view keeps its place (iOS has no
@@ -2347,7 +2401,7 @@ function render(moved = false): void {
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
-  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "peek" ? `Peek ${route.child} · Flock` : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
+  document.title = route.view === "tabs" ? "Flock" : route.view === "settings" ? "Settings · Flock" : route.view === "remote" ? "Remote actions · Flock" : route.view === "launch" ? "New child · Flock" : route.view === "peek" ? `Peek ${route.child} · Flock` : route.view === "worktrees" ? "Worktrees · Flock" : route.view === "session" ? `${summaryOf(route.id)?.title ?? "Session"} · Flock` : `${route.child} · Flock`;
   if (route.view === "launch") syncLaunchForm(route.id);
   // MA-13: a child on screen (the app in view, its session able to act) for 1.5 s is seen, as in the TUI.
   // rv-58: only while Telegram has the app active (another Mini App tab deactivates it, the document stays visible).
@@ -2608,6 +2662,8 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   // MA-8: the "New child" form and its controls (inputs: the listener after the handlers).
   "open-launch": (el) => go({ view: "launch", id: el.dataset.id! }),
+  "open-worktrees": (el) => go({ view: "worktrees", id: el.dataset.id! }),
+  "prune-request": (el) => requestPrune(el.dataset.id!, el.dataset.keyRef),
   "launch-worktree": () => editLaunch((draft) => {
     const route = top();
     // rv-53: only for a profile that can have one (the switch is off and disabled otherwise).
