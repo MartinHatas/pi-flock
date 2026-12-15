@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-15
+
 - Mini App: the session screen is an app shell. The header and segments stay at the top and the compose bar at the bottom, so the controls are always in reach; the Lead opens at its newest message, the other segments at their top, each keeping its place for the visit (and the session its last segment). Scrolled up, a new reply shows **↓ N new messages** instead of jumping; **⤒ Earlier** goes to the top; Load earlier keeps the first bubble in place; a focused field stays clear of the bars when the keyboard opens. Feed, Settings and Remote actions keep their title row at the top. Redeploy the relay (web).
 
 ## [0.17.0] - 2026-12-15
