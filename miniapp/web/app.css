@@ -652,3 +652,7 @@ ol.md-list { list-style: decimal; }
 @media (max-width: 340px) {
   .usage-row { grid-template-columns: minmax(0, 5.5em) 1fr auto; font-size: 13px; }
 }
+
+/* MA-15: shown from the device's cache, until live data replaces it */
+.fresh-cached { background: var(--ready-bg); color: var(--sub); }
+.opened-hint { font-size: 12px; margin-top: 2px; }

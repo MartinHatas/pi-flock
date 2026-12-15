@@ -22,6 +22,12 @@ export type ActionClientOptions = {
   /** `before`: the status it had (undefined: new). */
   onChange: (key: string, before: Pending["status"] | undefined, now: Tracked) => void;
   onNetwork?: (ok: boolean) => void;
+  /**
+   * MA-15 rv-61: why nothing may be sent for this session now (its data is the device cache's), checked at dispatch:
+   * a new action, a fetch, a Retry. Refused, nothing is posted or tracked; `onBlocked` hears why.
+   */
+  blocked?: (sessionId: string) => string | undefined;
+  onBlocked?: (key: string, why: string) => void;
 };
 
 export const SIGN_IN_AGAIN = "Closing the goal needs a sign-in from the last 10 min: close and reopen the app, then try again.";
@@ -45,6 +51,7 @@ export class ActionClient {
 
   /** A new action for `key`: a new id. */
   send(key: string, sessionId: string, body: ActionBody, said: string, card?: NeedsCard, guard?: Tracked["guard"]): Promise<void> {
+    if (this.refused(key, sessionId)) return Promise.resolve();
     return this.post({ id: this.o.uuid(), key, said, status: "sending", at: Date.now(), sessionId, body, ...(card ? { card } : {}), ...(guard ? { guard } : {}) });
   }
 
@@ -55,11 +62,21 @@ export class ActionClient {
   async retry(key: string, check?: (body: ActionBody, tracked: Tracked) => Promise<boolean>): Promise<void> {
     const tracked = this.tracked.get(key);
     if (tracked?.status !== "failed") return;
+    if (this.refused(key, tracked.sessionId)) return;
     if (check && !(await check(tracked.body, tracked))) return;
+    if (this.refused(key, tracked.sessionId)) return;
     // Still the same failed one after the check (nothing replaced it meanwhile).
     if (this.tracked.get(key) !== tracked) return;
     const { message: _message, ...rest } = tracked;
     return this.post({ ...rest, status: "sending", at: Date.now() });
+  }
+
+  /** rv-61: the session's data isn't live: refused (said why), nothing posted. */
+  private refused(key: string, sessionId: string): boolean {
+    const why = this.o.blocked?.(sessionId);
+    if (!why) return false;
+    this.o.onBlocked?.(key, why);
+    return true;
   }
 
   drop(key: string): void {
@@ -79,6 +96,8 @@ export class ActionClient {
   async askAgain(key: string): Promise<"busy" | "retried" | "free"> {
     const tracked = this.tracked.get(key);
     if (!tracked) return "free";
+    // rv-61: while its session is cached, nothing goes and nothing is let go.
+    if (this.o.blocked?.(tracked.sessionId)) return "busy";
     if (tracked.status === "failed") {
       await this.retry(key);
       return "retried";
