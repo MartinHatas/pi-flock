@@ -27,7 +27,9 @@ export type Route =
   // MA-8: the "New child" form: a launch request to that session's lead.
   | { view: "launch"; id: string }
   // MA-11: Peek: a child's pane, fetched on request.
-  | { view: "peek"; id: string; child: string };
+  | { view: "peek"; id: string; child: string }
+  // MA-16: the session's worktrees (pruned by its lead on request).
+  | { view: "worktrees"; id: string };
 /** M3: a child screen's segments. */
 export type ChildSegment = "overview" | "timeline";
 
@@ -1039,6 +1041,71 @@ export function budgetBanner(cost: SnapshotCost | undefined): { tone: "warn" | "
 }
 /** Settings › Budget: the limits as Pi applies them, as the fields show them (empty: none). */
 export const budgetView = (cost: SnapshotCost | undefined) => ({ daily: cost?.budget?.daily !== undefined ? String(cost.budget.daily) : "", weekly: cost?.budget?.weekly !== undefined ? String(cost.budget.weekly) : "" });
+
+// ── MA-16: worktrees and branches (the snapshot's `worktrees`; pruned by the lead on request) ──
+
+export type WorktreeView = {
+  groups: Array<{ repo: string; rows: Array<{ key: string; path: string; branch: string; child?: string; chips: string[]; prunable: boolean; reason?: string }> }>;
+  prunable: number;
+};
+/** Grouped by repo (as listed), each with its state as chips and, kept, why; undefined from an older Pi (no screen). */
+export function worktreesView(snapshot: Pick<Snapshot, "worktrees">): WorktreeView | undefined {
+  const rows = snapshot.worktrees;
+  if (!rows) return undefined;
+  const groups: WorktreeView["groups"] = [];
+  for (const row of rows) {
+    let group = groups.find((item) => item.repo === row.repo);
+    if (!group) groups.push((group = { repo: row.repo, rows: [] }));
+    group.rows.push({
+      key: row.key, path: row.path, branch: row.branch, ...(row.child ? { child: row.child } : {}),
+      chips: [row.merged ? "merged" : "not merged", row.clean ? "clean" : "dirty", ...(row.prunable ? ["prunable"] : [])], prunable: row.prunable, ...(row.reason ? { reason: row.reason } : {}),
+    });
+  }
+  return { groups, prunable: rows.filter((row) => row.prunable).length };
+}
+/** The prune confirm: how many, which (as many as fit), and that it deletes; within Telegram's 256. */
+export function pruneConfirmText(rows: ReadonlyArray<{ path: string; branch: string }>, session: string): string {
+  const head = `Prune ${rows.length} worktree${rows.length === 1 ? "" : "s"} in ${session.length > 60 ? `${session.slice(0, 59)}…` : session}?`;
+  const tail = "Each worktree and its branch are deleted (never forced); any that changed since is skipped.";
+  let list = "";
+  for (const [i, row] of rows.entries()) {
+    const next = `${list ? `${list}, ` : ""}${row.path} (${row.branch})`;
+    const more = rows.length - i - 1;
+    if ([...`${head} ${next}${more ? ` +${more} more` : ""}\n\n${tail}`].length > 256) {
+      list = `${list}${list ? " " : ""}+${rows.length - i} more`;
+      break;
+    }
+    list = next;
+  }
+  const text = `${head} ${list}\n\n${tail}`;
+  return [...text].length <= 256 ? text : `${head}\n\n${tail}`;
+}
+/**
+ * A prune's follow-up, from Pi's receipt only (rv-62: a worktree missing from the list proves nothing: the list is
+ * capped, and a repo git can't read drops out): all removed, some (and why the others stayed), or none.
+ */
+export const PRUNE_TRACK_KEEP_MS = 30 * 60_000;
+export class PruneTracks {
+  private readonly bySession = new Map<string, Array<{ key: string; keys: string[]; at: number; id?: string }>>();
+  add(sessionId: string, track: { key: string; keys: string[]; at: number }): void {
+    this.bySession.set(sessionId, [...(this.bySession.get(sessionId) ?? []).filter((item) => item.key !== track.key && track.at - item.at < PRUNE_TRACK_KEEP_MS), track]);
+  }
+  /** The action's id, once it is sent: its receipt names it. */
+  result(key: string, id: string): void {
+    for (const tracks of this.bySession.values()) for (const track of tracks) if (track.key === key) track.id = id;
+  }
+  rows(sessionId: string, snapshot: Pick<Snapshot, "prunes"> | undefined, now: number): Array<{ key: string; keys: string[]; follow?: string; tone?: "ok" | "partial" | "none" }> {
+    return (this.bySession.get(sessionId) ?? []).filter((track) => now - track.at < PRUNE_TRACK_KEEP_MS).map((track) => {
+      const receipt = track.id ? snapshot?.prunes?.find((item) => item.id === track.id) : undefined;
+      if (!receipt) return { key: track.key, keys: track.keys };
+      const removed = receipt.removed.length;
+      const kept = receipt.skipped.map((item) => `${item.name || "a worktree"}: ${item.reason}`).join("; ");
+      if (removed === track.keys.length && !receipt.skipped.length) return { key: track.key, keys: track.keys, follow: `pruned ✓ ${receipt.removed.map((item) => item.name).join(", ")}`, tone: "ok" as const };
+      if (removed) return { key: track.key, keys: track.keys, follow: `pruned ${removed} of ${track.keys.length} · skipped ${kept}`, tone: "partial" as const };
+      return { key: track.key, keys: track.keys, follow: `nothing pruned · ${kept}`, tone: "none" as const };
+    });
+  }
+}
 
 // ── MA-10: the goal's controls (the snapshot's goal; changed through the lead's /fl goal) ──
 

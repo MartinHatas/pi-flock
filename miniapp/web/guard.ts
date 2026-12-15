@@ -20,15 +20,15 @@ export type BiometricLike = {
 };
 
 /** rv-55 `goal-complete`: closing the goal (the relay also wants a sign-in at most 10 min old). */
-export const RISKY = new Set(["decline", "stop", "close", "launch", "goal-complete"]);
+export const RISKY = new Set(["decline", "stop", "close", "launch", "goal-complete", "prune"]);
 /** Risky and destructive (MA-8: or starting work): without biometrics, a hold as well as the confirm (not a single tap). */
-export const HOLD_KINDS = new Set(["close", "stop", "launch", "goal-complete"]);
+export const HOLD_KINDS = new Set(["close", "stop", "launch", "goal-complete", "prune"]);
 export const HOLD_MS = 1_500;
 const APPROVALS = new Set(["approve", "answer"]);
 
 /** What a body asks for, in these terms: a launch declined is `decline`. */
 export const guardKind = (body: { kind: string; yes?: boolean; op?: string }) =>
-  body.kind === "approve" && body.yes === false ? "decline" : body.kind === "launch-request" ? "launch" : body.kind === "goal" && body.op === "complete" ? "goal-complete" : body.kind;
+  body.kind === "approve" && body.yes === false ? "decline" : body.kind === "launch-request" ? "launch" : body.kind === "prune-request" ? "prune" : body.kind === "goal" && body.op === "complete" ? "goal-complete" : body.kind;
 
 export type GuardDeps = {
   bio?: BiometricLike;

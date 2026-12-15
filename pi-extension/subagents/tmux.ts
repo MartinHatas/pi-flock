@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PALETTE, REVIEW_PALETTE, type ReportedStep, type ReviewPhase, type StatePhase } from "./palette.ts";
 import { readPhase, UNMERGED_TITLE } from "./child-phase.ts";
+import { TMUX_TIMEOUT } from "./tmux-timeout.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -45,11 +46,7 @@ function hasCommand(command: string): boolean {
  * True when running inside tmux with the tmux binary on PATH.
  * `TMUX` is set by tmux in every process it spawns (shell or pane).
  */
-/**
- * How long a tmux call may take before it is given up (best effort: the pane may be gone). One object, so a test on a
- * loaded machine can raise them (test/approval.test.ts): a fake tmux's shell may start slower than any real call.
- */
-export const TMUX_TIMEOUT = { callMs: 2000, writeMs: 5000 };
+export { TMUX_TIMEOUT };
 
 export function isTmuxAvailable(): boolean {
   return !!process.env.TMUX && hasCommand("tmux");

@@ -130,6 +130,10 @@ export type Snapshot = {
   notify?: NotifySettings;
   /** MA-14: what the flock cost today and this week (shared/cost.ts), the budget and its alert; absent from an older Pi. */
   cost?: SnapshotCost;
+  /** MA-16: the flock's worktrees (the TUI tab's source and prunable rule), at most 50; absent from an older Pi. */
+  worktrees?: WorktreeRow[];
+  /** MA-16 rv-62: the last prunes the app asked for (at most 5): what was removed and what was skipped, by action id. */
+  prunes?: PruneReceipt[];
   /** MA-11: Peek (a child's pane) may be fetched: flock on, actions on, `flock.telegram.miniApp.peek` not off. */
   peek?: true;
 } & RelayStamp;
@@ -184,6 +188,14 @@ export type Counts = { children: number; working: number; asking: number; report
  */
 export type RelayStamp = { receivedAt?: number; ageMs?: number; relay?: { version: string } };
 /** MA-13 `unread`: the snapshot's (the TUI's children with unread events); absent from a relay before it. */
+/**
+ * MA-16: one flock worktree: its repo's and its own basename (never a path), branch, the child in it, whether it is
+ * merged and clean, and prunable (the TUI's rule) or why not; `key`: this session's id for it (a prune request names it).
+ */
+export type WorktreeRow = { key: string; repo: string; path: string; branch: string; child?: string; merged: boolean; clean: boolean; prunable: boolean; reason?: string };
+export const WORKTREE_KEY = /^[0-9a-f]{12}$/;
+/** MA-16 rv-62: a prune's receipt (Pi's own): `id` the action's; each worktree by its key and basename (`…/<dir>`). */
+export type PruneReceipt = { id: string; at: number; removed: Array<{ key: string; name: string }>; skipped: Array<{ key: string; name: string; reason: string }> };
 /** MA-14 `cost`: the snapshot's total today and this week (USD). */
 export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts; unread?: number; cost?: { today: number; week: number } } & RelayStamp;
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
@@ -222,6 +234,8 @@ export type ActionRequest = { id: string } & (
   | { kind: "seen"; all: true; child?: undefined }
   // MA-14: the session's budget: daily and/or weekly, a positive number (USD) or null (none).
   | ({ kind: "budget" } & BudgetChange)
+  // MA-16 rv-62: prune exactly these worktrees (the keys the operator confirmed): Pi does it, checked again.
+  | { kind: "prune-request"; keys: string[] }
 );
 export type ActionKind = ActionRequest["kind"];
 /** MA-10: what the app may do to the goal (`/fl goal check|uncheck <n>`, `pause`, `resume`, `complete`). */
@@ -302,6 +316,11 @@ export function actionProblem(body: unknown): string | undefined {
       return notifyShapeProblem(body);
     case "budget":
       return budgetShapeProblem(body);
+    case "prune-request": {
+      const keys = body.keys;
+      return Array.isArray(keys) && keys.length >= 1 && keys.length <= 50 && keys.every((key) => typeof key === "string" && WORKTREE_KEY.test(key)) && new Set(keys).size === keys.length
+        ? undefined : "keys must be the 1-50 distinct worktree keys (12 hex) the operator confirmed";
+    }
     case "seen": {
       const child = typeof body.child === "string" && body.child.length > 0 && body.child.length <= 80;
       return (child && body.all === undefined) || (body.all === true && body.child === undefined) ? undefined : "seen takes child or all: true";
@@ -334,6 +353,7 @@ export function actionOf(body: Record<string, unknown>): ActionRequest {
     case "close": return { id, kind: "close", child: body.child as string };
     case "notify": return { id, kind: "notify", ...notifyOf(body) };
     case "budget": return { id, kind: "budget", ...budgetOf(body) };
+    case "prune-request": return { id, kind: "prune-request", keys: [...(body.keys as string[])] };
     case "seen": return body.all === true ? { id, kind: "seen", all: true } : { id, kind: "seen", child: body.child as string };
     case "setting": return { id, kind: "setting", name: body.name as SettingName, value: body.value as string };
     case "goal": return { id, kind: "goal", op: body.op as GoalOp, rev: body.rev as string, ...(body.check !== undefined ? { check: body.check as number, checkText: body.checkText as string } : {}) };

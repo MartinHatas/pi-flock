@@ -23,6 +23,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Session layout: an app shell](#session-layout-an-app-shell)
 - [Cost and usage (MA-14)](#cost-and-usage-ma-14)
 - [Opens instantly (MA-15)](#opens-instantly-ma-15)
+- [Worktrees and branches (MA-16)](#worktrees-and-branches-ma-16)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -161,6 +162,7 @@ Backwards compatible: new paths, new optional Snapshot fields, and one named SSE
 | `close` | `child` (1–80 characters, as `order`) | MA-5: closes a child the TUI's way (dashboard `c`); refused while it is busy or reviewed ([Close a child](#close-a-child-ma-5)). |
 | `goal` | `op` (`accept`, `reject`, `pause`, `resume`, `complete`), `rev` (the goal's revision as seen, 12 hex), `check` (0-based index) and `checkText` (its text as seen, ≤ 80), for accept and reject only; `complete` only with initData at most 10 min old (else `401 {"error": "sign in again"}`) | MA-10: the goal through `/fl goal`'s own handler, checked against it as it is ([Goal management](#goal-management-ma-10)). |
 | `setting` | `name` (`autospawn`, `autoclose`, `review`, `rounds`, `emoji`, `telegram`), `value` (its allowlist: `on`/`off`; `off`/`ask`/`auto`/`always`; `1`…`9`/`unlimited`) | MA-9: a switch through `/fl`'s own setter, read back ([Switches](#switches-and-the-review-gate-ma-9)). |
+| `prune-request` | `keys`: the 1–50 distinct worktree keys (12 hex) the operator confirmed | MA-16 (rv-62): Pi prunes exactly these with flock's checked prune, each checked again; the result is a receipt ([Worktrees](#worktrees-and-branches-ma-16)). |
 | `budget` | `daily` and/or `weekly`: a positive number (USD, at most 1,000,000) or `null` (none) | MA-14: this session's budget ([Cost and usage](#cost-and-usage-ma-14)). |
 | `seen` | `child` (1–80 characters) **or** `all: true`; exactly one | MA-13: seen as the TUI marks it ([Unread](#unread-synced-with-the-tui-ma-13)): a child (the dashboard's focus), or all (`M`). |
 | `notify` | `type` (`child-question`, `lead-question`, `approval`, `gate`, `lead-reply`, `events`) and `mode` (`ring`, `silent`, `off`), **or** `quiet`: `{ start, end, tz }` (`HH:MM`, an IANA zone name) or `null`; exactly one of the two | MA-12: what rings on Telegram ([Notification settings](#notification-settings-ma-12)). The relay checks the shape; Pi the values (approval and gate never off, a real zone, start ≠ end). |
@@ -571,6 +573,20 @@ The app shows what it last saw at once, from this device, then replaces it with 
 - **Timings:** Settings › Health › Opened: `first render 40 ms (cache) · live 438 ms` (from the page's start; the goal is under 300 ms from the cache, a warning beyond). Headless, with 400 ms of added network latency: a first visit drew at 436–448 ms (live), a reopen at 40–43 ms (cache), live at 438–441 ms.
 - **Security:** the cache is on the device, in Telegram's per-bot storage (or the WebView's), for this Telegram account only, and holds only what was already redacted at Pi's door. **Settings › Health › Clear cache** removes every entry (the next live load writes it again); rv-61: it says so only once all are gone: an entry the device failed to remove stays indexed (retried within the Clear, and by the next one), and another account's entries must all be gone before anything is read or written.
 
+## Worktrees and branches (MA-16)
+
+What the flock left behind, whether it's merged and clean, and pruning it from the phone.
+
+| Worktrees, by repo | The prune's guard (dark) | Pi pruning | The receipt: pruned ✓ (dark) |
+| --- | --- | --- | --- |
+| ![Worktrees](img/miniapp-ma16-1-worktrees-light.jpg) | ![Guard](img/miniapp-ma16-2-guard-dark.jpg) | ![Pending](img/miniapp-ma16-3-pending-light.jpg) | ![Pruned](img/miniapp-ma16-4-pruned-dark.jpg) |
+
+- **Source:** the TUI's Worktrees tab's own (`flockWorktrees` over the session's children's dirs, running and closed) and its prunable rule (`keepReason`): prunable when merged into the main checkout's branch, clean (untracked or ignored files count, a `node_modules` symlink doesn't), flock's (its branch) and no child running in it; else the tab's reason (`not merged into main`, `not clean: uncommitted changes`, `not clean: node_modules is not a symlink`, `a child is running in it`, `not flock's (branch changed)`).
+- **Snapshot:** `worktrees: [{ key, repo, path, branch, child?, merged, clean, prunable, reason? }]` (≤ 50): `repo` and `path` are basenames (`…/<dir>`), never a path; `child`: the child working in it (running, or a closed one's loadout); `key`: 12 hex, the session id, the worktree's real path and its branch hashed (rv-62: a branch replaced at the same path is another key; another session's keys mean nothing). `prunes`: the receipts of the app's last 5 prunes (`{ id, at, removed: [{ key, name }], skipped: [{ key, name, reason }] }`, by action id). The names go through the door's scrub like every name.
+- **Cost:** the scan runs off the snapshot's push and off Pi's event loop (rv-62: async git calls, 10 s each at most, the same scan code as the TUI's): the list is cached and refreshed in the background when older than 60 s or after a prune or a close (then a push); a failed refresh keeps the last list for display only. Measured on 8 fixture worktrees: the blocking scan took 541 ms, the async one's worst event-loop delay 6.5 ms; building a snapshot's rows takes about 0.01 ms.
+- **The screen:** **⎇** in a session's header, or Settings › Worktrees: grouped by repo, each with its chips (merged, clean, prunable) and why it's kept; the child's name opens the child.
+- **Prune** (`prune-request { keys }`, rv-62: **Pi's own, no LLM in the path**): **Prune N worktrees**, or **Prune** on a row. The operator's guarded confirm is the gate (MA-6: the confirm names exactly which, then biometrics or a hold; Retry asks again), and the request carries exactly the confirmed keys. Pi scans again, fresh and complete (a repo git can't read, a failed pane check, or a timeout: the request is refused, nothing removed; the cache never authorizes), finds each key there (path and branch), and removes it with the TUI's own checked prune (`flockHost.pruneWorktree` → `pruneFlockWorktree`: merged, clean, ignored files, no child in it, still flock's branch, all checked again at removal; `git worktree remove` and `git branch -d`, never forced); one that no longer qualifies, or is no longer listed, is skipped with why. The result is a receipt (`✓ pruned 2 worktrees · skipped 1: …/c (a child is running in it)`), and the app's follow-up reads it: **pruned ✓** only when the receipt says all were removed (never from a worktree missing from the capped list). Audited as `prune` with what was removed and skipped.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -610,6 +626,7 @@ The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/s
 - `children[].merged` (rv-49, optional): a flock-worktree child's branch is merged into the default branch (`false` until checked); absent outside a worktree. Whatever the `state` says (the app's close warns on it).
 - `remote` (MA-6, optional): the last 50 remote actions, oldest first, as in [the audit trail](#the-audit-trail); absent when there are none.
 - `children[].activity` (MA-11, optional): `{ tool?, line?, since? }`, as in [Live child activity](#live-child-activity-and-peek-ma-11); `peek` (MA-11, optional): `true` where the app may Peek.
+- `worktrees`, `prunes` (MA-16, optional): as in [Worktrees and branches](#worktrees-and-branches-ma-16).
 - `cost` (MA-14, optional): as in [Cost and usage](#cost-and-usage-ma-14).
 - `children[].unread` (MA-13, optional): `true` when the TUI has the child unread; `children[].unreadAt` (rv-58, optional): then its newest event's time (ms).
 - `notify` (MA-12, optional): `{ kinds, quiet }`, as in [Notification settings](#notification-settings-ma-12).

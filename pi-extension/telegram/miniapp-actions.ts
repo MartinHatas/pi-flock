@@ -73,6 +73,8 @@ function about(action: Exclude<QueuedAction, { kind: "fetch" }>): Omit<AuditInpu
     case "notify": return { action: "setting", target: notifyTarget(changeOf(action)) };
     // MA-13: the child, or `all`.
     case "seen": return { action: "seen", target: action.all ? "all" : action.child };
+    // MA-16 rv-62: how many were asked; once done, how many were removed and skipped.
+    case "prune-request": return { action: "prune", target: `${action.keys.length} asked` };
     // MA-14: as a setting: `budget daily=20 weekly=none`.
     case "budget": return { action: "setting", target: `budget ${(["daily", "weekly"] as const).filter((period) => action[period] !== undefined).map((period) => `${period}=${action[period] ?? "none"}`).join(" ")}` };
     // MA-10: the op, and the check by its number (1-based, as /fl goal shows it).
@@ -114,6 +116,19 @@ function run(action: QueuedAction, host: ActionHost, signal?: AbortSignal, set?:
         if (!host.remote.setting) return { status: "rejected", message: "this Pi can't change settings from the app" };
         const { status, message, after, final } = host.remote.setting(action.name, action.value);
         return { status, message, ...(after ? { after } : {}), ...(final ? { final } : {}) };
+      }
+      case "prune-request": {
+        // MA-16 rv-62: Pi's own checked prune of exactly the confirmed worktrees; the receipt goes with the snapshot.
+        if (!host.remote.prune) return { status: "rejected", message: "this Pi can't prune worktrees from the app" };
+        return host.remote.prune(action.keys, action.id).then((result) => {
+          if (result.error !== undefined) return { status: "rejected" as const, message: result.error };
+          const { removed, skipped } = result.receipt;
+          set?.({ target: `removed ${removed.length}, skipped ${skipped.length}` });
+          const kept = skipped.length ? ` · skipped ${skipped.length}: ${skipped.map((item) => `${item.name || "a worktree"} (${item.reason})`).join("; ")}` : "";
+          return removed.length
+            ? { status: "done" as const, message: `✓ pruned ${removed.length} worktree${removed.length === 1 ? "" : "s"}${kept}`.slice(0, 480) }
+            : { status: "rejected" as const, message: `nothing pruned${kept}`.slice(0, 480) };
+        }, (error) => ({ status: "error" as const, message: oneLine((error as Error).message) }));
       }
       case "budget": {
         if (!host.remote.budget) return { status: "rejected", message: "this Pi can't change the budget from the app" };
