@@ -4,6 +4,7 @@ import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, o
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { SeenDwell, seenTarget } from "./seen.ts";
+import { anchorShift, NewMessages, nearBottom, ScrollMemory, type OpenAt } from "./scroll.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
 import type { NotifyChange, NotifyKind, NotifyMode, QuietHours } from "../shared/notify.ts";
@@ -102,6 +103,25 @@ const state = {
 };
 /** MA-1: scroll the Lead segment to its newest message after the next render (opened, or a reply came in). */
 let leadToBottom = false;
+// ── The session screen as an app shell (scroll.ts) ──
+// One page scroll: the header and segments sticky at the top, the compose bar fixed at the bottom. Not an inner scroll
+// container: in Telegram's iOS and Android WebViews a nested scroller fights the swipe-down-to-minimize gesture and the
+// rubber band, loses momentum scrolling and needs its own keyboard handling; the page scroll gets all of that right.
+const scrollMemory = new ScrollMemory();
+const newMessages = new NewMessages();
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const pageHeight = () => document.documentElement.scrollHeight;
+const atBottom = () => nearBottom(window.scrollY, window.innerHeight, pageHeight());
+/** The Lead segment scrolled more than a screen from its top: "⤒ Earlier" shows. */
+let farFromTop = false;
+/** Where the open session's segment was left (for this visit). */
+function saveSessionPlace(route: Route): void {
+  if (route.view === "session" && !route.auto) scrollMemory.save(route.id, route.seg, { y: window.scrollY, atBottom: atBottom() });
+}
+/** Scrolls to where a segment opens (at once: never a frame at the wrong place). */
+function scrollToPlace(at: OpenAt): void {
+  window.scrollTo(0, at === "bottom" ? pageHeight() : at === "top" ? 0 : at);
+}
 // ── MA-7: health, from what already flows (the relay's stamps and events, the stream, the actions) ──
 /** When the relay last heard from each Pi, on this clock (its `ageMs` taken off now: no clock skew). */
 const heard = new Map<string, number>();
@@ -385,8 +405,8 @@ function leadNews(sessionId: string, recent: readonly ConversationItem[] | undef
   const known = state.conversation.get(sessionId);
   const merged = conversationRecent(known, recent);
   if (merged.state) {
-    // Anything new (mine too) in the open segment: the newest in view.
-    if (merged.state.items.length > known!.items.length && leadOpen(sessionId)) leadToBottom = true;
+    // Anything new (mine too) in the open segment: followed into view at the bottom; scrolled up, it stays put.
+    if (merged.state.items.length > known!.items.length && leadOpen(sessionId) && atBottom()) leadToBottom = true;
     state.conversation.set(sessionId, merged.state);
     if (conversationNext(merged.state)) syncConversation(sessionId);
   }
@@ -395,7 +415,9 @@ function leadNews(sessionId: string, recent: readonly ConversationItem[] | undef
   if (leadOpen(sessionId)) {
     if (newestLead(recent) > seen) {
       haptic("soft");
-      leadToBottom = true;
+      // Followed at the bottom; scrolled up: "↓ New messages" instead of a jump.
+      const fresh = recent.filter((item) => item.role === "lead" && item.at > seen).length;
+      if (newMessages.arrived(sessionId, fresh, atBottom()) === "follow") leadToBottom = true;
     }
     return leadSeenNow(sessionId, recent);
   }
@@ -624,6 +646,7 @@ const routeKey = (route: Route) => JSON.stringify(route);
 const noSession = (route: Route): route is Extract<Route, { view: "tabs" | "settings" | "remote" }> => route.view === "tabs" || route.view === "settings" || route.view === "remote";
 function go(route: Route): void {
   scrolls.set(routeKey(top()), window.scrollY);
+  saveSessionPlace(top());
   state.stack.push(route);
   state.placed = true;
   haptic("selection");
@@ -638,6 +661,7 @@ function back(): void {
   if (holdCancel) return holdCancel();
   if (sheet) return closeSheet();
   if (state.stack.length < 2) return;
+  saveSessionPlace(top());
   state.stack.pop();
   loadShown();
   savePrefs();
@@ -1496,7 +1520,7 @@ function offlineBanner(id: string): HTMLElement | null {
 }
 
 /** The bottom bar of a session or a child: compose (steer / order) and stop; disabled and explained while offline. */
-function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } = {}): HTMLElement {
+function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } = {}, floaters: HTMLElement | null = null): HTMLElement {
   const blocked = blockedFor(id);
   const view = composeView(target, "", { busy: sessionBusy(id), online: !!summaryOf(id)?.online, network: state.network, accepting: takesActions(state.sessions.get(id)?.data) });
   // rv-48: the newest of this bar's sends (its own, a chip's about the child, the stop), with Retry when it failed.
@@ -1507,6 +1531,7 @@ function composeBar(id: string, target: ComposeTarget, opts: { stop?: boolean } 
   const chips = chipsFor(chipStore.get(), scope);
   const chipCtx = chipContext(id, child);
   return h("div", { class: "composebar", "data-key": "composebar" },
+    floaters,
     shown ? pendingLine(shown.key) : null,
     blocked && h("p", { class: "blocked" }, blocked),
     chips.length ? h("div", { class: "qa-chips", role: "toolbar", "aria-label": "Quick actions", "data-key": "chips" }, chips.map((chip) =>
@@ -1591,18 +1616,27 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null, markAll,
       view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet.")];
   })();
+  const segLabel = { lead: "Lead conversation", children: "Children", goal: "Goal", feed: "Feed" }[route.seg];
+  // The Lead's floating controls over the compose bar: new messages while scrolled up, and the way to its top.
+  const newPill = route.seg === "lead" ? newMessages.pill(route.id) : undefined;
+  const floaters = route.seg === "lead" && (newPill || farFromTop) ? h("div", { class: "floaters", "data-key": "floaters" },
+    newPill ? h("button", { class: "new-pill", "data-act": "lead-newest", "data-id": route.id, "aria-live": "polite", "data-key": "pill" }, newPill) : null,
+    farFromTop ? h("button", { class: "chip-btn to-top", "data-act": "lead-top", "aria-label": "To the earliest loaded messages", "data-key": "top" }, "⤒ Earlier") : null) : null;
   return [
+    // The app shell's sticky top: the header and the segments, always in reach.
+    h("div", { class: "shell-top", "data-key": "shell-top" },
     // MA-7: how fresh, and the lead's model and context (subtle).
     header(view.title, [view.cwd, " · ", online ? (snapshot.lead?.busy ? "lead working" : "lead idle") : "offline", " · ", agoText(snapshot.updatedAt), " ", freshChip(route.id),
       snapshot.pi?.model || snapshot.pi?.contextPct !== undefined ? h("span", { class: "pi-line" }, [snapshot.pi.model, snapshot.pi.contextPct !== undefined ? `${snapshot.pi.contextPct}% context` : undefined].filter(Boolean).join(" · ")) : null],
       { ...(snapshot.launch && online ? { launch: route.id } : {}) }),
-    (networkBanner(route.id) ?? offlineBanner(route.id))!,
-    launchTracksView(route.id, snapshot),
     h("div", { class: "segs", role: "tablist", "aria-label": "Session", "data-key": "segs" }, sessionSegments(snapshot.lead?.recent).map((name) => name === "lead"
       ? seg("lead", "Lead", route.seg === "lead" ? undefined : state.unseen.get(route.id)?.size || undefined)
-      : name === "children" ? seg("children", "Children", view.children.filter((row) => row.unread).length || undefined) : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined))),
-    h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `seg-${route.seg}`, "data-key": `panel-${route.seg}` }, panel),
-    composeBar(route.id, { kind: "steer" }, { stop: true }),
+      : name === "children" ? seg("children", "Children", view.children.filter((row) => row.unread).length || undefined) : name === "goal" ? seg("goal", "Goal") : seg("feed", "Feed", view.unread || undefined)))),
+    (networkBanner(route.id) ?? offlineBanner(route.id))!,
+    launchTracksView(route.id, snapshot),
+    h("div", { id: "panel", role: "tabpanel", "aria-labelledby": `seg-${route.seg}`, "data-key": `panel-${route.seg}` },
+      h("h2", { class: "sr", id: "panel-title", tabindex: "-1", "data-key": "panel-title" }, segLabel), panel),
+    composeBar(route.id, { kind: "steer" }, { stop: true }, floaters),
   ].filter(Boolean) as HTMLElement[];
 }
 
@@ -2096,6 +2130,22 @@ function renderStatus(): void {
   status.textContent = text;
 }
 
+/** The first conversation bubble below the sticky top, and where it is now. */
+function firstBubbleInView(): { key: string; top: number } | undefined {
+  const below = root.querySelector<HTMLElement>(".shell-top")?.getBoundingClientRect().bottom ?? 0;
+  for (const bubble of root.querySelectorAll<HTMLElement>(".chat .bubble[data-key]")) {
+    const box = bubble.getBoundingClientRect();
+    if (box.bottom > below) return { key: bubble.dataset.key!, top: box.top };
+  }
+  return undefined;
+}
+/** The sticky top's and the compose bar's heights, for the content's padding and for scrolling a field into view. */
+function measureShell(): void {
+  const style = document.documentElement.style;
+  style.setProperty("--shell-top-h", `${root.querySelector<HTMLElement>(".shell-top, .screen > .head")?.offsetHeight ?? 0}px`);
+  style.setProperty("--bar-h", `${root.querySelector<HTMLElement>(".composebar")?.offsetHeight ?? 0}px`);
+}
+
 function render(moved = false): void {
   const route = top();
   const parts = state.denied ? deniedView() : route.view === "tabs" ? (route.tab === "needs" ? needsTab() : route.tab === "sessions" ? sessionsTab() : feedTab(route))
@@ -2104,14 +2154,23 @@ function render(moved = false): void {
     : route.view === "child" ? `c-${route.id}-${route.child}` : route.view === "report" ? `r-${route.id}-${route.child}-${route.at}` : route.view === "settings" ? "settings" : route.view === "remote" ? "remote" : route.view === "launch" ? `l-${route.id}` : route.view === "peek" ? `p-${route.id}-${route.child}` : `d-${route.id}-${route.child}-${route.commit}`;
   const screen = h("div", { class: `screen screen-${route.view}${route.view !== "tabs" ? " has-compose" : ""}`, "data-key": screenKey }, parts);
   const next = h("div", {}, screen, !state.denied && route.view === "tabs" ? tabBar(route.tab) : null);
+  // "Load earlier" (or a gap filled) adds bubbles above: the first bubble in view keeps its place (iOS has no
+  // overflow-anchor). Not when the newest is to be shown anyway.
+  const anchor = route.view === "session" && route.seg === "lead" && !leadToBottom ? firstBubbleInView() : undefined;
   morphChildren(root, next);
+  if (anchor) {
+    const shift = anchorShift(anchor, root.querySelector<HTMLElement>(`.chat .bubble[data-key="${CSS.escape(anchor.key)}"]`)?.getBoundingClientRect().top);
+    if (shift) window.scrollBy(0, shift);
+  }
+  measureShell();
   for (const bar of root.querySelectorAll<HTMLElement>(".progress-bar")) bar.style.width = `${bar.dataset.pct}%`;
   // CSSOM, not a style attribute (the CSP allows no inline styles).
   document.documentElement.style.setProperty("--diff-size", `${diffPrefs.size}px`);
   if (moved) root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   if (leadToBottom && route.view === "session" && route.seg === "lead") {
     leadToBottom = false;
-    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+    scrollToPlace("bottom");
+    newMessages.reachedBottom(route.id);
   }
   if (state.stack.length > 1 || sheet) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
@@ -2138,9 +2197,21 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   seg: (el) => {
     const route = top();
     if (route.view !== "session") return;
-    if (el.dataset.seg === "lead") leadToBottom = true;
-    replace({ ...route, seg: el.dataset.seg as Segment });
+    // Each segment keeps its own place for the visit: the Lead opens at its newest, the others at their top.
+    saveSessionPlace(route);
+    const seg = el.dataset.seg as Segment;
+    scrollMemory.chose(route.id, seg);
+    replace({ ...route, seg });
+    scrollToPlace(scrollMemory.openAt(route.id, seg));
+    root.querySelector<HTMLElement>("#panel-title")?.focus({ preventScroll: true });
   },
+  // The pill: to the newest; "⤒ Earlier": to the top (Load earlier is there).
+  "lead-newest": (el) => {
+    window.scrollTo({ top: pageHeight(), behavior: reducedMotion() ? "auto" : "smooth" });
+    newMessages.reachedBottom(el.dataset.id!);
+    render();
+  },
+  "lead-top": () => window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" }),
   "lead-earlier": async (el) => {
     const before = Number(el.dataset.at);
     if (await askAgain(conversationKey(el.dataset.id!, before))) fetchConversation(el.dataset.id!, before);
@@ -2166,7 +2237,16 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const route = top();
     if (route.view === "tabs") replace({ ...route, feedSession: el.dataset.id || undefined });
   },
-  "open-session": (el) => go({ view: "session", id: el.dataset.id!, seg: "children", auto: true }),
+  "open-session": (el) => {
+    const id = el.dataset.id!;
+    // Back to a session of this visit: its last segment, where it was (the Lead at its newest unless left scrolled up).
+    const last = scrollMemory.lastSegment(id) as Segment | undefined;
+    if (!last) return go({ view: "session", id, seg: "children", auto: true });
+    go({ view: "session", id, seg: last });
+    const at = scrollMemory.openAt(id, last);
+    if (at === "bottom" && last === "lead") leadToBottom = true;
+    scrollToPlace(at);
+  },
   "open-child": (el) => go({ view: "child", id: el.dataset.id!, child: el.dataset.child! }),
   refresh: () => {
     haptic("light");
@@ -2490,6 +2570,37 @@ applyInsets();
 tg?.onEvent?.("themeChanged", applyTheme);
 tg?.onEvent?.("safeAreaChanged", applyInsets);
 tg?.onEvent?.("contentSafeAreaChanged", applyInsets);
+// The shell: the Lead's pill goes at the bottom, "⤒ Earlier" past a screen; once a frame at most.
+let scrollTick = false;
+window.addEventListener("scroll", () => {
+  if (scrollTick) return;
+  scrollTick = true;
+  requestAnimationFrame(() => {
+    scrollTick = false;
+    const route = top();
+    if (route.view !== "session" || route.seg !== "lead") return;
+    const far = window.scrollY > window.innerHeight;
+    const cleared = atBottom() && newMessages.reachedBottom(route.id);
+    if (cleared || far !== farFromTop) {
+      farFromTop = far;
+      render();
+    }
+  });
+}, { passive: true });
+/** A focused field stays in view above the compose bar and below the sticky top (html's scroll-padding) as the keyboard opens. */
+const keepFocusedInView = () => {
+  const el = document.activeElement;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) el.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+};
+document.addEventListener("focusin", () => requestAnimationFrame(keepFocusedInView));
+tg?.onEvent?.("viewportChanged", () => {
+  measureShell();
+  keepFocusedInView();
+});
+window.addEventListener("resize", () => {
+  measureShell();
+  keepFocusedInView();
+});
 // rv-58: Telegram's own activity (Bot API 8.0): a deactivated app (another Mini App tab, the chat in front) sees nothing.
 tg?.onEvent?.("activated", () => {
   tgActive = true;

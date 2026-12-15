@@ -20,6 +20,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Live child activity and Peek (MA-11)](#live-child-activity-and-peek-ma-11)
 - [Notification settings (MA-12)](#notification-settings-ma-12)
 - [Unread synced with the TUI (MA-13)](#unread-synced-with-the-tui-ma-13)
+- [Session layout: an app shell](#session-layout-an-app-shell)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -520,6 +521,20 @@ The TUI's unread marks (DX-3's `• N unread`, the Feed's bold) in the app, and 
 - **Seen from the app:** a child's screen in view for 1.5 s marks it seen (`seen { child }`), never a swipe past (leaving sooner, the app going to the background, or rv-58: Telegram deactivating it, another Mini App tab or the chat in front, stops the count); checked again right before it is sent (still active, `isActive` where the client has it, visible, and the session able to act); only when the TUI has it unread, once per unread (again when a newer `unreadAt` comes while it is open). **✓ Mark all seen · N unread** on the Children tab is the TUI's `M` (`seen { all: true }`). No confirm: harmless, and new events undo it.
 - **Pi:** the same marking as the TUI: a child as the dashboard's focus does (DX-3 `markSeen`: a `flock_seen` entry up to now, as UC-1's close writes too), all as `M` (HL-1 `markAllSeen`); the panel redraws (`• N unread` drops), and the snapshot goes with the result. `already` when there was nothing unread; `unknown child: x` for a name the session never had.
 - **Audit:** a `remote` entry `seen` with target the child or `all` (it changes state; not a read).
+
+## Session layout: an app shell
+
+A session opens with its controls in reach, whatever the conversation's length.
+
+| Opened: header, segments and the newest message | Scrolled up: ↓ New messages (320 px, dark) | The keyboard open | Children at its top (dark) |
+| --- | --- | --- | --- |
+| ![Open](img/miniapp-layout-1-open-light.jpg) | ![Pill](img/miniapp-layout-2-pill-320-dark.jpg) | ![Keyboard](img/miniapp-layout-3-keyboard-light.jpg) | ![Children](img/miniapp-layout-4-children-dark.jpg) |
+
+- **Sticky top, fixed bottom:** the header (title, where and how fresh, model and context, ＋) and the segments stay at the top (`.shell-top`, `position: sticky`); the compose bar and its quick actions stay at the bottom above the safe area (as before); the content scrolls between them. One page scroll with sticky bars, not an inner scroll container: in Telegram's iOS and Android WebViews a nested scroller fights the swipe-down-to-minimize gesture and the rubber band, loses momentum and needs its own keyboard handling; the page scroll gets those right. The content's bottom padding is the bar as measured (`--bar-h`).
+- **Where a segment opens** (`scroll.ts`): the Lead at its newest message; every other segment at its top. Each keeps its own place for the visit; opening the session again (this app session) restores its last segment and place, the Lead at its newest unless it was left scrolled up. Focus goes to the segment's (hidden) heading on a switch.
+- **New messages:** at the bottom (within 80 px), a reply is followed into view; scrolled up, it stays put and **↓ N new messages** floats above the compose bar (tap: to the newest; reaching the bottom clears it). **⤒ Earlier** goes to the top, where **Load earlier** is; at 320 px only one of the two shows. Load earlier (or a gap filled) keeps the first bubble in view where it was (iOS has no `overflow-anchor`).
+- **Keyboard and sizes:** `scroll-padding` keeps a focused field clear of the sticky top and the bar as it scrolls into view (on focus, Telegram's `viewportChanged`, a resize); in landscape the sticky top keeps the title and segments only; 320 px fits. Smooth scrolls are instant with reduced motion.
+- **Other long screens** (Feed, Settings, Remote actions): their title row stays at the top.
 
 ## Snapshot v1
 
