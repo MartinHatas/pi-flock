@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-15
+
 - Mini App (MA-16): worktrees and branches. The snapshot's `worktrees` (the TUI tab's source and prunable rule; basenames only; keys bound to the session, real path and branch; an async scan off the push path and off Pi's event loop, cached ≤ 60 s) feed a Worktrees screen (session header ⎇, Settings) grouped by repo with merged/clean/prunable chips and the reason kept. A new action `prune-request {keys}` prunes exactly the confirmed worktrees (risky: the MA-6 guard): Pi itself, no LLM in the path, checks each against a fresh, complete scan and removes it with the TUI's checked prune (never forced), else skips it with why; a failed scan prunes nothing. The result is a receipt (snapshot `prunes`), and "pruned ✓" comes from it only. Audited as `prune`. Redeploy the relay.
 
 ## [0.19.0] - 2026-12-15
