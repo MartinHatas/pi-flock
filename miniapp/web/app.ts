@@ -4,6 +4,7 @@ import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, o
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { SeenDwell, seenTarget } from "./seen.ts";
+import { deviceStorageKV, memoryKV, SnapshotCache, storageKV } from "./cache.ts";
 import { anchorShift, NewMessages, nearBottom, ScrollMemory, type OpenAt } from "./scroll.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
 import { LAUNCH_SECTIONS, type LaunchOptions, type LaunchSection } from "../shared/launch.ts";
@@ -12,7 +13,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -32,7 +33,7 @@ type BottomButton = {
   showProgress?(leaveActive?: boolean): void; hideProgress?(): void;
 };
 type WebApp = {
-  initData: string; initDataUnsafe?: { start_param?: string }; platform: string;
+  initData: string; initDataUnsafe?: { start_param?: string; user?: { id?: number } }; platform: string;
   /** Bot API 8.0: the Mini App is active (not behind another Mini App tab or the chat); older clients: undefined. */
   isActive?: boolean; colorScheme?: string; themeParams?: Record<string, string>;
   safeAreaInset?: Record<string, number>; contentSafeAreaInset?: Record<string, number>;
@@ -46,6 +47,8 @@ type WebApp = {
   HapticFeedback?: { notificationOccurred(type: string): void; selectionChanged(): void; impactOccurred(style: string): void };
   /** MA-6 (Bot API 7.2): the second confirmation's biometrics (guard.ts). */
   BiometricManager?: BiometricLike;
+  /** MA-15 (Bot API 9.0): the opening cache's storage on this device. */
+  DeviceStorage?: Parameters<typeof deviceStorageKV>[0];
   CloudStorage?: { getItem(key: string, cb: (error: unknown, value?: string) => void): void; setItem(key: string, value: string, cb?: (error: unknown) => void): void; removeItem?(key: string, cb?: (error: unknown) => void): void };
 };
 const tg: WebApp | undefined = (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
@@ -71,7 +74,8 @@ const confirmAsk = (message: string) => new Promise<boolean>((resolve) => {
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16)));
 
 // ── State ──
-type Loaded<T> = { data?: T; error?: "network" | "gone"; loading?: boolean };
+/** MA-15 `cachedAt`: the data is the device cache's (from then), not live yet: shown, but no action on it. */
+type Loaded<T> = { data?: T; error?: "network" | "gone"; loading?: boolean; cachedAt?: number };
 const deepLink = startRoutes(location.search, tg?.initDataUnsafe?.start_param);
 /** MA-3: a Telegram message's `📲 Open in app` for a card: found (scrolled to, highlighted) once the data is in. */
 let cardFocus = (() => {
@@ -141,10 +145,54 @@ function noteHeard(id: string, stamp: RelayStamp): void {
 const ageOf = (id: string) => (heard.has(id) ? Date.now() - heard.get(id)! : undefined);
 const top = () => state.stack.at(-1)!;
 const summaryOf = (id: string) => state.list.data?.find((row) => row.sessionId === id);
-/** Why a session takes no action now (no relay, Pi offline, rv-54: publishing off), or undefined. */
-const blockedFor = (id: string) => actBlocked(!!summaryOf(id)?.online, state.network, takesActions(state.sessions.get(id)?.data));
+// ── MA-15: opens instantly (cache.ts): the last list and opened sessions' snapshots on this device, this user's ──
+const deviceCache = new SnapshotCache(
+  deviceStorageKV(supports("9.0") ? tg?.DeviceStorage : undefined) ?? (() => {
+    try {
+      return storageKV(window.localStorage);
+    } catch {
+      return memoryKV();
+    }
+  })(),
+  tg?.initDataUnsafe?.user?.id,
+);
+/** When the shown data of a session was cached (it, or the list it came with); undefined once live. */
+const cachedAt = (id?: string) => (id ? state.sessions.get(id)?.cachedAt : undefined) ?? state.list.cachedAt;
+const isCached = (id: string) => cachedAt(id) !== undefined;
+/** The app's start, and what it took to show data (from the cache or live) and live data (Settings › Health). */
+const openedAt = Date.now();
+const openMetrics: { firstMs?: number; firstFrom?: "cache" | "live"; liveMs?: number } = {};
+/** Sessions opened in this visit (their snapshots are what the cache keeps). */
+const openedSessions = new Set<string>();
+const cacheSoon = new Map<string, ReturnType<typeof setTimeout>>();
+/** Kept on the device a moment after the last change (a busy session changes often). */
+function cacheLater(key: string, save: () => void): void {
+  if (cacheSoon.has(key)) return;
+  cacheSoon.set(key, setTimeout(() => {
+    cacheSoon.delete(key);
+    save();
+  }, 2_000));
+}
+/** At the start: the cache, where nothing live is in yet; never over live data. */
+async function loadCache(): Promise<void> {
+  if (state.denied) return;
+  const cached = await deviceCache.load();
+  let used = false;
+  if (cached.list && !state.list.data) {
+    state.list = { data: cached.list.data, cachedAt: cached.list.at, loading: true };
+    used = true;
+  }
+  for (const [id, found] of cached.sessions) {
+    if (state.sessions.get(id)?.data) continue;
+    state.sessions.set(id, { data: found.data, cachedAt: found.at, loading: true });
+    used = true;
+  }
+  if (used) render();
+}
+/** Why a session takes no action now (MA-15: cached data, no relay, Pi offline, rv-54: publishing off), or undefined. */
+const blockedFor = (id: string) => actBlocked(!!summaryOf(id)?.online, state.network, takesActions(state.sessions.get(id)?.data), isCached(id));
 const loadedSessions = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data }));
-const cards = () => needsCards(loadedSessions(), Date.now(), state.network);
+const cards = () => needsCards(loadedSessions(), Date.now(), state.network, isCached);
 
 // ── DOM: build, then morph into the page ──
 type Child = Node | string | number | false | undefined | null | Child[];
@@ -255,6 +303,7 @@ async function loadList(): Promise<void> {
     const data = await api<SessionSummary[]>("sessions");
     state.list = { data: data === "gone" ? [] : data };
     if (data !== "gone") for (const row of data) noteHeard(row.sessionId, row);
+    if (data !== "gone") cacheLater("list", () => void deviceCache.saveList(state.list.data ?? []));
   } catch {
     state.list = { ...state.list, loading: false, error: "network" };
   }
@@ -267,6 +316,10 @@ async function loadSession(id: string): Promise<void> {
     const data = await api<Snapshot>(`sessions/${encodeURIComponent(id)}`);
     state.sessions.set(id, data === "gone" ? { error: "gone" } : { data });
     if (data !== "gone") noteHeard(id, data);
+    if (data !== "gone" && openedSessions.has(id)) cacheLater(`s:${id}`, () => {
+      const latest = state.sessions.get(id)?.data;
+      if (latest && !state.sessions.get(id)?.cachedAt) void deviceCache.saveSession(id, latest);
+    });
   } catch {
     state.sessions.set(id, { ...known, loading: false, error: "network" });
   }
@@ -277,7 +330,9 @@ async function refresh(): Promise<void> {
   state.refreshing = true;
   render();
   await loadList();
-  await Promise.all(sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId).map(loadSession));
+  // MA-15: the sessions on screen, and every one shown from the cache (it takes no action until it is live).
+  const cachedIds = [...state.sessions].filter(([id, loaded]) => loaded.cachedAt !== undefined && state.list.data?.some((row) => row.sessionId === id)).map(([id]) => id);
+  await Promise.all([...new Set([...sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId), ...cachedIds])].map(loadSession));
   state.refreshing = false;
   afterLoad();
 }
@@ -1120,7 +1175,7 @@ const goalActionKey = (id: string, op: string, check?: number) => `${id}:goal:${
 function flockSettingsCards(): HTMLElement[] {
   return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot).map(({ summary, snapshot }) => {
     const id = summary.sessionId;
-    const blocked = actBlocked(summary.online, state.network, takesActions(snapshot));
+    const blocked = actBlocked(summary.online, state.network, takesActions(snapshot), isCached(id));
     return h("section", { class: "card settings flock-settings", "aria-label": `Flock · ${summary.title}`, "data-key": `flock-${id}` },
       h("h2", {}, `Flock · ${summary.title}`),
       flockSettingsView(snapshot!).map((row) => {
@@ -1192,7 +1247,7 @@ const budgetDrafts = new Map<string, { daily: string; weekly: string }>();
 function budgetCards(): HTMLElement[] {
   return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.cost).map(({ summary, snapshot }) => {
     const id = summary.sessionId;
-    const off = actBlocked(summary.online, state.network, takesActions(snapshot));
+    const off = actBlocked(summary.online, state.network, takesActions(snapshot), isCached(id));
     const saved = budgetView(snapshot!.cost);
     const draft = budgetDrafts.get(id) ?? saved;
     const key = `${id}:budget`;
@@ -1247,7 +1302,7 @@ function notifyCards(): HTMLElement[] {
   return loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.notify).map(({ summary, snapshot }) => {
     const id = summary.sessionId;
     const view = notifyView(snapshot!)!;
-    const off = view.disabled ?? actBlocked(summary.online, state.network, takesActions(snapshot));
+    const off = view.disabled ?? actBlocked(summary.online, state.network, takesActions(snapshot), isCached(id));
     const editing = quietDrafts.get(id);
     const shown = editing ?? view.quiet;
     const zones = [...new Set([shown?.tz, deviceTz, ...allZones()].filter((zone): zone is string => !!zone))];
@@ -1359,10 +1414,13 @@ function settingsScreen(): HTMLElement[] {
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
       h("dl", { class: "health-list" }, healthView({
-        relayVersion, appBuild: BUILD_ID, live: state.live, reconnects, roundTrip: lastRoundTrip,
+        relayVersion, appBuild: BUILD_ID, live: state.live, reconnects, roundTrip: lastRoundTrip, open: openMetrics,
         sessions: loadedSessions().filter(({ snapshot }) => !!snapshot).map(({ summary, snapshot }) => ({ title: summary.title, pi: snapshot!.pi })),
       }).map((row) => h("div", { class: `health-row${row.tone === "warn" ? " warn" : ""}`, "data-key": row.label },
-        h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint)))))),
+        h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint))))),
+      // MA-15: what this device keeps to open instantly, and how to drop it.
+      h("p", { class: "hint", "data-key": "cache-note" }, "To open instantly, this device keeps the last session list and up to 5 opened sessions (as the relay sent them: redacted; never diffs, reports, the conversation or drafts), for this Telegram account only."),
+      h("div", { class: "row-actions", "data-key": "cache" }, h("button", { class: "btn btn-quiet", "data-act": "clear-cache" }, "Clear cache"))),
   ].filter(Boolean) as HTMLElement[];
 }
 // The bottom buttons are the sheet's while it is open (Send, Cancel), else the view's context actions.
@@ -1412,7 +1470,9 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: 
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-remote", "aria-label": "Remote actions (24 h)" }, icon(ICONS.shield)),
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-settings", "aria-label": "Settings" }, icon(ICONS.settings)),
       opts.refresh && h("button", { class: `icon-btn${state.refreshing ? " spinning" : ""}`, "data-act": "refresh", "aria-label": "Refresh" }, icon(ICONS.refresh))),
-    sub && h("p", { class: "sub" }, sub));
+    sub && h("p", { class: "sub" }, sub),
+    // MA-15: how old what shows can be, at a glance.
+    ((hint) => (hint ? h("p", { class: "hint opened-hint", "data-opened": "1", "data-key": "opened" }, hint) : null))(openedHint(openedAt, Date.now())));
 }
 
 /** Banners every screen may need: no connection. */
@@ -1428,18 +1488,26 @@ function networkBanner(id?: string): HTMLElement | null {
     now.retry && h("button", { class: "link", "data-act": "health-retry", "data-retry": now.retry }, "Retry"));
 }
 /** A session's freshness (model.ts freshness): its own text and colour, kept current by the clock below. */
+/** MA-7's freshness; MA-15: cached data says so, and when it was cached. */
+const chipFor = (id: string) => (isCached(id) ? cachedChip(cachedAt(id)!, Date.now()) : freshness(ageOf(id)));
 function freshChip(id: string): HTMLElement | null {
-  const now = freshness(ageOf(id));
-  return now ? h("span", { class: `fresh fresh-${now.tone}`, "data-fresh": id, title: "When the relay last heard from this Pi" }, now.text) : null;
+  const now = chipFor(id);
+  return now ? h("span", { class: `fresh fresh-${now.tone}`, "data-fresh": id, title: isCached(id) ? "From this device's cache: refreshing…" : "When the relay last heard from this Pi" }, now.text) : null;
 }
 /** The chips and, when its reason changed, the banner: between renders (a keepalive, the clock). */
 let shownHealth: string | undefined;
 function tickHealth(): void {
   for (const el of root.querySelectorAll<HTMLElement>("[data-fresh]")) {
-    const now = freshness(ageOf(el.dataset.fresh!));
+    const now = chipFor(el.dataset.fresh!);
     if (!now) continue;
     el.textContent = now.text;
     el.className = `fresh fresh-${now.tone}`;
+  }
+  // MA-15: "opened n s ago" for the first seconds, then gone.
+  for (const el of root.querySelectorAll<HTMLElement>("[data-opened]")) {
+    const hint = openedHint(openedAt, Date.now());
+    if (hint) el.textContent = hint;
+    else el.remove();
   }
   const route = top();
   const reason = healthNow(noSession(route) ? undefined : route.id)?.reason ?? "";
@@ -2237,6 +2305,18 @@ function render(moved = false): void {
   // overflow-anchor). Not when the newest is to be shown anyway.
   const anchor = route.view === "session" && route.seg === "lead" && !leadToBottom ? firstBubbleInView() : undefined;
   morphChildren(root, next);
+  // MA-15: the first render with data (and whether the cache gave it), and the first with live data.
+  if (state.list.data && openMetrics.firstMs === undefined) {
+    openMetrics.firstMs = performance.now();
+    openMetrics.firstFrom = state.list.cachedAt !== undefined ? "cache" : "live";
+  }
+  const routeId = "id" in route ? (route as { id?: string }).id : undefined;
+  if (state.list.data && state.list.cachedAt === undefined && openMetrics.liveMs === undefined && (!routeId || (state.sessions.get(routeId)?.data && !state.sessions.get(routeId)?.cachedAt))) openMetrics.liveMs = performance.now();
+  if (routeId && !openedSessions.has(routeId)) {
+    openedSessions.add(routeId);
+    const shown = state.sessions.get(routeId);
+    if (shown?.data && !shown.cachedAt) cacheLater(`s:${routeId}`, () => void deviceCache.saveSession(routeId, shown.data!));
+  }
   if (anchor) {
     const shift = anchorShift(anchor, root.querySelector<HTMLElement>(`.chat .bubble[data-key="${CSS.escape(anchor.key)}"]`)?.getBoundingClientRect().top);
     if (shift) window.scrollBy(0, shift);
@@ -2464,6 +2544,13 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   setting: (el) => changeSetting(el),
   notify: (el) => changeNotify(el),
   // MA-12: on: edit 22:00–07:30 in the device's zone (Save sends it); off: none (saved) or the draft dropped.
+  "clear-cache": async () => {
+    for (const timer of cacheSoon.values()) clearTimeout(timer);
+    cacheSoon.clear();
+    await deviceCache.clear();
+    haptic("success");
+    showToast("Cache cleared: this device keeps nothing of flock's until the next refresh.");
+  },
   "budget-save": (el) => void saveBudget(el.dataset.id!),
   "budget-none": (el) => void saveBudget(el.dataset.id!, true),
   "seen-all": (el) => void act(`${el.dataset.id!}:seen:all`, el.dataset.id!, { kind: "seen", all: true }, "mark all seen"),
@@ -2704,6 +2791,8 @@ if (supports("8.0") && ["ios", "android"].includes(tg!.platform)) {
   } catch {}
 }
 if (!state.denied) {
+  // MA-15: the cache first (no network): shown at once, replaced by the live load.
+  void loadCache();
   void loadPrefs().then((prefs) => {
     state.prefs = prefs;
     if (typeof prefs?.diffWrap === "boolean") diffPrefs.wrap = prefs.diffWrap;

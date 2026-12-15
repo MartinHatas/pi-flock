@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-15): opens instantly. The last session list and up to 5 opened sessions' snapshots are kept on the device (Telegram DeviceStorage, else localStorage; versioned, ≤ 256 KB, oldest out, scoped to the Telegram user and cleared on a mismatch; never artifacts, the conversation or drafts) and drawn at once with a `cached · n min ago` chip and every action off until live data replaces them; a failed live load keeps the cache with the relay banner. `opened n s ago` in the header for the first seconds; Settings › Health shows the time to first render and to live, and has **Clear cache**. Redeploy the relay (web).
+
 ## [0.18.0] - 2026-12-15
 
 - Mini App (rv-60): budget warnings are also checked when a solo lead's turn settles, when the budget changes, when a child's costs come in and when publishing starts; a warning is kept as sent only once Telegram took it (unsent ones stay due). A fork's copied usage is its parent's, not the fork's. A DST change that skips midnight starts the day at the change. Costing is cheap when asked often: 15-minute buckets with cached totals, the lead read only when Pi's entry count moves, children's files caught up in chunks off the panel's path. Today's and the week's unpriced flags are separate. The relay lists only finite totals.

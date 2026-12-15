@@ -22,6 +22,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Unread synced with the TUI (MA-13)](#unread-synced-with-the-tui-ma-13)
 - [Session layout: an app shell](#session-layout-an-app-shell)
 - [Cost and usage (MA-14)](#cost-and-usage-ma-14)
+- [Opens instantly (MA-15)](#opens-instantly-ma-15)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -554,6 +555,20 @@ What the flock costs, today and this week, and a budget that warns before it is 
 - **Warnings:** crossing 80 % and 100 % of a period's limit sends one Telegram message each per period (`💸 Budget: 80 % of today's $20.00 spent ($16.40) · <session>`, `🛑 Budget: today's $20.00 is spent ($20.15) · …`), checked with the panel's tick, when the lead's turn settles (a solo lead has no tick), when the budget changes, when a child's costs come in and when publishing starts; a jump past both sends the 100 % one only. rv-60: a warning counts as sent only once Telegram took it (kept in the session as `flock-budget-alert`: a reload doesn't ring again); while nothing publishes, or when a send fails, it stays due and goes once Telegram is attached. MA-12's new kind **`budget`** (Budget warnings): ring by default, silent possible (quiet hours too), never off. The TUI shows the same line; the app shows a banner on the session screen while a level is crossed.
 - **Shown:** the Usage card under the Children segment's list (today and this week, the lead and each child by cost with a bar against the costliest, the unpriced note, a link to the budget); today's total on the session's card in Sessions.
 - **Security:** amounts aren't secrets, but they go through the door like everything else (names redacted and cut, the snapshot budget).
+
+## Opens instantly (MA-15)
+
+The app shows what it last saw at once, from this device, then replaces it with live data; cached data is marked and takes no action.
+
+| Reopened: from the cache, actions off | Live a moment later (dark) | The live load failed: the cache and the banner | Settings › Health: the timings (dark) |
+| --- | --- | --- | --- |
+| ![Cached](img/miniapp-ma15-1-cached-light.jpg) | ![Live](img/miniapp-ma15-2-live-dark.jpg) | ![Failed](img/miniapp-ma15-3-failed-light.jpg) | ![Health](img/miniapp-ma15-4-health-dark.jpg) |
+
+- **What is cached** (`cache.ts`): the last session list and the last snapshot of each session opened recently (at most 5), in Telegram's `DeviceStorage` (Bot API 9.0), else `localStorage`. One versioned entry per key (`{ v: 1, user, at, data }`) plus an index; at most 256 KB in all, the oldest session out first (one that alone wouldn't fit isn't kept). Only what the relay returned, field by field: a snapshot's own fields without the conversation's recent turns, the list's rows. **Never** diffs, reports, timelines, the conversation, Peek's pane or any draft: they aren't written here at all.
+- **Scoped to the user:** entries carry the Telegram user id (`initDataUnsafe.user.id`); another account on the device finds none, and the mismatch clears them. No user id, no cache.
+- **Opening:** the cache is read before anything else and drawn at once: the session's freshness chip says `cached · 3 min ago`, every action is off (`Cached data: actions are off until it's refreshed (refreshing…)`: compose, chips, needs-you buttons, close, settings), and the header says `opened n s ago` for the first 10 seconds. Then the normal live load replaces it, session by session (every cached session in the live list is loaded, not only the one on screen). If the live load fails, the cache stays with MA-7's `Relay unreachable` banner, actions still off. The cache is written 2 s after a live list or an opened session's snapshot came in, never from cached data.
+- **Timings:** Settings › Health › Opened: `first render 40 ms (cache) · live 438 ms` (from the page's start; the goal is under 300 ms from the cache, a warning beyond). Headless, with 400 ms of added network latency: a first visit drew at 436–448 ms (live), a reopen at 40–43 ms (cache), live at 438–441 ms.
+- **Security:** the cache is on the device, in Telegram's per-bot storage (or the WebView's), for this Telegram account only, and holds only what was already redacted at Pi's door. **Settings › Health › Clear cache** removes every entry (the next live load writes it again).
 
 ## Snapshot v1
 

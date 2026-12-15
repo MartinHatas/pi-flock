@@ -292,7 +292,10 @@ export type NeedsCard = {
 /** Why acting is off right now (both are explained on the card or the compose bar), or undefined. */
 /** rv-54: a session that stopped publishing (telegram off) takes no actions; it is turned back on in the TUI. */
 export const PUBLISHING_OFF = "Publishing is off: turn it on in the TUI with /fl telegram on";
-export function actBlocked(online: boolean, network: boolean, accepting = true): string | undefined {
+/** MA-15: what the app shows came from the device's cache: no action until live data replaces it. */
+export const CACHED_BLOCK = "Cached data: actions are off until it's refreshed (refreshing…).";
+export function actBlocked(online: boolean, network: boolean, accepting = true, cached = false): string | undefined {
+  if (cached) return CACHED_BLOCK;
   if (!network) return "No connection to the relay: actions are off until it's back.";
   if (!online) return "Pi is offline: actions are off until the session is back.";
   if (!accepting) return PUBLISHING_OFF;
@@ -302,10 +305,10 @@ export function actBlocked(online: boolean, network: boolean, accepting = true):
 export const takesActions = (snapshot: Pick<Snapshot, "accepting" | "switches"> | undefined) => !snapshot || (snapshot.accepting !== false && snapshot.switches?.telegram !== "off");
 
 /** Every needs-you item of every session, oldest waiting first; offline sessions' items are listed but can't be acted on. */
-export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, now: number, network = true): NeedsCard[] {
+export function needsCards(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, now: number, network = true, cached: (sessionId: string) => boolean = () => false): NeedsCard[] {
   const cards = sessions.flatMap(({ summary, snapshot }) => (snapshot?.needsYou ?? []).map((item, i) => {
     const { icon, label } = NEEDS_LABEL[item.kind] ?? { icon: "🙋", label: "Needs you" };
-    const blocked = item.action ? actBlocked(summary.online, network, takesActions(snapshot)) : undefined;
+    const blocked = item.action ? actBlocked(summary.online, network, takesActions(snapshot), cached(summary.sessionId)) : undefined;
     return {
       key: `${summary.sessionId}:${item.action?.ref ?? `${item.kind}-${i}`}`, sessionId: summary.sessionId, session: summary.title, online: summary.online, icon, label,
       // A dialog's text opens with its own emoji (`🛂 Launch …`); the card shows the kind's already.
@@ -842,9 +845,18 @@ export type HealthRow = { label: string; value: string; hint?: string; tone?: "o
  * Settings › Health, from what already flows: the relay's and the app's builds (different: reload the app), each Pi's
  * pi-flock version and proto (lower than the newest one here: update or /reload that lead), the stream, the last round-trip.
  */
+/** MA-15: the chip of a session shown from the cache: when it was cached. */
+export const cachedChip = (at: number, now: number) => ({ text: `cached · ${ago(at, now)}`, tone: "cached" as const });
+/** MA-15: "opened n s ago" in the header for the first seconds (how old what shows can be, at a glance). */
+export const OPENED_HINT_MS = 10_000;
+export const openedHint = (openedAt: number, now: number) => (now - openedAt < OPENED_HINT_MS ? `opened ${Math.max(0, Math.floor((now - openedAt) / 1000))} s ago` : undefined);
+/** MA-15: the goal for the first render from the cache. */
+export const FIRST_RENDER_GOAL_MS = 300;
 export function healthView(input: {
   relayVersion?: string; appBuild: string; live: "connecting" | "live" | "polling" | "offline"; reconnects: number;
   roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo }>;
+  /** MA-15: time to the first render with data (from the cache or live) and to live data, from the app's start. */
+  open?: { firstMs?: number; firstFrom?: "cache" | "live"; liveMs?: number };
 }): HealthRow[] {
   const newest = input.sessions.reduce<{ title: string; proto: number } | undefined>((best, row) => (row.pi && (!best || row.pi.proto > best.proto) ? { title: row.title, proto: row.pi.proto } : best), undefined);
   const apart = !!input.relayVersion && input.relayVersion !== input.appBuild;
@@ -853,6 +865,13 @@ export function healthView(input: {
     { label: "App", value: input.appBuild, ...(apart ? { hint: "Not the relay's build: reload the app (close and reopen it) to get the current one.", tone: "warn" as const } : {}) },
     { label: "Stream", value: input.live === "live" ? `live (SSE)${input.reconnects ? ` · ${input.reconnects} reconnect${input.reconnects === 1 ? "" : "s"}` : ""}` : input.live === "polling" ? "polling (the stream is down)" : input.live === "offline" ? "offline" : "connecting…" },
     { label: "Last action", value: input.roundTrip ? `${input.roundTrip.said} · ${input.roundTrip.ms} ms round-trip` : "none yet" },
+    ...(input.open ? [((open): HealthRow => {
+      const slow = open.firstFrom === "cache" && (open.firstMs ?? 0) > FIRST_RENDER_GOAL_MS;
+      return {
+        label: "Opened", value: `first render ${open.firstMs !== undefined ? `${Math.round(open.firstMs)} ms (${open.firstFrom ?? "live"})` : "…"} · live ${open.liveMs !== undefined ? `${Math.round(open.liveMs)} ms` : "…"}`,
+        ...(slow ? { hint: `Over the ${FIRST_RENDER_GOAL_MS} ms goal for a render from the cache.`, tone: "warn" as const } : {}),
+      };
+    })(input.open)] : []),
     ...input.sessions.map((row): HealthRow => {
       if (!row.pi) return { label: row.title, value: "unknown (an older pi-flock)" };
       const { version, proto, model, contextPct } = row.pi;
