@@ -93,16 +93,61 @@ export class SnapshotCache {
       const raw = JSON.parse((await this.kv.get(INDEX_KEY)) ?? "null");
       if (raw?.v === CACHE_VERSION && typeof raw.user === "number" && Array.isArray(raw.sessions)) index = raw as Index;
     } catch {}
+    // rv-61: another user's entries go first, all of them (with retries); until then nothing is read or written.
     if (index && index.user !== this.user) {
-      await this.wipe(index);
+      if (!(await this.wipeAll(index))) return undefined;
       index = undefined;
     }
     return index ?? { v: 1, user: this.user, sessions: [] };
   }
 
-  private async wipe(index: Index | undefined): Promise<void> {
-    for (const slot of [...(index?.list ? [index.list] : []), ...(index?.sessions ?? [])]) await this.kv.remove(slot.key).catch(() => {});
-    await this.kv.remove(INDEX_KEY).catch(() => {});
+  /**
+   * rv-61: every entry of the index removed, then the index. A removal that fails stays indexed (the index rewritten
+   * with only those) for the next try; true only when all is gone.
+   */
+  private async wipe(index: Index | undefined): Promise<boolean> {
+    if (!index) {
+      try {
+        await this.kv.remove(INDEX_KEY);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    let list: Slot | undefined;
+    const sessions: Index["sessions"] = [];
+    if (index.list) await this.kv.remove(index.list.key).catch(() => (list = index.list));
+    for (const slot of index.sessions ?? []) await this.kv.remove(slot.key).catch(() => sessions.push(slot));
+    try {
+      if (list || sessions.length) {
+        await this.kv.set(INDEX_KEY, JSON.stringify({ ...index, sessions, ...(list ? { list } : { list: undefined }) }));
+        return false;
+      }
+      await this.kv.remove(INDEX_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A wipe with a few retries (a transient failure of the device's storage). */
+  private async wipeAll(index: Index | undefined, tries = 3): Promise<boolean> {
+    let left = index;
+    for (let i = 0; i < tries; i++) {
+      if (await this.wipe(left)) return true;
+      left = await this.rawIndex();
+    }
+    return false;
+  }
+
+  /** The index as stored, whoever's (for a wipe). */
+  private async rawIndex(): Promise<Index | undefined> {
+    try {
+      const raw = JSON.parse((await this.kv.get(INDEX_KEY)) ?? "null");
+      return raw && Array.isArray(raw.sessions) ? (raw as Index) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async read<T>(slot: Slot | undefined): Promise<Cached<T> | undefined> {
@@ -155,15 +200,9 @@ export class SnapshotCache {
     }).catch(() => {});
   }
 
-  /** Settings › Clear cache: every entry and the index. */
-  clear(): Promise<void> {
-    return this.serial(async () => {
-      let index: Index | undefined;
-      try {
-        index = JSON.parse((await this.kv.get(INDEX_KEY)) ?? "null") ?? undefined;
-      } catch {}
-      await this.wipe(index);
-    });
+  /** Settings › Clear cache: every entry and the index; true only once all is gone (a failed one stays indexed for the next Clear). */
+  clear(): Promise<boolean> {
+    return this.serial(async () => this.wipeAll(await this.rawIndex())).catch(() => false);
   }
 
   /** Writes one entry, then evicts the oldest sessions (count, then bytes); one bigger than the cap alone isn't kept. */

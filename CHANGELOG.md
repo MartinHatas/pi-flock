@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Mini App (rv-61): nothing is sent from cached data (the action client refuses actions, retries and every fetch for a cached session; views wait for live data); a session from a late cache read is loaded live when shown or opened; a failed refresh keeps the snapshot that shows and its own banner; a deep link waits for live data; Clear cache reports success only when every entry is gone (failed removals stay indexed and are retried), and another account's entries are wiped before anything is used.
 - Mini App (MA-15): opens instantly. The last session list and up to 5 opened sessions' snapshots are kept on the device (Telegram DeviceStorage, else localStorage; versioned, ≤ 256 KB, oldest out, scoped to the Telegram user and cleared on a mismatch; never artifacts, the conversation or drafts) and drawn at once with a `cached · n min ago` chip and every action off until live data replaces them; a failed live load keeps the cache with the relay banner. `opened n s ago` in the header for the first seconds; Settings › Health shows the time to first render and to live, and has **Clear cache**. Redeploy the relay (web).
 
 ## [0.18.0] - 2026-12-15

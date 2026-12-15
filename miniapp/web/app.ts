@@ -13,7 +13,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, CACHED_BLOCK, notifyView, notifyConfirmText, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -74,8 +74,7 @@ const confirmAsk = (message: string) => new Promise<boolean>((resolve) => {
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16)));
 
 // ── State ──
-/** MA-15 `cachedAt`: the data is the device cache's (from then), not live yet: shown, but no action on it. */
-type Loaded<T> = { data?: T; error?: "network" | "gone"; loading?: boolean; cachedAt?: number };
+import { afterFailure, focusReady, hydrate, needsLive, unreachable, type Loaded } from "./open-flow.ts";
 const deepLink = startRoutes(location.search, tg?.initDataUnsafe?.start_param);
 /** MA-3: a Telegram message's `📲 Open in app` for a card: found (scrolled to, highlighted) once the data is in. */
 let cardFocus = (() => {
@@ -176,19 +175,17 @@ function cacheLater(key: string, save: () => void): void {
 /** At the start: the cache, where nothing live is in yet; never over live data. */
 async function loadCache(): Promise<void> {
   if (state.denied) return;
-  const cached = await deviceCache.load();
-  let used = false;
-  if (cached.list && !state.list.data) {
-    state.list = { data: cached.list.data, cachedAt: cached.list.at, loading: true };
-    used = true;
+  const filled = hydrate(state, await deviceCache.load());
+  if (!filled.list && !filled.sessions.length) return;
+  render();
+  // rv-61: a cache read later than the live list: its sessions are loaded live now (none stays read-only).
+  if (state.list.data && state.list.cachedAt === undefined) {
+    const live = filled.sessions.filter((id) => state.list.data!.some((row) => row.sessionId === id) && needsLive(state.sessions.get(id), loadingSessions.has(id), false));
+    if (live.length) void Promise.all(live.map(loadSession)).then(afterLoad);
   }
-  for (const [id, found] of cached.sessions) {
-    if (state.sessions.get(id)?.data) continue;
-    state.sessions.set(id, { data: found.data, cachedAt: found.at, loading: true });
-    used = true;
-  }
-  if (used) render();
 }
+/** rv-61: detail GETs on their way (a cached entry has data, so the map alone can't say). */
+const loadingSessions = new Set<string>();
 /** Why a session takes no action now (MA-15: cached data, no relay, Pi offline, rv-54: publishing off), or undefined. */
 const blockedFor = (id: string) => actBlocked(!!summaryOf(id)?.online, state.network, takesActions(state.sessions.get(id)?.data), isCached(id));
 const loadedSessions = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data }));
@@ -310,8 +307,8 @@ async function loadList(): Promise<void> {
 }
 
 async function loadSession(id: string): Promise<void> {
-  const known = state.sessions.get(id);
-  if (!known) state.sessions.set(id, { loading: true });
+  if (!state.sessions.get(id)) state.sessions.set(id, { loading: true });
+  loadingSessions.add(id);
   try {
     const data = await api<Snapshot>(`sessions/${encodeURIComponent(id)}`);
     state.sessions.set(id, data === "gone" ? { error: "gone" } : { data });
@@ -321,7 +318,10 @@ async function loadSession(id: string): Promise<void> {
       if (latest && !state.sessions.get(id)?.cachedAt) void deviceCache.saveSession(id, latest);
     });
   } catch {
-    state.sessions.set(id, { ...known, loading: false, error: "network" });
+    // rv-61: what shows now stays (a snapshot the cache brought meanwhile too), marked: its own banner says why.
+    state.sessions.set(id, afterFailure(state.sessions.get(id)));
+  } finally {
+    loadingSessions.delete(id);
   }
 }
 
@@ -339,7 +339,8 @@ async function refresh(): Promise<void> {
 
 /** wo-4: the sessions now on screen never loaded yet (a tab, a route, a list that grew): fetched as they are shown. */
 function loadShown(): void {
-  const fresh = sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId).filter((id) => !state.sessions.has(id));
+  // rv-61: and the cached ones among them (a late cache read), each once live or failed.
+  const fresh = sessionsToLoad(top(), state.list.data ?? [], cardFocus?.sessionId).filter((id) => needsLive(state.sessions.get(id), loadingSessions.has(id), false));
   if (fresh.length) void Promise.all(fresh.map(loadSession)).then(afterLoad);
 }
 
@@ -352,7 +353,7 @@ function afterLoad(): void {
     const waiting = state.list.data.filter((row) => row.online).reduce((sum, row) => sum + row.needsYou, 0);
     state.stack = openingRoutes(deepLink, waiting, state.prefs, state.list.data.map((row) => row.sessionId));
     const route = top();
-    if (route.view === "session" && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(() => render());
+    if (route.view === "session" && needsLive(state.sessions.get(route.id), loadingSessions.has(route.id), true)) void loadSession(route.id).then(() => render());
   }
   const { grew, keys } = needsGrew(state.seenNeeds, all);
   if (grew) haptic("warning");
@@ -369,6 +370,8 @@ function afterLoad(): void {
  */
 function landFocus(): void {
   if (!cardFocus) return;
+  // rv-61: on live data only: a cached snapshot could call a newly notified item "no longer waiting".
+  if (!focusReady(state.list, state.sessions.get(cardFocus.sessionId))) return;
   const outcome = focusOutcome(cardFocus, cards(), state.sessions.get(cardFocus.sessionId)?.data);
   if (!outcome) return;
   const session = cardFocus.sessionId;
@@ -502,6 +505,9 @@ function onSessionEvent(event: SessionEvent): void {
 const actions = new ActionClient({
   headers,
   uuid,
+  // rv-61: one choke point: nothing is sent for a session shown from the cache (actions, fetches, Retry).
+  blocked: (sessionId) => (isCached(sessionId) ? CACHED_BLOCK : undefined),
+  onBlocked: (_key, why) => showToast(why),
   onNetwork: (ok) => void (state.network = ok),
   onChange: (key, before, now) => {
     // rv-53: a launch request's completion is kept here, whatever screen is up (the action goes 6 s after it settles).
@@ -583,7 +589,8 @@ function artifactFor<T extends Artifact>(sessionId: string, spec: Spec): { artif
   const artifact = store.get(key, spec.what) as T | undefined;
   if (artifact) return { artifact, key };
   // rv-56: a pane only when a tap asked for it (store.take), never because the view redrew.
-  if (!actions.tracked.has(key) && !store.error(key) && summaryOf(sessionId)?.online && state.network && store.take(key, spec.what)) {
+  // rv-61: never from cached data (the client refuses anyway; a pane's tap isn't used up meanwhile).
+  if (!actions.tracked.has(key) && !store.error(key) && !isCached(sessionId) && summaryOf(sessionId)?.online && state.network && store.take(key, spec.what)) {
     // Not from inside a render: right after it.
     setTimeout(() => {
       if (!actions.tracked.has(key) && !store.error(key)) void actions.send(key, sessionId, fetchBody(spec), spec.what);
@@ -706,7 +713,8 @@ function go(route: Route): void {
   state.placed = true;
   haptic("selection");
   if (route.view === "remote") void refresh();
-  else if (!noSession(route) && !state.sessions.get(route.id)?.data) void loadSession(route.id).then(afterLoad);
+  // rv-61: opened: loaded live unless it is (cached data too, whenever the cache read came).
+  else if (!noSession(route) && needsLive(state.sessions.get(route.id), loadingSessions.has(route.id), true)) void loadSession(route.id).then(afterLoad);
   loadShown();
   savePrefs();
   render(true);
@@ -1478,7 +1486,8 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: 
 /** Banners every screen may need: no connection. */
 /** MA-7: why what shows may be old (model.ts healthBanner): the relay, that Pi (`id`), the stream; a Retry where it helps. */
 function healthNow(id?: string) {
-  return healthBanner({ network: state.network, live: state.live, ageMs: id ? ageOf(id) : undefined, streamDownMs: streamDownSince === undefined ? 0 : Date.now() - streamDownSince });
+  // rv-61: the list's refresh or this session's own failed (a sibling's success doesn't hide it), or the last call did.
+  return healthBanner({ network: state.network && !unreachable(state.list, id ? state.sessions.get(id) : undefined), live: state.live, ageMs: id ? ageOf(id) : undefined, streamDownMs: streamDownSince === undefined ? 0 : Date.now() - streamDownSince });
 }
 function networkBanner(id?: string): HTMLElement | null {
   const now = healthNow(id);
@@ -1807,7 +1816,7 @@ function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLEle
   leadSeenNow(sessionId, recent);
   const known = state.conversation.get(sessionId);
   const latestKey = conversationKey(sessionId);
-  if (!known && !actions.tracked.has(latestKey) && !store.error(latestKey) && summaryOf(sessionId)?.online && state.network) setTimeout(() => !state.conversation.has(sessionId) && syncConversation(sessionId), 0);
+  if (!known && !actions.tracked.has(latestKey) && !store.error(latestKey) && !isCached(sessionId) && summaryOf(sessionId)?.online && state.network) setTimeout(() => !state.conversation.has(sessionId) && syncConversation(sessionId), 0);
   const items = known ? mergeConversation(known.items, recent).items : mergeConversation([], recent).items;
   const now = Date.now();
   const list = (state.outbox.get(sessionId) ?? []).map((sent) => ({ ...outgoing(sent), key: sent.key, at: sent.at }));
@@ -1825,6 +1834,8 @@ function leadPanel(sessionId: string, snapshot: Snapshot): HTMLElement | HTMLEle
   const failed = keys.map((key) => store.error(key)).find(Boolean) ?? (lost ? fetchProgress(lost.status, "conversation", lost.message).text : undefined);
   const retry = (cls: string) => h("button", { class: cls, "data-act": "lead-retry", "data-id": sessionId, "data-at": earliest }, "Try again");
   if (!items.length && !shown.length) {
+    // rv-61: cached data asks for nothing: the conversation (never cached) comes with the live data.
+    if (isCached(sessionId)) return emptyState("🗂", "Cached data", "The conversation loads once the live data is in (refreshing…).");
     if (failed) return emptyState("🙈", "Couldn't load the conversation", failed, retry("btn btn-primary"));
     if (loading(latestKey) || (!known && summaryOf(sessionId)?.online && state.network)) return h("div", { "data-key": "lead-loading" }, h("p", { class: "hint lead-note", role: "status" }, "Loading the conversation…"), skeleton(3));
     return emptyState("💬", "No conversation yet", "Message the lead below: its replies show up here.");
@@ -1907,6 +1918,8 @@ function fetching(sessionId: string, spec: Spec, key: string, rows = 4): HTMLEle
   const tracked = actions.tracked.get(key);
   const lost = store.error(key);
   if (!tracked && !lost) {
+    // rv-61: cached data asks Pi for nothing: it is fetched once the live data is in.
+    if (isCached(sessionId)) return emptyState("🗂", "Cached data", "It is fetched once the live data is in (refreshing…).");
     if (!state.network) return emptyState("📡", "No connection to the relay", "It is fetched once the connection is back.");
     if (!summaryOf(sessionId)?.online) return emptyState("💤", "Pi is offline", "It can't build this now: it is fetched when the session is back.");
   }
@@ -2547,7 +2560,11 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   "clear-cache": async () => {
     for (const timer of cacheSoon.values()) clearTimeout(timer);
     cacheSoon.clear();
-    await deviceCache.clear();
+    // rv-61: success only once every entry is gone; a failed one stays indexed for the next Clear.
+    if (!(await deviceCache.clear())) {
+      haptic("error");
+      return showToast("Not all of the cache could be cleared: tap Clear cache again.");
+    }
     haptic("success");
     showToast("Cache cleared: this device keeps nothing of flock's until the next refresh.");
   },
