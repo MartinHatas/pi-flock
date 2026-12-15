@@ -24,6 +24,7 @@ Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, ea
 - [Cost and usage (MA-14)](#cost-and-usage-ma-14)
 - [Opens instantly (MA-15)](#opens-instantly-ma-15)
 - [Worktrees and branches (MA-16)](#worktrees-and-branches-ma-16)
+- [Search and filters (MA-17)](#search-and-filters-ma-17)
 - [Snapshot v1](#snapshot-v1)
 - [Security model](#security-model)
 - [The app](#the-app)
@@ -586,6 +587,22 @@ What the flock left behind, whether it's merged and clean, and pruning it from t
 - **Cost:** the scan runs off the snapshot's push and off Pi's event loop (rv-62: async git calls, 10 s each at most, the same scan code as the TUI's): the list is cached and refreshed in the background when older than 60 s or after a prune or a close (then a push); a failed refresh keeps the last list for display only. Measured on 8 fixture worktrees: the blocking scan took 541 ms, the async one's worst event-loop delay 6.5 ms; building a snapshot's rows takes about 0.01 ms.
 - **The screen:** **⎇** in a session's header, or Settings › Worktrees: grouped by repo, each with its chips (merged, clean, prunable) and why it's kept; the child's name opens the child.
 - **Prune** (`prune-request { keys }`, rv-62: **Pi's own, no LLM in the path**): **Prune N worktrees**, or **Prune** on a row. The operator's guarded confirm is the gate (MA-6: the confirm names exactly which, then biometrics or a hold; Retry asks again), and the request carries exactly the confirmed keys. Pi scans again, fresh and complete (a repo git can't read, a failed pane check, or a timeout: the request is refused, nothing removed; the cache never authorizes), finds each key there (path and branch), and removes it with the TUI's own checked prune (`flockHost.pruneWorktree` → `pruneFlockWorktree`: merged, clean, ignored files, no child in it, still flock's branch, all checked again at removal; `git worktree remove` and `git branch -d`, never forced); one that no longer qualifies, or is no longer listed, is skipped with why. The result is a receipt (`✓ pruned 2 worktrees · skipped 1: …/c (a child is running in it)`), and the app's follow-up reads it: **pruned ✓** only when the receipt says all were removed (never from a worktree missing from the capped list). Audited as `prune` with what was removed and skipped.
+
+## Search and filters (MA-17)
+
+Finding things on the phone, in the app only: nothing new leaves Pi, and the relay has no search.
+
+| Search (🔎) | Feed filters (dark) | Children filters | Saved filters (dark) |
+| --- | --- | --- | --- |
+| ![Search](img/miniapp-ma17-1-search-light.jpg) | ![Feed filters](img/miniapp-ma17-2-feed-filters-dark.jpg) | ![Children filters](img/miniapp-ma17-3-children-filters-light.jpg) | ![Saved](img/miniapp-ma17-4-saved-dark.jpg) |
+
+- **Search** (`search.ts`): **🔎** in the tabs' top bar opens a dialog (modal: the page behind is inert, as MA-4's sheets; Escape or Back closes it, focus goes back). As you type (150 ms after the last key) results come in groups, **Sessions / Children / Needs you / Feed / Remote actions** (8 each, "8 of N" when more; a prefix match first, then the newest), over what the app has: the session list, and every session's snapshot (those not loaded yet are read when the search opens: the same reads as opening them). Names, titles, labels, branches, question and Feed text, choices, remote actions; case- and diacritics-insensitive substrings (`cafe` finds `Café`); every match highlighted in the original text with `<mark>` text nodes (never HTML). Cached sessions' results say so (read-only, MA-15). The count is announced (`9 results`, a live region); ↓/↑ move through the results, Enter opens the first. A tap goes where it says: a session (its Children), a child, a needs-you card (MA-3's focus: found, scrolled to, flashed), a report line's report, another Feed line's session Feed (its child's filter on), Remote actions.
+- **Feed filters** (a session's Feed and the Feed tab): by child (the session's) or session (the tab's) as before, plus **kind** (Reports: reports and results; Reviews: reviews and gate decisions; Questions: questions and answers; Remote; Notes: the rest) and **time** (1 h, Today: since local midnight, Week: 7 days); they combine.
+- **Children filters**: by **state** (Working; Needs you: asking, an approval, or a question to you; Ready: ready to close; Failed: failed, stalled, interrupted; **Closed**: closed children the Feed still remembers, a tap opens their Feed) and **• Unread** (MA-13); states are any-of, unread on top.
+- **Remote actions**: a time window (1 h, Today, Week) besides where from and result.
+- Each filter is a chip; **✕ Clear (n)** turns them all off; the count of active ones shows on the segment (`⚲3`) and on the Feed tab.
+- **Saved filters**: **＋ Save** names the current Feed or Children filter (≤ 10, 32 characters); **★ name** applies it, **✕** removes it. Kept with the quick actions' rules (synced.ts): on the device and in Telegram's CloudStorage, never written to Telegram before it has been read (a fresh device can't save until then; "Use on this device only" after a failed read).
+- **Performance:** an index per session, rebuilt only when that session's snapshot changed (an unchanged one isn't touched), searched on each query. Measured (`test/miniapp-search.test.ts`, 20 sessions × 200 Feed items and 6 children each): the first build 12.9 ms; one session's update plus a query 0.9 ms median (2.4 ms worst), well inside a 16 ms frame.
 
 ## Snapshot v1
 

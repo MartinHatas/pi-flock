@@ -671,3 +671,23 @@ ol.md-list { list-style: decimal; }
 .pill-ok { background: var(--done-bg); color: var(--done); }
 .pill-warn { background: var(--question-bg); color: var(--question); }
 .prune-tracks { margin-bottom: 12px; }
+
+/* MA-17: search and filters */
+.search-btn { font-size: 19px; }
+.search { max-height: calc(var(--tg-viewport-height, 100vh) - 24px); display: flex; flex-direction: column; }
+.search-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.search-count { margin: 6px 0 4px; }
+.search-results { overflow-y: auto; -webkit-overflow-scrolling: touch; display: grid; gap: 12px; padding-bottom: 8px; }
+.search-group-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--head); margin: 6px 0 4px; }
+.search-result { display: grid; gap: 2px; width: 100%; min-height: 44px; padding: 8px 10px; border-radius: 10px; text-align: left; }
+.search-result:focus-visible, .search-result:hover { background: var(--accent-soft); }
+.search-title { font-weight: 600; overflow-wrap: anywhere; }
+.search-sub { font-size: 13px; }
+.search mark, .search-result mark { background: var(--question-bg); color: inherit; border-radius: 3px; padding: 0 1px; }
+.filter-bar { display: grid; gap: 6px; margin: 0 0 12px; }
+.filter-bar .filter-row { flex-wrap: wrap; }
+.saved-chip { display: inline-flex; align-items: center; gap: 2px; }
+.saved-remove { min-width: 28px; min-height: 32px; color: var(--hint); font-size: 13px; }
+.filter-name { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; }
+.seg-filters { font-size: 11px; font-weight: 700; color: var(--accent); }
+.badge-filter { background: var(--accent); }

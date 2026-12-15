@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mini App (MA-17): search and filters, in the app only. 🔎 opens a search over what the app has loaded (sessions, children, needs-you cards, the Feed, remote actions), case- and diacritics-insensitive, grouped, highlighted, a tap goes there (a needs-you card with MA-3's focus); an incremental index keeps typing within a frame. Feed filters by kind and time besides the child, Children filters by state (closed ones included) and unread, Remote actions by time; chips with Clear and a count on the tab; up to 10 saved filters (synced like the quick actions). Redeploy the relay (web).
+
 ## [0.20.0] - 2026-12-15
 
 - Mini App (MA-16): worktrees and branches. The snapshot's `worktrees` (the TUI tab's source and prunable rule; basenames only; keys bound to the session, real path and branch; an async scan off the push path and off Pi's event loop, cached ≤ 60 s) feed a Worktrees screen (session header ⎇, Settings) grouped by repo with merged/clean/prunable chips and the reason kept. A new action `prune-request {keys}` prunes exactly the confirmed worktrees (risky: the MA-6 guard): Pi itself, no LLM in the path, checks each against a fresh, complete scan and removes it with the TUI's checked prune (never forced), else skips it with why; a failed scan prunes nothing. The result is a receipt (snapshot `prunes`), and "pruned ✓" comes from it only. Audited as `prune`. Redeploy the relay.
