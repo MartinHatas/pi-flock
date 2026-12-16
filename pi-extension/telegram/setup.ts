@@ -1,6 +1,6 @@
 /**
  * MA-18: `/fl telegram setup` (docs/telegram.md#quick-setup): each step of a Telegram and Mini App setup, checked live,
- * with ✓ / ✗ / ! / – and, when it isn't right, the exact fix. Read-only: the only writes are the offered ones
+ * with ✓ / ✗ / ! / – and, when it isn't right, the exact fix. Read-only (rv-63: the relay too): the only writes are the offered ones
  * (setMySettings, pair, relay-secret, on), which the command runs after a confirm. The token and the relay secret are
  * never in what it says (redacted: `<token>`, `<secret>`). `--json`: the same result for machines.
  */
@@ -137,22 +137,19 @@ export async function checkSetup(deps: SetupDeps): Promise<SetupStep[]> {
   else if (secret) add("relaySecret", "ok", "found (Keychain or PI_FLOCK_RELAY_SECRET)");
   else add("relaySecret", "fail", "none", { offer: "relaySecret", fix: "/fl telegram relay-secret makes one and shows the FLOCK_RELAY_SECRET_SHA256 for the relay (offered below)." });
 
-  // 8. Relay auth: a throwaway snapshot PUT with the real bearer, then its DELETE.
+  // 8. Relay auth (rv-63: a read, nothing published): an empty actions poll of a random session with the real bearer.
+  // The relay checks the bearer before anything else on that route; a session it doesn't know just has no actions.
   const clean = (text: string) => redact(secret ? text.split(secret).join("<secret>") : text, token);
   if (!appUrl || !secret || !relayUp) add("relayAuth", "skip", !appUrl ? "no Mini App (step 6)" : !secret ? "no secret (step 7)" : "the relay isn't up (step 6)");
   else {
     const id = `setup-check-${randomBytes(8).toString("hex")}`;
-    const url = `${appUrl}/api/v1/pi/sessions/${id}`;
-    const headers = { authorization: `Bearer ${secret}`, "content-type": "application/json" };
-    const body = JSON.stringify({ v: 1, sessionId: id, title: "pi-flock setup check", cwd: "setup", updatedAt: Date.now(), switches: { flock: false, autospawn: false, autoclose: false, review: "off" }, children: [], feed: [], unread: 0, needsYou: [] });
     try {
-      const put = await doFetch(url, { method: "PUT", headers, body, signal: AbortSignal.timeout(timeout) });
-      const removed = put.status === 204 ? await doFetch(url, { method: "DELETE", headers, signal: AbortSignal.timeout(timeout) }).then((response) => response.status, () => 0) : undefined;
-      if (put.status === 204) add("relayAuth", removed === 204 ? "ok" : "warn", `PUT ${put.status}, DELETE ${removed || "failed"}`, removed === 204 ? {} : { fix: "The check's session stays until the relay forgets it (24 h); nothing else to do." });
-      else if (put.status === 401) add("relayAuth", "fail", "PUT 401: the relay doesn't take this Pi's secret", { fix: `Set the relay's env to this Pi's hash and restart it: FLOCK_RELAY_SECRET_SHA256=${secretHash(secret)}` });
-      else add("relayAuth", "fail", `PUT ${put.status}`, { fix: "An older relay, or a proxy rewriting the request: redeploy the relay (docs/miniapp.md#deploy)." });
+      const poll = await doFetch(`${appUrl}/api/v1/pi/sessions/${id}/actions?wait=0`, { headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(timeout), cache: "no-store" });
+      if (poll.status === 200) add("relayAuth", "ok", "read-only: GET 200 (the relay takes this Pi's secret)");
+      else if (poll.status === 401) add("relayAuth", "fail", "GET 401: the relay doesn't take this Pi's secret", { fix: `Set the relay's env to this Pi's hash and restart it: FLOCK_RELAY_SECRET_SHA256=${secretHash(secret)}` });
+      else add("relayAuth", "fail", `GET ${poll.status}`, { fix: "An older relay, or a proxy rewriting the request: redeploy the relay (docs/miniapp.md#deploy)." });
     } catch (error) {
-      add("relayAuth", "fail", clean(`PUT failed: ${(error as Error).message}`), { fix: "The relay stopped answering between the checks: run it again." });
+      add("relayAuth", "fail", clean(`GET failed: ${(error as Error).message}`), { fix: "The relay stopped answering between the checks: run it again." });
     }
   }
 
@@ -163,13 +160,15 @@ export async function checkSetup(deps: SetupDeps): Promise<SetupStep[]> {
   else if (switchNow === "error") add("publishing", "warn", "on, but the last Telegram call failed (telegram.log)", { fix: "/fl telegram status says why; telegram.log has the details." });
   else add("publishing", pairing ? "fail" : "skip", switchNow ? "off" : "not set up", pairing ? { offer: "on", fix: "/fl telegram on publishes this session to its topic (offered below)." } : {});
 
-  // 10. Other leads: routes of sessions that publish with older code, or whose process is gone.
+  // 10. Other leads: routes of sessions that publish with older code, or whose process is gone. rv-63: like
+  // publishingTopics, a route without `publishing` (older code: it doesn't say) counts; only an explicit off doesn't.
   const alive = deps.pidAlive ?? pidAlive;
-  const others = Object.values(routes).filter((route) => route.state === "open" && route.publishing && route.sessionId !== deps.sessionId);
+  const others = Object.values(routes).filter((route) => route.state === "open" && route.publishing !== false && route.sessionId !== deps.sessionId);
   const stale = others.flatMap((route) => {
-    const proto = (route as { proto?: number }).proto;
+    const proto = route.proto;
     const who = `${route.cwd} (${route.sessionId}${route.pid ? `, pid ${route.pid}` : ""})`;
     if (route.pid && !alive(route.pid)) return [`${who}: gone (its process ended; the route closes when that lead quits, or /fl telegram off there)`];
+    if (route.publishing === undefined) return [`${who}: an older pi-flock: its route doesn't say whether it publishes: /reload it, or /fl telegram off there`];
     if (proto === undefined || proto < POLLER_PROTO) return [`${who}: an older pi-flock (${proto !== undefined ? `proto ${proto}` : "its route has no version"}): /reload it`];
     return [];
   });

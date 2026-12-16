@@ -1630,8 +1630,9 @@ function settingsScreen(): HTMLElement[] {
       h("h2", { id: "health-title" }, "Health"),
       h("dl", { class: "health-list" }, healthView({
         relayVersion, appBuild: BUILD_ID, live: state.live, reconnects, roundTrip: lastRoundTrip, open: openMetrics,
-        // MA-18: a session's own failing checks too (offline, a budget alert), each with "Fix this".
-        sessions: loadedSessions().filter(({ snapshot }) => !!snapshot).map(({ summary, snapshot }) => ({ title: summary.title, pi: snapshot!.pi, online: summary.online, ...(budgetBanner(snapshot!.cost) ? { budget: budgetBanner(snapshot!.cost)!.text.replace(/^\S+\s/, "") } : {}) })),
+        // MA-18: a session's own failing checks too (offline, a budget alert), each with "Fix this". rv-63: every listed
+        // session, loaded or not ("Pi offline" needs only the list's summary).
+        sessions: loadedSessions().map(({ summary, snapshot }) => ({ title: summary.title, loaded: !!snapshot, pi: snapshot?.pi, online: summary.online, ...(budgetBanner(snapshot?.cost) ? { budget: budgetBanner(snapshot?.cost)!.text.replace(/^\S+\s/, "") } : {}) })),
       }).map((row) => h("div", { class: `health-row${row.tone === "warn" ? " warn" : ""}`, "data-key": row.label },
         h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint),
           row.fix ? h("button", { class: "link fix-link", "data-act": "open-fix", "data-fix": row.fix, "aria-label": `Fix this: ${row.label}` }, "Fix this") : null)))),

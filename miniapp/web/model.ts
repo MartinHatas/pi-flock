@@ -897,7 +897,7 @@ export const openedHint = (openedAt: number, now: number) => (now - openedAt < O
 export const FIRST_RENDER_GOAL_MS = 300;
 export function healthView(input: {
   relayVersion?: string; appBuild: string; live: "connecting" | "live" | "polling" | "offline"; reconnects: number;
-  roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo; online?: boolean; budget?: string }>;
+  roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo; online?: boolean; budget?: string; loaded?: boolean }>;
   /** MA-15: time to the first render with data (from the cache or live) and to live data, from the app's start. */
   open?: { firstMs?: number; firstFrom?: "cache" | "live"; liveMs?: number };
 }): HealthRow[] {
@@ -921,6 +921,8 @@ export function healthView(input: {
         ...(row.online === false ? [{ label: `${row.title} · Pi`, value: "offline", tone: "warn" as const, fix: "pi" as const }] : []),
         ...(row.budget ? [{ label: `${row.title} · Budget`, value: row.budget, tone: "warn" as const, fix: "budget" as const }] : []),
       ];
+      // rv-63: a session not loaded (Settings fetches only what it needs) says only what its summary knows.
+      if (row.loaded === false) return extra;
       if (!row.pi) return [{ label: row.title, value: "unknown (an older pi-flock)", tone: "warn", fix: "proto" }, ...extra];
       const { version, proto, model, contextPct } = row.pi;
       const older = newest && proto < newest.proto;

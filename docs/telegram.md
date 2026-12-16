@@ -21,9 +21,9 @@ Run **`/fl telegram setup`** in a lead's TUI. It checks every step below live, i
 | 5 | Poller | the lock's holder runs this code's proto | names the session and its dir to `/reload` |
 | 6 | Mini App URL | `flock.telegram.miniApp.url` (https) and its `/healthz` 200 | where to set it (or that `config.json` is missing), or what answered |
 | 7 | Relay secret | in the Keychain (`pi-flock-relay`) or `PI_FLOCK_RELAY_SECRET` | offers `/fl telegram relay-secret` |
-| 8 | Relay auth | a throwaway snapshot (`setup-check-<hex>`) PUT with the real bearer: 204, then DELETE | a 401: the relay's `FLOCK_RELAY_SECRET_SHA256` to set (this Pi's hash) |
+| 8 | Relay auth | a read with the real bearer: an empty actions poll (`GET …/sessions/setup-check-<hex>/actions?wait=0`) answers 200; nothing is published | a 401: the relay's `FLOCK_RELAY_SECRET_SHA256` to set (this Pi's hash) |
 | 9 | Publishing | this lead's topic is on | offers `/fl telegram on` |
-| 10 | Other leads | no open route of a lead on older code (or one whose process is gone) | lists each with its dir: `/reload` it |
+| 10 | Other leads | no open route of a lead on older code, one whose process is gone, or one too old to say whether it publishes | lists each with its dir: `/reload` it |
 
 ### Troubleshooting
 

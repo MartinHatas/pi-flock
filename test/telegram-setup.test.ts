@@ -52,17 +52,17 @@ describe("MA-18: /fl telegram setup", () => {
   });
   const allGood = () => savePairing(dir, { userId: USER, chatId: USER, pairedAt: "2026-12-12T00:00:00.000Z" });
 
-  it("everything set: ten steps, all ✓; nothing written; the throwaway session is gone after the auth check", async () => {
+  it("everything set: ten steps, all ✓; nothing written; no session on the relay after the auth check", async () => {
     allGood();
     const steps = await checkSetup(deps());
     assert.deepEqual(steps.map((item) => item.id), SETUP_STEPS.map((item) => item.id));
     assert.deepEqual(steps.map((item) => [item.id, item.state]).filter(([, state]) => state !== "ok"), [["poller", "warn"]], "no poller runs in this test (said, not a failure)");
     assert.equal(step(steps, "token").detail, "keychain");
     assert.match(step(steps, "baseUrl").detail, /@flock27_bot via 127\.0\.0\.1/);
-    assert.match(step(steps, "relayAuth").detail, /PUT 204, DELETE 204/);
+    assert.match(step(steps, "relayAuth").detail, /read-only: GET 200/);
     assert.deepEqual(api.requests.map((req) => req.method), ["getMe"], "read-only: getMe only");
     const list = await (await fetch(`${relayUrl}/api/v1/app/sessions`, { headers: { "x-telegram-init-data": initData({ authDate: Math.floor(Date.now() / 1000) - 60 }) } })).json();
-    assert.deepEqual(list, [], "the throwaway snapshot was deleted");
+    assert.deepEqual(list, [], "rv-63: nothing was published");
   });
 
   it("✗ paths, each with its fix: no token, an HTML 403, bot settings, no pairing, an old poller, no Mini App URL (missing config.json), the relay down, no relay secret, a wrong hash, publishing off, an old lead", async () => {
@@ -179,7 +179,7 @@ describe("MA-18: /fl telegram setup", () => {
     assert.ok(notes.every((note) => !note.includes(FAKE_TOKEN)));
   });
 
-  it("the relay-auth check uses a fresh throwaway id each time and deletes it", async () => {
+  it("rv-63: the relay-auth check polls a fresh random id each time, and writes nothing", async () => {
     const seen: string[] = [];
     const spy = (async (url: string | URL, init?: RequestInit) => {
       seen.push(`${init?.method ?? "GET"} ${String(url).replace(relayUrl, "")}`);
@@ -187,12 +187,11 @@ describe("MA-18: /fl telegram setup", () => {
     }) as typeof fetch;
     await checkSetup(deps({ fetch: spy }));
     await checkSetup(deps({ fetch: spy }));
-    const puts = seen.filter((line) => line.startsWith("PUT"));
-    const deletes = seen.filter((line) => line.startsWith("DELETE"));
-    assert.equal(puts.length, 2);
-    assert.deepEqual(deletes.map((line) => line.replace("DELETE", "PUT")), puts, "each deleted");
-    assert.notEqual(puts[0], puts[1], "a new id each time");
-    assert.match(puts[0], /^PUT \/api\/v1\/pi\/sessions\/setup-check-[0-9a-f]{16}$/);
+    const polls = seen.filter((line) => line.includes("/actions"));
+    assert.equal(polls.length, 2);
+    assert.deepEqual(seen.filter((line) => !line.startsWith("GET")), [], "no PUT, no DELETE");
+    assert.notEqual(polls[0], polls[1], "a new id each time");
+    assert.match(polls[0], /^GET \/api\/v1\/pi\/sessions\/setup-check-[0-9a-f]{16}\/actions\?wait=0$/);
   });
 });
 
