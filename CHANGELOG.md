@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-16
+
 - Added (CX-1): a reused child compacts its context between orders. When its context is over 250k tokens (`flock.defaults.childCompactAtTokens` in config.json; `0` turns it off) after its report on an order, it runs Pi's compaction once, keeping the repo's conventions, working commands, the lead's decisions, the branch and loose ends, and dropping finished orders' diffs, logs and tool output. The next order waits for it and goes in once Pi says it ended or failed; a compaction still running after 10 minutes is cancelled through Pi (the Feed says `stuck` if Pi doesn't confirm, and the queued messages stay put); a cancel of a queued order works meanwhile. The lead's Feed shows `📦 api compacted 812k → ~120k`, or `… compaction failed: model error` (`timed out`, `cancelled`, `failed`: never Pi's raw text), with no turn; "nothing to compact" shows nothing. Also: an order queued before an answer now starts before it (FIFO), where the answer used to go first when both were read in one tick. On one 38-order child, a turn cost $0.057 under 200k context and $0.258 at 800k–1M. The lead and auto-exit children are unchanged.
 
 ## [0.21.0] - 2026-12-16
