@@ -279,7 +279,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-15 | Opens instantly: the last snapshot cached in DeviceStorage, shown in under 300 ms, then refreshed | done (a5349e5) | Later |
 | MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | done (95b5a13) | Later |
 | MA-17 | Search and filters across the Feed and reports, with saved filters | done (1a45df2) | Later |
-| MA-18 | Setup in one place: `/fl telegram setup` (pairing, relay secret, URL, test push) and "Fix this" links on the Health screen | review | Later; after MA-7 |
+| MA-18 | Setup in one place: `/fl telegram setup` (pairing, relay secret, URL, test push) and "Fix this" links on the Health screen | done (50ec525) | Later; after MA-7 |
 
 ## Log
 
