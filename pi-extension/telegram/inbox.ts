@@ -22,6 +22,9 @@ export type Topic = {
   generalInput?: boolean;
   /** rv-42: which attachment of the session wrote it: a detach only clears its own. */
   attachment?: string;
+  /** MA-18: the code that wrote it (setup lists leads publishing with older code); absent: older still. */
+  proto?: number;
+  version?: string;
 };
 export const UNROUTED = "_unrouted";
 const legacyTopicsFile = (dir: string) => join(dir, "topics.json");

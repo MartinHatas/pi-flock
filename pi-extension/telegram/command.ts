@@ -1,4 +1,5 @@
 import { inQuiet, NOTIFY_KINDS } from "../../miniapp/shared/notify.ts";
+import { BOT_SETTINGS, checkSetup, setupJson, setupTable, type SetupOffer } from "./setup.ts";
 import { createBotClient, redact } from "./client.ts";
 import { clearPairing, clearPendingPair, newPairCode, PAIR_CODE_TTL_MS, PairingBinding, readPairing, readPendingPair, TELEGRAM_DIR, writePendingPair, type Pairing } from "./pairing.ts";
 import { lockIsFree, PACKAGE_VERSION, POLLER_PROTO, pollWanted, POLLER_TIMING, protoOf, readLock, startPoller, stopPoller, type PollerTiming } from "./poller.ts";
@@ -9,7 +10,7 @@ import { TopicSession, type TopicHost } from "./topic.ts";
 import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
 import { logLine } from "./files.ts";
-import { MiniAppPusher, newRelaySecret, urlHost, type ExecInput } from "./miniapp.ts";
+import { MiniAppPusher, newRelaySecret, relaySecret, urlHost, type ExecInput } from "./miniapp.ts";
 import { runAction, type ActionHost } from "./miniapp-actions.ts";
 import { readLine } from "./remote-audit.ts";
 
@@ -25,11 +26,13 @@ export const TELEGRAM_SUBCOMMANDS = [
   { name: "revoke", description: "Forget the paired Telegram user" },
   { name: "on", description: "Publish this session to its own topic, with a pinned status card" },
   { name: "off", description: "Stop publishing; the topic stays" },
+  { name: "setup", description: "Check every step of the Telegram and Mini App setup, with the fix for each (--json for machines)" },
   { name: "notify", description: "What rings: ring, silent or off per kind, and quiet hours (changed in the Mini App)" },
   { name: "relay-secret", description: "Make the Mini App relay's secret (Keychain) and show its hash for the relay" },
 ] as const;
 
-export type TelegramUi = { notify(message: string, type?: "info" | "warning" | "error"): void };
+/** MA-18 `confirm`: the TUI's own (setup offers its few writes behind one). */
+export type TelegramUi = { notify(message: string, type?: "info" | "warning" | "error"): void; confirm?(title: string, message: string): Promise<boolean> };
 export type TelegramDeps = {
   /** config.json `flock.telegram.baseUrl`, trailing slash stripped. */
   baseUrl: string;
@@ -58,6 +61,9 @@ export type TelegramDeps = {
    */
   miniApp?: { url: string; secret?: () => Promise<string | undefined>; fetch?: typeof globalThis.fetch; everyMs?: number; keepaliveMs?: number; actionsWaitSec?: number };
   relaySecretExec?: ExecInput;
+  /** MA-18: where config.json is read, and whether it exists (setup names a missing one). */
+  configPath?: string;
+  configFound?: boolean;
 };
 
 /** This lead session's topic, once on or saved. */
@@ -135,7 +141,52 @@ export async function runTelegram(args: string, ui: TelegramUi, deps: TelegramDe
   if (sub === "off") return topicOff(ui);
   if (sub === "relay-secret") return relaySecretCommand(ui, deps);
   if (sub === "notify") return notifyStatus(ui, deps);
+  if (sub === "setup" || sub.startsWith("setup ")) return setup(ui, deps, /--json\b/.test(sub));
   ui.notify(`Unknown: /fl telegram ${sub}. Use /fl telegram status|pair|revoke|on|off|notify|relay-secret.`, "warning");
+}
+
+/**
+ * MA-18: `/fl telegram setup`: every step checked (setup.ts), the table, then the writes it offers (setMySettings, pair,
+ * relay-secret, on), each only after the TUI's confirm. `--json`: the result only, nothing offered.
+ */
+async function setup(ui: TelegramUi, deps: TelegramDeps, json: boolean): Promise<void> {
+  const dir = deps.dir ?? TELEGRAM_DIR;
+  const token = deps.token ?? getToken;
+  const steps = await checkSetup({
+    baseUrl: deps.baseUrl, dir, sessionId: sessionOf(deps), ...(deps.configPath ? { configPath: deps.configPath } : {}), ...(deps.configFound !== undefined ? { configFound: deps.configFound } : {}),
+    token, ...(deps.miniApp ? { miniAppUrl: deps.miniApp.url } : {}), relaySecret: deps.miniApp?.secret ?? (() => relaySecret()),
+    ...(deps.topic ? { publishing: () => telegramIndicator(dir) } : {}), lead: !!deps.topic, ...(deps.miniApp?.fetch ? { fetch: deps.miniApp.fetch } : {}),
+  });
+  if (json) return ui.notify(JSON.stringify(setupJson(steps)), "info");
+  const failing = steps.some((item) => item.state === "fail");
+  ui.notify(setupTable(steps), failing ? "warning" : "info");
+  const offers: Record<SetupOffer, { title: string; message: string; run: () => Promise<void> }> = {
+    setMySettings: {
+      title: "Run setMySettings on the bot?", message: "Topics in its private chats, opened by the bot (not by users), and no groups.",
+      run: async () => {
+        const found = await token();
+        if (found.source === "none") return;
+        await createBotClient({ baseUrl: deps.baseUrl, token: found.token }).call("setMySettings", BOT_SETTINGS);
+        ui.notify("✓ bot settings set (topics on, no groups)", "info");
+      },
+    },
+    pair: { title: "Start pairing now?", message: "Shows a one-time code to send to the bot as /pair <code>.", run: () => pair(ui, deps) },
+    relaySecret: { title: "Make a relay secret?", message: "A new secret in the Keychain (any earlier one replaced); its hash goes on the relay.", run: () => relaySecretCommand(ui, deps) },
+    on: { title: "Publish this session now?", message: "/fl telegram on: this session's topic, with its pinned card.", run: () => topicOn(ui, deps) },
+  };
+  let ran = false;
+  for (const item of steps) {
+    if (!item.offer || item.state === "ok") continue;
+    const offer = offers[item.offer];
+    if (!ui.confirm || !(await ui.confirm(offer.title, offer.message))) continue;
+    try {
+      await offer.run();
+      ran = true;
+    } catch (error) {
+      ui.notify(`${item.title}: ${redact((error as Error).message)}`, "error");
+    }
+  }
+  if (ran) ui.notify("Run /fl telegram setup again to check.", "info");
 }
 
 /** MA-12: what rings for this session (changed in the Mini App: Settings › Notifications). */

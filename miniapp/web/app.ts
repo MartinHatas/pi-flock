@@ -15,7 +15,7 @@ import { approvalsProtected, guardKind, Hold, HOLD_MS, initBiometrics, retryChec
 import { addChip, barKeys, chipConfirmText, chipSendKey, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, CHIP_LABEL_MAX, CHIP_TARGETS, CHIP_TEXT_MAX, moveChip, removeChip, resetChips, TARGET_LABEL, updateChip, validateChip, type Chip } from "./chips.ts";
 import {
   actBlocked, ago, bottomButtons, childView, closeConfirmText, closeProblem, diffView, fetchProgress, gateForView, reportView, timelineView, DIFF_BUDGET, composeView, feedChildren, feedRows, formatElapsed, hapticFor, mergedFeed, needsBadge, needsCards, needsGrew, openingRoutes,
-  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, CACHED_BLOCK, notifyView, notifyConfirmText, worktreesView, pruneConfirmText, PruneTracks, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
+  pendingView, sessionCards, sessionsToLoad, sessionView, startRoutes, TABS, focusFrom, focusOutcome, remoteGroups, remoteOpen, remoteTitle, activityLine, peekView, shortSpan, flockSettingsView, settingConfirmText, cachedChip, openedHint, CACHED_BLOCK, notifyView, notifyConfirmText, fixFor, type FixId, worktreesView, pruneConfirmText, PruneTracks, quietDraft, notifySaid, usageView, budgetBanner, budgetView, syncQuietInputs, takesActions, goalBody, goalConfirmText, goalControls, type RemoteFilter, type RemoteRow, freshness, healthBanner, healthView, keepaliveOnly, conversationNext, conversationPage, conversationRecent, conversationView, fullReplyView, mergeConversation, openingSegment, outboxView, sessionSegments, unseenReplies,
   type ConversationState, type Outgoing,
   type Block, type BottomButtons, type ChildRow, type ChildSegment, type ComposeTarget, type Inline, type FeedRow, type NeedsCard, type Remembered, type ReviewChip, type Route, type Segment, type Tab,
 } from "./model.ts";
@@ -725,6 +725,7 @@ function go(route: Route): void {
   window.scrollTo(0, 0);
 }
 function back(): void {
+  if (!fixRoot.hidden) return closeFix();
   if (search) return closeSearch();
   if (holdCancel) return holdCancel();
   if (sheet) return closeSheet();
@@ -1018,6 +1019,39 @@ let remoteFilter: RemoteFilter = { surface: "all", result: "all" };
 const SURFACES: Array<[RemoteFilter["surface"], string]> = [["all", "All"], ["telegram", "💬 Telegram"], ["miniapp", "📲 Mini App"]];
 const RESULTS: Array<[RemoteFilter["result"], string]> = [["all", "Any result"], ["done", "Done"], ["already", "Already"], ["rejected", "Refused"], ["error", "Error"], ["expired", "Expired"]];
 const RESULT_TONE: Record<string, string> = { done: "ok", already: "dim", rejected: "warn", expired: "warn", error: "bad" };
+// ── MA-18: "Fix this": what to do about a failing Health check (instructions only: nothing is set up remotely) ──
+const fixRoot = document.getElementById("fix")!;
+let fixOpener: HTMLElement | undefined;
+function openFix(id: FixId, opener?: HTMLElement): void {
+  const fix = fixFor(id);
+  fixOpener = opener;
+  fixRoot.replaceChildren(h("div", { class: "sheet-backdrop fix-backdrop", "data-act": "fix-close" },
+    h("section", { class: "sheet fix", role: "dialog", "aria-modal": "true", "aria-labelledby": "fix-title" },
+      h("h2", { id: "fix-title", class: "sheet-title" }, fix.title),
+      h("ol", { class: "fix-steps" }, fix.steps.map((line) => h("li", {}, line.split(/(\/fl telegram setup|\/fl telegram on|\/reload)/).map((part, i) => (i % 2 ? h("code", {}, part) : part))))),
+      h("button", { class: "btn btn-primary", "data-act": "fix-close", id: "fix-done" }, "Done"))));
+  fixRoot.hidden = false;
+  document.body.classList.add("sheet-open");
+  root.inert = true;
+  tg?.BackButton?.show();
+  fixRoot.querySelector<HTMLElement>("#fix-done")!.focus();
+}
+function closeFix(): void {
+  if (fixRoot.hidden) return;
+  fixRoot.hidden = true;
+  fixRoot.replaceChildren();
+  document.body.classList.remove("sheet-open");
+  root.inert = false;
+  render();
+  fixOpener?.focus({ preventScroll: true });
+  fixOpener = undefined;
+}
+fixRoot.addEventListener("click", (event) => {
+  const el = (event.target as HTMLElement).closest<HTMLElement>("[data-act=fix-close]");
+  if (el && (el.id === "fix-done" || event.target === el)) closeFix();
+});
+fixRoot.addEventListener("keydown", (event) => event.key === "Escape" && closeFix());
+
 // ── MA-17: search (search.ts) and filters (filters.ts), in the app only ──
 const searchIndex = new SearchIndex();
 const searchRoot = document.getElementById("search")!;
@@ -1596,9 +1630,12 @@ function settingsScreen(): HTMLElement[] {
       h("h2", { id: "health-title" }, "Health"),
       h("dl", { class: "health-list" }, healthView({
         relayVersion, appBuild: BUILD_ID, live: state.live, reconnects, roundTrip: lastRoundTrip, open: openMetrics,
-        sessions: loadedSessions().filter(({ snapshot }) => !!snapshot).map(({ summary, snapshot }) => ({ title: summary.title, pi: snapshot!.pi })),
+        // MA-18: a session's own failing checks too (offline, a budget alert), each with "Fix this". rv-63: every listed
+        // session, loaded or not ("Pi offline" needs only the list's summary).
+        sessions: loadedSessions().map(({ summary, snapshot }) => ({ title: summary.title, loaded: !!snapshot, pi: snapshot?.pi, online: summary.online, ...(budgetBanner(snapshot?.cost) ? { budget: budgetBanner(snapshot?.cost)!.text.replace(/^\S+\s/, "") } : {}) })),
       }).map((row) => h("div", { class: `health-row${row.tone === "warn" ? " warn" : ""}`, "data-key": row.label },
-        h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint))))),
+        h("dt", {}, row.label), h("dd", {}, row.value, row.hint && h("span", { class: "hint health-hint" }, row.hint),
+          row.fix ? h("button", { class: "link fix-link", "data-act": "open-fix", "data-fix": row.fix, "aria-label": `Fix this: ${row.label}` }, "Fix this") : null)))),
       // MA-15: what this device keeps to open instantly, and how to drop it.
       h("p", { class: "hint", "data-key": "cache-note" }, "To open instantly, this device keeps the last session list and up to 5 opened sessions (as the relay sent them: redacted; never diffs, reports, the conversation or drafts), for this Telegram account only."),
       h("div", { class: "row-actions", "data-key": "cache" }, h("button", { class: "btn btn-quiet", "data-act": "clear-cache" }, "Clear cache"))),
@@ -2888,6 +2925,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   // MA-17: search and filters.
   "open-search": (el) => openSearch(el),
+  "open-fix": (el) => openFix(el.dataset.fix as FixId, el),
   "filter-kind": (el) => setFilter("feed", { ...currentFilter("feed"), kinds: toggle(currentFilter("feed").kinds, el.dataset.value as FeedKind) }),
   "filter-time": (el) => {
     const now = currentFilter("feed");

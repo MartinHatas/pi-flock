@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Telegram (MA-18): `/fl telegram setup`, setup in one place: the token, the base URL (getMe through it; an HTML 403 suggests a proxy), the bot's settings, pairing, the poller's code, the Mini App URL and its /healthz, the relay secret, relay auth (a read: an empty actions poll with the real bearer, nothing published; a 401 names the hash to set), publishing and other leads on older code, each ✓ / ✗ / ! / – with its exact fix; it offers setMySettings, pair, relay-secret and on, each behind a confirm, and never shows the token or the secret; `--json` for machines. Routes now carry their code's proto and version. The Mini App's Settings › Health gives each failing check a **Fix this** sheet. docs/telegram.md and docs/miniapp.md open with Quick setup and a troubleshooting table. Redeploy the relay (web).
+
 - Mini App (MA-17): search and filters, in the app only. 🔎 opens a search over what the app has loaded (sessions, children, needs-you cards, the Feed, remote actions), case- and diacritics-insensitive, grouped, highlighted, a tap goes there (a needs-you card with MA-3's focus); an incremental index keeps typing within a frame. Feed filters by kind and time besides the child, Children filters by state (closed ones included) and unread, Remote actions by time; chips with Clear and a count on the tab; up to 10 saved filters (synced like the quick actions). Redeploy the relay (web).
 
 ## [0.20.0] - 2026-12-15

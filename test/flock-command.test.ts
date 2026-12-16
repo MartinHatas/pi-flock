@@ -723,7 +723,7 @@ describe("/flock command (flock-command.ts)", async () => {
     assert.deepEqual(complete("autospawn "), ["autospawn on|Launch without asking", "autospawn off|Ask before each launch"]);
     assert.deepEqual(complete("autoclose o")!.map((item) => item.split("|")[0]), ["autoclose on", "autoclose off"]);
     assert.deepEqual(complete("emoji ")!.map((item) => item.split("|")[0]), ["emoji on", "emoji off"], "QO-1");
-    assert.deepEqual(complete("telegram ")!.map((item) => item.split("|")[0]), ["telegram status", "telegram pair", "telegram revoke", "telegram on", "telegram off", "telegram notify", "telegram relay-secret"], "TG-1, TG-3, TG-7, MA-12");
+    assert.deepEqual(complete("telegram ")!.map((item) => item.split("|")[0]), ["telegram status", "telegram pair", "telegram revoke", "telegram on", "telegram off", "telegram setup", "telegram notify", "telegram relay-secret"], "TG-1, TG-3, TG-7, MA-12, MA-18");
     assert.deepEqual(complete("telegram p")!.map((item) => item.split("|")[0]), ["telegram pair"]);
     assert.equal(complete("goal set ship"), null);
     assert.equal(complete("zzz"), null);
