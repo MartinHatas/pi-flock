@@ -12,18 +12,22 @@ import { showToast } from "../ui/toast.ts";
 export let feedTabFilter: Pick<FeedFilter, "kinds" | "time"> = {};
 /** A filter being named for saving (its scope), and why a save was refused. */
 let naming: "feed" | "children" | undefined;
-const filterStore = new FilterStore({
-  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
-  local: (() => {
-    try {
-      return window.localStorage;
-    } catch {
-      return undefined;
-    }
-  })(),
-  now: Date.now,
-  changed: () => queueMicrotask(() => render()),
-});
+let filterStore!: FilterStore;
+/** rv-66: built where main built it (after Fix this, before search's listeners), not at import: it reads Telegram and storage. */
+export function initFilters(): void {
+  filterStore = new FilterStore({
+    cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+    local: (() => {
+      try {
+        return window.localStorage;
+      } catch {
+        return undefined;
+      }
+    })(),
+    now: Date.now,
+    changed: () => queueMicrotask(() => render()),
+  });
+}
 
 /** The filter of a scope where it is shown now: a session's (its route), or the Feed tab's. */
 export function currentFilter(scope: "feed" | "children"): FeedFilter & ChildFilter {

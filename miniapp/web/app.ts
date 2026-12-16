@@ -16,7 +16,7 @@ import { focusReady, hydrate, needsLive } from "./open-flow.ts";
 import { loadPrefs, savePrefs } from "./prefs.ts";
 import { artifactHandlers, peekScreen } from "./screens/artifacts.ts";
 import { bottomFor, diffHandlers, diffScreen, openComment, reportScreen, runBottom } from "./screens/diff.ts";
-import { feedHandlers, feedTab, feedTabFilter } from "./screens/feed.ts";
+import { feedHandlers, feedTab, feedTabFilter, initFilters } from "./screens/feed.ts";
 import { initLaunch, launchHandlers, launchScreen, syncLaunchForm } from "./screens/launch.ts";
 import { findCard, needsHandlers, needsTab } from "./screens/needs.ts";
 import { remoteHandlers, remoteScreen } from "./screens/remote.ts";
@@ -27,7 +27,7 @@ import { closeFix, fixRoot, initBudget, initFix, initQuiet, quietDrafts, setting
 import { worktreesHandlers, worktreesScreen } from "./screens/worktrees.ts";
 import { anchorShift } from "./scroll.ts";
 import { seenTarget } from "./seen.ts";
-import { atBottom, blockedFor, cacheLater, cardFocus, cards, chipStore, deepLink, deviceCache, diffPrefs, farFromTop, health, heard, leadToBottom, loadingSessions, newMessages, openedAt, openedSessions, openMetrics, reducedMotion, registerShell, saveSessionPlace, scrollToPlace, setCardFocus, setFarFromTop, setFlashKey, setLeadToBottom, setTgActive, state, summaryOf, telegramActive, top } from "./state.ts";
+import { atBottom, blockedFor, cacheLater, cardFocus, cards, chipStore, deepLink, deviceCache, diffPrefs, farFromTop, health, heard, leadToBottom, loadingSessions, newMessages, openedAt, openedSessions, openMetrics, reducedMotion, initChips, initDrafts, registerShell, saveSessionPlace, scrollToPlace, setCardFocus, setFarFromTop, setFlashKey, setLeadToBottom, setTgActive, state, summaryOf, telegramActive, top } from "./state.ts";
 import { confirmAsk, haptic, supports, tg, useBottomButtons } from "./tg.ts";
 import { emptyState, h, icon, ICONS, morphChildren, root, sheetRoot } from "./ui/dom.ts";
 import { chipFor, header, healthNow } from "./ui/parts.ts";
@@ -149,9 +149,11 @@ function onSessionEvent(event: SessionEvent): void {
  * lost in a quiet drop). A reconnect asks about all of them at once (connect()).
  */
 setInterval(() => void actions.reconcile(state.live === "live" ? 10_000 : 0), PENDING_POLL_MS);
+initChips();
 chipStore.load();
 initGuard();
 initFix();
+initFilters();
 initSearch();
 initLaunch();
 initBudget();
@@ -399,6 +401,7 @@ function render(moved = false): void {
 tg?.MainButton?.onClick(() => (sheet ? sendSheet() : void runBottom(bottom.main?.act, bottom.gateKey)));
 tg?.SecondaryButton?.onClick(() => (sheet ? closeSheet() : void runBottom(bottom.secondary?.act, bottom.gateKey)));
 initSheet();
+initDrafts();
 
 // ── Controls: one delegated handler ──
 const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {

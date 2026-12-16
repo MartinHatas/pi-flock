@@ -158,19 +158,23 @@ export const specKey = (sessionId: string, spec: Spec) => `fetch:${sessionId}|${
 export const store = new ArtifactStore();
 
 // ── MA-4: quick actions (chips.ts): plain text through the existing steer and order, nothing more ──
-export const chipStore = new ChipStore({
-  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
-  local: (() => {
-    try {
-      return window.localStorage;
-    } catch {
-      return undefined;
-    }
-  })(),
-  now: Date.now,
-  // Never inside a render (a load from one may answer at once): right after it.
-  changed: () => queueMicrotask(() => render()),
-});
+export let chipStore!: ChipStore;
+/** rv-66: built where main built it (after the action poll, before its load), not at import: it reads Telegram and storage. */
+export function initChips(): void {
+  chipStore = new ChipStore({
+    cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+    local: (() => {
+      try {
+        return window.localStorage;
+      } catch {
+        return undefined;
+      }
+    })(),
+    now: Date.now,
+    // Never inside a render (a load from one may answer at once): right after it.
+    changed: () => queueMicrotask(() => render()),
+  });
+}
 /** rv-53: completion recorded by the action handler (actions' onChange), not by a render. */
 export const launchTracks = new LaunchTracks();
 export const pruneTracks = new PruneTracks();
@@ -182,18 +186,22 @@ export const diffPrefs = { wrap: false, size: 12 };
  * rv-46: the drafts (comments.ts DraftStore): in memory, on this device and in CloudStorage; a failed CloudStorage
  * write or clear is said; expired ones go before they are shown or sent.
  */
-export const drafts = new DraftStore({
-  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
-  local: (() => {
-    try {
-      return window.localStorage;
-    } catch {
-      return undefined;
-    }
-  })(),
-  now: Date.now,
-  // Never inside a render (a load from one may answer at once): right after it.
-  changed: () => queueMicrotask(() => render()),
-});
+export let drafts!: DraftStore;
+/** rv-66: built where main built it (after the sheet's listeners, before the delegated handler), not at import: it reads Telegram and storage. */
+export function initDrafts(): void {
+  drafts = new DraftStore({
+    cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+    local: (() => {
+      try {
+        return window.localStorage;
+      } catch {
+        return undefined;
+      }
+    })(),
+    now: Date.now,
+    // Never inside a render (a load from one may answer at once): right after it.
+    changed: () => queueMicrotask(() => render()),
+  });
+}
 /** A send's action key → the drafts it carried, as they were, and its action id (rv-46: only those go when it is done). */
 export const draftSends = new Map<string, { key: string; id: string; comments: DraftComment[] }>();
