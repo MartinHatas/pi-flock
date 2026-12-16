@@ -93,7 +93,12 @@ export type CloseEnvelope = { v: 2; state: "closed"; customType: "subagent_undel
 export type ClosePlan = { undelivered?: string; lines: string[]; files: string[]; archives: string[]; orders: string[] };
 /** CH-1: a shell call the child's default timeout ended after `seconds`: one Feed event in the lead, nothing for its model. */
 export type ShellTimeoutNote = { v: 2; state: "shell-timeout"; seconds: number; report: string };
-export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope | ShellTimeoutNote;
+/** CX-1: why a child's compaction failed, as the Feed says it; Pi's own text stays in the child's pane. `stuck`: past its deadline and not cancelled yet. */
+export const COMPACT_FAILURES = ["model error", "timed out", "cancelled", "failed", "stuck"] as const;
+export type CompactFailure = (typeof COMPACT_FAILURES)[number];
+/** CX-1: the child compacted its context between orders (`before` → about `after` tokens), or failed to (`reason`): one Feed event in the lead. */
+export type CompactedNote = { v: 2; state: "compacted"; before: number; after?: number; reason?: CompactFailure; report: string };
+export type ReportPayload = OrderAck | OrderReport | OrderTakeover | UserQuestionNote | InboxNote | CloseEnvelope | ShellTimeoutNote | CompactedNote;
 
 /** Parse one inbox line; null for blank, malformed, text-less, or non-v2 lines. */
 export function parseInboxLine(line: string): InboxMessage | null {
@@ -242,6 +247,11 @@ export function isTakeover(payload: ReportPayload): payload is OrderTakeover {
 export function isShellTimeout(payload: ReportPayload): payload is ShellTimeoutNote {
   const { state, seconds } = payload as ShellTimeoutNote;
   return state === "shell-timeout" && Number.isInteger(seconds) && seconds > 0;
+}
+
+export function isCompacted(payload: ReportPayload): payload is CompactedNote {
+  const { state, before } = payload as CompactedNote;
+  return state === "compacted" && Number.isFinite(before);
 }
 
 export function isInboxNote(payload: ReportPayload): payload is InboxNote {

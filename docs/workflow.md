@@ -61,6 +61,7 @@ Each tool call counts once per repository. On the 3rd counted change in a repo, 
 - For a shared API or schema, start the provider first, then pass the contract it reports to each consumer verbatim. pi-flock helps: see [contract relay](delivery.md#contract-relay).
 - The lead sends more work to an open child with `subagent_message` and its name. Messaging a closed child reopens it. You can message a child yourself with dashboard `m`.
 - A child's shell command without its own timeout stops after 2 hours (`flock.defaults.childBashTimeoutSec`, [reference](reference.md#config-file)), so an endless loop can't hold it in `working` forever; the Feed shows `⌛ <child> shell command timed out after 2h`. The lead's shell calls have no default timeout.
+- A reused child whose context is over 250k tokens compacts after its report on an order, before the next one (`flock.defaults.childCompactAtTokens`, [Child context](reference.md#child-context)): turns stay cheaper and faster, and the Feed shows `📦 api compacted 812k → ~120k`.
 - A name belongs to one child for the whole session, live or closed, and names ignore case. A spawn with a taken name (`api` while `API` exists) is refused with the existing child's name and how to reach it. Without a `name`, a child gets its profile's name, then `-2`, `-3`, …
 
 ## Questions

@@ -6,14 +6,14 @@ import { randomUUID } from "node:crypto";
 import { formatInboxMessage, inboxPending, queueInboxMessage, scanInbox } from "./child-inbox.ts";
 import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.ts";
 import type { ReportedStep } from "./palette.ts";
-import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, isCloseEnvelope, isInboxNote, isInternalContract, isOrderAck, isShellTimeout, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
+import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, COMPACT_FAILURES, isCloseEnvelope, isInboxNote, isCompacted, isInternalContract, isOrderAck, isShellTimeout, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type CompactFailure, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
 import { canWrite, fixedReview, gateReport, gateTrailer, heldReports, holdsReport, reviewDelivered, type ReviewChip } from "./review.ts";
 import { ringBell } from "./tmux.ts";
 import { resolveCommit } from "./report-diff.ts";
 import { allocateMessageId, closedChildren, getSessionId, readNameRegistry, readSubagentLoadout, recordLastReport } from "./session.ts";
 import { createStatusState, forceStatusAfterInterrupt } from "./status.ts";
-import { formatElapsed } from "./renderers.ts";
+import { formatElapsed, formatTokens } from "./renderers.ts";
 import { humanIds, oneLine, wholeDuration } from "./display.ts";
 import { markSeen, recordEvent, recordMessage } from "./events.ts";
 import {
@@ -786,6 +786,16 @@ export function deliverPendingReport(running: RunningSubagent): void {
     }
     if (isShellTimeout(payload)) {
       recordEvent({ kind: "note", level: "warn", child: running.name, text: `${running.name} shell command timed out after ${wholeDuration(payload.seconds)}` });
+      return true;
+    }
+    if (isCompacted(payload)) {
+      // Only a reason from the fixed set reaches the Feed; anything else from the child (raw error text) is `failed`.
+      const raw = payload as { reason?: unknown; error?: unknown };
+      const failure = raw.reason !== undefined || raw.error !== undefined ? ((COMPACT_FAILURES as readonly unknown[]).includes(raw.reason) ? (raw.reason as CompactFailure) : "failed") : undefined;
+      const text = failure === "stuck" ? `${running.name} compaction stuck`
+        : failure ? `${running.name} compaction failed: ${failure}`
+        : `${running.name} compacted ${formatTokens(payload.before)}${Number.isFinite(payload.after) ? ` → ~${formatTokens(payload.after!)}` : ""}`;
+      recordEvent({ kind: "note", level: failure ? "warn" : "info", child: running.name, text });
       return true;
     }
     if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));

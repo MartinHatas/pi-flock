@@ -43,6 +43,8 @@ export interface StatusConfig {
   telegramMiniAppBudget: { daily?: number; weekly?: number };
   /** CH-1: `flock.defaults.childBashTimeoutSec`: the timeout (s) a child's shell call without one gets; 0 is off. */
   childBashTimeoutSec: number;
+  /** CX-1: `flock.defaults.childCompactAtTokens`: a reused child over this many context tokens compacts after its report; 0 is off. */
+  childCompactAtTokens: number;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
   branchPatternError?: string;
 }
@@ -58,6 +60,8 @@ export type FlockDefaults = { delegate: boolean; autospawn: boolean; autoclose: 
 export const FLOCK_DEFAULTS: FlockDefaults = { delegate: true, autospawn: false, autoclose: false, review: "ask", transcript: "compact", emoji: "on" };
 /** CH-1: 2 h, so a child stuck in a shell command (an endless loop) frees itself within the working day. */
 export const CHILD_BASH_TIMEOUT_SEC = 7200;
+/** CX-1: a 38-order child's turns cost $0.057 under 200k context and $0.258 at 800k-1M; this keeps it near the cheap band. */
+export const CHILD_COMPACT_AT_TOKENS = 250_000;
 
 export type StatusObservation =
   | {
@@ -191,6 +195,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   }
   const flockDefaults = { ...FLOCK_DEFAULTS };
   let childBashTimeoutSec = CHILD_BASH_TIMEOUT_SEC;
+  let childCompactAtTokens = CHILD_COMPACT_AT_TOKENS;
   let telegramBaseUrl = DEFAULT_BASE_URL;
   let telegramMiniAppUrl: string | undefined;
   let telegramMiniAppLaunchProfiles: string[] | undefined;
@@ -200,7 +205,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     const flock = requireObject(config.flock, source, "flock");
     rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
-    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji", "childBashTimeoutSec"], source, "flock.defaults");
+    rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji", "childBashTimeoutSec", "childCompactAtTokens"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
       if (defaults[key] !== undefined) flockDefaults[key] = requireBoolean(defaults[key], source, `flock.defaults.${key}`);
     }
@@ -222,6 +227,11 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
       // Pi's bash refuses a timeout above 2^31-1 ms: every child shell call would fail.
       if (typeof sec !== "number" || !Number.isInteger(sec) || sec < 0 || sec > 2_147_483) invalidStatusConfig(source, "flock.defaults.childBashTimeoutSec must be a positive integer (seconds, at most 2147483) or 0 (off)");
       childBashTimeoutSec = sec;
+    }
+    if (defaults.childCompactAtTokens !== undefined) {
+      const tokens = defaults.childCompactAtTokens;
+      if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) invalidStatusConfig(source, "flock.defaults.childCompactAtTokens must be a positive integer (tokens) or 0 (off)");
+      childCompactAtTokens = tokens;
     }
     // TG-1: no token here, ever: it lives in the Keychain or the environment.
     const telegram = requireObject(flock.telegram ?? {}, source, "flock.telegram");
@@ -280,6 +290,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     telegramMiniAppPeek,
     telegramMiniAppBudget,
     childBashTimeoutSec,
+    childCompactAtTokens,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),
   };
