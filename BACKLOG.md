@@ -278,7 +278,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-14 | Cost and usage per session and child, today and this week, with a budget warning that rings | done (51c2f90) | Later |
 | MA-15 | Opens instantly: the last snapshot cached in DeviceStorage, shown in under 300 ms, then refreshed | done (a5349e5) | Later |
 | MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | done (95b5a13) | Later |
-| MA-17 | Search and filters across the Feed and reports, with saved filters | review | Later |
+| MA-17 | Search and filters across the Feed and reports, with saved filters | done (1a45df2) | Later |
 | MA-18 | Setup in one place: `/fl telegram setup` (pairing, relay secret, URL, test push) and "Fix this" links on the Health screen | todo | Later; after MA-7 |
 
 ## Log
