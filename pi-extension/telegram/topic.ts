@@ -5,6 +5,7 @@ import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { Publisher } from "./publisher.ts";
+import { PACKAGE_VERSION, POLLER_PROTO } from "./poller.ts";
 import { Consumer, type RemoteActions } from "./consumer.ts";
 import { UnboundError, type PairingBinding } from "./pairing.ts";
 import { closeTopic, detachTopic, readTopics, registerTopic } from "./inbox.ts";
@@ -279,7 +280,7 @@ export class TopicSession {
     const state = (this.state = { ...this.state!, enabled: true });
     // rv-42: this attachment's route, taking messages from General too; a detach clears only its own.
     this.attachment = randomUUID();
-    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId, publishing: true, pid: process.pid, generalInput: true, attachment: this.attachment });
+    registerTopic(dir, state.threadId, { sessionId: host.sessionId, cwd: host.cwd, title: state.title, state: "open", chatId: this.o.chatId, publishing: true, pid: process.pid, generalInput: true, attachment: this.attachment, proto: POLLER_PROTO, version: PACKAGE_VERSION });
     this.save();
     this.active = true;
     // TG-6: renames belong to this run of publishing; off, quit and reload (`life++`) end them at once.
@@ -341,7 +342,7 @@ export class TopicSession {
     this.state = { ...this.state, enabled: false };
     this.save();
     // TG-2c: the route stays open (what comes in waits to be listed), marked not publishing.
-    registerTopic(this.o.dir, this.state.threadId, { sessionId: this.o.host.sessionId, cwd: this.o.host.cwd, title: this.state.title, state: "open", chatId: this.o.chatId, publishing: false, pid: process.pid, generalInput: true, ...(this.attachment ? { attachment: this.attachment } : {}) });
+    registerTopic(this.o.dir, this.state.threadId, { sessionId: this.o.host.sessionId, cwd: this.o.host.cwd, title: this.state.title, state: "open", chatId: this.o.chatId, publishing: false, pid: process.pid, generalInput: true, ...(this.attachment ? { attachment: this.attachment } : {}), proto: POLLER_PROTO, version: PACKAGE_VERSION });
     this.stopTimers();
     this.stopConsumer();
     this.o.miniApp?.pusher.stop();

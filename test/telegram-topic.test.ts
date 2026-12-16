@@ -1,5 +1,6 @@
 // TG-3: a lead session's Telegram topic (pi-extension/telegram/topic.ts): opt-in lifecycle and the pinned status card,
 // against the local fake Bot API; `/fl telegram on|off` and the session hooks (command.ts); the card text (panel.ts).
+import { PACKAGE_VERSION, POLLER_PROTO } from "../pi-extension/telegram/poller.ts";
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -88,7 +89,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.deepEqual(create.params, { chat_id: 42, name: "ABC-1 · api", icon_color: iconColor("/r/api") });
     const threadId = [...api.topics.keys()][0];
     const { attachment, ...route } = readTopics(dir)[threadId];
-    assert.deepEqual(route, { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open", chatId: 42, publishing: true, pid: process.pid, generalInput: true });
+    // MA-18: the route says which code wrote it (setup lists leads on older code).
+    assert.deepEqual(route, { sessionId: "lead-1", cwd: "/r/api", title: "ABC-1 · api", state: "open", chatId: 42, publishing: true, pid: process.pid, generalInput: true, proto: POLLER_PROTO, version: PACKAGE_VERSION });
     assert.match(String(attachment), /^[0-9a-f-]{36}$/);
     const saved = h.saves.at(-1)!;
     assert.equal(saved.threadId, threadId);

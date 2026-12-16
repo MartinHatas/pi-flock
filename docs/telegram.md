@@ -2,10 +2,44 @@
 
 Control pi-flock lead sessions from Telegram: one topic per lead session in your private chat with the bot. This page is the agreed design for TG-1…TG-6 and the setup. TG-1 (Bot API client, token, pairing, status), TG-2 (the shared poller), TG-3 (topic lifecycle and pinned card), TG-4 (events out) and TG-5 (messages in) are built; the rest is the spec. The read-only dashboard Mini App (TG-7) has its own page: [miniapp.md](miniapp.md).
 
+- [Quick setup](#quick-setup)
 - [Setup](#setup)
 - [Commands](#commands)
 - [Design](#design)
 - [Slices](#slices)
+
+## Quick setup
+
+Run **`/fl telegram setup`** in a lead's TUI. It checks every step below live, in order, and prints one line each: ✓ done, ✗ wrong (with the exact fix under it), ! worth a look, – skipped (an earlier step is missing). It is safe to run again and again. It changes nothing on its own: it offers its few writes (setting the bot's settings, pairing, making a relay secret, publishing this session) one by one, each behind the TUI's confirm. The token and the relay secret never appear in what it prints. `/fl telegram setup --json` prints the same result as JSON (`{ v: 1, steps: [{ n, id, title, state, detail, fix?, offer? }], summary }`), offering nothing.
+
+| # | Step | ✓ when | On ✗ |
+| --- | --- | --- | --- |
+| 1 | Token | in the Keychain (`pi-flock-telegram`) or `PI_FLOCK_TELEGRAM_TOKEN` | the `security add-generic-password … -U -w` line |
+| 2 | Base URL | `getMe` answers through `flock.telegram.baseUrl` (https) | the host and why; an HTML 403 (a network filter) suggests a proxy; a 5xx names the proxy |
+| 3 | Bot settings | `getMe`: topics on, no groups | offers `setMySettings` |
+| 4 | Pairing | `pairing.json` | offers `/fl telegram pair` |
+| 5 | Poller | the lock's holder runs this code's proto | names the session and its dir to `/reload` |
+| 6 | Mini App URL | `flock.telegram.miniApp.url` (https) and its `/healthz` 200 | where to set it (or that `config.json` is missing), or what answered |
+| 7 | Relay secret | in the Keychain (`pi-flock-relay`) or `PI_FLOCK_RELAY_SECRET` | offers `/fl telegram relay-secret` |
+| 8 | Relay auth | a throwaway snapshot (`setup-check-<hex>`) PUT with the real bearer: 204, then DELETE | a 401: the relay's `FLOCK_RELAY_SECRET_SHA256` to set (this Pi's hash) |
+| 9 | Publishing | this lead's topic is on | offers `/fl telegram on` |
+| 10 | Other leads | no open route of a lead on older code (or one whose process is gone) | lists each with its dir: `/reload` it |
+
+### Troubleshooting
+
+Every failure met while setting this up, and the step that catches it:
+
+| Seen | Step | Fix |
+| --- | --- | --- |
+| No Mini App, no proxy: `config.json` missing (the example is read instead) | 6 (and 2) | Create `config.json` in the pi-flock checkout with `flock.telegram.baseUrl` and `flock.telegram.miniApp.url`, then `/reload`. |
+| `api.telegram.org answered HTTP 403 (not a Bot API reply)`: a network filter (Cato) blocks Telegram | 2 | Point `flock.telegram.baseUrl` at your proxy ([3. The base URL](#3-the-base-url-optional)). |
+| The proxy answers 502 (IPv6 or TLS between it and its upstream) | 2 (Telegram's proxy), 6 (the relay's) | Fix the proxy's upstream (force IPv4, check its TLS); its logs say which. |
+| An old poller holds the lock (a lead started before an update) | 5 | `/reload` the lead it names. |
+| The app is read-only after a relay redeploy: the leads run older pi-flock code | 10 (and the app's Health › Fix this) | Update pi-flock, then `/reload` each lead it lists. |
+| `git pull` of the relay fails on the homelab: a root-owned `.git` | (the deploy, before 6) | `sudo chown -R "$USER" <relay checkout>`, then pull and redeploy. |
+| GitHub push protection blocks a push: a test fixture looked like a secret | (development) | Build fixture secrets from parts (`test/fake-secrets.ts`); `test/push-protection.test.ts` guards it. |
+
+The Mini App's **Settings › Health** gives each failing check a **Fix this** with the step to look at ([miniapp.md](miniapp.md#setup-in-one-place-ma-18)).
 
 ## Setup
 
@@ -55,6 +89,7 @@ It must be an `https` URL, since the token is part of every request path; plain 
 | `/fl telegram pair` | A one-time code (8 characters, 10 minutes, one use) to send as `/pair <code>`. The shared poller reads it (this session starts one when none runs); a second `pair` stops the first (and waits for it) before it shows a new code. A stopped attempt writes nothing and says nothing more. |
 | `/fl telegram on` | Lead sessions, once paired: publish this session to its own topic (`<goal ticket> · <cwd basename>`, or the basename), created on first use, reused (reopened if closed, with a silent `↩ resumed`) after that, with a pinned status card. Saved in the session, so a resume or `/reload` re-attaches. Again while on: nothing. |
 | `/fl telegram off` | Stop publishing; the topic and its mapping stay, the card says `⏸ publishing off` once. Saved too. |
+| `/fl telegram setup` | MA-18: every setup step checked live, the fix for each one that fails, the few writes offered behind a confirm ([Quick setup](#quick-setup)); `--json` for machines. |
 | `/fl telegram notify` | MA-12: this session's [notification settings](#notifications-ma-12): ring, silent or off per kind, and quiet hours (changed in the Mini App). |
 | `/fl telegram revoke` | Forget the paired user (deletes `pairing.json`), stop a running pair and this session's poller; the others stop on their next round. |
 | `/fl telegram relay-secret` | TG-7: a new [Mini App](miniapp.md#setup) relay secret in the Keychain (`pi-flock-relay`); shows only its sha256 for the relay's `FLOCK_RELAY_SECRET_SHA256`. `status` then also shows `mini app  <host> · last push <n> s ago` once `flock.telegram.miniApp.url` is set. |

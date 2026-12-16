@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { approvePane, dialogsSettled, setDialogTap } from "./approval.ts";
 import { lastAssistantText } from "./child-report.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -50,6 +50,7 @@ import {
 import {
   branchPatternProblem,
   createStatusState,
+  STATUS_CONFIG_PATH,
 } from "./status.ts";
 import {
   canonicalDir,
@@ -434,6 +435,8 @@ let pruneReceipts: import("../../miniapp/shared/snapshot.ts").PruneReceipt[] = [
 /** TG-1/TG-2: what `/fl telegram` and the shared poller need from this session. */
 const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
   baseUrl: statusConfig.telegramBaseUrl,
+  // MA-18: setup names a missing config.json (the example is read instead: no Mini App URL).
+  configPath: STATUS_CONFIG_PATH, configFound: existsSync(STATUS_CONFIG_PATH),
   sessionId: ctx.sessionManager.getSessionId?.(),
   ...(process.env.PI_SUBAGENT_SESSION ? {} : { topic: topicHost(ctx), ...(telegramRemote ? { remote: telegramRemote(ctx) } : {}) }),
   // TG-7: the Mini App relay, when configured.

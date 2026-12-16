@@ -691,3 +691,8 @@ ol.md-list { list-style: decimal; }
 .filter-name { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; }
 .seg-filters { font-size: 11px; font-weight: 700; color: var(--accent); }
 .badge-filter { background: var(--accent); }
+
+/* MA-18: Fix this */
+.fix-link { margin-left: 8px; font-size: 13px; font-weight: 600; }
+.fix-steps { margin: 8px 0 14px; padding-left: 20px; display: grid; gap: 8px; font-size: 15px; }
+.fix-steps code { font: 600 13px ui-monospace, "SF Mono", Menlo, monospace; background: var(--ready-bg); padding: 1px 5px; border-radius: 5px; }

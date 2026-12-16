@@ -13,6 +13,8 @@ export const MAX_STATUS_LINE_LENGTH = 120;
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_STATUS_CONFIG_PATH = join(PACKAGE_ROOT, "config.json");
+/** MA-18: where config.json is read (setup names it when it is missing). */
+export const STATUS_CONFIG_PATH = DEFAULT_STATUS_CONFIG_PATH;
 const STATUS_CONFIG_EXAMPLE_PATH = join(PACKAGE_ROOT, "config.json.example");
 
 export type SubagentStatusKind = "starting" | "active" | "waiting" | "stalled";

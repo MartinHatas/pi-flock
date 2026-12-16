@@ -3,6 +3,7 @@
 Run your flock from the phone, inside Telegram (TG-7). M1 shows the sessions, each one's goal, switches, children and Feed, and a child's questions, reviews, order and branch. M2 acts: answer questions, approve launches, decide reviews, message the lead and order a child, with the TUI's own once-only paths (the first answer wins). It opens from the bot chat's **Flock** menu button and from the `📊 dashboard` button on each topic's pinned card. M3 brings rich views, built on the laptop on demand: a report's **diff**, the **report** itself and a child's **timeline**, with Telegram's BottomButton and SecondaryButton for the context action (decide a review from its report). MA-1 shows the **lead conversation**: what the lead said and what you said to it, from anywhere, with the reply box below.
 
 - [How it works](#how-it-works)
+- [Setup in one place (MA-18)](#setup-in-one-place-ma-18)
 - [Setup](#setup)
 - [Relay API v1](#relay-api-v1)
 - [Actions (M2)](#actions-m2)
@@ -63,6 +64,12 @@ flowchart LR
 2. The relay keeps the latest snapshot per session in memory. It never writes them to disk.
 3. The app loads the session list and the sessions that may need you, then listens to the relay's event stream and fetches what changed. Without the stream it polls every 3 s.
 4. M2: an action from the app (a tap on a choice, a message) is queued on the relay. The publishing lead long-polls its session's queue, runs each action through the topic's own RemoteActions (as a Telegram button or message would), posts the result, and pushes its snapshot at once; the app hears the result over the stream (or asks for it) and shows it on the card.
+
+## Setup in one place (MA-18)
+
+Start with **`/fl telegram setup`** in a lead's TUI: it checks the whole chain (token, base URL, bot settings, pairing, poller, Mini App URL, relay secret, relay auth, publishing, other leads) and says the fix for each step that fails ([telegram.md › Quick setup](telegram.md#quick-setup), with the troubleshooting table). The steps below are what it checks.
+
+In the app, **Settings › Health** marks each failing check (the relay unreachable, the stream down, Pi offline, a Pi on older code, the app not the relay's build, a budget alert) with **Fix this**: a short sheet saying what to do and which `/fl telegram setup` step looks at it. Instructions only: the app sets nothing up remotely.
 
 ## Setup
 

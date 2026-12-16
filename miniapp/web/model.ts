@@ -845,7 +845,45 @@ export function healthBanner(input: { network: boolean; live: "connecting" | "li
   return undefined;
 }
 
-export type HealthRow = { label: string; value: string; hint?: string; tone?: "ok" | "warn" };
+/** MA-18 `fix`: a failing check's "Fix this" (fixFor). */
+export type HealthRow = { label: string; value: string; hint?: string; tone?: "ok" | "warn"; fix?: FixId };
+export type FixId = "relay" | "pi" | "polling" | "proto" | "build" | "budget";
+/**
+ * MA-18: what to do about a failing check, as short steps (instructions only: nothing is set up remotely); the lead's
+ * `/fl telegram setup` and the step that checks it.
+ */
+export function fixFor(id: FixId): { title: string; steps: string[] } {
+  const setup = (step: string) => `In the lead's TUI run /fl telegram setup: ${step}.`;
+  switch (id) {
+    case "relay": return { title: "The relay is unreachable", steps: [
+      "Check this phone's connection.",
+      setup("step 6 (Mini App URL: the relay's /healthz) and step 8 (Relay auth)"),
+      "A 502 from the proxy in front of it is often IPv6 or TLS between the proxy and the relay: check its logs.",
+    ] };
+    case "pi": return { title: "Pi is offline", steps: [
+      "Is the lead running? Pi pushes only while its session publishes.",
+      setup("step 9 (Publishing: /fl telegram on) and step 8 (Relay auth: a 401 means the relay's FLOCK_RELAY_SECRET_SHA256 doesn't match this Pi)"),
+      "Read-only after a relay redeploy? The lead runs older pi-flock code: update it and /reload the lead.",
+    ] };
+    case "polling": return { title: "The live stream is down (polling)", steps: [
+      "Updates still come every few seconds; the live stream reconnects by itself.",
+      setup("step 6 (Mini App URL)"),
+      "A proxy in front of the relay must not buffer or compress the stream and must allow over 30 s per response (Traefik: responseTimeout).",
+    ] };
+    case "proto": return { title: "That Pi runs older pi-flock code", steps: [
+      "Update pi-flock there (pi update), then /reload that lead.",
+      setup("step 5 (Poller) and step 10 (Other leads) name the sessions still on older code"),
+    ] };
+    case "build": return { title: "This app isn't the relay's build", steps: [
+      "Close the Mini App and open it again: Telegram loads the relay's current build.",
+      "Still apart? The relay was redeployed without the web build: redeploy it (docs/miniapp.md#deploy).",
+    ] };
+    case "budget": return { title: "A budget is (nearly) spent", steps: [
+      "Settings › Budget: raise it, or clear it.",
+      "The Usage card (a session's Children) shows what costs most.",
+    ] };
+  }
+}
 /**
  * Settings › Health, from what already flows: the relay's and the app's builds (different: reload the app), each Pi's
  * pi-flock version and proto (lower than the newest one here: update or /reload that lead), the stream, the last round-trip.
@@ -859,7 +897,7 @@ export const openedHint = (openedAt: number, now: number) => (now - openedAt < O
 export const FIRST_RENDER_GOAL_MS = 300;
 export function healthView(input: {
   relayVersion?: string; appBuild: string; live: "connecting" | "live" | "polling" | "offline"; reconnects: number;
-  roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo }>;
+  roundTrip?: { ms: number; said: string }; sessions: ReadonlyArray<{ title: string; pi?: PiInfo; online?: boolean; budget?: string }>;
   /** MA-15: time to the first render with data (from the cache or live) and to live data, from the app's start. */
   open?: { firstMs?: number; firstFrom?: "cache" | "live"; liveMs?: number };
 }): HealthRow[] {
@@ -867,8 +905,8 @@ export function healthView(input: {
   const apart = !!input.relayVersion && input.relayVersion !== input.appBuild;
   return [
     { label: "Relay", value: input.relayVersion ?? "unknown (an older relay)" },
-    { label: "App", value: input.appBuild, ...(apart ? { hint: "Not the relay's build: reload the app (close and reopen it) to get the current one.", tone: "warn" as const } : {}) },
-    { label: "Stream", value: input.live === "live" ? `live (SSE)${input.reconnects ? ` · ${input.reconnects} reconnect${input.reconnects === 1 ? "" : "s"}` : ""}` : input.live === "polling" ? "polling (the stream is down)" : input.live === "offline" ? "offline" : "connecting…" },
+    { label: "App", value: input.appBuild, ...(apart ? { hint: "Not the relay's build: reload the app (close and reopen it) to get the current one.", tone: "warn" as const, fix: "build" as const } : {}) },
+    { label: "Stream", ...(input.live === "polling" ? { tone: "warn" as const, fix: "polling" as const } : input.live === "offline" ? { tone: "warn" as const, fix: "relay" as const } : {}), value: input.live === "live" ? `live (SSE)${input.reconnects ? ` · ${input.reconnects} reconnect${input.reconnects === 1 ? "" : "s"}` : ""}` : input.live === "polling" ? "polling (the stream is down)" : input.live === "offline" ? "offline" : "connecting…" },
     { label: "Last action", value: input.roundTrip ? `${input.roundTrip.said} · ${input.roundTrip.ms} ms round-trip` : "none yet" },
     ...(input.open ? [((open): HealthRow => {
       const slow = open.firstFrom === "cache" && (open.firstMs ?? 0) > FIRST_RENDER_GOAL_MS;
@@ -877,14 +915,19 @@ export function healthView(input: {
         ...(slow ? { hint: `Over the ${FIRST_RENDER_GOAL_MS} ms goal for a render from the cache.`, tone: "warn" as const } : {}),
       };
     })(input.open)] : []),
-    ...input.sessions.map((row): HealthRow => {
-      if (!row.pi) return { label: row.title, value: "unknown (an older pi-flock)" };
+    ...input.sessions.flatMap((row): HealthRow[] => {
+      // MA-18: a session's own failing checks, each with its fix.
+      const extra: HealthRow[] = [
+        ...(row.online === false ? [{ label: `${row.title} · Pi`, value: "offline", tone: "warn" as const, fix: "pi" as const }] : []),
+        ...(row.budget ? [{ label: `${row.title} · Budget`, value: row.budget, tone: "warn" as const, fix: "budget" as const }] : []),
+      ];
+      if (!row.pi) return [{ label: row.title, value: "unknown (an older pi-flock)", tone: "warn", fix: "proto" }, ...extra];
       const { version, proto, model, contextPct } = row.pi;
       const older = newest && proto < newest.proto;
-      return {
+      return [{
         label: row.title, value: [`pi-flock ${version}`, `proto ${proto}`, ...(model ? [model] : []), ...(contextPct !== undefined ? [`${contextPct}% context`] : [])].join(" · "),
-        ...(older ? { hint: `Older than ${newest.title}'s (proto ${newest.proto}): update pi-flock or /reload that lead.`, tone: "warn" as const } : {}),
-      };
+        ...(older ? { hint: `Older than ${newest.title}'s (proto ${newest.proto}): update pi-flock or /reload that lead.`, tone: "warn" as const, fix: "proto" as const } : {}),
+      }, ...extra];
     }),
   ];
 }
