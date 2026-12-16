@@ -114,7 +114,10 @@ function readQueue(sessionFile: string): { queue: Array<{ file: string; messages
 /**
  * The messages a child acts on this tick: every answer, info and cancel, the
  * queued orders those cancels drop, and the first other order when it may
- * start one and no answer is pending. Other orders stay queued, untouched.
+ * start one and no answer is queued before it. Other orders stay queued, untouched.
+ * FIFO (CX-1): an order that starts goes before the answers queued after it; they
+ * stay queued and steer into its run next tick, as they would have had they come
+ * a tick later (a compaction holds both in one batch).
  * After an incomplete scan no order starts, and a cancel of neither a scanned
  * order nor `openOrder` waits: its order may be in the unread part.
  */
@@ -123,8 +126,9 @@ export function pickInbox(messages: InboxMessage[], canStartOrder: boolean, comp
   const deferred = complete ? [] : messages.filter((message) => message.kind === "cancel" && message.re !== openOrder && !orderIds.has(message.re));
   const cancelled = new Set(messages.filter((message) => message.kind === "cancel" && !deferred.includes(message)).map((message) => message.re));
   const waiting = messages.filter((message) => message.kind === "order" && !(message.id && cancelled.has(message.id)));
-  const start = canStartOrder && complete && !messages.some((message) => message.kind === "answer") ? waiting.slice(0, 1) : [];
-  return messages.filter((message) => !deferred.includes(message) && (!waiting.includes(message) || start.includes(message)));
+  const firstAnswer = messages.findIndex((message) => message.kind === "answer");
+  const start = canStartOrder && complete && waiting.length && (firstAnswer < 0 || messages.indexOf(waiting[0]) < firstAnswer) ? waiting.slice(0, 1) : [];
+  return messages.filter((message) => !deferred.includes(message) && !(start.length && message.kind === "answer") && (!waiting.includes(message) || start.includes(message)));
 }
 
 /**

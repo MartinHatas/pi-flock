@@ -404,8 +404,13 @@ export default function (pi: ExtensionAPI) {
 
   function inboxTick(sessionFile: string, ctx: any) {
     retryInbox(sessionFile);
-    // CX-1: nothing reaches the model while it compacts (a prompt then throws; a message would start a run beside it).
-    if (compactor?.compacting) return;
+    // CX-1: nothing reaches the model while it compacts (a prompt then throws; a message would start a run beside it);
+    // the rest stays queued, untouched. Cancels go on: the compaction follows a report, so no order is open, and a cancel
+    // only closes a queued order (or answers `unknown-order`), with no prompt.
+    if (compactor?.compacting) {
+      drainInbox(sessionFile, (messages) => deliverInbox(sessionFile, messages, ctx, false, false), (messages, complete) => pickInbox(messages, false, complete, openOrderId).filter((message) => message.kind === "cancel" || message.kind === "order"));
+      return;
+    }
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;

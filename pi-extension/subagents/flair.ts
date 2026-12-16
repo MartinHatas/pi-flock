@@ -102,8 +102,8 @@ export const prefixed = (emoji: string, text: string): string => (on ? `${emoji}
 
 /** CH-1: a child's shell timeout event, as orders.ts records it: `api shell command timed out after 2h`. */
 const SHELL_TIMEOUT = / shell command timed out after \d+[hms]$/;
-/** CX-1: a child's compaction event: `api compacted 812k → ~120k`, `api compaction failed: …`. */
-const COMPACTED = /^\S+ compact(?:ed \d\S*(?: → ~\S+)?$|ion failed: )/;
+/** CX-1: a child's compaction event: `api compacted 812k → ~120k`, `api compaction failed: model error`, `api compaction stuck`. */
+const COMPACTED = /^\S+ compact(?:ed \d\S*(?: → ~\S+)?|ion failed: [a-z ]+|ion stuck)$/;
 /** The glyph a flock event's line starts with while on (`⌛ ` for a child's shell timeout, `📦 ` for its compaction), else "". Drawn, never stored. */
 export const eventGlyph = (event: Pick<FlockEvent, "kind" | "text">): string => {
   if (!on || event.kind !== "note") return "";

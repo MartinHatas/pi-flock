@@ -15,12 +15,12 @@ import { eventLine } from "../pi-extension/subagents/feed.ts";
 import { setEmoji } from "../pi-extension/subagents/flair.ts";
 import { statusConfig } from "../pi-extension/subagents/state.ts";
 import { parseStatusConfig } from "../pi-extension/subagents/status.ts";
-import { CHILD_COMPACT_INSTRUCTIONS } from "../pi-extension/subagents/child-compact.ts";
+import { CHILD_COMPACT_INSTRUCTIONS, COMPACT_DEADLINE_MS, COMPACT_GRACE_MS } from "../pi-extension/subagents/child-compact.ts";
 
 const configured = statusConfig.childCompactAtTokens;
 beforeEach(() => {
   loadEvents([]);
-  mock.timers.enable({ apis: ["setInterval"] });
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
 });
 afterEach(() => {
   statusConfig.childCompactAtTokens = configured;
@@ -34,7 +34,8 @@ const ENV = ["PI_SUBAGENT_SESSION", "PI_SUBAGENT_AUTO_EXIT", "PI_SUBAGENT_NAME",
  * call; `finish()` / `fail()` end the running one as Pi's ctx.compact does (its onComplete / onError). `isIdle` ignores
  * the compaction on purpose: flock must hold the inbox itself (answers go in even when Pi is busy).
  */
-async function bootChild(opts: { autoExit?: boolean; tokens?: number | null; sessionFile?: string } = {}) {
+/** `cancels`: ctx.abort() cancels a running compaction as Pi does (its onError, `Compaction cancelled`); false: it hangs on. */
+async function bootChild(opts: { autoExit?: boolean; tokens?: number | null; sessionFile?: string; cancels?: boolean } = {}) {
   const sessionFile = opts.sessionFile ?? join(fixture.root, "api.jsonl");
   const restore = setEnv({
     ...Object.fromEntries(ENV.map((key) => [key, undefined])),
@@ -48,10 +49,14 @@ async function bootChild(opts: { autoExit?: boolean; tokens?: number | null; ses
   let tokens = opts.tokens === undefined ? 300_000 : opts.tokens;
   const compacts: any[] = [];
   let shutdowns = 0;
+  let aborts = 0;
   const ctx = {
     hasUI: false,
     isIdle: () => !running,
-    abort() {},
+    abort() {
+      aborts++;
+      if (opts.cancels !== false && compacts.length) compacts.at(-1).onError(new Error("Compaction cancelled"));
+    },
     shutdown: () => { shutdowns++; },
     getContextUsage: () => ({ tokens, contextWindow: 1_000_000, percent: tokens == null ? null : tokens / 10_000 }),
     compact: (options: any) => compacts.push(options),
@@ -86,11 +91,14 @@ async function bootChild(opts: { autoExit?: boolean; tokens?: number | null; ses
   return {
     sessionFile, userMessages, compacts, start, end, fire, tools: loaded.tools,
     shutdowns: () => shutdowns,
+    aborts: () => aborts,
     setTokens: (next: number | null) => { tokens = next; },
     /** The running compaction succeeds: Pi's result (tokensBefore, estimatedTokensAfter). */
     finish: (before = 300_000, after = 42_000) => compacts.at(-1).onComplete({ summary: "s", firstKeptEntryId: "e", tokensBefore: before, estimatedTokensAfter: after }),
     fail: (message: string) => compacts.at(-1).onError(new Error(message)),
     tick: (times = 1) => { for (let i = 0; i < times; i++) mock.timers.tick(500); },
+    /** `ms` of time, the inbox ticking every 500 ms. */
+    wait: (ms: number) => { for (let t = 0; t < ms; t += 500) mock.timers.tick(500); },
     send: (message: object) => queueInboxMessage(sessionFile, { v: 2, ...message } as any),
     reports(): any[] {
       const out: any[] = [];
@@ -231,12 +239,135 @@ describe("child compaction between orders (CX-1)", () => {
   it("a compact call that throws is a failure note, and the inbox opens again", async () => {
     const api = await bootChild({ tokens: 300_000 });
     api.start("[orchestrator order wo-1]\nGoal: one");
-    api.compacts.push = () => { throw new Error("no model"); };
+    api.compacts.push = () => { throw new Error("No model selected."); };
     api.end("Status: done");
     api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
     api.tick();
     assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two"]);
-    assert.deepEqual(api.reports().filter((report) => report.state === "compacted").map(({ error }) => error), ["no model"]);
+    assert.deepEqual(api.reports().filter((report) => report.state === "compacted").map(({ reason, report }) => [reason, report]), [["model error", "context compaction failed: model error"]]);
+  });
+
+  it("child side: a failure reason is one of a fixed few, never Pi's raw text; raw paths never leave the pane", async () => {
+    for (const [message, reason] of [
+      ["EACCES: open '/tmp'", "failed"],
+      ["ENOENT /Users/me/.pi/agent/x/y.json", "failed"],
+      ["Summarization failed: 529 overloaded", "model error"],
+      ["Compaction cancelled", "cancelled"],
+    ] as const) {
+      const api = await bootChild({ tokens: 300_000, sessionFile: join(fixture.root, `api-${reason}-${message.length}.jsonl`) });
+      api.start("[orchestrator order wo-1]\nGoal: one");
+      api.end("Status: done");
+      api.fail(message);
+      const [note] = api.reports().filter((report) => report.state === "compacted");
+      assert.deepEqual(note, { v: 2, state: "compacted", before: 300_000, reason, report: `context compaction failed: ${reason}` }, message);
+    }
+  });
+
+  it("nothing to compact (session too small, already compacted) is no Feed line, and the inbox opens again", async () => {
+    for (const message of ["Nothing to compact (session too small)", "Already compacted"]) {
+      const api = await bootChild({ tokens: 300_000, sessionFile: join(fixture.root, `api-${message.length}.jsonl`) });
+      api.start("[orchestrator order wo-1]\nGoal: one");
+      api.end("Status: done");
+      api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+      api.fail(message);
+      api.tick();
+      assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two"]);
+      assert.deepEqual(api.reports().filter((report) => report.state === "compacted"), [], message);
+    }
+  });
+
+  it("a compaction that never settles: at the deadline Pi cancels it, and the queued order goes in once", async () => {
+    const api = await bootChild({ tokens: 300_000 });
+    api.start("[orchestrator order wo-1]\nGoal: one");
+    api.end("Status: done");
+    api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    api.wait(COMPACT_DEADLINE_MS - 1000);
+    assert.equal(api.aborts(), 0);
+    assert.deepEqual(api.userMessages, []);
+    api.wait(1000);
+    assert.equal(api.aborts(), 1, "cancelled through Pi (ctx.abort → abortCompaction)");
+    api.tick(3);
+    assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two"], "once, after Pi confirmed the cancel");
+    assert.deepEqual(queuedInbox(api.sessionFile), []);
+    api.wait(COMPACT_DEADLINE_MS + COMPACT_GRACE_MS);
+    assert.equal(api.userMessages.length, 1);
+    assert.equal(api.aborts(), 1);
+    assert.deepEqual(api.reports().filter((report) => report.state === "compacted").map(({ reason }) => reason), ["timed out"]);
+  });
+
+  it("a compaction Pi can't cancel: the inbox files stay untouched, `stuck` once, and everything goes in once when it ends", async () => {
+    const api = await bootChild({ tokens: 300_000, cancels: false });
+    api.start("[orchestrator order wo-1]\nGoal: one");
+    api.end("Status: done");
+    api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    api.send({ id: "m-1", kind: "info", text: "fyi" });
+    api.wait(COMPACT_DEADLINE_MS + COMPACT_GRACE_MS + 60 * 60_000);
+    assert.equal(api.aborts(), 1);
+    assert.deepEqual(api.userMessages, []);
+    assert.deepEqual(queuedInbox(api.sessionFile).map((message) => message.id), ["wo-2", "m-1"], "nothing claimed while it hangs");
+    assert.deepEqual(api.reports().filter((report) => report.state === "compacted").map(({ reason, report }) => [reason, report]), [["stuck", "context compaction stuck"]]);
+    // Pi settles it at last (here: it finished after all).
+    api.finish();
+    api.tick(3);
+    assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two"]);
+    assert.deepEqual(queuedInbox(api.sessionFile), []);
+    assert.deepEqual(api.reports().map(({ state, re }) => [state, re]), [["compacted", undefined], ["accepted", "wo-2"]], "its result, then wo-2 accepted");
+  });
+
+  it("a cancel during the compaction closes a queued order at once; nothing reaches the model", async () => {
+    const api = await bootChild({ tokens: 300_000 });
+    api.start("[orchestrator order wo-1]\nGoal: one");
+    api.end("Status: done");
+    api.reports();
+    api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    api.send({ id: "wo-3", kind: "order", text: "Goal: three" });
+    api.send({ id: "m-3", kind: "cancel", re: "wo-2", text: "stop" });
+    api.tick();
+    assert.deepEqual(api.reports().map(({ re, status }) => [re, status]), [["wo-2", "cancelled"]]);
+    assert.deepEqual(queuedInbox(api.sessionFile).map((message) => message.id), ["wo-3"]);
+    assert.deepEqual(api.userMessages, []);
+    api.finish();
+    api.tick();
+    assert.deepEqual(api.userMessages, ["[orchestrator order wo-3]\nGoal: three"]);
+  });
+
+  it("FIFO at the boundary: wo-2, then an answer, both held by the compaction: wo-2 goes first, the answer into its run", async () => {
+    const api = await bootChild({ tokens: 300_000 });
+    api.start("[orchestrator order wo-1]\nGoal: one");
+    api.end("Status: done");
+    api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    api.wait(1000);
+    api.send({ id: "m-2", kind: "answer", re: "q-9", text: "late answer" });
+    api.tick();
+    api.fail("provider overloaded");
+    api.tick();
+    assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two"]);
+    assert.deepEqual(queuedInbox(api.sessionFile).map((message) => message.id), ["m-2"], "the answer waits for the order's run");
+    api.start(api.userMessages[0]);
+    api.tick();
+    assert.deepEqual(api.userMessages, ["[orchestrator order wo-2]\nGoal: two", "[orchestrator answer re q-9]\nlate answer"]);
+  });
+
+  it("an answer still unblocks an order parked on its question, ahead of a queued order", async () => {
+    const api = await bootChild({ tokens: 300_000 });
+    api.start("[orchestrator order wo-1]\nGoal: one");
+    const back = setEnv({ PI_SUBAGENT_SESSION: api.sessionFile });
+    try {
+      await api.tools.get("ask_question").execute("q", { question: "Which API?" }, undefined, undefined, { hasUI: false });
+    } finally {
+      back();
+    }
+    api.end("Waiting for the answer.");
+    api.send({ id: "wo-2", kind: "order", text: "Goal: two" });
+    api.send({ id: "m-1", kind: "answer", re: "q-1", text: "v2" });
+    api.tick();
+    assert.deepEqual(api.userMessages, ["[orchestrator answer re q-1]\nv2"]);
+    api.start(api.userMessages[0]);
+    api.end("Status: done");
+    assert.equal(api.compacts.length, 1);
+    api.finish();
+    api.tick();
+    assert.deepEqual(api.userMessages.at(-1), "[orchestrator order wo-2]\nGoal: two");
   });
 
   it("the lead: one Feed line, no message or turn; orders.json is untouched; no absolute path in the line", async () => {
@@ -247,23 +378,32 @@ describe("child compaction between orders (CX-1)", () => {
     const before = readFileSync(`${running.sessionFile}.orders.json`, "utf8");
     const { queueReport } = await import("../pi-extension/subagents/reports.ts");
     queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, after: 120_400, report: "context compacted" } as any);
-    queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, error: "ENOENT /Users/me/.pi/agent/x/y.json\nmore", report: "context compaction failed" } as any);
+    queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, reason: "model error", report: "context compaction failed: model error" } as any);
+    // A reason outside the fixed set (an older or broken child sending raw error text) is just `failed`.
+    queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, reason: "EACCES: open '/tmp'", report: "context compaction failed: EACCES: open '/tmp'" } as any);
+    queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, error: "ENOENT /Users/me/x.json", report: "x" } as any);
+    queueReport(running.sessionFile, { v: 2, state: "compacted", before: 812_000, reason: "stuck", report: "context compaction stuck" } as any);
     deliverPendingReport(running);
     assert.deepEqual(flockEvents().map(({ kind, level, child, text }) => ({ kind, level, child, text })), [
       { kind: "note", level: "info", child: "api", text: "api compacted 812k → ~120k" },
-      { kind: "note", level: "warn", child: "api", text: "api compaction failed: ENOENT …/y.json more" },
+      { kind: "note", level: "warn", child: "api", text: "api compaction failed: model error" },
+      { kind: "note", level: "warn", child: "api", text: "api compaction failed: failed" },
+      { kind: "note", level: "warn", child: "api", text: "api compaction failed: failed" },
+      { kind: "note", level: "warn", child: "api", text: "api compaction stuck" },
     ]);
+    assert.ok(flockEvents().every(({ text }) => !text.includes("/")), "no path, absolute or not");
     assert.equal(pi.sentMessages.length, 0, "Feed only: nothing sent to the lead's model");
     assert.equal(readFileSync(`${running.sessionFile}.orders.json`, "utf8"), before);
     assert.deepEqual([...childOrders(running)].map(([id, { state }]) => [id, state]), [["wo-1", "reported"], ["wo-2", "queued"]]);
     // QO-1: the Feed draws the glyph while emoji are on; the stored text never has it.
     const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").replace(/^\S+ /, "");
     const source = { seen: () => Infinity, now: () => Date.now() };
-    const [done, failed] = flockEvents();
+    const [done, failed, , , stuck] = flockEvents();
     setEmoji(true);
     try {
       assert.equal(strip(eventLine(source, done)), "📦 api compacted 812k → ~120k");
-      assert.equal(strip(eventLine(source, failed)), "📦 api compaction failed: ENOENT …/y.json more");
+      assert.equal(strip(eventLine(source, failed)), "📦 api compaction failed: model error");
+      assert.equal(strip(eventLine(source, stuck)), "📦 api compaction stuck");
     } finally {
       setEmoji(false);
     }
