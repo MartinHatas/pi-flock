@@ -282,6 +282,7 @@ Groomed by the lead, approved by Mr. Hat. Order: **Now** MA-1…MA-7, **Next** M
 | MA-16 | Worktrees and branches per repo with merged/clean state; prune requests go through the lead | done (95b5a13) | Later |
 | MA-17 | Search and filters across the Feed and reports, with saved filters | done (1a45df2) | Later |
 | MA-18 | Setup in one place: `/fl telegram setup` (pairing, relay secret, URL, test push) and "Fix this" links on the Health screen | done (50ec525) | Later; after MA-7 |
+| MA-R1 | Split `miniapp/web/app.ts` (3153 lines, ~320 top-level declarations, shared module state) into screen modules (sessions, session/child, feed, needs-you, settings/health, worktrees, remote, launch, search/filters, sheets/guard) plus a small shell; no behaviour change. Evidence of no change: unchanged tests, source-text tests repointed to the module set deliberately, and headless screenshots of a fixed screen list identical before and after. | todo | First step towards a host adapter (MA-R2, not planned yet); measurement run for CX-1/RQ-1 |
 
 ## Log
 
