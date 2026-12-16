@@ -16,6 +16,7 @@ import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { PruneTracks } from "../miniapp/web/model.ts";
 import { snapshot as fixtureSnapshot } from "./miniapp-fixtures.ts";
 import { branchExists, git, worktreeRepo } from "./worktree-fixtures.ts";
+import { webSource } from "./miniapp-web-source.ts";
 
 describe("rv-62: no lead, no raw git: Pi prunes the confirmed worktrees with flock's checked prune", () => {
   const { at, worktree } = worktreeRepo();
@@ -154,7 +155,7 @@ describe("rv-62: the follow-up is the receipt", () => {
   });
 
   it("the app sends the confirmed keys, single or batch", () => {
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webSource();
     assert.match(app, /\{ kind: "prune-request", keys: rows\.map\(\(row\) => row\.key\) \}/);
     assert.ok(!/Ask the lead to prune/.test(app));
   });

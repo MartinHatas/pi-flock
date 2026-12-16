@@ -1,11 +1,11 @@
 // rv-58 (MA-13 review): a seen goes only from an app Telegram has active and a session that can act, checked as it is
 // sent; a newer unread event during the same visit (unread → unread, a later `unreadAt`) is seen again after the dwell.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { buildSnapshot } from "../pi-extension/subagents/miniapp-snapshot.ts";
 import { SeenDwell, seenTarget } from "../miniapp/web/seen.ts";
 import { at, flock, NOW, PHASES } from "./quack-fixtures.ts";
+import { webSource } from "./miniapp-web-source.ts";
 
 function dwell(may: (sessionId: string) => boolean = () => true) {
   let now = 0;
@@ -52,7 +52,7 @@ describe("rv-58 1: only while Telegram has the app active", () => {
   });
 
   it("the app listens to Telegram's deactivated and checks isActive at dispatch", () => {
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const source = webSource();
     assert.match(source, /onEvent\?\.\("deactivated"/);
     assert.match(source, /isActive/);
   });

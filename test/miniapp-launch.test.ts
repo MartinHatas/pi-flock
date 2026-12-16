@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { createRelay } from "../miniapp/relay/server.ts";
 import { BOT_ID, initData, publicKey, snapshot as fixtureSnapshot, T0 } from "./miniapp-fixtures.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -20,6 +20,7 @@ import type { AuditInput } from "../pi-extension/telegram/remote-audit.ts";
 import { buildSnapshot } from "../pi-extension/subagents/miniapp-snapshot.ts";
 import { guardKind, secondFactor } from "../miniapp/web/guard.ts";
 import { applyTemplate, launchBody, launchConfirmText, launchFollowUp, launchFormView, newDraft, setProfile } from "../miniapp/web/launch.ts";
+import { webModule } from "./miniapp-web-source.ts";
 
 const USER = 42;
 let root: string;
@@ -275,7 +276,7 @@ describe("rv-53: the launch request's fences", () => {
     assert.deepEqual(rows.map((row) => [row.sent, row.follow]), [[true, { state: "launched", child: "odds-fix" }]]);
     tracks.result("s1:launch:2", "done");
     assert.equal(tracks.rows("s1", undefined, 2_000).length, 1, "only its own");
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const source = webModule("data.ts");
     const change = source.slice(source.indexOf("onChange: (key, before, now) => {"), source.indexOf("onChange: (key, before, now) => {") + 600);
     assert.match(change, /launchTracks\.result\(key, now\.status\)/, "recorded by the action handler, not by a render");
   });

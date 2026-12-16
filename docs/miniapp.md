@@ -730,6 +730,22 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 - **Loading and errors:** a fetch shows its steps (`Asked` → `Pi took it` → `Building` → `Ready`) over a skeleton; a refusal or failure says why (`checkout is gone: …`, `commit unknown: …`, `diff too large (stat only)` as a banner) with `Try again`; so does a download that failed (no connection) or an artifact the relay no longer has after one new fetch. A fetch whose final event was missed is asked about after a reconnect (`building` included). An offline session or no connection says it can't be fetched now. Fetched diffs and reports are kept in the app for 30 min, a timeline for a minute, at most 12 in all (expired ones are dropped, the oldest go first).
 - **Which review a button decides:** a report's `🦉 Review` / `Skip` appear only for the review of that very report (its commit and time) and act on that gate's ref; an older report of the child, or one of another commit, offers `View diff` only.
 
+## Code layout
+
+The app's code (MA-R1) is a small shell and one module per screen, so a change to one screen is a diff to that screen. They bundle into the one `app.js`.
+
+| Module | Holds |
+| --- | --- |
+| `web/app.ts` | The shell: boot (every listener and timer, in one order), routing (`go`, `back`, `replace`), the tabs, `render`, the stream and connect logic, polling and the refreshes, the delegated `data-act` handler. |
+| `web/state.ts` | The shared state and singletons, one owner each: `state`, the scroll memory, the device cache, the stores (artifacts, quick actions, drafts), the launch and prune tracks. A shared `let` another module changes has a setter (`setCardFocus`, `setLeadToBottom`, …); Health's counters sit in one `health` holder. The shell registers its own functions here (`registerShell`), so screens call `render` or `go` without importing the shell. |
+| `web/tg.ts` | The Telegram WebApp handle, `supports`, haptics, `showConfirm`. |
+| `web/data.ts` | The relay reads, the actions client (`act`), fetched artifacts, the lead conversation's data, a steer's outbox bubble. |
+| `web/prefs.ts` | The last tab and session, the diff's wrap and size. |
+| `web/ui/dom.ts`, `ui/parts.ts`, `ui/toast.ts`, `ui/sheets.ts` | DOM helpers and morphing; the header, banners, freshness and an action's outcome line; the toast; the compose sheet, the second confirmation and its hold, the page made inert under them. |
+| `web/screens/` | `sessions`, `session` (a session and a child: Lead, Children, Goal, Feed), `needs`, `feed` (and the filters bar), `settings` (Health and Fix this too), `worktrees`, `remote`, `launch`, `search`, `artifacts` (fetch progress, Timeline, Peek), `diff` (report, diff, draft comments, the bottom buttons). Each exports its view functions and its `data-act` handlers. |
+
+The rules, held by `test/miniapp-layout-mar1.test.ts`: no module over 600 lines (`model.ts` aside); no import cycle, and only the shell imports the screens; nothing but the shell runs at import time: a screen's listeners are an `init…()` the shell calls where they ran before. The tests that read the wiring as source text read the whole set (`test/miniapp-web-source.ts`).
+
 ## Files
 
 | File | Holds |
@@ -738,7 +754,7 @@ Calm and native: Telegram's theme (light and dark, live), one accent (the theme'
 | `miniapp/relay/initdata.ts` | Third-party `initData` verification, the pinned key. |
 | `miniapp/relay/server.ts` | The relay: routes, auth, store, limits, SSE, static files, headers, log. |
 | `miniapp/relay/main.ts` | Its entry point (env). |
-| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` (DOM, data, Telegram), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
+| `miniapp/web/` | The app: `index.html`, `app.css`, `app.ts` and its modules ([Code layout](#code-layout)), `model.ts` (the DOM-free view-model; M3: `diffView`, `markdown`, `reportView`, `timelineView`, `bottomButtons`, `fetchProgress`), `actions.ts` (the actions: send, retry with the same id, apply, reconcile). |
 | `miniapp/shared/diff-order.ts` | MA-2: the diff-comments order body (`diffOrderBody`, the 4000 cap, `leadFallback`) and Pi's read of it (`diffOrderMeta`). |
 | `miniapp/web/synced.ts` | rv-48: `SyncedStore`, the device copy and CloudStorage by key (drafts, quick actions): no cloud write before a cloud read; the newer copy wins. |
 | `miniapp/web/chips.ts` | MA-4: quick actions: defaults, placeholders, routing, the editor's limits, `ChipStore` (MA-6: and "Require biometrics for approvals"). |

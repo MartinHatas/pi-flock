@@ -4,7 +4,6 @@
 import { createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createRelay } from "../miniapp/relay/server.ts";
@@ -14,6 +13,7 @@ import { PACKAGE_VERSION, POLLER_PROTO } from "../pi-extension/telegram/poller.t
 import { freshness, healthBanner, healthView, STALE_MS } from "../miniapp/web/model.ts";
 import { retryTexts } from "../miniapp/web/guard.ts";
 import { ActionClient } from "../miniapp/web/actions.ts";
+import { webModule, webSource } from "./miniapp-web-source.ts";
 
 describe("MA-7: the relay says when it last heard from Pi, and its version", () => {
   const SECRET = "s3cr3t-relay-token";
@@ -238,8 +238,10 @@ describe("rv-51: the right cause, a whole warning, a recovery seen, one stream",
     void connect();
     assert.equal(runs, 2, "a new one once the last ended");
     finish();
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
-    const retry = source.slice(source.indexOf('"health-retry": (el)'), source.indexOf('"health-retry": (el)') + 400);
+    const source = webSource();
+    // The stale banner's Retry is the shell's (app.ts), with the stream and connect logic.
+    const shell = webModule("app.ts");
+    const retry = shell.slice(shell.indexOf('"health-retry": (el)'), shell.indexOf('"health-retry": (el)') + 400);
     assert.match(retry, /reconnect\(\)/);
     assert.doesNotMatch(source, /setTimeout\(\(\) => void connect\(\)/, "every (re)connect goes through the single one");
   });
