@@ -4,6 +4,8 @@ import { diffConfirmText, DraftStore, draftsAfterSend, draftsKey, numberLines, o
 import { ActionClient, oneAtATime, RelayReader, type ActionBody } from "./actions.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { SeenDwell, seenTarget } from "./seen.ts";
+import { highlight, SearchIndex } from "./search.ts";
+import { activeCount, CHILD_GROUPS, closedChildren, FEED_KINDS, FILTER_NAME_MAX, FILTERS_MAX, filterChildren, filterFeed, FilterStore, TIME_WINDOWS, type ChildFilter, type ChildGroup, type FeedFilter, type FeedKind, type TimeWindow } from "./filters.ts";
 import { deviceStorageKV, memoryKV, SnapshotCache, storageKV } from "./cache.ts";
 import { anchorShift, NewMessages, nearBottom, ScrollMemory, type OpenAt } from "./scroll.ts";
 import { applyTemplate, canWorktree, launchBody, launchConfirmText, launchFormView, LaunchTracks, newDraft, setProfile, type LaunchDraft } from "./launch.ts";
@@ -723,6 +725,7 @@ function go(route: Route): void {
   window.scrollTo(0, 0);
 }
 function back(): void {
+  if (search) return closeSearch();
   if (holdCancel) return holdCancel();
   if (sheet) return closeSheet();
   if (state.stack.length < 2) return;
@@ -1015,6 +1018,169 @@ let remoteFilter: RemoteFilter = { surface: "all", result: "all" };
 const SURFACES: Array<[RemoteFilter["surface"], string]> = [["all", "All"], ["telegram", "💬 Telegram"], ["miniapp", "📲 Mini App"]];
 const RESULTS: Array<[RemoteFilter["result"], string]> = [["all", "Any result"], ["done", "Done"], ["already", "Already"], ["rejected", "Refused"], ["error", "Error"], ["expired", "Expired"]];
 const RESULT_TONE: Record<string, string> = { done: "ok", already: "dim", rejected: "warn", expired: "warn", error: "bad" };
+// ── MA-17: search (search.ts) and filters (filters.ts), in the app only ──
+const searchIndex = new SearchIndex();
+const searchRoot = document.getElementById("search")!;
+/** The search dialog while open: its query, what opened it (focus goes back), the debounce. */
+let search: { query: string; opener?: HTMLElement; timer?: ReturnType<typeof setTimeout> } | undefined;
+/** The Feed tab's kinds and window (its session filter is its route's, as before). */
+let feedTabFilter: Pick<FeedFilter, "kinds" | "time"> = {};
+/** A filter being named for saving (its scope), and why a save was refused. */
+let naming: "feed" | "children" | undefined;
+const filterStore = new FilterStore({
+  cloud: tg?.CloudStorage && supports("6.9") ? tg.CloudStorage : undefined,
+  local: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return undefined;
+    }
+  })(),
+  now: Date.now,
+  changed: () => queueMicrotask(() => render()),
+});
+const searchRows = () => (state.list.data ?? []).map((summary) => ({ summary, snapshot: state.sessions.get(summary.sessionId)?.data, cached: isCached(summary.sessionId) }));
+function openSearch(opener?: HTMLElement): void {
+  search = { query: "", ...(opener ? { opener } : {}) };
+  searchRoot.replaceChildren(h("div", { class: "sheet-backdrop search-backdrop", "data-act": "search-close" },
+    h("section", { class: "sheet search", role: "dialog", "aria-modal": "true", "aria-labelledby": "search-title" },
+      h("div", { class: "search-head" },
+        h("h2", { id: "search-title", class: "sheet-title" }, "Search"),
+        h("button", { class: "link", "data-act": "search-close", "aria-label": "Close search" }, "Done")),
+      h("input", { id: "search-input", class: "field", type: "search", placeholder: "Sessions, children, questions, the Feed…", autocomplete: "off", "aria-controls": "search-results", "aria-describedby": "search-count" }),
+      h("p", { id: "search-count", class: "hint search-count", role: "status", "aria-live": "polite" }, "Type to search what the app has loaded."),
+      h("div", { id: "search-results", class: "search-results" }))));
+  searchRoot.hidden = false;
+  document.body.classList.add("sheet-open");
+  // MA-4's modal rule: the page behind is out of reach until it closes.
+  root.inert = true;
+  tg?.BackButton?.show();
+  searchRoot.querySelector<HTMLInputElement>("#search-input")!.focus();
+  // What the list names but the app hasn't loaded yet (the same reads as opening each): searched once it is in.
+  const missing = (state.list.data ?? []).map((row) => row.sessionId).filter((id) => needsLive(state.sessions.get(id), loadingSessions.has(id), false));
+  if (missing.length) void Promise.all(missing.map(loadSession)).then(() => {
+    afterLoad();
+    showSearch();
+  });
+}
+function closeSearch(): void {
+  if (!search) return;
+  clearTimeout(search.timer);
+  const opener = search.opener;
+  search = undefined;
+  searchRoot.hidden = true;
+  searchRoot.replaceChildren();
+  document.body.classList.remove("sheet-open");
+  root.inert = false;
+  render();
+  opener?.focus({ preventScroll: true });
+}
+/** The results for the query now (the index brought up to date first: only changed sessions are indexed again). */
+function showSearch(): void {
+  if (!search) return;
+  searchIndex.update(searchRows());
+  const groups = searchIndex.query(search.query);
+  const total = groups.reduce((sum, group) => sum + group.total, 0);
+  searchRoot.querySelector("#search-count")!.textContent = !search.query.trim() ? "Type to search what the app has loaded." : total ? `${total} result${total === 1 ? "" : "s"}` : "No results";
+  const marked = (text: string) => highlight(text, search!.query).map((part) => (part.hit ? h("mark", {}, part.text) : part.text));
+  searchRoot.querySelector("#search-results")!.replaceChildren(...groups.map((group) => h("section", { class: "search-group", "aria-label": group.label },
+    h("h3", { class: "search-group-title" }, `${group.label}${group.total > group.results.length ? ` · ${group.results.length} of ${group.total}` : ""}`),
+    h("ul", { role: "list" }, group.results.map((result) => h("li", {},
+      h("button", { class: "search-result", "data-act": "search-go", "data-result": result.key, "data-group": group.kind },
+        h("span", { class: "search-title" }, marked(result.title)),
+        h("span", { class: "hint search-sub" }, result.sub ? [marked(result.sub), " · "] : null, result.session, result.cached ? " · cached" : ""))))))));
+}
+function searchGo(key: string): void {
+  const result = searchIndex.query(search?.query ?? "", Infinity).flatMap((group) => group.results).find((item) => item.key === key);
+  closeSearch();
+  if (!result) return;
+  // MA-3's focus: a needs-you card is found, scrolled to and flashed once its session is live.
+  if (result.target.focus) cardFocus = result.target.focus;
+  go(result.target.route);
+  if (result.target.focus) landFocus();
+}
+searchRoot.addEventListener("input", (event) => {
+  if (!search || (event.target as HTMLElement).id !== "search-input") return;
+  search.query = (event.target as HTMLInputElement).value;
+  clearTimeout(search.timer);
+  search.timer = setTimeout(showSearch, 150);
+});
+searchRoot.addEventListener("keydown", (event) => {
+  if (!search) return;
+  if (event.key === "Escape") return closeSearch();
+  const items = [...searchRoot.querySelectorAll<HTMLElement>("#search-input, .search-result")];
+  const at = items.indexOf(document.activeElement as HTMLElement);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
+  } else if (event.key === "Enter" && at === 0) {
+    event.preventDefault();
+    clearTimeout(search.timer);
+    showSearch();
+    searchRoot.querySelector<HTMLElement>(".search-result")?.click();
+  }
+});
+searchRoot.addEventListener("click", (event) => {
+  const el = (event.target as HTMLElement).closest<HTMLElement>("[data-act]");
+  if (!el || !searchRoot.contains(el)) return;
+  if (el.dataset.act === "search-close" && (el === event.target || !el.classList.contains("search-backdrop"))) return closeSearch();
+  if (el.dataset.act === "search-go") searchGo(el.dataset.result!);
+});
+
+/** The filter of a scope where it is shown now: a session's (its route), or the Feed tab's. */
+function currentFilter(scope: "feed" | "children"): FeedFilter & ChildFilter {
+  const route = top();
+  if (route.view === "session") return scope === "feed"
+    ? { ...(route.feedChild ? { child: route.feedChild } : {}), ...(route.feedKinds?.length ? { kinds: route.feedKinds } : {}), ...(route.feedTime ? { time: route.feedTime } : {}) }
+    : { ...(route.childStates?.length ? { states: route.childStates } : {}), ...(route.childUnread ? { unread: true as const } : {}) };
+  if (route.view === "tabs") return { ...(route.feedSession ? { session: route.feedSession } : {}), ...feedTabFilter };
+  return {};
+}
+function setFilter(scope: "feed" | "children", next: FeedFilter & ChildFilter): void {
+  const route = top();
+  haptic("selection");
+  if (route.view === "session") {
+    const { feedChild: _c, feedKinds: _k, feedTime: _t, childStates: _s, childUnread: _u, ...rest } = route;
+    const keep = scope === "feed" ? { ...(route.childStates ? { childStates: route.childStates } : {}), ...(route.childUnread ? { childUnread: route.childUnread } : {}) }
+      : { ...(route.feedChild ? { feedChild: route.feedChild } : {}), ...(route.feedKinds ? { feedKinds: route.feedKinds } : {}), ...(route.feedTime ? { feedTime: route.feedTime } : {}) };
+    const set = scope === "feed"
+      ? { ...(next.child ? { feedChild: next.child } : {}), ...(next.kinds?.length ? { feedKinds: next.kinds } : {}), ...(next.time ? { feedTime: next.time } : {}) }
+      : { ...(next.states?.length ? { childStates: next.states } : {}), ...(next.unread ? { childUnread: true as const } : {}) };
+    state.stack[state.stack.length - 1] = { ...rest, ...keep, ...set } as Route;
+  } else if (route.view === "tabs") {
+    feedTabFilter = { ...(next.kinds?.length ? { kinds: next.kinds } : {}), ...(next.time ? { time: next.time } : {}) };
+    state.stack[state.stack.length - 1] = { ...route, ...(next.session ? { feedSession: next.session } : { feedSession: undefined }) };
+  }
+  savePrefs();
+  render();
+}
+const toggle = <T,>(list: readonly T[] | undefined, value: T) => (list?.includes(value) ? list.filter((item) => item !== value) : [...(list ?? []), value]);
+/** The chips of a scope's filter, Clear, the saved ones (apply, ✕) and Save (named first). */
+function filterBar(scope: "feed" | "children"): HTMLElement {
+  const now = currentFilter(scope);
+  const count = activeCount(now);
+  const chip = (act: string, value: string, label: string, on: boolean) => h("button", { class: "chip-btn", "data-act": act, "data-scope": scope, "data-value": value, "aria-pressed": String(on), "data-key": `${act}-${value}` }, label);
+  const saved = filterStore.list(scope);
+  const ready = filterStore.ready();
+  return h("div", { class: "filter-bar", "data-key": `filter-bar-${scope}` },
+    scope === "feed"
+      ? [h("div", { class: "filter-row", role: "group", "aria-label": "Kind", "data-key": "kinds" }, FEED_KINDS.map((kind) => chip("filter-kind", kind.value, kind.label, !!now.kinds?.includes(kind.value)))),
+        h("div", { class: "filter-row", role: "group", "aria-label": "When", "data-key": "time" }, TIME_WINDOWS.map((window) => chip("filter-time", window.value, window.label, now.time === window.value)))]
+      : h("div", { class: "filter-row", role: "group", "aria-label": "State", "data-key": "states" }, [...CHILD_GROUPS.map((group) => chip("filter-state", group.value, group.label, !!now.states?.includes(group.value))), chip("filter-unread", "1", "• Unread", !!now.unread)]),
+    h("div", { class: "filter-row saved-filters", role: "group", "aria-label": "Saved filters", "data-key": "saved" },
+      count ? h("button", { class: "chip-btn", "data-act": "filter-clear", "data-scope": scope, "data-key": "clear" }, `✕ Clear (${count})`) : null,
+      saved.map((item) => h("span", { class: "saved-chip", "data-key": item.id },
+        h("button", { class: "chip-btn", "data-act": "filter-apply", "data-scope": scope, "data-fid": item.id }, `★ ${item.name}`),
+        h("button", { class: "saved-remove", "data-act": "filter-remove", "data-fid": item.id, "aria-label": `Remove the saved filter ${item.name}`, disabled: !ready }, "✕"))),
+      count && naming !== scope ? h("button", { class: "chip-btn", "data-act": "filter-save", "data-scope": scope, disabled: !ready || saved.length >= FILTERS_MAX, "data-key": "save" }, saved.length >= FILTERS_MAX ? `At most ${FILTERS_MAX}` : "＋ Save") : null),
+    naming === scope ? h("div", { class: "filter-name", "data-key": "naming" },
+      h("input", { id: "filter-name", class: "field", maxlength: String(FILTER_NAME_MAX), placeholder: "Name this filter", "aria-label": "Name this filter", autocomplete: "off" }),
+      h("button", { class: "btn btn-primary", "data-act": "filter-name-save", "data-scope": scope }, "Save"),
+      h("button", { class: "btn btn-quiet", "data-act": "filter-name-cancel" }, "Cancel")) : null,
+    !ready ? h("p", { class: "hint", "data-key": "store" }, filterStore.note() ?? "Waiting for Telegram storage: saved filters can't change yet.",
+      filterStore.stuck() ? [" ", h("button", { class: "link", "data-act": "filters-device-only" }, "Use on this device only")] : null) : null);
+}
+
 function remoteScreen(): HTMLElement[] {
   const groups = remoteGroups(loadedSessions(), remoteFilter, Date.now());
   const filters = (act: string, options: Array<[string, string]>, current: string, label: string) => h("div", { class: "filter-row", role: "group", "aria-label": label, "data-key": act },
@@ -1024,11 +1190,13 @@ function remoteScreen(): HTMLElement[] {
     networkBanner(),
     filters("remote-surface", SURFACES, remoteFilter.surface, "Where from"),
     filters("remote-result", RESULTS, remoteFilter.result, "Result"),
+    // MA-17: a window within the 24 h.
+    filters("remote-time", [["all", "Any time"], ...TIME_WINDOWS.map((window): [string, string] => [window.value, window.label])], remoteFilter.time ?? "all", "When"),
     state.list.loading && !state.list.data ? skeleton(3) : groups.length ? h("div", { "data-key": "groups" }, groups.map((group) =>
       h("section", { class: "card remote-group", "aria-label": group.title, "data-key": group.sessionId },
         h("h2", {}, group.title),
         h("ul", { class: "remote-list", role: "list" }, group.entries.map((row) => remoteRow(row)))))) :
-      emptyState("🛡", "Nothing done remotely", remoteFilter.surface === "all" && remoteFilter.result === "all" ? "Answers, approvals, orders, stops and closes from Telegram or this app show here for 24 h." : "Nothing matches these filters."),
+      emptyState("🛡", "Nothing done remotely", remoteFilter.surface === "all" && remoteFilter.result === "all" && !remoteFilter.time ? "Answers, approvals, orders, stops and closes from Telegram or this app show here for 24 h." : "Nothing matches these filters."),
   ].filter(Boolean) as HTMLElement[];
 }
 function remoteRow(row: RemoteRow): HTMLElement {
@@ -1530,6 +1698,8 @@ function header(title: string, sub?: Child, opts: { refresh?: boolean; launch?: 
       opts.launch && h("button", { class: "icon-btn", "data-act": "open-launch", "data-id": opts.launch, "aria-label": "New child" }, icon(ICONS.plus)),
       // MA-4: Settings (quick actions), from the tabs.
       // MA-6: what was done remotely (24 h).
+      // MA-17: search what the app has loaded.
+      opts.refresh && h("button", { class: "icon-btn search-btn", "data-act": "open-search", "aria-label": "Search" }, "🔎"),
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-remote", "aria-label": "Remote actions (24 h)" }, icon(ICONS.shield)),
       opts.refresh && h("button", { class: "icon-btn", "data-act": "open-settings", "aria-label": "Settings" }, icon(ICONS.settings)),
       opts.refresh && h("button", { class: `icon-btn${state.refreshing ? " spinning" : ""}`, "data-act": "refresh", "aria-label": "Refresh" }, icon(ICONS.refresh))),
@@ -1691,7 +1861,9 @@ function feedTab(route: Extract<Route, { view: "tabs" }>): HTMLElement[] {
   return [header("Feed", "Every session's events, newest first", { refresh: true }), networkBanner()!,
     sessions.length > 1 ? h("div", { class: "filters", role: "group", "aria-label": "Filter by session", "data-key": "filters" },
       [undefined, ...sessions.map(({ summary }) => summary.sessionId)].map((id) => h("button", { class: "filter", "aria-pressed": String(filter === id), "data-act": "feed-session", "data-id": id ?? "" }, id ? summaryOf(id)!.title : "All"))) : null,
-    !state.list.data && state.list.loading ? skeleton(4) : feedList(mergedFeed(loadedSessions(), Date.now(), filter), "No events yet", "feed")].filter(Boolean) as HTMLElement[];
+    // MA-17: kind and time too.
+    filterBar("feed"),
+    !state.list.data && state.list.loading ? skeleton(4) : feedList(mergedFeed(loadedSessions(), Date.now(), filter).filter((row) => filterFeed([{ at: row.ts, kind: row.kind, child: row.child }], feedTabFilter, Date.now()).length), activeCount(currentFilter("feed")) ? "Nothing matches these filters" : "No events yet", "feed")].filter(Boolean) as HTMLElement[];
 }
 
 function tabBar(active: Tab): HTMLElement {
@@ -1700,7 +1872,9 @@ function tabBar(active: Tab): HTMLElement {
   return h("nav", { class: "tabbar", "aria-label": "Sections", "data-key": "tabbar" }, TABS.map((tab) => h("button", {
     class: "tab", "data-act": "tab", "data-tab": tab, "aria-current": tab === active ? "page" : undefined, "data-key": tab,
     "aria-label": tab === "needs" && badge ? `${labels[tab]}, ${badge} waiting` : labels[tab],
-  }, h("span", { class: "tab-icon" }, icon(ICONS[tab]), tab === "needs" && badge ? h("span", { class: "badge" }, String(badge)) : null), h("span", { class: "tab-label" }, labels[tab]))));
+  }, h("span", { class: "tab-icon" }, icon(ICONS[tab]), tab === "needs" && badge ? h("span", { class: "badge" }, String(badge)) : null,
+    // MA-17: the Feed tab's active filters.
+    tab === "feed" && activeCount(feedTabFilter) ? h("span", { class: "badge badge-filter", "aria-label": `${activeCount(feedTabFilter)} filters on` }, `⚲${activeCount(feedTabFilter)}`) : null), h("span", { class: "tab-label" }, labels[tab]))));
 }
 
 function childRowView(id: string, row: ChildRow, at: number) {
@@ -1767,9 +1941,12 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
   }
   const online = summaryOf(route.id)?.online ?? true;
   const view = sessionView(snapshot, online, Date.now());
+  // MA-17: a segment's active filters, counted on it.
+  const filtersOn = (name: Segment) => (name === "feed" ? activeCount({ ...(route.feedChild ? { child: route.feedChild } : {}), kinds: route.feedKinds, ...(route.feedTime ? { time: route.feedTime } : {}) }) : name === "children" ? activeCount({ states: route.childStates, ...(route.childUnread ? { unread: true as const } : {}) }) : 0);
   const seg = (name: Segment, label: string, badge?: number) => h("button", {
     role: "tab", id: `seg-${name}`, "aria-selected": String(route.seg === name), "aria-controls": "panel", class: "seg", "data-act": "seg", "data-seg": name, "data-key": name,
-  }, label, badge ? h("span", { class: "seg-badge" }, String(badge)) : null);
+    ...(filtersOn(name) ? { "aria-label": `${label}, ${filtersOn(name)} filter${filtersOn(name) === 1 ? "" : "s"} on` } : {}),
+  }, label, filtersOn(name) ? h("span", { class: "seg-filters", "aria-hidden": "true" }, `⚲${filtersOn(name)}`) : null, badge ? h("span", { class: "seg-badge" }, String(badge)) : null);
   const names = feedChildren(snapshot.feed);
   const filter = route.feedChild && names.includes(route.feedChild) ? route.feedChild : undefined;
   const needs = needsList(route.id);
@@ -1813,7 +1990,9 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
     if (route.seg === "feed") {
       return [names.length > 1 ? h("div", { class: "filters", role: "group", "aria-label": "Filter by child", "data-key": "filters" },
         [undefined, ...names].map((name) => h("button", { class: "filter", "aria-pressed": String(filter === name), "data-act": "feed-child", "data-child": name ?? "" }, name ?? "All"))) : null,
-        feedList(feedRows(snapshot.feed, Date.now(), filter), "No events yet", "sfeed", route.id)];
+        // MA-17: kind and time too, saved filters, and Clear.
+        filterBar("feed"),
+        feedList(feedRows(filterFeed(snapshot.feed, { kinds: route.feedKinds, time: route.feedTime }, Date.now()), Date.now(), filter), activeCount(currentFilter("feed")) ? "Nothing matches these filters" : "No events yet", "sfeed", route.id)];
     }
     // MA-13: the TUI's `M`, from here.
     const seenKey = `${route.id}:seen:all`;
@@ -1821,7 +2000,15 @@ function sessionScreen(route: Extract<Route, { view: "session" }>): HTMLElement[
       view.unread > 0 ? h("button", { class: "btn btn-quiet", "data-act": "seen-all", "data-id": route.id, disabled: !!blockedFor(route.id), "data-key": "btn" }, `✓ Mark all seen · ${view.unread} unread`) : null,
       actions.tracked.has(seenKey) ? h("div", { "data-key": "outcome" }, pendingLine(seenKey)) : null) : null;
     return [needs.length ? h("div", { class: "stack", "data-key": "needs" }, needs) : null, markAll,
-      view.children.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, view.children.map((row) => childRowView(route.id, row, snapshot.updatedAt))) : emptyState("💤", "No children", "The pond is quiet."),
+      // MA-17: by state and unread; "closed" lists the closed ones (their Feed opens).
+      view.children.length || closedChildren(snapshot).length ? filterBar("children") : null,
+      ((shown) => (shown.length ? h("ul", { class: "card rows", role: "list", "data-key": "children" }, shown.map((row) => childRowView(route.id, row, snapshot.updatedAt)))
+        : view.children.length && !route.childStates?.includes("closed") ? emptyState("🔎", "No child matches", "Clear the filters to see them all.") : !view.children.length ? emptyState("💤", "No children", "The pond is quiet.") : null))(
+        ((names) => view.children.filter((row) => names.has(row.name)))(new Set(filterChildren(snapshot.children, { states: route.childStates, ...(route.childUnread ? { unread: true as const } : {}) }).map((item) => item.name)))),
+      route.childStates?.includes("closed") ? ((closed) => (closed.length ? h("ul", { class: "card rows closed-rows", role: "list", "aria-label": "Closed children", "data-key": "closed" }, closed.map((item) => h("li", { "data-key": item.name },
+        h("button", { class: "row tone-done", "data-act": "feed-child-of", "data-id": route.id, "data-child": item.name, "aria-label": `${item.name}: closed, its Feed` },
+          h("span", { class: "glyph", "aria-hidden": "true" }, "🏁"),
+          h("span", { class: "row-main" }, h("span", { class: "row-title" }, h("span", { class: "name" }, item.name)), h("span", { class: "row-label" }, `closed · ${ago(item.at, Date.now())}`)))))) : emptyState("🏁", "No closed children", "Closed ones show here while the Feed remembers them.")))(closedChildren(snapshot)) : null,
       // MA-14: what the flock cost, below its children.
       usageCard(route.id, snapshot)];
   })();
@@ -2457,6 +2644,10 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     syncConversation(id);
     render();
   },
+  "feed-child-of": (el) => {
+    const route = top();
+    if (route.view === "session") replace({ ...route, seg: "feed", feedChild: el.dataset.child || undefined });
+  },
   "feed-child": (el) => {
     const route = top();
     if (route.view === "session") replace({ ...route, feedChild: el.dataset.child || undefined });
@@ -2689,6 +2880,51 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   },
   "remote-surface": (el) => ((remoteFilter = { ...remoteFilter, surface: el.dataset.value as RemoteFilter["surface"] }), haptic("selection"), render()),
   "remote-result": (el) => ((remoteFilter = { ...remoteFilter, result: el.dataset.value as RemoteFilter["result"] }), haptic("selection"), render()),
+  "remote-time": (el) => {
+    const { time: _time, ...rest } = remoteFilter;
+    remoteFilter = el.dataset.value === "all" ? rest : { ...rest, time: el.dataset.value as TimeWindow };
+    haptic("selection");
+    render();
+  },
+  // MA-17: search and filters.
+  "open-search": (el) => openSearch(el),
+  "filter-kind": (el) => setFilter("feed", { ...currentFilter("feed"), kinds: toggle(currentFilter("feed").kinds, el.dataset.value as FeedKind) }),
+  "filter-time": (el) => {
+    const now = currentFilter("feed");
+    const { time: _time, ...rest } = now;
+    setFilter("feed", now.time === el.dataset.value ? rest : { ...rest, time: el.dataset.value as TimeWindow });
+  },
+  "filter-state": (el) => setFilter("children", { ...currentFilter("children"), states: toggle(currentFilter("children").states, el.dataset.value as ChildGroup) }),
+  "filter-unread": () => {
+    const { unread, ...rest } = currentFilter("children");
+    setFilter("children", unread ? rest : { ...rest, unread: true });
+  },
+  "filter-clear": (el) => setFilter(el.dataset.scope as "feed" | "children", {}),
+  "filter-apply": (el) => {
+    const saved = filterStore.list().find((item) => item.id === el.dataset.fid);
+    if (saved) setFilter(saved.scope, saved.filter as FeedFilter & ChildFilter);
+  },
+  "filter-remove": (el) => void filterStore.remove(el.dataset.fid!),
+  "filter-save": (el) => {
+    naming = el.dataset.scope as "feed" | "children";
+    render();
+    root.querySelector<HTMLInputElement>("#filter-name")?.focus();
+  },
+  "filter-name-cancel": () => {
+    naming = undefined;
+    render();
+  },
+  "filter-name-save": (el) => {
+    const scope = el.dataset.scope as "feed" | "children";
+    const name = root.querySelector<HTMLInputElement>("#filter-name")?.value.trim() ?? "";
+    if (!name) return showToast("Name the filter first.");
+    // The chips' rule: nothing goes to Telegram's storage before it has been read (a fresh device waits).
+    if (!filterStore.save({ id: uuid(), name, scope, filter: currentFilter(scope) })) return showToast(filterStore.note() ?? "Couldn't save the filter yet.");
+    naming = undefined;
+    haptic("success");
+    render();
+  },
+  "filters-device-only": () => filterStore.useDeviceOnly(),
   "remote-open": (el) => openRemote(el.dataset.keyRef!),
   "bio-approvals": () => void chipStore.set({ ...chipStore.get(), bioApprovals: !chipStore.get().bioApprovals, savedAt: Date.now() }),
   // MA-5: close a child, after a confirm (an unmerged branch warned); the outcome shows where it was tapped.

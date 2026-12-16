@@ -1,4 +1,5 @@
 import type { SnapshotCost } from "../shared/cost.ts";
+import { timeStart, type ChildGroup, type FeedKind, type TimeWindow } from "./filters.ts";
 import { NEVER_OFF, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
 import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, type ChildActivity, type PaneArtifact, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
@@ -15,7 +16,8 @@ export type Segment = "lead" | "children" | "goal" | "feed";
 export type Route =
   | { view: "tabs"; tab: Tab; feedSession?: string }
   // rv-45 `auto`: opened, not chosen: the segment is decided once its snapshot is in (openingSegment).
-  | { view: "session"; id: string; seg: Segment; feedChild?: string; auto?: true }
+  // MA-17: the Feed segment's kinds and window, the Children segment's states and unread.
+  | { view: "session"; id: string; seg: Segment; feedChild?: string; auto?: true; feedKinds?: FeedKind[]; feedTime?: TimeWindow; childStates?: ChildGroup[]; childUnread?: true }
   | { view: "child"; id: string; child: string; seg?: ChildSegment }
   // M3: a report's diff, and a report.
   | { view: "diff"; id: string; child: string; commit: string }
@@ -788,7 +790,8 @@ export const keepaliveOnly = (event: { keepalive?: true }, summary: { online: bo
 // ── MA-6: Remote actions (24 h) ──
 
 export const REMOTE_WINDOW_MS = 24 * 3600_000;
-export type RemoteFilter = { surface: "all" | RemoteSurface; result: "all" | RemoteResult };
+/** MA-17 `time`: a window (filters.ts timeStart) within the 24 h. */
+export type RemoteFilter = { surface: "all" | RemoteSurface; result: "all" | RemoteResult; time?: "1h" | "today" | "week" };
 export type RemoteRow = RemoteEntry & { key: string };
 export type RemoteGroup = { sessionId: string; title: string; entries: RemoteRow[] };
 
@@ -799,7 +802,7 @@ export const remoteTitle = (entry: RemoteEntry) => `${entry.action}${entry.ref ?
 export function remoteGroups(sessions: ReadonlyArray<{ summary: SessionSummary; snapshot?: Snapshot }>, filter: RemoteFilter, now: number): RemoteGroup[] {
   return sessions.flatMap(({ summary, snapshot }) => {
     const entries = (snapshot?.remote ?? []).map((entry, i): RemoteRow => ({ ...entry, key: `${summary.sessionId}:${entry.at}:${i}` }))
-      .filter((entry) => entry.at >= now - REMOTE_WINDOW_MS && (filter.surface === "all" || entry.surface === filter.surface) && (filter.result === "all" || entry.result === filter.result))
+      .filter((entry) => entry.at >= now - REMOTE_WINDOW_MS && (!filter.time || entry.at >= timeStart(filter.time, now)) && (filter.surface === "all" || entry.surface === filter.surface) && (filter.result === "all" || entry.result === filter.result))
       .sort((a, b) => b.at - a.at);
     return entries.length ? [{ sessionId: summary.sessionId, title: summary.title, entries }] : [];
   }).sort((a, b) => b.entries[0].at - a.entries[0].at);
