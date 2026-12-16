@@ -136,8 +136,8 @@ export function workOrderGoal(text: string): string {
   return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
 }
 
-/** A work-order section heading (`Goal:`, `## Scope`, `**Out of scope**:` …): a `#` heading or the name followed by a colon. */
-const ORDER_SECTION = /^[ \t]*(#{1,6}[ \t]+)?(?:\*\*)?(goal|context|contract|scope|out of scope|acceptance)\b(?:\*\*)?[ \t]*(:)?(?:\*\*)?[ \t]*(.*)$/i;
+/** A work-order section heading (`Goal:`, `## Scope`, `**Out of scope**:` …): a `#` heading or the name followed by a colon. RQ-1: Failure semantics is optional. */
+const ORDER_SECTION = /^[ \t]*(#{1,6}[ \t]+)?(?:\*\*)?(goal|context|contract|failure semantics|scope|out of scope|acceptance)\b(?:\*\*)?[ \t]*(:)?(?:\*\*)?[ \t]*(.*)$/i;
 const orderSection = (line: string) => {
   const match = ORDER_SECTION.exec(line);
   return match && (match[1] || match[3]) ? { name: match[2].toLowerCase(), rest: match[4] } : undefined;
@@ -166,8 +166,50 @@ export function workOrderSection(text: string, name: string, max = 1500, anyHead
 /** The work order's Acceptance section, at most 1500 characters. */
 export const workOrderAcceptance = (text: string): string => workOrderSection(text, "acceptance");
 
-// Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
-const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+/** The `repo` profile's report labels by key, with their names as written. */
+export const REPORT_LABELS = {
+  status: "Status", changes: "Changes", "contract changes": "Contract changes", verification: "Verification", invariants: "Invariants",
+  "branch/commit": "Branch/commit", "open questions": "Open questions",
+} as const;
+export type ReportLabel = keyof typeof REPORT_LABELS;
+// A label line: indent, list or quote markers (`- `, `* `, `> `), bold or italics, the label, a colon and its value.
+const REPORT_LABEL = /^([ \t]*)((?:[-+>][ \t]*|\*[ \t]+)*)[*_]*(status|changes|contract changes|verification|invariants|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+/** One report line as scanReport sees it: the label it starts (`rest`: its value on that line), else the `#` heading it is, outside a fence. */
+export type ReportLine = { label?: { key: ReportLabel; rest: string }; heading?: string };
+
+/**
+ * rv-65: the one reading of a report's structure, for the lead's fields (parseReportFields), the Mini App's sections
+ * (miniapp-artifacts.ts) and the timeline's highlights, so they never disagree. Labels count anywhere, fences included
+ * (a report written inside a fence); `Invariants:` only at the report's own level, the first label's indent and
+ * bullet, so a `- Invariants:` bullet nested in another field (an older report's contract) stays that field's text.
+ * A heading is a `#` line outside a fence.
+ */
+export function scanReport(text: string): ReportLine[] {
+  let fenced = false;
+  let level: string | undefined;
+  return text.split(/\r?\n/).map((line) => {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      return {};
+    }
+    const match = REPORT_LABEL.exec(line);
+    if (match) {
+      const at = `${match[1].replace(/\t/g, "  ").length}${match[2].trim() ? "-" : ""}`;
+      level ??= at;
+      const key = match[3].toLowerCase().replace(/\s*\/\s*/, "/").replace(/\s+/g, " ") as ReportLabel;
+      if (key !== "invariants" || at === level) return { label: { key, rest: match[4] } };
+    }
+    const heading = fenced ? undefined : /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+    return heading ? { heading } : {};
+  });
+}
+
+/** The label section each report line is in (undefined before the first label): the timeline's highlights. */
+export function reportLineLabels(text: string): Array<ReportLabel | undefined> {
+  let section: ReportLabel | undefined;
+  return scanReport(text).map(({ label }) => (section = label?.key ?? section));
+}
+
 const NONE_VALUES = new Set(["none", "n/a", "na"]);
 // First words of a branch/commit value that are not a branch (`uncommitted`, `HEAD, …`).
 const NOT_BRANCH = new Set(["uncommitted", "unchanged", "head", "none"]);
@@ -207,35 +249,45 @@ function parseRef(value: string | undefined): Pick<ReportFields, "branch" | "com
 
 /**
  * Structured fields from a report in the `repo` format (`Status:`, `Contract changes:`,
- * `Branch/commit:`, `Open questions:`). Tolerates bold labels, bullets and quotes; a value
- * continues on following lines until the next known label, a code fence, a heading, or a
- * blank line after content. The first occurrence of a label wins.
+ * `Branch/commit:`, `Open questions:`, `Invariants:`), structured by scanReport. Tolerates bold labels, bullets and
+ * quotes; a value continues on following lines until the next known label, a code fence, a heading, or a blank line
+ * after content (`Invariants:`: blank lines and fences kept, up to the next label or heading). The first occurrence of a
+ * label wins.
  */
 export function parseReportFields(report: string): ReportFields {
-  const values = new Map<string, string[]>();
+  const values = new Map<ReportLabel, string[]>();
   let current: string[] | undefined;
-  for (const line of report.split(/\r?\n/)) {
-    const label = line.match(REPORT_LABEL);
+  let key: ReportLabel | undefined;
+  const scanned = scanReport(report);
+  for (const [i, line] of report.split(/\r?\n/).entries()) {
+    const { label, heading } = scanned[i];
     if (label) {
-      const key = label[1].toLowerCase().replace(/\s+/g, "");
-      current = values.has(key) ? undefined : [label[2]];
+      key = label.key;
+      current = values.has(key) ? undefined : [label.rest];
       if (current) values.set(key, current);
+    } else if (key === "invariants") {
+      // rv-65: its claims may be bullets apart; it runs to the next label or heading.
+      if (heading) current = undefined;
+      else current?.push(line);
     } else if (/^\s*(```|#)/.test(line) || (!line.trim() && current?.some((part) => part.trim()))) {
       current = undefined;
     } else {
       current?.push(line);
     }
   }
-  const get = (key: string) => fieldValue(values.get(key)?.join("\n"));
+  const get = (name: ReportLabel) => fieldValue(values.get(name)?.join("\n"));
   const word = (values.get("status")?.[0] ?? "").match(/^[a-z-]+/i)?.[0]?.toLowerCase();
   const status: ReportStatus = (REPORT_STATUSES as readonly string[]).includes(word ?? "") ? word as ReportStatus : "unknown";
-  const contractChanges = get("contractchanges");
-  const openQuestions = get("openquestions");
+  const contractChanges = get("contract changes");
+  const openQuestions = get("open questions");
   const verification = get("verification");
+  // RQ-1: kept even when it is only "n/a": the reviewer flags an invariant that applies.
+  const invariants = values.get("invariants")?.join("\n").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
   return {
     status,
     ...(contractChanges ? { contractChanges } : {}),
     ...(verification ? { verification } : {}),
+    ...(invariants ? { invariants } : {}),
     ...parseRef(get("branch/commit")),
     ...(openQuestions ? { openQuestions } : {}),
   };

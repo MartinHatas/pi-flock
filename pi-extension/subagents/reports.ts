@@ -40,6 +40,8 @@ export type ReportFields = {
   contractChanges?: string;
   /** The `Verification:` line: what the child ran (the gate's reviewer task). */
   verification?: string;
+  /** RQ-1: the `Invariants:` claims, as written (an `n/a` kept): the gate's reviewer task. */
+  invariants?: string;
   branch?: string;
   commit?: string;
   openQuestions?: string;

@@ -42,6 +42,8 @@ export type FlockState = {
   reviewMode?: ReviewMode;
   /** Reviews per fix loop (Infinity: unlimited). */
   reviewRounds?: ReviewRounds;
+  /** RQ-1: the round-1 review summary line beside the rounds setting. */
+  reviewStats?: string;
   /** Automatic recaps and their idle delay (the settings panel). */
   recap?: { on: boolean; delaySeconds: number };
   /** DX-4: flock messages in the lead's transcript as one line (compact) or as boxes (full). */

@@ -37,18 +37,36 @@ Keys: ↑/↓ or Page Up/Page Down scroll, `E` edits the work order, Enter appro
 
 ## Work orders and reports
 
-A work order has six sections: **Goal, Context, Contract, Scope, Out of scope, Acceptance**. With a goal ticket set, Context holds `Ticket: <KEY>`; files to read first go under `Read these first:`.
+A work order has seven sections: **Goal, Context, Contract, Failure semantics, Scope, Out of scope, Acceptance**. With a goal ticket set, Context holds `Ticket: <KEY>`; files to read first go under `Read these first:`.
 
-The `repo` and `ops` profiles end each order with:
+- **Failure semantics** says, for the change: what is authoritative, what happens on failure, timeout and partial success, and what may run concurrently. It's optional for pure docs and UI work; an order without it parses as before. About a third of round-1 review findings were gaps here ([why](review-gate.md#why-the-checklist)).
+
+### Before you report
+
+The `repo` and `ops` profiles check each order against seven invariants before reporting:
+
+1. Confirm each prerequisite before acting, and act only on confirmed state.
+2. Re-read shared state after every await or IO before using it; authorize only from a fresh, successful read.
+3. Cleanup and release run on every path (`finally`), and success is claimed only from a confirmation or receipt.
+4. Serialize concurrent operations on the same resource.
+5. Identify things by an immutable key, never by position, count or latest.
+6. Nothing secret, no absolute path, no raw error text leaves through any output.
+7. Ordering is preserved (FIFO) across async boundaries and reloads.
+
+They end each order with:
 
 ```
 Status: done | blocked | partial
 Changes: …
 Contract changes: …
 Verification: …
+Invariants: …
 Branch/commit: …
 Open questions: …
 ```
+
+- `Invariants:` has one line per invariant that applies, its number and the test that proves it (`3: test/x.test.ts › releases the lock on error`), then `n/a: <the other numbers>`. The gate's reviewer gets it as written, an all-`n/a` value included, and checks the claims. It runs to the next label or `#` heading, blank lines between bullets included. It counts only at the report's own level (the first label's indent and bullet), so a `- Invariants:` bullet inside an older report's `Contract changes:` stays part of the contract. The lead's fields, the Mini App's report sections and the dashboard timeline read reports the same way.
+- A manual review after a lead reload gets the claims of the child's last report, saved with its commit in the name registry; a last report without claims gives `(none in its report)`.
 
 - `Branch/commit:` is `<branch>@<sha>` (`feature/x@abc1234`), or `none` when nothing was committed. The lead reads that form first; older free-form values (`commit abc1234 on main`) fall back to a guess by position.
 - `Contract changes:` is `none`, `internal: <what changed>` when no other repo needs to act, or the cross-repo change.

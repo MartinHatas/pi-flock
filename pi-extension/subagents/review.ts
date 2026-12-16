@@ -122,12 +122,12 @@ type Stat = { commits: number; files: number; added: number; deleted: number };
  * (`review`, `skip` with `reason`) or its run settles without a decision (`none`). `delivered`: the report reached the
  * lead, so the next settled run without a decision is `none`. `delegated`: the user handed it to the lead with the
  * dialog's `l`, so it stays the lead's in any mode. `left`: a `none` because the gate left auto (to this mode) first.
- * `capped`: passed on unreviewed past the round cap, after `rounds` of `max` reviews. `contractChanges`, `verification`:
- * the report's, for the reviewer's task. `at`: when it was decided (ms).
+ * `capped`: passed on unreviewed past the round cap, after `rounds` of `max` reviews. `contractChanges`, `verification`,
+ * `invariants`: the report's, for the reviewer's task. `at`: when it was decided (ms).
  */
 export type Decision = {
   child: string; sha: string; review?: string; skipped?: "user" | "headless" | "error"; error?: string;
-  lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; stat?: Stat;
+  lead?: "pending" | "review" | "skip" | "none"; reason?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; invariants?: string; stat?: Stat;
   delivered?: boolean; delegated?: boolean; left?: ReviewMode; capped?: { rounds: number; max: number }; at?: number;
 };
 type Store = { seq: number; reviews: Record<string, ReviewRecord>; decisions: Record<string, Decision> };
@@ -207,6 +207,38 @@ export function childDecisions(registryDir: string | undefined, child: string): 
 
 /** The most of a reviewer's output a review keeps (reviews.json). */
 const REVIEW_TEXT_MAX = 12_000;
+
+/**
+ * RQ-1: `round-1: N reviews · BLOCK x% · P0+P1 y/review` over the last 10 finished round-1 reviews (by id); undefined
+ * without any. Records from disk are untrusted: anything not a finished round-1 review is left out.
+ */
+export function roundOneStats(records: readonly unknown[]): string | undefined {
+  const last = records.filter((record): record is ReviewRecord => {
+    const r = record as ReviewRecord | null;
+    return !!r && typeof r === "object" && typeof r.id === "string" && r.round === 1 && r.state === "done";
+  }).sort((a, b) => reviewNumber(a.id) - reviewNumber(b.id)).slice(-10);
+  if (!last.length) return undefined;
+  const blocked = last.filter((record) => record.verdict === "BLOCK").length;
+  const findings = last.reduce((sum, record) => sum + (Number(record.p0) || 0) + (Number(record.p1) || 0), 0);
+  return `round-1: ${last.length} reviews · BLOCK ${Math.round((blocked / last.length) * 100)}% · P0+P1 ${(findings / last.length).toFixed(1)}/review`;
+}
+
+/**
+ * roundOneStats of this session's reviews: the loaded store, else (rv-65) a read of reviews.json that is neither kept
+ * nor written back, so a cold read never ends pending decisions as store() does. Missing or corrupt: nothing shows.
+ */
+export function roundOneSummary(registryDir: string | undefined): string | undefined {
+  if (!registryDir) return undefined;
+  let reviews: unknown = stores.get(registryDir)?.reviews;
+  if (!reviews) {
+    try {
+      reviews = JSON.parse(readFileSync(join(registryDir, "reviews.json"), "utf8"))?.reviews;
+    } catch {
+      return undefined;
+    }
+  }
+  return roundOneStats(reviews && typeof reviews === "object" ? Object.values(reviews) : []);
+}
 
 /** A finished review that asks for a fix: BLOCK or any P0/P1. */
 const blocking = (record: ReviewRecord) => record.verdict === "BLOCK" || !!record.p0 || !!record.p1;
@@ -301,7 +333,7 @@ function reviewBase(child: Pick<RunningSubagent, "name" | "registryDir">, cwd: s
 export type ReviewTarget = {
   child: string; cwd: string; registryDir?: string; sessionFile: string; re?: string; branch?: string;
   sha: string; base: string; single?: boolean; commits: number; files: number; added: number; deleted: number;
-  goal?: string; acceptance?: string; contractChanges?: string; verification?: string; round: number; previous?: ReviewRecord;
+  goal?: string; acceptance?: string; failureSemantics?: string; contractChanges?: string; verification?: string; invariants?: string; round: number; previous?: ReviewRecord;
 };
 
 /** Git's empty tree: what a root commit's patch is taken against. */
@@ -332,7 +364,7 @@ function target(child: RunningSubagent, fields: ReportFields | undefined, re: st
   return {
     child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base: base!, ...(single ? { single } : {}), commits,
     files: count(/(\d+) files? changed/), added: count(/(\d+) insertions?/), deleted: count(/(\d+) deletions?/),
-    goal: order?.goal, acceptance: order?.acceptance, contractChanges: fields.contractChanges, verification: fields.verification,
+    goal: order?.goal, acceptance: order?.acceptance, ...(order?.failureSemantics ? { failureSemantics: order.failureSemantics } : {}), contractChanges: fields.contractChanges, verification: fields.verification, invariants: fields.invariants,
     ...roundFor(child.registryDir, child, re),
   };
 }
@@ -376,9 +408,9 @@ export function reviewTrigger(child: RunningSubagent, payload: OrderReport, late
 // ── Holding reports ──
 
 /** A report held for a decision; `leader`: the held report of the same commit whose decision this one shares. */
-/** `branch`, `contractChanges`, `verification`: this report's own, so a decision released to several reports keeps each one's. */
+/** `branch`, `contractChanges`, `verification`, `invariants`: this report's own, so a decision released to several reports keeps each one's. */
 /** `at`: when the gate took it (TG-7 M3: the Mini App fetches the held report by it). */
-type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; sha: string; envelope: string; redeliver: () => void; leader?: string; at: number };
+type Held = { child: string; sessionFile: string; registryDir?: string; re?: string; branch?: string; contractChanges?: string; verification?: string; invariants?: string; sha: string; envelope: string; redeliver: () => void; leader?: string; at: number };
 /** Reports held for a decision, by report file. */
 const held = new Map<string, Held>();
 
@@ -474,7 +506,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
   if (reviewGate.mode === "off") return {};
   const found = qualify(child, payload, late);
   if (typeof found === "string") return {};
-  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, branch: found.branch, contractChanges: found.contractChanges, verification: found.verification, sha: found.sha, envelope, redeliver, at: Date.now() };
+  const entry: Held = { child: child.name, sessionFile: child.sessionFile, registryDir: child.registryDir, re: payload.re, branch: found.branch, contractChanges: found.contractChanges, verification: found.verification, invariants: found.invariants, sha: found.sha, envelope, redeliver, at: Date.now() };
   const leader = [...held].find(([, other]) => !other.leader && other.child === child.name && other.sha === found.sha)?.[0];
   if (leader) {
     held.set(file, { ...entry, leader });
@@ -525,7 +557,7 @@ export function gateReport(child: RunningSubagent, payload: OrderReport, file: s
 function leadDecision(found: ReviewTarget, delegated = false): Decision {
   return {
     child: found.child, sha: found.sha, lead: "pending", ...(found.re ? { re: found.re } : {}), ...(found.branch ? { branch: found.branch } : {}),
-    ...(found.contractChanges ? { contractChanges: found.contractChanges } : {}), ...(found.verification ? { verification: found.verification } : {}), ...(delegated ? { delegated } : {}),
+    ...(found.contractChanges ? { contractChanges: found.contractChanges } : {}), ...(found.verification ? { verification: found.verification } : {}), ...(found.invariants ? { invariants: found.invariants } : {}), ...(delegated ? { delegated } : {}),
     stat: { commits: found.commits, files: found.files, added: found.added, deleted: found.deleted }, at: Date.now(),
   };
 }
@@ -607,8 +639,8 @@ function settle(leader: string, decision: Decision): void {
     delete copy.re;
     if (entry.re) copy.re = entry.re;
     if (decision.lead === "pending") {
-      delete copy.branch; delete copy.contractChanges; delete copy.verification;
-      Object.assign(copy, entry.branch ? { branch: entry.branch } : {}, entry.contractChanges ? { contractChanges: entry.contractChanges } : {}, entry.verification ? { verification: entry.verification } : {});
+      delete copy.branch; delete copy.contractChanges; delete copy.verification; delete copy.invariants;
+      Object.assign(copy, entry.branch ? { branch: entry.branch } : {}, entry.contractChanges ? { contractChanges: entry.contractChanges } : {}, entry.verification ? { verification: entry.verification } : {}, entry.invariants ? { invariants: entry.invariants } : {});
     }
     store(entry.registryDir).decisions[entry.envelope] = copy;
     held.delete(file);
@@ -620,6 +652,9 @@ function settle(leader: string, decision: Decision): void {
 }
 
 // ── The reviewer ──
+
+/** RQ-1: the repo/ops profiles' "Before you report" checklist in one line, so the reviewer can tell which apply. */
+const INVARIANTS_LINE = "The invariants, by number: 1 prerequisites confirmed before acting; 2 shared state re-read after each await or IO, authorized only from a fresh read; 3 cleanup on every path, success only from a confirmation; 4 concurrent operations on one resource serialized; 5 identity by an immutable key, never position, count or latest; 6 no secret, absolute path or raw error text in any output; 7 FIFO order across async boundaries and reloads.";
 
 /** The reviewer's task: what to review, against what, the round, and what earlier rounds found. */
 export function reviewTask(found: ReviewTarget, id: string, note?: string): string {
@@ -639,10 +674,16 @@ export function reviewTask(found: ReviewTarget, id: string, note?: string): stri
     "Acceptance:",
     found.acceptance ?? "(none in the order)",
     "",
+    ...(found.failureSemantics ? ["Failure semantics (from the order; check the diff holds to them):", found.failureSemantics, ""] : []),
     `The child's verification: ${found.verification ? oneLine(found.verification) : "(none in its report)"}`,
     found.verification
       ? "Don't re-run the full test suite the child already ran; run targeted test files for the code you check, and say what you ran and which slow or integration checks you skipped."
       : "Run targeted test files for the code you check, not the full suite, and say what you ran and which slow or integration checks you skipped.",
+    "",
+    // RQ-1: the repo/ops profiles' checklist; the child names the test that proves each invariant that applies.
+    `The child's Invariants claims:${found.invariants ? `\n${found.invariants}` : " (none in its report)"}`,
+    INVARIANTS_LINE,
+    "Check each claim against the code and tests: the named test exists and proves it. Flag an invariant the diff needs but marks n/a or leaves out. Same bar: only what breaks in normal use is P0/P1.",
     ...(found.contractChanges ? ["", "Contract changes the child reported (check the diff matches them):", found.contractChanges] : []),
     ...(note ? ["", `Focus from the user: ${note}`] : []),
     ...(previous ? [
@@ -713,7 +754,8 @@ function manualTarget(child: RunningSubagent): { fields: ReportFields; re?: stri
   const fields = child.lastReport?.text ? parseReportFields(child.lastReport.text) : undefined;
   if (fields?.commit) return { fields, re: child.lastReport?.re };
   const saved = child.registryDir ? readNameRegistry(child.registryDir)[child.name]?.lastReport : undefined;
-  if (saved?.commit) return { fields: { status: saved.status, commit: saved.commit, ...(saved.branch ? { branch: saved.branch } : {}) }, re: saved.re };
+  // rv-65: the claims saved with that report only; none saved, none (never an older report's).
+  if (saved?.commit) return { fields: { status: saved.status, commit: saved.commit, ...(saved.branch ? { branch: saved.branch } : {}), ...(typeof saved.invariants === "string" && saved.invariants ? { invariants: saved.invariants } : {}) }, re: saved.re };
   const branch = child.cwd ? git(child.cwd, "branch", "--show-current") : undefined;
   return { fields: { status: "unknown", commit: "HEAD", ...(branch ? { branch } : {}) } };
 }
@@ -819,7 +861,7 @@ export async function leadReview(child: RunningSubagent, params: { note?: string
     return { ok: true, text: `Review of "${child.name}" @${short(latest.sha)} skipped: ${oneLine(reason)}.`, details: { name: child.name, sha: latest.sha, skipped: true, reason } };
   }
   // The report's own fields, so the reviewer gets its order and contract changes like a gate-started review.
-  const fields = { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}), ...(latest.verification ? { verification: latest.verification } : {}) };
+  const fields = { status: "done" as const, commit: latest.sha, ...(latest.branch ? { branch: latest.branch } : {}), ...(latest.contractChanges ? { contractChanges: latest.contractChanges } : {}), ...(latest.verification ? { verification: latest.verification } : {}), ...(latest.invariants ? { invariants: latest.invariants } : {}) };
   const found = target(child, fields, latest.re, true);
   if (typeof found === "string") return refuse(`Cannot review ${child.name}: ${found}.`, false);
   // The round as at handoff, now: a blocking review finished since makes this report a fix, and past the cap it goes unreviewed.

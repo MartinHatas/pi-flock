@@ -19,6 +19,8 @@ export type SettingsView = {
   autoClose?: boolean;
   reviewMode?: ReviewMode;
   reviewRounds?: ReviewRounds;
+  /** RQ-1: `round-1: N reviews · BLOCK x% · P0+P1 y/review` (review.ts roundOneSummary), beside the rounds. */
+  reviewStats?: string;
   recap?: { on: boolean; delaySeconds: number };
   /** DX-4: flock messages in the lead's transcript as one line (compact) or as boxes (full). */
   transcript?: TranscriptMode;
@@ -60,7 +62,7 @@ export function settingValue(row: SettingsRow, view: SettingsView): string {
       const current = view.reviewMode ?? "off";
       return REVIEW_MODES.map((mode) => (mode === current ? `[${paintReviewMode(mode)}]` : dim(mode))).join("  ");
     }
-    case "rounds": return `‹ ${(view.reviewRounds ?? 1) === Infinity ? "unlimited" : view.reviewRounds ?? 1} ›`;
+    case "rounds": return `‹ ${(view.reviewRounds ?? 1) === Infinity ? "unlimited" : view.reviewRounds ?? 1} ›${view.reviewStats ? `  ${dim(view.reviewStats)}` : ""}`;
     case "recap": return view.recap ? `${dot(view.recap.on)} · ${view.recap.delaySeconds} s` : dim("unavailable");
     case "transcript": return TRANSCRIPT_MODES.map((mode) => (mode === (view.transcript ?? "compact") ? `[${mode}]` : dim(mode))).join("  ");
     case "emoji": return dot(view.emoji ?? true);

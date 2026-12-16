@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { parseReportFields, workOrderSection } from "./child-report.ts";
+import { parseReportFields, reportLineLabels, workOrderSection } from "./child-report.ts";
 import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders } from "./orders.ts";
 import { ACCENT, PALETTE, RESET, REVIEW_PALETTE, paint, paintReview } from "./palette.ts";
@@ -376,7 +376,6 @@ export function headerFields(header: TimelineHeader, now = Date.now()): Array<[s
 
 /** A Goal heading on its own (`## Goal`, `Goal:`): not the goal's first line. */
 const GOAL_HEADING = /^(#{1,6}\s*)?\**goal\**\s*:?\**$/i;
-const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:/i;
 
 /**
  * The timeline as lines `width` wide, oldest order first, everything expanded; `anchors`: the first line of each order
@@ -400,10 +399,10 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
     if (seenAny) lines.push(`${AMBER}${BOLD}── new ${"─".repeat(Math.max(2, w - 7))}${RESET}`);
   };
   /** `text` wrapped under `indent` spaces, each row painted with `colour` (child text is cleaned first). */
-  const block = (text: string, indent: number, colour?: (line: string) => string | undefined) => {
-    for (const source of text.split(/\r?\n/)) {
+  const block = (text: string, indent: number, colour?: (line: string, index: number) => string | undefined) => {
+    for (const [index, source] of text.split(/\r?\n/).entries()) {
       const line = clean(source);
-      const ansi = colour?.(line);
+      const ansi = colour?.(line, index);
       const rows = line ? wrapTextWithAnsi(line, Math.max(4, w - indent)) : [""];
       lines.push(...rows.map((row) => (row ? `${" ".repeat(indent)}${ansi ? `${ansi}${row}${RESET}` : row}` : "")));
     }
@@ -463,10 +462,10 @@ export function timelineLines(timeline: Timeline, width: number, fixes: (cwd: st
           block(fixes(timeline.cwd, event.fixes.from, event.fixes.to).join("\n"), 6, () => DIM);
         }
         if (!event.text.trim()) return void lines.push(dim("    report text (not recorded)"));
-        let section = "";
-        block(event.text, 4, (line) => {
-          const label = line.match(REPORT_LABEL)?.[1]?.toLowerCase().replace(/\s+/g, " ");
-          if (label) section = label;
+        // rv-65: the sections as the lead's fields read them (child-report.ts scanReport).
+        const sections = reportLineLabels(event.text);
+        block(event.text, 4, (_line, index) => {
+          const section = sections[index];
           if (section === "contract changes" && event.fields?.contractChanges) return PALETTE.reported.ansi;
           if (section === "open questions" && event.fields?.openQuestions) return AMBER;
         });

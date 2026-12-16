@@ -34,7 +34,7 @@ flowchart TB
 
 - The **lead** is the Pi session you talk to. With flock mode on it plans, delegates, reviews and merges. It does not edit repositories itself.
 - A **child** is a separate Pi process in a tmux pane. Its **profile** sets its model, tools and lifecycle. `repo` and `ops` children stay open after each order; the others exit when done.
-- A **work order** has six sections: Goal, Context, Contract, Scope, Out of scope, Acceptance. The child answers each order with one **report** (`Status:`, `Changes:`, `Contract changes:`, `Verification:`, `Branch/commit:`, `Open questions:`).
+- A **work order** has seven sections: Goal, Context, Contract, Failure semantics (optional for pure docs or UI work), Scope, Out of scope, Acceptance. The child answers each order with one **report** (`Status:`, `Changes:`, `Contract changes:`, `Verification:`, `Invariants:`, `Branch/commit:`, `Open questions:`).
 - Two children in one repository get separate Git **worktrees**.
 - You can type into any child pane. Those turns stay local. One exception: after a report other than `done`, a turn you type that ends in a `Status:` line goes to the lead as a follow-up report.
 

@@ -11,6 +11,7 @@ A review is always a `reviewer` agent checking a child's work. Your own reading 
 - [Review now](#review-now)
 - [Where reviews show](#where-reviews-show)
 - [Persistence and known gaps](#persistence-and-known-gaps)
+- [Why the checklist](#why-the-checklist)
 
 ## Modes
 
@@ -108,7 +109,7 @@ pi-flock launches it itself, without the launch preview (your decision, or the m
 
 - Profile `reviewer` with its own model, named `review-<child>` (`-2`, … when taken), in the child's checkout. Its pane opens where any new child's would, badged `rv-1 ▸ api` in the child's badge colour.
 - An overridden `reviewer` profile must stay auto-exit and read-only: a `tools` list without `edit`, `write` or `bash`, and no `subagent_agents`. Otherwise the launch is refused and the report says so.
-- Its task holds: the round (`round 1 of max 1`), `Major issues only (see your profile)`, the order's `Goal:` line and Acceptance section, the diff range `<base>..<commit>`, the child's `Verification:` line (so it runs targeted tests, not the full suite again), the child's contract changes and your focus note. From round 2 it gets the previous verdict and P0/P1 findings and checks only those fixes and the regressions they cause.
+- Its task holds: the round (`round 1 of max 1`), `Major issues only (see your profile)`, the order's `Goal:` line, Acceptance and (when it has one) Failure semantics sections, the diff range `<base>..<commit>`, the child's `Verification:` line (so it runs targeted tests, not the full suite again), the child's `Invariants:` claims with the seven invariants by number (it checks each claim against the code and tests, and flags an invariant the diff needs but marks `n/a` or leaves out, at the same P0/P1 bar), the child's contract changes and your focus note. From round 2 it gets the previous verdict and P0/P1 findings and checks only those fixes and the regressions they cause.
 - The `reviewer` profile reports only what matters in normal use: P0 data loss, security, crash or a broken core flow; P1 a real bug or contract break a user or caller will hit; at most 3 one-line P2 notes (unlikely races, reload or interleaving sequences are at most P2). No style, naming, docs or test-structure nits. BLOCK only with a P0 or P1.
 - Every review records the model its reviewer ran (`model` in `reviews.json`): the launch's `provider/model[:thinking]`, a fallback to your default included, checked against the reviewer's session when it finishes and corrected if Pi ran another. A session that ran with thinking `off` drops the launch's suffix. The session is read only at its first 64 kB and last 256 kB, however long it is. A review from before this has none; its model is read from the reviewer's session file while it exists, in the background after the first frame (in memory, `reviews.json` isn't rewritten), else it reads `model not recorded`.
 - Review ids are `rv-N` per lead session. The result reaches the lead tagged `Review rv-1 of api wo-7 @abc1234: BLOCK · 1 P0 · 2 P1 · by github-copilot/gpt-6.2-sol`, read from its `Merge verdict:` line and P0/P1 findings. An unreadable verdict shows as `unknown verdict "…"` or `no verdict`.
@@ -152,3 +153,22 @@ Attention order everywhere: a question for you, an approval, `review?`, BLOCK, a
 - Shutting the lead down (quit, reload) closes an open review dialog, or one about to open, without deciding, and stops a reviewer launch still in its shell-ready delay (its pane closes, no command sent). The report stays in the child's `.reports/` and the next session asks again.
 - A reviewer that ends while the lead is away has no result to deliver, like any one-shot child. Its review then reads lost (`Review rv-1 was lost … /flock review api starts another.` on a report still held).
 - A close note that couldn't be saved to disk goes from memory and can still overtake a held report.
+
+## Why the checklist
+
+In one session 48 of 55 round-1 reviews came back BLOCK, and each BLOCK cost a fix round. A scout classified their 151 P0/P1 findings; 97% fall into these categories:
+
+| Category | Findings | P0 | Example |
+|---|---|---|---|
+| Confirm prerequisite before proceeding | 44 | 3 | autoclose records the lead before the handoffs are confirmed |
+| Recheck state after async | 29 | 1 | a stale header after merge; a prune authorized from a cached list |
+| Confirm success before cleanup | 21 | 3 | a fast info reply erased by a delayed confirmation; the throwaway PUT left behind when its ack was lost |
+| Serialize concurrent operations | 13 | 2 | a second getUpdates while the first is still confirming the offset |
+| Identify by immutable key, not state | 9 | 0 | Enter on an earlier report opens the latest; a key not bound to the branch |
+| Redact secrets/paths/raw errors from outputs | 9 | 2 | the bot token in the request path to a proxy; `/tmp` in a Feed line |
+| Guard against out-of-order async | 7 | 0 | an answer overtaking an earlier order |
+| UI rendering/layout | 6 | 0 | a long Goal silently cut off |
+
+About a third came from gaps in the order itself: what is authoritative, what happens on failure, timeouts and concurrency. So both sides changed, in text only (no new gate): the lead's orders gain a [Failure semantics](delivery.md#work-orders-and-reports) section, the `repo` and `ops` profiles carry the seven-invariant [checklist](delivery.md#before-you-report) and report `Invariants:`, and the reviewer checks those claims.
+
+The [Settings tab](ui.md#settings-tab)'s rounds row shows how it goes, from this session's `reviews.json`: `round-1: 10 reviews · BLOCK 70% · P0+P1 1.7/review` over the last 10 finished round-1 reviews (by id). Without one, or with a missing or unreadable file, it shows nothing. The target is a round-1 BLOCK rate under 50%.

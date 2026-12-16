@@ -75,4 +75,14 @@ describe("round cap", () => {
     assert.ok(task.includes("Don't re-run the full test suite the child already ran; run targeted test files for the code you check"));
     assert.ok(task.includes("BLOCK only with a P0 or P1"));
   });
+
+  // RQ-1: every way a review starts hands the reviewer the report's Invariants claims.
+  for (const mode of ["ask", "auto", "always"] as const) {
+    it(`${mode}: the reviewer task carries the child's Invariants claims`, async () => {
+      const t = setup(mode);
+      await t.reviewed();
+      const task = t.launches[0].task;
+      assert.ok(task.includes("The child's Invariants claims:\n3 cleanup: test/x.test.ts › releases on error; n/a: 1, 2, 4, 5, 6, 7"), task);
+    });
+  }
 });
