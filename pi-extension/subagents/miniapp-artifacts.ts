@@ -189,8 +189,8 @@ function diffArtifact(child: string, commit: string, result: Exclude<ReportDiff,
 }
 
 /** A report's labels (the `repo` profile's format) and its `#` headings start sections; what comes first has none. */
-const LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
-const LABEL_NAMES: Record<string, string> = { status: "Status", changes: "Changes", "contract changes": "Contract changes", verification: "Verification", "branch/commit": "Branch/commit", "open questions": "Open questions" };
+const LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|invariants|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+const LABEL_NAMES: Record<string, string> = { status: "Status", changes: "Changes", "contract changes": "Contract changes", verification: "Verification", invariants: "Invariants", "branch/commit": "Branch/commit", "open questions": "Open questions" };
 
 export function reportSections(text: string): Array<{ heading: string; text: string }> {
   const sections: Array<{ heading: string; lines: string[] }> = [{ heading: "", lines: [] }];

@@ -126,7 +126,7 @@ import {
 } from "./panel.ts";
 
 import { registerFooter } from "./footer.ts";
-import { abortReviews, childReviews, forgetReviewStores, heldReportsOf, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
+import { abortReviews, childReviews, forgetReviewStores, heldReportsOf, leadReview, leadRunSettled, leadToolWanted, parseReviewRounds, reconcileReviews, reviewGate, reviewNow, roundOneSummary, roundsText, savedReviewMode, setGateMode, type ReviewMode, type ReviewRounds } from "./review.ts";
 import { registerRecap } from "./recap.ts";
 import { setTranscriptMode, TRANSCRIPT_MODES, transcriptMode, type TranscriptMode } from "./transcript.ts";
 import { flockEvents, hasUnread, loadEvents, markAllSeen, markSeen, newestEvent, onEventRecorded, recordEvent, toolEvent, unreadChildren } from "./events.ts";
@@ -930,7 +930,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "If your plan has a step that writes files in a repository, delegate it: propose the children (name, profile, cwd, scope) in the same reply as the plan. The launch tool asks for confirmation; if declined, do not retry without the user asking.",
         "Use a `repo` agent with an absolute cwd. For independent tasks in the same repo, give each a distinct intent and name; the orchestrator isolates conflicting checkouts in a worktree. Use subagent_message for follow-ups.",
         "If work must happen in a separate checkout, pass worktree: true before launching, or use the existing worktree as cwd. Do not ask a child to create or switch to a different worktree from inside Pi; git and diff commands use the session directory.",
-        "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",
+        "Send each `repo` child a work order with sections: Goal, Context (why + which other services are involved), Contract (exact API/schema/event shapes shared with other repos), Failure semantics (what is authoritative, what happens on failure, timeout and partial success, what may run concurrently; optional for pure docs or UI work), Scope (files/areas to change), Out of scope, Acceptance (how to verify, which tests to run).",
         "Order work by dependency: change the provider side of a contract first, then pass its reported contract changes verbatim into the consumers' work orders.",
         "`repo` children stay open after reporting; the user checks and steers them directly. Send follow-up work with subagent_message to the same name. Never ask a child to exit.",
         "With the review gate on, a child's done report can end with `Review rv-N started (<reviewer>)`: the harness launched that reviewer itself; do not spawn another. Wait for its result, tagged `Review rv-N of <child> <order> @<sha>: <VERDICT> · n P0 · n P1`, before merging. On BLOCK or any P0/P1, send the findings to the same child as a new order with subagent_message and do not merge. Merge only after OK (or OK with notes and no P0/P1). When the child's fix report ends with `Review cap reached (…)`, run the tests and merge if they are green; do not ask for another review.",
@@ -1566,6 +1566,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }),
     ]);
   };
+  /** RQ-1: the Settings tab's round-1 summary from this session's reviews.json; nothing without one. */
+  const reviewStatsOf = (ctx: ExtensionContext) => {
+    const sessionDir = ctx.sessionManager.getSessionDir?.();
+    const sessionId = ctx.sessionManager.getSessionId?.();
+    const reviewStats = sessionDir && sessionId ? roundOneSummary(getArtifactDir(sessionDir, sessionId)) : undefined;
+    return reviewStats ? { reviewStats } : {};
+  };
   /** MA-16: who works in which dir (running children, then closed ones' loadouts): a worktree's owning child. */
   const childOwners = (ctx: ExtensionContext) => {
     const sessionDir = ctx.sessionManager.getSessionDir?.();
@@ -1612,6 +1619,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         autoClose,
         reviewMode: reviewGate.mode,
         reviewRounds: reviewGate.maxRounds,
+        ...reviewStatsOf(ctx),
         ...(telegramState ? { telegram: telegramState } : {}),
         recap: recap?.settings(),
         transcript: transcriptMode(),

@@ -13,9 +13,9 @@ import { reviewGate } from "../pi-extension/subagents/review.ts";
 
 export const CAP = (n: number, max: number | string) => `Review cap reached (${n}/${max} rounds): merge on green tests; /flock review api to review anyway.`;
 
-/** A done report with a Verification line. */
+/** A done report with a Verification line and (RQ-1) an Invariants line. */
 export const verified = (sha: string, re: string) => {
-  const text = `Status: done\nChanges: x\nVerification: npm test green (621 pass)\nBranch/commit: pi-intent/x@${sha}\nContract changes: none`;
+  const text = `Status: done\nChanges: x\nVerification: npm test green (621 pass)\nInvariants: 3 cleanup: test/x.test.ts › releases on error; n/a: 1, 2, 4, 5, 6, 7\nBranch/commit: pi-intent/x@${sha}\nContract changes: none`;
   return { v: 2 as const, re, state: "report" as const, report: text, aborted: false, fields: parseReportFields(text) };
 };
 

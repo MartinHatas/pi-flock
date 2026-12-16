@@ -136,8 +136,8 @@ export function workOrderGoal(text: string): string {
   return (match?.[1] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 240);
 }
 
-/** A work-order section heading (`Goal:`, `## Scope`, `**Out of scope**:` …): a `#` heading or the name followed by a colon. */
-const ORDER_SECTION = /^[ \t]*(#{1,6}[ \t]+)?(?:\*\*)?(goal|context|contract|scope|out of scope|acceptance)\b(?:\*\*)?[ \t]*(:)?(?:\*\*)?[ \t]*(.*)$/i;
+/** A work-order section heading (`Goal:`, `## Scope`, `**Out of scope**:` …): a `#` heading or the name followed by a colon. RQ-1: Failure semantics is optional. */
+const ORDER_SECTION = /^[ \t]*(#{1,6}[ \t]+)?(?:\*\*)?(goal|context|contract|failure semantics|scope|out of scope|acceptance)\b(?:\*\*)?[ \t]*(:)?(?:\*\*)?[ \t]*(.*)$/i;
 const orderSection = (line: string) => {
   const match = ORDER_SECTION.exec(line);
   return match && (match[1] || match[3]) ? { name: match[2].toLowerCase(), rest: match[4] } : undefined;
@@ -167,7 +167,7 @@ export function workOrderSection(text: string, name: string, max = 1500, anyHead
 export const workOrderAcceptance = (text: string): string => workOrderSection(text, "acceptance");
 
 // Labels of the `repo` profile's report format; a multi-line value runs up to the next one.
-const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
+const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|invariants|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
 const NONE_VALUES = new Set(["none", "n/a", "na"]);
 // First words of a branch/commit value that are not a branch (`uncommitted`, `HEAD, …`).
 const NOT_BRANCH = new Set(["uncommitted", "unchanged", "head", "none"]);
@@ -232,10 +232,13 @@ export function parseReportFields(report: string): ReportFields {
   const contractChanges = get("contractchanges");
   const openQuestions = get("openquestions");
   const verification = get("verification");
+  // RQ-1: kept even when it is only "n/a": the reviewer flags an invariant that applies.
+  const invariants = values.get("invariants")?.join("\n").trim().replace(/^[*_]+|[*_]+$/g, "").trim();
   return {
     status,
     ...(contractChanges ? { contractChanges } : {}),
     ...(verification ? { verification } : {}),
+    ...(invariants ? { invariants } : {}),
     ...parseRef(get("branch/commit")),
     ...(openQuestions ? { openQuestions } : {}),
   };

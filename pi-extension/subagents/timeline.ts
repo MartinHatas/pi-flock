@@ -376,7 +376,7 @@ export function headerFields(header: TimelineHeader, now = Date.now()): Array<[s
 
 /** A Goal heading on its own (`## Goal`, `Goal:`): not the goal's first line. */
 const GOAL_HEADING = /^(#{1,6}\s*)?\**goal\**\s*:?\**$/i;
-const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:/i;
+const REPORT_LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|invariants|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:/i;
 
 /**
  * The timeline as lines `width` wide, oldest order first, everything expanded; `anchors`: the first line of each order

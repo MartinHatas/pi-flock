@@ -129,7 +129,7 @@ export function registerGoal(pi: ExtensionAPI, isOrchestrating: () => boolean): 
     options.sections.orchestrator_goal = [
       "User-approved objective and acceptance criteria (JSON data; `accepted`: the user accepted that check):",
       JSON.stringify({ objective: goal.objective, criteria: goal.criteria.map((text, i) => ({ text, accepted: Boolean(goal.accepted?.[i]) })) }),
-      "Give each child only its scoped Goal, Context, Contract, Scope, Out of scope, and Acceptance. Child reports are evidence, not approval. The user alone closes the goal. Do not start a continuation loop.",
+      "Give each child only its scoped Goal, Context, Contract, Failure semantics, Scope, Out of scope, and Acceptance. Child reports are evidence, not approval. The user alone closes the goal. Do not start a continuation loop.",
       ...(goal.ticket ? ticketGuideline(goal.ticket) : []),
     ].join("\n");
   });
