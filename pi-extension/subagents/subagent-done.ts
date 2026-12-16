@@ -38,6 +38,7 @@ import { displayPath, oneLine } from "./display.ts";
 import { createSubagentActivityRecorder } from "./activity.ts";
 import { forwardActivityEvents } from "./child-activity.ts";
 import { registerChildShellTimeout } from "./child-shell-timeout.ts";
+import { createChildCompactor } from "./child-compact.ts";
 import { drainInbox, formatInboxMessage, infoBody, inboxHasWork, inboxPending, isOrderText, leadHeadings, openInbox, ORCHESTRATOR_MARKER, pickInbox, retryInbox } from "./child-inbox.ts";
 import { findLatestAssistantError, lastAssistantText, modelErrorText, parseReportFields, runningChildrenCount, shouldAutoExitOnAgentEnd, workOrderGoal } from "./child-report.ts";
 import { cardTitle, childPhase, createBorderSpinner, nextStep, readPhase, reviewCard, UNMERGED_NEXT_STEP, UNMERGED_TITLE, type ChildPhase } from "./child-phase.ts";
@@ -269,6 +270,8 @@ export default function (pi: ExtensionAPI) {
   // that window would also try to start a turn and be dropped.
   // shortcut: expires after 10s in case the turn never starts (send failed); a smarter retry is only needed if that shows up in practice.
   let inboxStartingAt = 0;
+  // CX-1: a persistent child over the context threshold compacts after its report; the inbox waits until it ends.
+  const compactor = !autoExit && process.env.PI_SUBAGENT_SESSION ? createChildCompactor(process.env.PI_SUBAGENT_SESSION) : undefined;
 
   // Show widget + status bar on session start
   pi.on("session_start", (event, ctx) => {
@@ -401,6 +404,8 @@ export default function (pi: ExtensionAPI) {
 
   function inboxTick(sessionFile: string, ctx: any) {
     retryInbox(sessionFile);
+    // CX-1: nothing reaches the model while it compacts (a prompt then throws; a message would start a run beside it).
+    if (compactor?.compacting) return;
     // Answers and info may arrive mid-run; persistent children start orders only when idle.
     if (!autoExit && !agentStarted) return;
     if (Date.now() - inboxStartingAt < 10_000) return;
@@ -526,6 +531,9 @@ export default function (pi: ExtensionAPI) {
       } catch {
         // Best effort — the human can still relay the result manually.
       }
+      // CX-1: the order is over and Pi is idle: the clean boundary to compact at, before the next order. Not after an
+      // Esc (the human is at the pane) or a model error (the summary would call the failing model).
+      if (!autoExit && !aborted && !errorInfo && ctx) compactor?.afterReport(ctx, re);
     } else if (!autoExit && !reportPending && !awaitingAnswer && !aborted && !errorInfo && lastReportStatus && lastReportStatus !== "done" && reportFile) {
       // A2-25: a turn typed after a blocked/partial/… report that ends in a Status line goes to the lead on that order.
       const text = lastAssistantText(messages);

@@ -38,6 +38,7 @@ describe("status.ts", () => {
       telegramMiniAppBudget: {},
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
+      childCompactAtTokens: 250000,
     });
   });
 
@@ -134,6 +135,7 @@ describe("status.ts", () => {
       telegramMiniAppBudget: {},
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
+      childCompactAtTokens: 250000,
     });
   });
 
@@ -159,6 +161,7 @@ describe("status.ts", () => {
       telegramMiniAppBudget: {},
         flockDefaults: FLOCK_DEFAULTS,
         childBashTimeoutSec: 7200,
+        childCompactAtTokens: 250000,
       });
     });
   });

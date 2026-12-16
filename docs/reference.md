@@ -127,7 +127,7 @@ The lead keeps one TUI-only `flock_event` entry per flock event in its session (
 | `flock_ask_lead` | `note` |
 | `orchestrator_info` (in the child) | none in the child; the lead's or your info is an `info` event in the lead |
 
-The lead's own sends are events too: a spawn or order (`order`), an answer, info or cancel through `subagent_message`, a failed send (`error`), and its `subagent_review` decisions (`gate`); so are the review gate's decisions on a held report (`gate`). A child's `shell-timeout` report (CH-1) is a `note` event (warn, `api shell command timed out after 2h`, the real timeout; the Feed draws `⌛ ` before it while emoji are on) with no message. Status that used to be a toast is an event instead (DX-5): the lead-role nudge (`note`, warn), an automatic recap starting (`note`) and the reminder of a question waiting in a child's pane (`status`, warn). A message records its event once, when it lands in the lead session; one already there from before a `/reload` records nothing again. The events are read back from the session branch on start, `/reload`, resume and `/tree`; the feed and the unread marks read only that in-memory index. A child records nothing.
+The lead's own sends are events too: a spawn or order (`order`), an answer, info or cancel through `subagent_message`, a failed send (`error`), and its `subagent_review` decisions (`gate`); so are the review gate's decisions on a held report (`gate`). A child's `shell-timeout` report (CH-1) is a `note` event (warn, `api shell command timed out after 2h`, the real timeout; the Feed draws `⌛ ` before it while emoji are on) with no message. So is its compaction between orders (CX-1, [Child context](#child-context)): `api compacted 812k → ~120k` (info) or `api compaction failed: <reason>` (warn), drawn with `📦 ` while emoji are on. Status that used to be a toast is an event instead (DX-5): the lead-role nudge (`note`, warn), an automatic recap starting (`note`) and the reminder of a question waiting in a child's pane (`status`, warn). A message records its event once, when it lands in the lead session; one already there from before a `/reload` records nothing again. The events are read back from the session branch on start, `/reload`, resume and `/tree`; the feed and the unread marks read only that in-memory index. A child records nothing.
 
 `flock_seen` entries (`{ v: 1, child, ts }`) keep when you last looked at each child. A session with flock messages from before the log gets one `flock_events_since` entry (`{ v: 1, since }`) when it loads; there is no backfill.
 
@@ -161,6 +161,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `flock.defaults.transcript` | `"compact"` | Transcript in a new session: `compact` (one line per flock message and flock tool row in the lead's pane) or `full` (boxes). |
 | `flock.defaults.emoji` | `"on"` | [Quack Ops](ui.md#quack-ops) emoji in a new session: `on` or `off`. |
 | `flock.defaults.childBashTimeoutSec` | `7200` | Timeout in seconds a child's `bash` or `safe_bash` call gets when the model sets none (2 h), so a stuck command can't hold a child forever; a timeout the model sets is kept. An integer up to 2147483, or `0` for no default. Children only; a timeout is a Feed event `⌛ <child> shell command timed out after 2h` (the configured duration; no `⌛` with emoji off). Unlike the other `flock.defaults`, it isn't a session setting: each child reads config.json when it starts. |
+| `flock.defaults.childCompactAtTokens` | `250000` | A reused child whose context is over this many tokens compacts after its report on an order, before the next order reaches it ([Child context](#child-context)). An integer, or `0` for off. Persistent children only (not the lead, not auto-exit profiles); read by each child when it starts. |
 | `flock.telegram.baseUrl` | `"https://api.telegram.org"` | The Bot API's base URL, such as a proxy that forwards `/bot<TOKEN>/<method>`: an `https` URL (`http` only for `localhost`, `127.0.0.1`, `[::1]`), trailing slash dropped. Never put the token in config. See [telegram.md](telegram.md#setup). |
 | `flock.telegram.miniApp.url` | none | The [Mini App](miniapp.md) relay, which serves the app too, such as `"https://flock.hat.monster"`: an `https` URL (`http` only for loopback), trailing slash dropped. Set, a publishing lead pushes its snapshot there, sets the chat's menu button and adds `📊 dashboard` to its card. Never put the relay secret in config. |
 | `flock.telegram.miniApp.budget` | none | MA-14: `{ daily?, weekly? }` in USD per session: at 80 % and 100 % Telegram rings once per period ([Cost and usage](miniapp.md#cost-and-usage-ma-14)); the app may change a session's own. |
@@ -170,6 +171,24 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 
 A saved session restores its own settings instead (see [ui.md](ui.md#settings-tab)).
+
+### Child context
+
+A `repo` or `ops` child is reused across orders, so its context grows with each one until Pi compacts it near the window's end, in the middle of a task. Measured on one child (38 orders, 2054 turns, a 1M window), a turn got dearer and slower as the context grew:
+
+| Context | Cost per turn | Seconds per turn |
+| --- | --- | --- |
+| 0–200k | $0.057 | 8.9 |
+| 200–400k | $0.098 | 9.1 |
+| 400–600k | $0.148 | 11.9 |
+| 600–800k | $0.216 | 12.1 |
+| 800k–1M | $0.258 | 13.5 |
+
+Pi's own compaction ran 4 times, each at about 985k, and left 100–145k; the orders after it ran normally, and review findings didn't track the context size.
+
+So when a persistent child's run settles after its final report on an order and its context is over `flock.defaults.childCompactAtTokens` (250000 by default), the child calls Pi's compaction once for that order, with fixed instructions: keep the repo's conventions, the commands that work (tests, builds, screenshots), the lead's decisions and constraints, the branch and its state, and open loose ends; drop the detail of finished orders (diffs, logs, tool output). Nothing reaches its model until the compaction ends or fails: a queued order, answer or info waits in the inbox and goes in after it, in order, once. It never compacts mid-order (a run still going, or parked on a question), after a run you stopped with Esc or a model error ended, twice for one order, when its context size is unknown, in the lead, or in an auto-exit child. `0` turns it off.
+
+The lead's Feed gets one `note` event, with no message and no turn: `api compacted 812k → ~120k` (after: Pi's estimate), or `api compaction failed: <reason>` (warn; one line, local paths and credentials cut out). The Feed draws `📦 ` before it while emoji are on.
 
 ## Environment variables
 

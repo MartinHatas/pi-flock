@@ -443,6 +443,7 @@ The `emoji` setting (on by default; `/fl emoji [on|off]`, Settings, `flock.defau
 | Chip / Feed, report past the review cap | `api ✓ reported done on order 5` | `… · 🧢 cap reached: no more ducks were harmed` |
 | Chip / Feed, failed report or error | `api ✗ reported failed on order 1` | `… · 🍳 scrambled`; DNS (`ENOTFOUND`): `· 📡 DNS said no`; a timeout: `· ⌛ the model went for coffee` |
 | Feed, a child's shell timeout (CH-1) | `api shell command timed out after 2h` | `⌛ api shell command timed out after 2h` |
+| Feed, a child's compaction between orders (CX-1) | `api compacted 812k → ~120k` | `📦 api compacted 812k → ~120k` (also `📦 api compaction failed: …`) |
 | Chip / Feed, review failed | `api ◆ review rv-2 failed` | `… · 🍳 scrambled` |
 | Chip / Feed, auto-exit child done | `worker ✓ finished: …` | `… · exit 0 🫡` |
 | Chip / Feed, closed | `api ○ closed by you` | `… · 🪶 left the flock` |

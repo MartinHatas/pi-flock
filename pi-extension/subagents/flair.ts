@@ -27,7 +27,7 @@ export const QUACK = {
   hatched: "🐣", incubating: "🥚", nest: "🪺", swept: "🧹", owl: "🦉", duck: "🦆", patching: "🩹", cap: "🧢",
   scrambled: "🍳", dns: "📡", coffee: "⌛", nap: "🛌", south: "🏁", feed: "🍞", home: "🏡", legend: "📜", goal: "🥅",
   settings: "🔧", children: "🐥", unread: "📬", inboxZero: "📭", quiet: "💤", grass: "🌱", trophy: "🏆", salute: "🫡",
-  fish: "🐟", ghost: "👻", search: "🔍", feather: "🪶",
+  fish: "🐟", ghost: "👻", search: "🔍", feather: "🪶", packed: "📦",
 } as const;
 
 /** `render()` with emoji off, whatever the switch says. */
@@ -102,8 +102,13 @@ export const prefixed = (emoji: string, text: string): string => (on ? `${emoji}
 
 /** CH-1: a child's shell timeout event, as orders.ts records it: `api shell command timed out after 2h`. */
 const SHELL_TIMEOUT = / shell command timed out after \d+[hms]$/;
-/** The glyph a flock event's line starts with while on (`⌛ ` for a child's shell timeout), else "". Drawn, never stored. */
-export const eventGlyph = (event: Pick<FlockEvent, "kind" | "text">): string => (on && event.kind === "note" && SHELL_TIMEOUT.test(event.text) ? `${QUACK.coffee} ` : "");
+/** CX-1: a child's compaction event: `api compacted 812k → ~120k`, `api compaction failed: …`. */
+const COMPACTED = /^\S+ compact(?:ed \d\S*(?: → ~\S+)?$|ion failed: )/;
+/** The glyph a flock event's line starts with while on (`⌛ ` for a child's shell timeout, `📦 ` for its compaction), else "". Drawn, never stored. */
+export const eventGlyph = (event: Pick<FlockEvent, "kind" | "text">): string => {
+  if (!on || event.kind !== "note") return "";
+  return SHELL_TIMEOUT.test(event.text) ? `${QUACK.coffee} ` : COMPACTED.test(event.text) ? `${QUACK.packed} ` : "";
+};
 
 /** The joke lines, each used once (one joke per message at most); each keeps the plain text's words around its pun. */
 export const QUIPS = {
