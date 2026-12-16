@@ -3,7 +3,7 @@
 // review, not taken for "none publishing"; Health shows "Pi offline" (with Fix this) from the session list alone.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import { runTelegram, stopTelegram } from "../pi-extension/telegram/command.ts";
 import { healthView } from "../miniapp/web/model.ts";
 import { BOT_ID, publicKey, USER } from "./miniapp-fixtures.ts";
 import { fakeBotApi, FAKE_TOKEN, type FakeBotApi } from "./telegram-fake.ts";
+import { webModule } from "./miniapp-web-source.ts";
 
 const RELAY_SECRET = ["relay", "secret", "for", "the", "rv63", "check"].join("-");
 const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
@@ -107,7 +108,7 @@ describe("rv-63: Health's Pi offline without a snapshot", () => {
   });
 
   it("the app passes every listed session, loaded or not", () => {
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webModule("screens/settings.ts");
     assert.match(app, /sessions: loadedSessions\(\)\.map\(\(\{ summary, snapshot \}\) => \(\{ title: summary\.title, loaded: !!snapshot/);
   });
 });

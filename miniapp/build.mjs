@@ -2,7 +2,7 @@
 // for Node >= 20 (miniapp/dist/relay.mjs). `npm run build:miniapp` at the repo root, or `node build.mjs` in the Dockerfile.
 import { build as esbuild } from "esbuild";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,7 +12,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 export function buildId() {
   const hash = createHash("sha256");
   for (const dir of ["shared", "relay", "web"]) {
-    for (const name of readdirSync(join(here, dir)).sort()) hash.update(`${dir}/${name}\0`).update(readFileSync(join(here, dir, name)));
+    // MA-R1: web has subdirectories (screens/, ui/): every file in them, never a directory itself.
+    for (const name of readdirSync(join(here, dir), { recursive: true, encoding: "utf8" }).sort()) {
+      if (statSync(join(here, dir, name)).isDirectory()) continue;
+      hash.update(`${dir}/${name}\0`).update(readFileSync(join(here, dir, name)));
+    }
   }
   return hash.digest("hex").slice(0, 12);
 }

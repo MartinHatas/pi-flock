@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addChip, chipAction, chipGesture, chipLabel, chipsFor, ChipStore, CHIPS_MAX, DEFAULT_CHIPS, decodeChips, defaultChips, encodeChips, fillChip, moveChip, removeChip, resetChips, updateChip, validateChip, type Chip } from "../miniapp/web/chips.ts";
+import { webModule } from "./miniapp-web-source.ts";
 
 const T = Date.UTC(2026, 11, 15, 9, 0);
 const ctx = { session: "TG-7 · pi-flock", child: "api", commit: "4f2a9c1e88d0b1a2" };
@@ -187,8 +188,7 @@ describe("rv-48: no cloud write before a cloud read, the chip's own status, the 
   });
 
   it("4: every sheet (compose, comment, editor) makes the page behind it inert, and gives it back when it closes", async () => {
-    const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const source = webModule("ui/sheets.ts");
     const open = source.slice(source.indexOf("function openSheet("), source.indexOf("function closeSheet("));
     const close = source.slice(source.indexOf("function closeSheet("), source.indexOf("function buildSheet("));
     assert.match(open, /root\.inert = true/);
@@ -310,8 +310,7 @@ describe("wo-18: a fresh device (no copy of its own) edits nothing until Telegra
   });
 
   it("rv-49 5: the comment and chip editors stay open, text kept, until the save is taken", async () => {
-    const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const source = webModule("ui/sheets.ts");
     const send = source.slice(source.indexOf("function sendSheet("), source.indexOf("const short ="));
     // Saved first; the sheet closes only once it is.
     assert.ok(send.indexOf("drafts.set(") < send.indexOf("closeSheet()"), send);

@@ -8,6 +8,7 @@ import type { RemoteEntry, SessionSummary, Snapshot } from "../miniapp/shared/sn
 import { guardKind, secondFactor, type BiometricLike, type GuardDeps } from "../miniapp/web/guard.ts";
 import { remoteGroups, remoteOpen, remoteTitle, REMOTE_WINDOW_MS } from "../miniapp/web/model.ts";
 import { ChipStore, decodeChips, defaultChips, encodeChips, resetChips } from "../miniapp/web/chips.ts";
+import { webModule, webSource } from "./miniapp-web-source.ts";
 
 const NOW = Date.UTC(2026, 11, 14, 12, 0);
 const entry = (over: Partial<RemoteEntry>): RemoteEntry => ({ at: NOW - 60_000, surface: "miniapp", action: "steer", userId: 42, result: "done", ...over });
@@ -127,7 +128,7 @@ describe("MA-6: the second confirmation", () => {
 });
 
 describe("MA-6 leftover: a toast shows above an open sheet", () => {
-  const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+  const source = webSource();
   const css = readFileSync(new URL("../miniapp/web/app.css", import.meta.url), "utf8");
   const html = readFileSync(new URL("../miniapp/web/index.html", import.meta.url), "utf8");
 
@@ -223,8 +224,11 @@ describe("rv-50: the safety setting can't be bypassed, biometrics can't hang, a 
     hold.press(); // a key's auto-repeat: one timer
     await wait(90);
     assert.deepEqual(fired, ["done"]);
-    const source = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
-    const ask = source.slice(source.indexOf("function holdAsk("), source.indexOf("let remoteFilter"));
+    const source = webSource();
+    // The hold is the sheets' (ui/sheets.ts): holdAsk up to the biometrics' init after it.
+    const sheets = webModule("ui/sheets.ts");
+    const ask = sheets.slice(sheets.indexOf("function holdAsk("), sheets.indexOf("// What the device offers is known"));
+    assert.ok(sheets.indexOf("function holdAsk(") < sheets.indexOf("// What the device offers is known"), "holdAsk, then the init");
     assert.match(ask, /"blur"/, "focus loss lets go");
     assert.match(source, /if \(event\.key === "Escape"\) return holdCancel \? holdCancel\(\) : closeSheet\(\);/);
   });

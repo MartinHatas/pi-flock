@@ -3,7 +3,6 @@
 // deep link waits for live data; Clear cache reports success only once every entry is gone (a failed delete stays
 // indexed and is retried), and another user's entries are gone before anything is shown.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { ActionClient, type ActionBody } from "../miniapp/web/actions.ts";
 import { memoryKV, SnapshotCache, type KV } from "../miniapp/web/cache.ts";
@@ -11,6 +10,7 @@ import { afterFailure, focusReady, hydrate, needsLive, unreachable, type Loaded 
 import { CACHED_BLOCK } from "../miniapp/web/model.ts";
 import type { SessionSummary, Snapshot } from "../miniapp/shared/snapshot.ts";
 import { snapshot as fixtureSnapshot, T0 } from "./miniapp-fixtures.ts";
+import { webSource } from "./miniapp-web-source.ts";
 
 const summary = (id: string) => ({ sessionId: id, title: id, updatedAt: T0, online: true, needsYou: 0, counts: { children: 0, working: 0, asking: 0, reported: 0, done: 0, failed: 0 } }) as SessionSummary;
 
@@ -59,7 +59,7 @@ describe("rv-61 1: cached data sends nothing (the action client refuses at dispa
   });
 
   it("the app wires it: the client's gate is the session's cache; views don't even ask while cached", () => {
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webSource();
     assert.match(app, /blocked: \(sessionId\) => \(isCached\(sessionId\) \? CACHED_BLOCK : undefined\)/);
     assert.match(app, /function artifactFor[\s\S]{0,700}!isCached\(sessionId\)/, "artifact fetches (report, diff, timeline, Peek) wait for live data");
     assert.match(app, /function leadPanel[\s\S]{0,900}!isCached\(sessionId\)/, "the conversation's first fetch too");
@@ -106,7 +106,7 @@ describe("rv-61 3: a failed refresh keeps what shows, and its own banner", () =>
   });
 
   it("the app bases the banner on them (and keeps the current entry on a failure)", () => {
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webSource();
     assert.match(app, /unreachable\(state\.list, id \? state\.sessions\.get\(id\) : undefined\)/);
     assert.match(app, /state\.sessions\.set\(id, afterFailure\(state\.sessions\.get\(id\)\)\)/);
   });
@@ -119,7 +119,7 @@ describe("rv-61 4: a deep link waits for live data", () => {
     assert.equal(focusReady(live, { data: fixtureSnapshot("s1"), cachedAt: T0 }), false, "cached snapshot: 'no longer waiting' could be wrong");
     assert.equal(focusReady(live, undefined), false);
     assert.equal(focusReady(live, { data: fixtureSnapshot("s1") }), true);
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webSource();
     assert.match(app, /function landFocus\(\): void \{\s*if \(!cardFocus\) return;\s*\/\/[^\n]*\n\s*if \(!focusReady\(/);
   });
 });
@@ -177,7 +177,7 @@ describe("rv-61 5: Clear cache: success only when everything is gone", () => {
   });
 
   it("the app shows success only when Clear says all is gone", () => {
-    const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+    const app = webSource();
     assert.match(app, /if \(!\(await deviceCache\.clear\(\)\)\)/);
   });
 });

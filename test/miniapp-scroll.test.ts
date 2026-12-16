@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { anchorShift, NewMessages, nearBottom, NEAR_BOTTOM_PX, openAt, ScrollMemory } from "../miniapp/web/scroll.ts";
+import { webSource } from "./miniapp-web-source.ts";
 
 describe("layout: where a segment opens", () => {
   it("the Lead at the bottom (first time, or left at the bottom); left scrolled up: there", () => {
@@ -78,7 +79,7 @@ describe("layout: Load earlier keeps the first bubble in place", () => {
 
 describe("layout: the shell's CSS and wiring", () => {
   const css = readFileSync(new URL("../miniapp/web/app.css", import.meta.url), "utf8");
-  const app = readFileSync(new URL("../miniapp/web/app.ts", import.meta.url), "utf8");
+  const app = webSource();
   it("a sticky top (header and segments) in the page scroll; the compose bar fixed at the bottom above the safe area", () => {
     assert.match(css, /\.shell-top \{[^}]*position: sticky;[^}]*top: 0;/);
     assert.match(css, /\.composebar \{[^}]*position: fixed;[^}]*bottom: 0;/);
