@@ -4,7 +4,7 @@ import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSy
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { formatInboxMessage, inboxPending, queueInboxMessage, scanInbox } from "./child-inbox.ts";
-import { reportGist, workOrderAcceptance, workOrderGoal } from "./child-report.ts";
+import { reportGist, workOrderAcceptance, workOrderGoal, workOrderSection } from "./child-report.ts";
 import type { ReportedStep } from "./palette.ts";
 import { contractConsumers, contractRelayNote, deliverQuestions, deliverReports, enqueue, readReportSeq, formatReportChip, COMPACT_FAILURES, isCloseEnvelope, isInboxNote, isCompacted, isInternalContract, isOrderAck, isShellTimeout, isTakeover, isUserQuestionNote, MESSAGE_KINDS, parseInboxLine, queuedFiles, writeAtomic, type CloseEnvelope, type ClosePlan, type CompactFailure, type InboxMessage, type InboxNote, type MessageKind, type OrderReport, type OrderTakeover, type UserQuestionNote, userQuestionLine } from "./reports.ts";
 import { dueReminderItems, loadReminderConfig } from "./reminders.ts";
@@ -39,11 +39,11 @@ export function childOrders(running: OrderTracking): Map<string, OrderRecord> {
   try {
     const saved = JSON.parse(readFileSync(`${running.sessionFile}.orders.json`, "utf8"));
     for (const [id, value] of Object.entries(saved ?? {})) {
-      // `"accepted"` (older files) or `{ state, goal?, text?, acceptance?, fixes? }`.
-      const { state, goal, text, acceptance, fixes } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown; acceptance?: unknown; fixes?: unknown }) ?? {};
+      // `"accepted"` (older files) or `{ state, goal?, text?, acceptance?, failureSemantics?, fixes? }`.
+      const { state, goal, text, acceptance, failureSemantics, fixes } = typeof value === "string" ? { state: value } : (value as { state?: unknown; goal?: unknown; text?: unknown; acceptance?: unknown; failureSemantics?: unknown; fixes?: unknown }) ?? {};
       if (!ORDER_STATES.has(state as string)) continue;
       const str = (field: unknown) => (typeof field === "string" && field ? field : undefined);
-      running.orders.set(id, { state: state as OrderState, goal: str(goal), text: str(text), ...(str(acceptance) ? { acceptance: str(acceptance) } : {}), ...(fixes === null || str(fixes) ? { fixes: str(fixes) ?? null } : {}) });
+      running.orders.set(id, { state: state as OrderState, goal: str(goal), text: str(text), ...(str(acceptance) ? { acceptance: str(acceptance) } : {}), ...(str(failureSemantics) ? { failureSemantics: str(failureSemantics) } : {}), ...(fixes === null || str(fixes) ? { fixes: str(fixes) ?? null } : {}) });
     }
   } catch {}
   return running.orders;
@@ -71,11 +71,12 @@ export function setOrderState(running: OrderTracking & Partial<Pick<RunningSubag
   const first = text === undefined ? "" : orderFirstLine(text);
   // The Acceptance section feeds a review of the order's work (review.ts).
   const acceptance = (text === undefined ? "" : workOrderAcceptance(text)) || current?.acceptance;
+  const failureSemantics = (text === undefined ? "" : workOrderSection(text, "failure semantics")) || current?.failureSemantics;
   const fixes = current ? current.fixes : state === "queued" && text !== undefined && running.name ? fixedReview(running.registryDir, running.name, text) ?? null : undefined;
-  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text, ...(acceptance ? { acceptance } : {}), ...(fixes !== undefined ? { fixes } : {}) });
+  orders.set(id, { state, goal: goal || current?.goal, text: first || current?.text, ...(acceptance ? { acceptance } : {}), ...(failureSemantics ? { failureSemantics } : {}), ...(fixes !== undefined ? { fixes } : {}) });
   try {
-    // `{ state, goal?, text?, acceptance?, fixes? }`, or just the state when it has none; JSON drops the undefined ones.
-    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text || record.acceptance || record.fixes !== undefined ? record : record.state]));
+    // `{ state, goal?, text?, acceptance?, failureSemantics?, fixes? }`, or just the state when it has none; JSON drops the undefined ones.
+    const saved = Object.fromEntries([...orders].map(([order, record]) => [order, record.goal || record.text || record.acceptance || record.failureSemantics || record.fixes !== undefined ? record : record.state]));
     writeFileSync(`${running.sessionFile}.orders.json`, JSON.stringify(saved));
   } catch {} // Tracking only: delivery never depends on it.
 }
@@ -871,8 +872,8 @@ function reportMessage(running: RunningSubagent, payload: OrderReport, trailer?:
       if (running.reply && (payload.seq === undefined || running.reply.seq < payload.seq)) running.reply = undefined;
       if (payload.seq !== undefined) running.reportSeq = Math.max(running.reportSeq ?? 0, payload.seq);
       running.unsure = undefined;
-      // The commit lets a manual review find it after a lead reload (review.ts).
-      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}) });
+      // The commit lets a manual review find it after a lead reload (review.ts), with this report's own Invariants claims (rv-65).
+      if (running.registryDir) recordLastReport(running.registryDir, name, { re, status: lastReport.status, chip: lastReport.chip, ...(fields?.commit ? { commit: fields.commit } : {}), ...(fields?.branch ? { branch: fields.branch } : {}), ...(fields?.invariants ? { invariants: fields.invariants } : {}) });
     },
   };
 }

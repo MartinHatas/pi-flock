@@ -223,10 +223,20 @@ export function roundOneStats(records: readonly unknown[]): string | undefined {
   return `round-1: ${last.length} reviews · BLOCK ${Math.round((blocked / last.length) * 100)}% · P0+P1 ${(findings / last.length).toFixed(1)}/review`;
 }
 
-/** roundOneStats of this session's reviews.json (the store as loaded: a missing or corrupt file is empty, nothing shows). */
+/**
+ * roundOneStats of this session's reviews: the loaded store, else (rv-65) a read of reviews.json that is neither kept
+ * nor written back, so a cold read never ends pending decisions as store() does. Missing or corrupt: nothing shows.
+ */
 export function roundOneSummary(registryDir: string | undefined): string | undefined {
   if (!registryDir) return undefined;
-  const reviews = store(registryDir).reviews;
+  let reviews: unknown = stores.get(registryDir)?.reviews;
+  if (!reviews) {
+    try {
+      reviews = JSON.parse(readFileSync(join(registryDir, "reviews.json"), "utf8"))?.reviews;
+    } catch {
+      return undefined;
+    }
+  }
   return roundOneStats(reviews && typeof reviews === "object" ? Object.values(reviews) : []);
 }
 
@@ -323,7 +333,7 @@ function reviewBase(child: Pick<RunningSubagent, "name" | "registryDir">, cwd: s
 export type ReviewTarget = {
   child: string; cwd: string; registryDir?: string; sessionFile: string; re?: string; branch?: string;
   sha: string; base: string; single?: boolean; commits: number; files: number; added: number; deleted: number;
-  goal?: string; acceptance?: string; contractChanges?: string; verification?: string; invariants?: string; round: number; previous?: ReviewRecord;
+  goal?: string; acceptance?: string; failureSemantics?: string; contractChanges?: string; verification?: string; invariants?: string; round: number; previous?: ReviewRecord;
 };
 
 /** Git's empty tree: what a root commit's patch is taken against. */
@@ -354,7 +364,7 @@ function target(child: RunningSubagent, fields: ReportFields | undefined, re: st
   return {
     child: child.name, cwd, registryDir: child.registryDir, sessionFile: child.sessionFile, re, branch: fields.branch, sha, base: base!, ...(single ? { single } : {}), commits,
     files: count(/(\d+) files? changed/), added: count(/(\d+) insertions?/), deleted: count(/(\d+) deletions?/),
-    goal: order?.goal, acceptance: order?.acceptance, contractChanges: fields.contractChanges, verification: fields.verification, invariants: fields.invariants,
+    goal: order?.goal, acceptance: order?.acceptance, ...(order?.failureSemantics ? { failureSemantics: order.failureSemantics } : {}), contractChanges: fields.contractChanges, verification: fields.verification, invariants: fields.invariants,
     ...roundFor(child.registryDir, child, re),
   };
 }
@@ -664,6 +674,7 @@ export function reviewTask(found: ReviewTarget, id: string, note?: string): stri
     "Acceptance:",
     found.acceptance ?? "(none in the order)",
     "",
+    ...(found.failureSemantics ? ["Failure semantics (from the order; check the diff holds to them):", found.failureSemantics, ""] : []),
     `The child's verification: ${found.verification ? oneLine(found.verification) : "(none in its report)"}`,
     found.verification
       ? "Don't re-run the full test suite the child already ran; run targeted test files for the code you check, and say what you ran and which slow or integration checks you skipped."
@@ -743,7 +754,8 @@ function manualTarget(child: RunningSubagent): { fields: ReportFields; re?: stri
   const fields = child.lastReport?.text ? parseReportFields(child.lastReport.text) : undefined;
   if (fields?.commit) return { fields, re: child.lastReport?.re };
   const saved = child.registryDir ? readNameRegistry(child.registryDir)[child.name]?.lastReport : undefined;
-  if (saved?.commit) return { fields: { status: saved.status, commit: saved.commit, ...(saved.branch ? { branch: saved.branch } : {}) }, re: saved.re };
+  // rv-65: the claims saved with that report only; none saved, none (never an older report's).
+  if (saved?.commit) return { fields: { status: saved.status, commit: saved.commit, ...(saved.branch ? { branch: saved.branch } : {}), ...(typeof saved.invariants === "string" && saved.invariants ? { invariants: saved.invariants } : {}) }, re: saved.re };
   const branch = child.cwd ? git(child.cwd, "branch", "--show-current") : undefined;
   return { fields: { status: "unknown", commit: "HEAD", ...(branch ? { branch } : {}) } };
 }

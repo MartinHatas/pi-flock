@@ -65,7 +65,8 @@ Branch/commit: …
 Open questions: …
 ```
 
-- `Invariants:` has one line per invariant that applies, its number and the test that proves it (`3: test/x.test.ts › releases the lock on error`), then `n/a: <the other numbers>`. The gate's reviewer gets it as written, an all-`n/a` value included, and checks the claims.
+- `Invariants:` has one line per invariant that applies, its number and the test that proves it (`3: test/x.test.ts › releases the lock on error`), then `n/a: <the other numbers>`. The gate's reviewer gets it as written, an all-`n/a` value included, and checks the claims. It runs to the next label or `#` heading, blank lines between bullets included. It counts only at the report's own level (the first label's indent and bullet), so a `- Invariants:` bullet inside an older report's `Contract changes:` stays part of the contract. The lead's fields, the Mini App's report sections and the dashboard timeline read reports the same way.
+- A manual review after a lead reload gets the claims of the child's last report, saved with its commit in the name registry; a last report without claims gives `(none in its report)`.
 
 - `Branch/commit:` is `<branch>@<sha>` (`feature/x@abc1234`), or `none` when nothing was committed. The lead reads that form first; older free-form values (`commit abc1234 on main`) fall back to a guess by position.
 - `Contract changes:` is `none`, `internal: <what changed>` when no other repo needs to act, or the cross-repo change.

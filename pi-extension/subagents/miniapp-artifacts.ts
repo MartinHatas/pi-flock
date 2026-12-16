@@ -1,4 +1,4 @@
-import { parseReportFields } from "./child-report.ts";
+import { parseReportFields, REPORT_LABELS, scanReport } from "./child-report.ts";
 import type { FlockEvent } from "./events.ts";
 import { conversationArtifact } from "./miniapp-conversation.ts";
 import { reportDiff, type ReportDiff } from "./report-diff.ts";
@@ -188,19 +188,14 @@ function diffArtifact(child: string, commit: string, result: Exclude<ReportDiff,
   return artifact;
 }
 
-/** A report's labels (the `repo` profile's format) and its `#` headings start sections; what comes first has none. */
-const LABEL = /^[ \t>*_+-]*(status|changes|contract changes|verification|invariants|branch\s*\/\s*commit|open questions)[*_]*[ \t]*:[ \t*_]*(.*)$/i;
-const LABEL_NAMES: Record<string, string> = { status: "Status", changes: "Changes", "contract changes": "Contract changes", verification: "Verification", invariants: "Invariants", "branch/commit": "Branch/commit", "open questions": "Open questions" };
-
+/** A report's labels (the `repo` profile's format) and its `#` headings start sections, as child-report.ts scanReport reads them; what comes first has none. */
 export function reportSections(text: string): Array<{ heading: string; text: string }> {
   const sections: Array<{ heading: string; lines: string[] }> = [{ heading: "", lines: [] }];
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*```/.test(line)) fenced = !fenced;
-    const label = fenced ? null : LABEL.exec(line);
-    const heading = fenced ? null : /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
-    if (label) sections.push({ heading: LABEL_NAMES[label[1].toLowerCase().replace(/\s*\/\s*/, "/")] ?? label[1], lines: label[2].trim() ? [label[2].trim()] : [] });
-    else if (heading) sections.push({ heading: heading[1], lines: [] });
+  const scanned = scanReport(text);
+  for (const [i, line] of text.split(/\r?\n/).entries()) {
+    const { label, heading } = scanned[i];
+    if (label) sections.push({ heading: REPORT_LABELS[label.key], lines: label.rest.trim() ? [label.rest.trim()] : [] });
+    else if (heading) sections.push({ heading, lines: [] });
     else sections.at(-1)!.lines.push(line);
   }
   return sections.map((section) => ({ heading: section.heading, text: section.lines.join("\n").trim() })).filter((section, i) => i > 0 || section.text);

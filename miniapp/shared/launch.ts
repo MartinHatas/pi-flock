@@ -5,8 +5,8 @@
  * Pi (the allowlist and the cwd keys are its own) and the app (the form).
  */
 
-/** The work-order sections, in order. */
-export const LAUNCH_SECTIONS = ["Goal", "Context", "Contract", "Scope", "Out of scope", "Acceptance"] as const;
+/** The work-order sections, in order; only the Goal is required (RQ-1: Failure semantics is optional, as for the lead). */
+export const LAUNCH_SECTIONS = ["Goal", "Context", "Contract", "Failure semantics", "Scope", "Out of scope", "Acceptance"] as const;
 export type LaunchSection = (typeof LAUNCH_SECTIONS)[number];
 /** The task (all its sections, as sent) at most this many characters. */
 export const LAUNCH_TASK_MAX = 8000;
@@ -29,6 +29,7 @@ export const LAUNCH_TEMPLATES: LaunchTemplate[] = [
     id: "bugfix", label: "Bugfix", sections: {
       Goal: "Fix: ",
       Context: "What happens:\nWhat should happen:\nHow to reproduce:",
+      "Failure semantics": "What is authoritative; what happens on failure, timeout and partial success; what may run concurrently (or: none).",
       Scope: "The root cause, a failing test first, the fix.",
       "Out of scope": "Refactors and unrelated changes.",
       Acceptance: "A test that failed before passes; the full test suite passes.",
@@ -39,6 +40,7 @@ export const LAUNCH_TEMPLATES: LaunchTemplate[] = [
       Goal: "Add: ",
       Context: "Why:",
       Contract: "APIs, events or schemas other repos rely on (or: none).",
+      "Failure semantics": "What is authoritative; what happens on failure, timeout and partial success; what may run concurrently (or: none, docs or UI only).",
       Scope: "",
       "Out of scope": "",
       Acceptance: "Tests for the new behaviour; docs and CHANGELOG updated; the full test suite passes.",
