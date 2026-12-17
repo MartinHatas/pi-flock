@@ -11,11 +11,14 @@ for (const key of Object.keys(savedEnv)) delete process.env[key];
 // Never mark the developer's real tmux pane (e.g. the lead label on session_start).
 delete process.env.TMUX_PANE;
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+// Never the developer's config.json: a missing file, so Pi's defaults and config.json.example apply.
+process.env.PI_FLOCK_CONFIG = join(root, "config.json");
 process.chdir(root);
 
 process.on("exit", () => {
   process.chdir(savedCwd);
   delete process.env.PI_CODING_AGENT_DIR;
+  delete process.env.PI_FLOCK_CONFIG;
   Object.assign(process.env, savedEnv);
   rmSync(root, { recursive: true, force: true });
 });

@@ -1,6 +1,7 @@
 // rv-56 (MA-11 review): a door secret split by the activity tail's cut leaves nothing; whole terminal sequences go with
 // their payloads (OSC 52/0/2/8, DCS, SOS, PM, APC; 7-bit and 8-bit); a Peek captures only on a tap, never on a redraw,
 // and an expired capture stays shown, marked; the redactor stays linear on a long line.
+import "./hermetic-env.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -2,7 +2,8 @@
 import { createTestDir, withTempDir } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +18,7 @@ import {
   FLOCK_DEFAULTS,
   loadStatusConfig,
   parseStatusConfig,
+  STATUS_CONFIG_PATH,
 } from "../pi-extension/subagents/status.ts";
 import {
   assistantSnippet,
@@ -136,6 +138,24 @@ describe("status.ts", () => {
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
       childCompactAtTokens: 250000,
+    });
+  });
+
+  it("a test run never reads the package root's config.json; PI_FLOCK_CONFIG moves it, a missing one reads like none", () => {
+    const examplePath = fileURLToPath(new URL("../config.json.example", import.meta.url));
+    const rootConfig = fileURLToPath(new URL("../config.json", import.meta.url));
+    // hermetic-env points it at a missing file, whether or not the developer has a config.json.
+    assert.notEqual(STATUS_CONFIG_PATH, rootConfig);
+    assert.ok(!existsSync(STATUS_CONFIG_PATH));
+    // A fresh process, as Pi starts: the override is read, a missing override falls back to the example.
+    const review = (env: NodeJS.ProcessEnv) => execFileSync(process.execPath, [...process.execArgv, "--input-type=module", "-e",
+      `const s = await import(${JSON.stringify(new URL("../pi-extension/subagents/status.ts", import.meta.url).href)}); console.log(s.STATUS_CONFIG_PATH === process.env.PI_FLOCK_CONFIG, s.loadStatusConfig().flockDefaults.review)`,
+    ], { env: { ...process.env, ...env }, encoding: "utf8" }).trim();
+    withTempDir((dir) => {
+      assert.deepEqual(loadStatusConfig(), loadStatusConfig(join(dir, "config.json"), examplePath));
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ status: { enabled: true }, flock: { defaults: { review: "always" } } }));
+      assert.equal(review({ PI_FLOCK_CONFIG: join(dir, "config.json") }), "true always");
+      assert.equal(review({ PI_FLOCK_CONFIG: join(dir, "missing.json") }), "true ask");
     });
   });
 
