@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-17
+
 - Fixed (TG-8): Telegram flood control. A 429 from Telegram now pauses every lead until its `retry_after` ends, through a shared `flood.json` in the Telegram state dir (the later `until` wins in any writer order; a missing or corrupt file is no gate; never more than 48 h; a corrupt or future-dated lock file no longer freezes a lead). Before, each lead kept calling (a long `retry_after` was waited 60 s and retried three times), and Telegram's ban grew from 110 s to ~15 h on 2026-12-17 and ran ~6 h on 2026-12-15. During the pause no Bot API call goes out (getUpdates aside: Telegram answered it through both bans); the card and the topic name go once after it, as they are then; other messages are dropped and counted instead of queued, with one silent line about them after it. Every message not sent is counted, the one whose send met the 429 included; the count survives a reload and is cleared only once Telegram took the summary line. Owed edits, open questions, budget warnings and the summary are held and go at the pause's end by themselves. A short 429 (≤ 5 s) is retried once, never more; the card, its pin and the name not at all (sent as they are after the wait). One `telegram.log` line per pause and one TUI warning per pause per lead (`Telegram paused by flood control until HH:MM`), not one per call, and the `telegram` switch is red while the pause holds, whichever lead opened it; `/fl telegram status` and setup step 2 show it. Pacing per topic: the card at most once a minute (was 3 s), the name once a minute (was 30 s), queued messages 3 s apart (was 1 s). `/reload` every lead after updating: older code ignores the gate ([flood control](docs/telegram.md#flood-control-tg-8)).
 
 ## [0.24.0] - 2026-12-17
