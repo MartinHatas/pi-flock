@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { redact } from "./client.ts";
 
@@ -78,6 +78,7 @@ const pause = new Int32Array(new SharedArrayBuffer(4));
 /**
  * TG-5b: runs `fn` (synchronous) while holding `lock`, the same exclusive-create lock the poller's commits use
  * (`{ pid, at }`, broken when its holder died or held it past `staleMs`); other processes wait in 2 ms steps.
+ * rv-68: a lock that doesn't read as one (corrupt, or `at` in the future) is stale once its file is older than `staleMs`.
  */
 export function withFileLockSync<T>(lock: string, fn: () => T, staleMs = 5_000): T {
   for (;;) {
@@ -88,8 +89,43 @@ export function withFileLockSync<T>(lock: string, fn: () => T, staleMs = 5_000):
         rmSync(lock, { force: true });
       }
     }
-    const held = readJson<{ pid: number; at: number }>(lock);
-    if (held && (Date.now() - held.at > staleMs || !pidAlive(held.pid))) rmSync(lock, { force: true });
+    let seen: Stats;
+    let held: { pid?: unknown; at?: unknown } | undefined;
+    try {
+      seen = statSync(lock);
+      held = readJson(lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const now = Date.now();
+    const valid = !!held && Number.isInteger(held.pid) && typeof held.at === "number" && held.at <= now + staleMs;
+    const stale = valid ? now - (held!.at as number) > staleMs || !pidAlive(held!.pid as number) : now - seen.mtimeMs > staleMs;
+    if (stale) breakStaleLock(lock, seen.ino);
     else Atomics.wait(pause, 0, 0, 2);
+  }
+}
+
+/**
+ * rv-68: removes `lock` only if it is still the file judged stale (inode `ino`): it is renamed aside first, and a
+ * successor's lock taken by mistake goes back in place.
+ * shortcut: a third process creating the lock in the microseconds between the rename and the link back wins it alongside the successor; a lock daemon if that ever matters.
+ */
+export function breakStaleLock(lock: string, ino: number): void {
+  const tomb = `${lock}.${process.pid}.${++temps}.stale`;
+  try {
+    renameSync(lock, tomb);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  try {
+    if (statSync(tomb).ino !== ino) {
+      try {
+        linkSync(tomb, lock);
+      } catch {}
+    }
+  } finally {
+    rmSync(tomb, { force: true });
   }
 }

@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { BotClient } from "./client.ts";
 import { logLine } from "./files.ts";
+import { floodWarning, isFlood, readFlood } from "./flood.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { Publisher } from "./publisher.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "./poller.ts";
@@ -17,7 +18,8 @@ import { effectiveMode, type NotifySettings } from "../../miniapp/shared/notify.
  * TG-3: a lead session's own topic in the paired private chat. Opt-in (`/fl telegram on`), saved in the session
  * (`flock-telegram` entries) so resume and reload re-attach to the same topic; only a real quit closes it. One pinned
  * status card per topic, edited when its text changes, at most once per `everyMs`. Bot API errors never reach the
- * session: they are logged (redacted) and shown at most once a minute.
+ * session: they are logged (redacted) and shown at most once a minute. TG-8: while the flood gate holds (flood.ts) the
+ * card and the name wait, and the latest of each goes after it; its errors are one warning per gate, not logged.
  */
 
 export const TOPIC_ENTRY = "flock-telegram";
@@ -25,8 +27,9 @@ export const TOPIC_ENTRY = "flock-telegram";
 export const CARD_WIDTH = 40;
 /** The icon colours createForumTopic accepts. */
 export const ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
-const CARD_EVERY_MS = 3_000;
-const NAME_EVERY_MS = 30_000;
+/** TG-8: every lead shares one chat (~20 messages a minute, edits included); a card's clock moves once a minute anyway. */
+export const CARD_EVERY_MS = 60_000;
+export const NAME_EVERY_MS = 60_000;
 /** rv-38: the plain title's one try at off or quit, out of the quit's 8 s. */
 const RESTORE_MS = 2_000;
 /** What the topic's name shows when it isn't known (a reload, a rename that failed or was aborted). */
@@ -152,6 +155,8 @@ export class TopicSession {
   private life = 0;
   private editing = false;
   private lastNoticeAt = -Infinity;
+  /** rv-68: the gate period this lead warned about (each lead once per gate). */
+  private floodWarned?: number;
   private timer?: ReturnType<typeof setInterval>;
   private trailing?: ReturnType<typeof setTimeout>;
   /** TG-4: this topic's send queue; kept across off and on in this process. */
@@ -186,6 +191,7 @@ export class TopicSession {
       // MA-12: per kind, quiet hours turning a ring silent, as the session says now.
       ...(host.notify ? { mode: (kind) => effectiveMode(host.notify!(), kind, Date.now()) } : {}),
       onError: (what, error) => this.problem(what, error),
+      onFlood: () => this.floodSeen(),
       onOk: () => telegramOk("topic"),
     });
   }
@@ -324,7 +330,10 @@ export class TopicSession {
           if (!notModified(error)) throw error;
         });
       }
-      if (announce) await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true });
+      // TG-8: during a flood wait the topic is taken as it is; the note is dropped, like any message then.
+      if (announce) await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true }).catch((error) => {
+        if (!isFlood(error)) throw error;
+      });
       return true;
     } catch (error) {
       if (gone(error)) return false;
@@ -368,7 +377,10 @@ export class TopicSession {
 
   private syncName(): void {
     if (this.namesLife !== this.life || !this.publishing || this.wantedState === this.shownState || this.renaming) return;
-    const wait = this.lastRenameAt + (this.o.nameEveryMs ?? NAME_EVERY_MS) - Date.now();
+    // TG-8: not before the flood gate ends either; the name wanted then is the one that goes.
+    const flood = readFlood(this.o.dir);
+    if (flood) this.floodSeen();
+    const wait = Math.max(this.lastRenameAt + (this.o.nameEveryMs ?? NAME_EVERY_MS), flood?.until ?? 0) - Date.now();
     if (wait > 0) {
       this.nameTimer ??= setTimeout(() => {
         this.nameTimer = undefined;
@@ -393,7 +405,8 @@ export class TopicSession {
     const abort = (this.renameAbort = new AbortController());
     const name = Array.from(state ? `${state} ${topic.title}` : topic.title).slice(0, 128).join("");
     try {
-      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name }, restore ? { signal: abort.signal, timeoutMs: RESTORE_MS, retries: 0 } : { signal: abort.signal });
+      // rv-68: one try: after a 429 the coalescer (syncName) sends the name wanted by then, not this one again.
+      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name }, { signal: abort.signal, retries: 0, ...(restore ? { timeoutMs: RESTORE_MS } : {}) });
       this.shownState = state;
       telegramOk("topic");
     } catch (error) {
@@ -479,6 +492,15 @@ export class TopicSession {
   /** Edit the card when its text changed: at most once per `everyMs`; a change inside the wait lands at its end. */
   async refresh(): Promise<void> {
     if (!this.active || !this.state?.enabled) return;
+    // TG-8: nothing during a flood wait; at its end the card goes as it is then (rv-68: said, and timed to the end).
+    const flood = readFlood(this.o.dir);
+    if (flood) {
+      if (this.state.pinned === false || cardHtml(this.o.host.card()) !== this.lastText) {
+        this.floodSeen();
+        this.later(flood.until - Date.now());
+      }
+      return;
+    }
     // rv-35: a card whose pin failed is pinned again, at most once per interval, without being sent again.
     if (this.state.pinned === false && this.state.cardId !== undefined && !this.editing && Date.now() - this.lastPinAt >= this.everyMs) {
       this.editing = true;
@@ -499,6 +521,8 @@ export class TopicSession {
       await this.writeCard(text);
     } catch (error) {
       this.problem("editMessageText", error);
+      // rv-68: after a 429 the coalescer runs again at the gate's end, with the card as it is then.
+      if (isFlood(error)) this.later(Math.max(10, (readFlood(this.o.dir)?.until ?? 0) - Date.now()));
     } finally {
       this.editing = false;
     }
@@ -522,7 +546,8 @@ export class TopicSession {
     const markup = this.o.miniApp ? { reply_markup: cardKeyboard(this.o.miniApp.url, this.o.host.sessionId) } : {};
     if (state.cardId !== undefined) {
       try {
-        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML", ...markup });
+        // rv-68: one try each: after a 429 the card is rebuilt, never this payload sent again.
+        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML", ...markup }, { retries: 0 });
         this.lastText = text;
         telegramOk("topic");
         return;
@@ -535,7 +560,7 @@ export class TopicSession {
         if (!cardGone(error)) throw error;
       }
     }
-    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true, ...markup });
+    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true, ...markup }, { retries: 0 });
     // rv-35: saved unpinned first, so a failed pin is retried by a later refresh, never by sending the card again.
     this.state = { ...this.state!, cardId: sent.message_id, pinned: false };
     this.lastText = text;
@@ -547,7 +572,7 @@ export class TopicSession {
   private async pin(): Promise<void> {
     const state = this.state!;
     this.lastPinAt = Date.now();
-    await this.o.client.call("pinChatMessage", { chat_id: this.o.chatId, message_id: state.cardId, disable_notification: true });
+    await this.o.client.call("pinChatMessage", { chat_id: this.o.chatId, message_id: state.cardId, disable_notification: true }, { retries: 0 });
     if (this.state?.cardId === state.cardId) {
       this.state = { ...this.state, pinned: true };
       this.save();
@@ -567,10 +592,24 @@ export class TopicSession {
     this.timer = this.trailing = undefined;
   }
 
+  /**
+   * TG-8 / rv-68: this lead met the shared flood gate (a refused call, or something held back for it): the switch goes red
+   * and the lead warns once per gate period, whichever lead or process opened it.
+   */
+  private floodSeen(): void {
+    telegramFailed("topic");
+    const gate = readFlood(this.o.dir);
+    if (!gate || this.floodWarned === gate.since) return;
+    this.floodWarned = gate.since;
+    this.o.notify(floodWarning(gate), "warning");
+  }
+
   /** Logged every time (redacted by the client and the log), shown at most once a minute. */
   private problem(what: string, error: unknown) {
     // A changed pairing is no failure: the binding stopped this session and said so once.
     if (error instanceof UnboundError) return;
+    // TG-8: the gate logged its one line; the TUI gets one warning per gate, not one per refused call.
+    if (isFlood(error)) return this.floodSeen();
     const message = (error as Error).message;
     logLine(this.o.dir, `topic ${what} failed: ${message}`);
     telegramFailed("topic");

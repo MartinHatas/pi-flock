@@ -1,13 +1,17 @@
+import { clock, noteFlood, POLL_METHOD, readFlood } from "./flood.ts";
+
 /**
  * TG-1: the Telegram Bot API client. `call(method, params)` POSTs JSON to `<baseUrl>/bot<token>/<method>` and returns
  * `result`. The URL holds the token, so every error it throws goes through `redact` first, and keeps no `cause`.
+ * TG-8: with `dir`, it honours the shared flood gate (flood.ts): no call before its `until`, getUpdates aside.
  */
 
 export const DEFAULT_BASE_URL = "https://api.telegram.org";
 const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_RETRIES = 3;
-/** Never wait longer than this on one 429, whatever retry_after says. */
-const MAX_RETRY_AFTER_S = 60;
+/** rv-68: a short 429 is waited out and tried again once at most; never a loop. */
+const DEFAULT_RETRIES = 1;
+/** TG-8: a 429 is waited out inside the call only up to this; a longer one fails the call and the flood gate holds. */
+export const MAX_RETRY_AFTER_S = 5;
 
 /** Hosts that may be reached over plain http: the token never leaves the machine. */
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -30,17 +34,22 @@ export function debugLogsRequests(nodeDebug = process.env.NODE_DEBUG ?? ""): boo
   });
 }
 
-/** A failed call: `code` is Telegram's error_code (or the HTTP status), `retryAfter` its 429 wait in seconds. */
+/**
+ * A failed call: `code` is Telegram's error_code (or the HTTP status), `retryAfter` its 429 wait in seconds. TG-8
+ * `floodUntil`: the flood gate's end, on a 429 that set it and on a call refused before it went.
+ */
 export class TelegramError extends Error {
   readonly method: string;
   readonly code?: number;
   readonly retryAfter?: number;
-  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number) {
+  readonly floodUntil?: number;
+  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number, floodUntil?: number) {
     super(redact(message, token));
     this.name = "TelegramError";
     this.method = method;
     if (code !== undefined) this.code = code;
     if (retryAfter !== undefined) this.retryAfter = retryAfter;
+    if (floodUntil !== undefined) this.floodUntil = floodUntil;
   }
 }
 
@@ -94,15 +103,35 @@ export function createBotClient(options: {
   baseUrl?: string;
   token: string;
   timeoutMs?: number;
-  /** 429 retries after the first try. */
+  /** 429 retries after the first try: 0 or 1 (rv-68: more are taken as 1). */
   retries?: number;
   fetch?: typeof globalThis.fetch;
   /** rv-33: runs before every attempt (a 429 retry too) and throws to stop the call: a topic's pairing check. */
   guard?: () => void;
+  /** TG-8: the Telegram state dir whose `flood.json` gates every call (all processes share it); none: no gate (tests). */
+  dir?: string;
 }): BotClient {
-  const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch, guard } = options;
+  const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch, guard, dir } = options;
   const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const fail = (method: string, message: string, code?: number, retryAfter?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter);
+  const fail = (method: string, message: string, code?: number, retryAfter?: number, floodUntil?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter, floodUntil);
+  /**
+   * TG-8: read fresh before every attempt: another process may have set the gate meanwhile. Telegram kept answering
+   * getUpdates through both bans (telegram.log: not one getUpdates 429), so the poll waits only for its own 429 (`poll`).
+   */
+  const gate = (method: string) => {
+    const flood = dir ? readFlood(dir) : undefined;
+    const end = method === POLL_METHOD ? flood?.poll : flood?.until;
+    if (end) throw fail(method, `flood-wait until ${clock(end)}`, 429, Math.ceil((end - Date.now()) / 1000), end);
+  };
+  /** The gate's new end after this 429; undefined without a dir or retry_after, or when flood.json can't be written. */
+  const flooded = (method: string, retryAfter: number | undefined) => {
+    if (!dir || retryAfter === undefined) return undefined;
+    try {
+      return noteFlood(dir, method, retryAfter).gate.until;
+    } catch {
+      return undefined;
+    }
+  };
 
   async function once(method: string, params: object, ms: number, signal?: AbortSignal, file?: BotFile): Promise<{ reply: BotReply; status: number }> {
     const problem = baseUrlProblem(base);
@@ -143,17 +172,20 @@ export function createBotClient(options: {
     async call<T>(method: string, params: object = {}, callOptions: CallOptions = {}): Promise<T> {
       for (let attempt = 0; ; attempt++) {
         guard?.();
+        gate(method);
         const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal, callOptions.file);
         if (reply.ok) return reply.result as T;
         const code = reply.error_code ?? status;
         const retryAfter = reply.parameters?.retry_after;
-        if (code === 429 && attempt < (callOptions.retries ?? retries)) {
-          await wait(Math.min(retryAfter ?? 1, MAX_RETRY_AFTER_S) * 1000, callOptions.signal).catch(() => {
+        const floodUntil = code === 429 ? flooded(method, retryAfter) : undefined;
+        // TG-8: only a short wait is waited out here (it ends the gate it set); a long one fails now, never in a loop.
+        if (code === 429 && attempt < Math.min(callOptions.retries ?? retries, 1) && (retryAfter ?? 1) <= MAX_RETRY_AFTER_S) {
+          await wait((retryAfter ?? 1) * 1000, callOptions.signal).catch(() => {
             throw fail(method, "aborted");
           });
           continue;
         }
-        throw fail(method, `${code} ${reply.description ?? "failed"}`, code, retryAfter);
+        throw fail(method, `${code} ${reply.description ?? "failed"}`, code, retryAfter, floodUntil);
       }
     },
   };

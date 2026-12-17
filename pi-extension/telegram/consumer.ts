@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { BotClient } from "./client.ts";
 import { logLine, readJson } from "./files.ts";
+import { isFlood } from "./flood.ts";
 import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
@@ -203,7 +204,8 @@ export class Consumer {
         try {
           await this.handle(update);
         } catch (error) {
-          logLine(this.o.dir, `inbound update ${update.update_id} failed: ${(error as Error).message}`);
+          // TG-8: a reply refused during a flood wait; the gate logged it once.
+          if (!isFlood(error)) logLine(this.o.dir, `inbound update ${update.update_id} failed: ${(error as Error).message}`);
         }
       }
       this.listMissed(missed);
@@ -319,7 +321,7 @@ export class Consumer {
   private async eventButton(message: { message_id?: number; chat: { id: number } } | undefined, prefix: string, key: string, less: boolean, answer: (text: string, alert?: boolean, signal?: AbortSignal) => Promise<unknown>): Promise<void> {
     const signal = this.aborter.signal;
     // An answer that only answers (an alert, an edit's): best effort, never waited for.
-    const ack = (text: string, alert = false) => void answer(text, alert).catch((error) => logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`));
+    const ack = (text: string, alert = false) => void answer(text, alert).catch((error) => isFlood(error) || logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`));
     /**
      * TG-6b: a file (or the stat) goes only once the press is answered, with this consumer's signal: off, reload, quit
      * or a changed pairing aborts the answer and the upload, a 429 wait included. A failed answer while still live is
@@ -330,7 +332,7 @@ export class Consumer {
         await answer(text, false, signal);
       } catch (error) {
         if (!this.live()) return;
-        logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`);
+        if (!isFlood(error)) logLine(this.o.dir, `answerCallbackQuery failed: ${(error as Error).message}`);
       }
       if (this.live()) send();
     };
@@ -412,6 +414,6 @@ export class Consumer {
 
   /** A receipt, in the background: never awaited by an action. */
   private react(messageId: number, emoji: string): void {
-    void this.o.client.call("setMessageReaction", { chat_id: this.o.chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }).catch((error) => logLine(this.o.dir, `reaction failed: ${(error as Error).message}`));
+    void this.o.client.call("setMessageReaction", { chat_id: this.o.chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }).catch((error) => isFlood(error) || logLine(this.o.dir, `reaction failed: ${(error as Error).message}`));
   }
 }

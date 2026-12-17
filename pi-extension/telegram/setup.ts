@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { baseUrlProblem, createBotClient, redact } from "./client.ts";
 import { readTopics } from "./inbox.ts";
+import { floodText, readFlood } from "./flood.ts";
 import { secretHash, urlHost } from "./miniapp.ts";
 import { readPairing } from "./pairing.ts";
 import { lockIsFree, PACKAGE_VERSION, POLLER_PROTO, POLLER_TIMING, protoOf, readLock } from "./poller.ts";
@@ -74,11 +75,14 @@ export async function checkSetup(deps: SetupDeps): Promise<SetupStep[]> {
   let me: { username?: string; has_topics_enabled?: boolean; can_join_groups?: boolean } | undefined;
   const host = urlHost(deps.baseUrl);
   const problem = baseUrlProblem(deps.baseUrl);
+  const flood = readFlood(deps.dir);
   if (problem) add("baseUrl", "fail", `${deps.baseUrl}: ${problem}`, { fix: `Set flock.telegram.baseUrl in ${config} to an https URL (your proxy, or https://api.telegram.org).` });
   else if (!token) add("baseUrl", "skip", `${host} · no token to ask with`);
+  // TG-8: no getMe during a flood wait: any call before it ends may make Telegram's ban longer.
+  else if (flood) add("baseUrl", "warn", `${host} · ${floodText(flood)} (a 429 on ${flood.method}); not asked until then`, { fix: "Wait: flock makes no Bot API call until then (any call may extend the ban); the latest card and topic name go after it." });
   else {
     try {
-      me = await createBotClient({ baseUrl: deps.baseUrl, token, timeoutMs: timeout }).call("getMe");
+      me = await createBotClient({ baseUrl: deps.baseUrl, token, timeoutMs: timeout, dir: deps.dir }).call("getMe");
       add("baseUrl", "ok", `@${me!.username} via ${host}`);
     } catch (error) {
       const why = redact((error as Error).message, token);
