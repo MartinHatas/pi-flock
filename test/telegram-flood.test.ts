@@ -167,7 +167,7 @@ describe("TG-8: the shared flood gate", () => {
     await sleep(500);
     assert.deepEqual(edits().slice(editsBefore).map((req) => req.params.text), ["<pre>card v4</pre>"], "one card edit, the latest");
     assert.deepEqual(renames().slice(renamesBefore).map((req) => req.params.name), ["🙋 ABC-1 · api"], "one rename, the latest");
-    assert.equal(notes.filter((note) => /flood/.test(note.text)).length, 0, "nothing was refused: no warning");
+    assert.equal(notes.filter((note) => /flood/.test(note.text)).length, 1, "rv-68: held back for the gate: said once");
   });
 
   it("events and replies during a long gate are dropped with a count, not queued; one line says so after it", async () => {
@@ -189,7 +189,7 @@ describe("TG-8: the shared flood gate", () => {
     assert.equal(texts.length, 2, "the dropped ones never go: no burst after the gate");
     assert.match(texts[0], /^⏸ 6 message\(s\) not sent while Telegram's flood control paused flock/);
     assert.equal(texts[1], "after");
-    assert.match(log(), /topic flood control: 6 message\(s\) dropped while paused/);
+    assert.match(log(), /topic flood control: said 6 message\(s\) dropped while paused/);
   });
 
   it("one TUI warning and one telegram.log line per gate period, not one per refused call", async () => {

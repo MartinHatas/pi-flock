@@ -128,7 +128,8 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
  */
 export function telegramIndicator(dir = TELEGRAM_DIR): TelegramSwitch | undefined {
   if (process.env.PI_SUBAGENT_SESSION) return undefined;
-  if (topicSession?.publishing) return telegramFailing() ? "error" : "on";
+  // rv-68: the shared flood gate too, whichever lead or process opened it.
+  if (topicSession?.publishing) return telegramFailing() || readFlood(dir) ? "error" : "on";
   return readPairing(dir) || tokenKnown() ? "off" : undefined;
 }
 

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { MAX_RETRY_AFTER_S, type BotClient } from "./client.ts";
 import { logLine, readJson, writePrivate } from "./files.ts";
-import { readFlood } from "./flood.ts";
+import { isFlood, readFlood } from "./flood.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
@@ -59,10 +59,10 @@ export const DIFF_LABEL = "🧾 diff";
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
 /**
- * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 `again`: its source sends it again
- * by itself (an open question at the next reconcile, an unsent budget warning), so a flood drop doesn't count it.
+ * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 / rv-68 `held`: kept through a flood
+ * wait and sent after it (an open question, a budget warning, the drop summary; edits too), never counted as dropped.
  */
-type Item = { ring: boolean; key?: string; edit?: string; again?: boolean; run: () => Promise<void>; drop?: () => void };
+type Item = { ring: boolean; key?: string; edit?: string; held?: boolean; summary?: boolean; summed?: boolean; run: () => Promise<void>; drop?: () => void };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
@@ -107,6 +107,8 @@ export type PublisherOptions = {
   max?: number;
   onError: (what: string, error: unknown) => void;
   onOk: () => void;
+  /** rv-68: something was held back or dropped for the shared flood gate (the lead says so once per gate). */
+  onFlood?: () => void;
   /** MA-3: the Mini App's URL for a focus (none: no Mini App, or not https): ringing messages get `📲 Open in app`. */
   appUrl?: (focus: AppFocus) => string | undefined;
   /** MA-12: what a message of this kind does now (quiet hours applied); none: TG-4's defaults. */
@@ -125,8 +127,12 @@ export class Publisher {
   private stopped = false;
   private lastSentAt = 0;
   private wake?: () => void;
-  /** TG-8: messages dropped during a flood wait that nothing sends again; said in one line after it. */
-  private floodDropped = 0;
+  /** rv-68: `outbox/<session>.dropped.json`, the count of messages dropped for flood control not yet said (kept across reloads). */
+  private readonly droppedFile: string;
+  /** rv-68: the drop summary is queued or on its way. */
+  private summaryQueued = false;
+  /** rv-68: the pump's restart at the flood gate's end (cancelled by stop). */
+  private recovery?: ReturnType<typeof setTimeout>;
   /** Settlement edits on their way now (rv-33: one per message). */
   private readonly editing = new Set<string>();
 
@@ -136,6 +142,7 @@ export class Publisher {
     this.max = options.max ?? QUEUE_MAX;
     const name = safeName(options.sessionId) ? options.sessionId : createHash("sha256").update(options.sessionId).digest("hex").slice(0, 32);
     this.file = join(options.dir, "outbox", `${name}.json`);
+    this.droppedFile = join(options.dir, "outbox", `${name}.dropped.json`);
     for (const [key, entry] of Object.entries(this.outbox())) {
       // rv-29: an entry without a messageId (written before the send by an older version) was never sent.
       if (typeof entry.messageId !== "number") this.write(key, undefined);
@@ -144,6 +151,8 @@ export class Publisher {
     }
     this.retire();
     this.resumeEdits();
+    // rv-68: a count a reload left unsaid goes before the next message.
+    this.queueSummary();
   }
 
   /** Sent to this topic of this chat: an entry of a replaced topic or of another chat doesn't count (rv-35: one without a chat, from before, is no chat's). */
@@ -230,15 +239,18 @@ export class Publisher {
   budget(text: string): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
     return new Promise((resolve) => {
-      this.push({ ring: true, again: true, drop: () => resolve(false), run: async () => {
+      const item: Item = { ring: true, held: true, drop: () => resolve(false), run: async () => {
         try {
           await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
           resolve(true);
         } catch (error) {
-          resolve(false);
+          // rv-68: refused for flood control: held until the gate ends, not failed (it is sent then, by itself).
+          if (isFlood(error) && !this.stopped) this.queue.unshift(item);
+          else resolve(false);
           throw error;
         }
-      } });
+      } };
+      this.push(item);
     });
   }
 
@@ -338,12 +350,21 @@ export class Publisher {
   clear(): void {
     for (const item of this.queue) if (item.edit === undefined) item.drop?.();
     this.queue = this.queue.filter((item) => item.edit !== undefined);
+    this.summaryQueued = false;
+    // rv-68: off says nothing new at the gate's end; owed edits still go then.
+    if (this.recovery) {
+      const gate = readFlood(this.o.dir);
+      clearTimeout(this.recovery);
+      this.recovery = undefined;
+      if (gate) this.recoverAt(gate.until, false);
+    }
     for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
   }
 
   /** For good (reload, switch, a changed pairing): nothing more is sent; a send already on its way still records itself. */
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.recovery);
     for (const item of this.queue) item.drop?.();
     this.queue = [];
     for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
@@ -410,7 +431,7 @@ export class Publisher {
     }
     const entry: Pending = { kind, ref, text, inFlight: false };
     this.pending.set(key, entry);
-    this.push({ ring: true, key, again: kind === "question", run: async () => {
+    this.push({ ring: true, key, held: kind === "question", run: async () => {
       entry.inFlight = true;
       try {
         // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
@@ -525,25 +546,74 @@ export class Publisher {
     });
   }
 
-  /**
-   * TG-8: a long flood wait drops the queue at once, without a call, so nothing piles up to burst out after it. Edits
-   * stay owed on disk and open questions and budget warnings come again; the rest is counted for floodSummary.
-   */
-  private dropForFlood(): void {
-    const dropped = this.queue;
-    this.queue = [];
-    for (const item of dropped) item.drop?.();
-    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
-    this.floodDropped += dropped.filter((item) => item.edit === undefined && !item.again).length;
+  /** Counts dropped items (an edit or a held one never is). */
+  private static counts = (item: Item) => item.edit === undefined && !item.held;
+
+  /** rv-68: the unsaid drop count of this chat (another chat's, after a re-pair, is not this one's). */
+  private dropped(): number {
+    try {
+      const saved = readJson<{ count?: unknown; chat?: unknown }>(this.droppedFile);
+      return saved?.chat === this.o.chatId && Number.isSafeInteger(saved.count) && (saved.count as number) > 0 ? (saved.count as number) : 0;
+    } catch {
+      return 0;
+    }
   }
 
-  /** TG-8: once the gate is over, one silent line (before the next message) says how many were dropped. */
-  private floodSummary(): void {
-    const count = this.floodDropped;
-    this.floodDropped = 0;
-    logLine(this.o.dir, `topic flood control: ${count} message(s) dropped while paused`);
-    this.queue.unshift({ ring: false, run: async () => {
-      await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control paused flock (the TUI and the Mini App have them)`, disable_notification: true });
+  private addDropped(delta: number): void {
+    try {
+      writePrivate(this.droppedFile, `${JSON.stringify({ count: Math.max(0, this.dropped() + delta), chat: this.o.chatId })}\n`);
+    } catch (error) {
+      this.o.onError("outbox", error);
+    }
+  }
+
+  /**
+   * TG-8: a long flood wait drops what nothing sends again at once, without a call, so nothing piles up to burst out
+   * after it; the count is kept (rv-68: on disk). Edits, open questions, budget warnings and the summary are held and
+   * go after it: the pump starts again at the gate's end by itself.
+   */
+  private holdForFlood(until: number): void {
+    const dropped = this.queue.filter(Publisher.counts);
+    this.queue = this.queue.filter((item) => !Publisher.counts(item));
+    for (const item of dropped) {
+      item.drop?.();
+      if (item.key) this.pending.delete(item.key);
+    }
+    if (dropped.length) this.addDropped(dropped.length);
+    this.o.onFlood?.();
+    this.recoverAt(until);
+  }
+
+  /** rv-68: one restart at the gate's end (a later gate moves it): owed edits from disk, the summary, then the queue. */
+  private recoverAt(until: number, summary = true): void {
+    clearTimeout(this.recovery);
+    this.recovery = setTimeout(() => {
+      this.recovery = undefined;
+      if (this.stopped) return;
+      this.resumeEdits();
+      if (summary) this.queueSummary();
+      void this.pump();
+    }, Math.max(10, until - Date.now() + 10));
+    this.recovery.unref?.();
+  }
+
+  /**
+   * TG-8: one silent line, before the next message, says how many were dropped. rv-68 (invariant 3): the count is
+   * taken off only once Telegram took the line; a failed one leaves it for the next try (the next message, a reload).
+   */
+  private queueSummary(): void {
+    if (this.summaryQueued || this.stopped || !this.dropped()) return;
+    this.summaryQueued = true;
+    this.queue.unshift({ ring: true, held: true, summary: true, run: async () => {
+      try {
+        const count = this.dropped();
+        if (!count) return;
+        await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control paused flock (the TUI and the Mini App have them)`, disable_notification: true });
+        this.addDropped(-count);
+        logLine(this.o.dir, `topic flood control: said ${count} message(s) dropped while paused`);
+      } finally {
+        this.summaryQueued = false;
+      }
     } });
   }
 
@@ -552,26 +622,37 @@ export class Publisher {
     this.pumping = true;
     try {
       while (this.queue.length && !this.stopped) {
-        // TG-8: a short flood wait is waited out; read again after every wait, as another process may set the gate.
-        let flood = readFlood(this.o.dir);
-        const wait = Math.max(this.lastSentAt + this.gapMs, flood && flood.until - Date.now() <= MAX_RETRY_AFTER_S * 1000 ? flood.until : 0) - Date.now();
-        if (wait > 0) await this.sleep(wait);
-        if (this.stopped) break;
-        flood = readFlood(this.o.dir);
-        if (flood) {
-          this.dropForFlood();
+        // TG-8 / rv-68: the gate is read fresh and classified before each wait: a short one is waited out (and read
+        // again after), a long one holds the queue; another process may set or extend it at any time.
+        const flood = readFlood(this.o.dir);
+        if (flood && flood.until - Date.now() > MAX_RETRY_AFTER_S * 1000) {
+          this.holdForFlood(flood.until);
           break;
         }
-        if (this.floodDropped) this.floodSummary();
+        const wait = Math.max(this.lastSentAt + this.gapMs, flood?.until ?? 0) - Date.now();
+        if (wait > 0) {
+          await this.sleep(wait);
+          continue;
+        }
         const item = this.queue.shift();
-        if (!item || this.stopped) {
-          item?.drop?.();
-          break;
+        if (!item) break;
+        // The summary of what was dropped goes first; one try per message, so a refused one never blocks the queue.
+        if (!item.summary && !item.summed && !this.summaryQueued && this.dropped()) {
+          item.summed = true;
+          this.queue.unshift(item);
+          this.queueSummary();
+          continue;
         }
         try {
           await item.run();
           this.o.onOk();
         } catch (error) {
+          // rv-68: refused or failed for flood control: counted (unless held: it went back in the queue, or comes again).
+          if (isFlood(error)) {
+            if (Publisher.counts(item)) this.addDropped(1);
+            const gate = readFlood(this.o.dir);
+            if (gate) this.recoverAt(gate.until);
+          }
           this.o.onError("send", error);
         }
         this.lastSentAt = Date.now();

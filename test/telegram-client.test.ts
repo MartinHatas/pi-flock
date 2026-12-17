@@ -68,7 +68,7 @@ describe("Telegram Bot API client (TG-1)", () => {
     const error = await thrown(() => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN, retries: 2 }).call("editMessageText", {}));
     assert.equal(error.code, 429);
     assert.equal(error.retryAfter, 0);
-    assert.equal(calls, 3, "first try + 2 retries");
+    assert.equal(calls, 2, "rv-68: first try + one retry at most, whatever `retries` says");
   });
 
   it("times out a request that never answers", async () => {

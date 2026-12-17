@@ -14,8 +14,14 @@ export const MAX_FLOOD_MS = 48 * 3_600_000;
 /** An `at` this far in the future is no clock skew but a broken file: no gate. */
 const SKEW_MS = 60_000;
 
-/** `until`: no call before (epoch ms); `method`/`at`: the latest 429; `since`: when this gate period began. */
-export type FloodGate = { until: number; method: string; at: number; since: number };
+/** The long poll: Telegram answered it through both bans, so only its own 429 holds it back (`poll`). */
+export const POLL_METHOD = "getUpdates";
+
+/**
+ * `until`: no call before (epoch ms); `method`: the latest 429's; `at`: the latest 429's time (the 48 h cap counts
+ * from it); `since`: when this gate period began; `poll`: rv-68, until when getUpdates waits too (its own 429 only).
+ */
+export type FloodGate = { until: number; method: string; at: number; since: number; poll?: number };
 
 /** The gate in force at `now`, or undefined (none, over, or a file that isn't one). */
 export function readFlood(dir: string, now = Date.now()): FloodGate | undefined {
@@ -31,7 +37,8 @@ export function readFlood(dir: string, now = Date.now()): FloodGate | undefined 
   const capped = Math.min(until, at + MAX_FLOOD_MS);
   if (capped <= now) return undefined;
   const since = typeof raw.since === "number" && Number.isFinite(raw.since) && raw.since <= at ? raw.since : at;
-  return { until: capped, method: typeof raw.method === "string" ? raw.method : "?", at, since };
+  const poll = typeof raw.poll === "number" && Number.isFinite(raw.poll) ? Math.min(raw.poll, capped) : 0;
+  return { until: capped, method: typeof raw.method === "string" ? raw.method : "?", at, since, ...(poll > now ? { poll } : {}) };
 }
 
 /**
@@ -41,8 +48,11 @@ export function readFlood(dir: string, now = Date.now()): FloodGate | undefined 
 export function noteFlood(dir: string, method: string, retryAfterS: number, now = Date.now()): { gate: FloodGate; opened: boolean } {
   const result = withFileLockSync(join(dir, `${FLOOD_FILE}.lock`), () => {
     const old = readFlood(dir, now);
-    const until = Math.min(Math.max(old?.until ?? 0, now + Math.max(0, retryAfterS) * 1000), now + MAX_FLOOD_MS);
-    const gate: FloodGate = { until, method, at: now, since: old?.since ?? now };
+    // rv-68: each candidate is capped on its own before the max, so a writer that read its clock earlier never cuts a gate.
+    const mine = now + Math.min(Math.max(0, retryAfterS) * 1000, MAX_FLOOD_MS);
+    const until = Math.max(old?.until ?? 0, mine);
+    const poll = Math.max(old?.poll ?? 0, method === POLL_METHOD ? mine : 0);
+    const gate: FloodGate = { until, method, at: Math.max(old?.at ?? 0, now), since: old?.since ?? now, ...(poll ? { poll } : {}) };
     writePrivate(join(dir, FLOOD_FILE), `${JSON.stringify(gate)}\n`);
     return { gate, opened: !old };
   });
@@ -64,12 +74,6 @@ export const floodText = (gate: FloodGate, now = Date.now()) => `Telegram paused
 /** A call failed for the gate (a 429 that set it, or one refused before it went): the gate's one line and warning say it all. */
 export const isFlood = (error: unknown): boolean => typeof (error as { floodUntil?: unknown })?.floodUntil === "number";
 
-/** The gate periods already warned about in this process, by dir. */
-const warned = new Map<string, number>();
-/** The TUI warning for the gate in force, once per gate period per process; undefined otherwise. */
-export function floodNotice(dir: string, now = Date.now()): string | undefined {
-  const gate = readFlood(dir, now);
-  if (!gate || warned.get(dir) === gate.since) return undefined;
-  warned.set(dir, gate.since);
-  return `${floodText(gate, now)} (a 429 on ${gate.method}): no calls until then; the latest card and topic name go after it, other messages are dropped (details in telegram.log)`;
-}
+/** The TUI warning for a gate (each lead shows it once per gate period: topic.ts). */
+export const floodWarning = (gate: FloodGate, now = Date.now()) =>
+  `${floodText(gate, now)} (a 429 on ${gate.method}): no calls until then; the latest card and topic name go after it, other messages are dropped and counted (details in telegram.log)`;
