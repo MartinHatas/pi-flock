@@ -1,5 +1,6 @@
 // rv-58 (MA-13 review): a seen goes only from an app Telegram has active and a session that can act, checked as it is
 // sent; a newer unread event during the same visit (unread → unread, a later `unreadAt`) is seen again after the dwell.
+import "./hermetic-env.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildSnapshot } from "../pi-extension/subagents/miniapp-snapshot.ts";

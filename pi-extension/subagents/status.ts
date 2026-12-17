@@ -12,7 +12,8 @@ export const MAX_STATUS_NAME_LENGTH = 72;
 export const MAX_STATUS_LINE_LENGTH = 120;
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const DEFAULT_STATUS_CONFIG_PATH = join(PACKAGE_ROOT, "config.json");
+/** PI_FLOCK_CONFIG overrides it (the tests point it at a missing file: defaults and the example, never the developer's). */
+const DEFAULT_STATUS_CONFIG_PATH = process.env.PI_FLOCK_CONFIG || join(PACKAGE_ROOT, "config.json");
 /** MA-18: where config.json is read (setup names it when it is missing). */
 export const STATUS_CONFIG_PATH = DEFAULT_STATUS_CONFIG_PATH;
 const STATUS_CONFIG_EXAMPLE_PATH = join(PACKAGE_ROOT, "config.json.example");

@@ -196,6 +196,7 @@ Set these before you start the lead.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
+| `PI_FLOCK_CONFIG` | `<package>/config.json` | Read this file instead of the package's `config.json`. A missing file reads like no `config.json`: the built-in defaults and `config.json.example`. The tests point it at a missing file. |
 | `PI_FLOCK_WORKSPACE` | `~/workspace` | Where `subagent({ repo })` clones repositories (`<root>/<repo name>`). |
 | `PI_SUBAGENT_SHELL_READY_DELAY_MS` | `500` | Wait after opening a pane before typing the launch command. |
 | `PI_FLOCK_QUESTION_REMIND_MS` | `600000` (10 min) | Remind once when a child's question waits longer: the lead's model for a question to the lead (counted from when the lead got it), a toast and a bell for a dialog in a child's pane. Needs status tracking. |
