@@ -1,5 +1,6 @@
 import { type Chip, CHIPS_MAX, moveChip, removeChip, resetChips, TARGET_LABEL } from "../chips.ts";
-import { act, actions } from "../data.ts";
+import { act, actions, remover } from "../data.ts";
+import { clearToast, offlineIds } from "../forget.ts";
 import { actBlocked, budgetBanner, budgetView, fixFor, type FixId, flockSettingsView, healthView, notifyConfirmText, notifySaid, notifyView, quietDraft, settingConfirmText, takesActions } from "../model.ts";
 import { blockedFor, cacheSoon, chipStore, deviceCache, health, isCached, loadedSessions, openMetrics, render, state, summaryOf } from "../state.ts";
 import { confirmAsk, haptic, tg } from "../tg.ts";
@@ -295,6 +296,11 @@ export function settingsScreen(): HTMLElement[] {
     // MA-16: each online session's worktrees.
     ...loadedSessions().filter(({ summary, snapshot }) => summary.online && snapshot?.worktrees).map(({ summary, snapshot }) => h("section", { class: "card settings", "aria-label": `Worktrees · ${summary.title}`, "data-key": `wt-${summary.sessionId}` },
       h("button", { class: "nav-row", "data-act": "open-worktrees", "data-id": summary.sessionId }, h("span", {}, `Worktrees · ${summary.title} (${snapshot!.worktrees!.filter((row) => row.prunable).length} prunable)`), icon(ICONS.chevron)))),
+    // MA-19: the offline sessions, removed at once (none offline: no card).
+    ((offline) => offline.length ? h("section", { class: "card settings", "aria-labelledby": "offline-title", "data-key": "offline" },
+      h("h2", { id: "offline-title" }, "Offline sessions"),
+      h("p", { class: "hint" }, "A session whose Pi went quiet stays listed for a day. Removing it is safe: if its Pi comes back, it shows up again."),
+      h("div", { class: "row-actions" }, h("button", { class: "btn btn-quiet", "data-act": "clear-offline", disabled: !!remover.current, "aria-label": `Clear ${offline.length} offline ${offline.length === 1 ? "session" : "sessions"}` }, remover.current === "*" ? "Clearing…" : `Clear offline (${offline.length})`))) : null)(offlineIds(state.list)),
     // MA-7: what this app, its relay and each Pi are, and how the data comes in.
     h("section", { class: "card settings", "aria-labelledby": "health-title", "data-key": "health" },
       h("h2", { id: "health-title" }, "Health"),
@@ -312,7 +318,16 @@ export function settingsScreen(): HTMLElement[] {
   ].filter(Boolean) as HTMLElement[];
 }
 
+/** MA-19: every offline session off the relay (forget.ts's Remover); its toast says what the relay removed. */
+async function clearOffline(): Promise<void> {
+  const toast = clearToast(await remover.clearOffline());
+  if (!toast) return;
+  haptic(toast.tone);
+  showToast(toast.text);
+}
+
 export const settingsHandlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
+  "clear-offline": () => clearOffline(),
   setting: (el) => changeSetting(el),
   notify: (el) => changeNotify(el),
   // MA-12: on: edit 22:00–07:30 in the device's zone (Save sends it); off: none (saved) or the draft dropped.

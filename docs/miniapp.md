@@ -134,6 +134,8 @@ The base is the relay's origin. Every response carries the [security headers](#s
 | --- | --- |
 | `GET /api/v1/app/sessions` | `200` `[{ sessionId, title, updatedAt, online, needsYou, counts, unread, receivedAt, ageMs, relay }]`, newest first. `online`: pushed within 90 s. `needsYou`: how many things wait on you. `counts`: `{ children, working, asking, reported, done, failed }`. MA-13 `unread`: the snapshot's (children the TUI has unread). MA-14 `cost`: `{ today, week }`, the snapshot's total. MA-7: `receivedAt`, the relay's last `PUT` for it on its clock (keepalives included); `ageMs`, how long ago that was when it answered (the app ages it on its own clock: no skew); `relay`: `{ version }`, its build. |
 | `GET /api/v1/app/sessions/:sessionId` | `200` the Snapshot with the same `receivedAt`, `ageMs` and `relay` first (MA-7); `404` `{"error": "not found"}`. |
+| `DELETE /api/v1/app/sessions/:sessionId` | MA-19: `204` it was offline (its last `PUT` over 90 s ago, on the relay's clock now) and is removed, with its pending actions (expired: `the session ended`), its actions and artifacts; the stream says `removed`. `409` `{"error": "the session is online"}`; `404` unknown. rv-67: removals have their own bucket, 10 a minute per user (never the 30 actions'), `429` with `Retry-After: 10`. Another method: `405` with `Allow: GET, DELETE` (after auth). |
+| `POST /api/v1/app/sessions/clear-offline` | MA-19: `200` `{ removed: [sessionId, …] }`: every session offline at that instant, each removed as above; the online ones stay. The same removal bucket. Only `POST` means this here: a session whose id is `clear-offline` still reads (`GET`) and is removed (`DELETE`) as itself; another method: `405` with `Allow: GET, DELETE, POST`. |
 | `GET /api/v1/app/events` | `200` `text/event-stream`. One `data:` line per change: `{ sessionId, updatedAt, receivedAt }` when a snapshot changed, `{ sessionId, updatedAt, receivedAt, keepalive: true }` for a keepalive (MA-7: the same body again, about every 30 s: the app only marks it fresh and fetches nothing), `{ sessionId, updatedAt, online: false }` when it went offline, `{ sessionId, updatedAt, removed: true }` when deleted or expired. A comment every 25 s keeps proxies from closing it; the relay ends a stream after 30 min (the app reconnects). At most 4 streams per user. |
 
 Polling `GET /api/v1/app/sessions` (and the open session) every 3 s works as well; the app does that while the stream is down. `EventSource` can't send the header, so the app reads the stream with `fetch`.
@@ -146,7 +148,7 @@ Polling `GET /api/v1/app/sessions` (and the open session) every 3 s works as wel
 | `GET /healthz` | `200` `ok`. |
 | anything else | `404`. |
 
-Sessions offline for 24 h are dropped. M2 [adds actions](#actions-m2) as new paths and new optional fields; nothing above changes.
+Sessions offline for 24 h are dropped (MA-19: or sooner, by hand, from the app). M2 [adds actions](#actions-m2) as new paths and new optional fields; nothing above changes.
 
 ## Actions (M2)
 
@@ -611,6 +613,15 @@ Finding things on the phone, in the app only: nothing new leaves Pi, and the rel
 - **Saved filters**: **＋ Save** names the current Feed or Children filter (≤ 10, 32 characters); **★ name** applies it, **✕** removes it. Kept with the quick actions' rules (synced.ts): on the device and in Telegram's CloudStorage, never written to Telegram before it has been read (a fresh device can't save until then; "Use on this device only" after a failed read).
 - **Performance:** an index per session, rebuilt only when that session's snapshot changed (an unchanged one isn't touched), searched on each query. Measured (`test/miniapp-search.test.ts`, 20 sessions × 200 Feed items and 6 children each): the first build 12.9 ms; one session's update plus a query 0.9 ms median (2.4 ms worst), well inside a 16 ms frame.
 
+## Remove inactive sessions (MA-19)
+
+A session whose Pi went away without a goodbye (a killed pane, a crash, sleep, an old lead) stays listed until the relay drops it, 24 h after its last `PUT`. That stays; the app can remove one sooner, by hand.
+
+- **Remove** (`forget.ts`): on a session's row while the live list says it is offline, and on its screen's Pi-offline banner. A plain confirm (`Remove <title>? It's offline; if its Pi comes back, it shows up again.`), not MA-6's second confirmation: nothing is lost, a Pi that comes back simply publishes again. rv-67: what goes out is what the confirm said: if the kind changed under it (the relay answered meanwhile, so a device-only Remove would now ask the relay), it is asked again with the new text, and nothing goes out without that second yes. The relay re-checks: removed (`204`) the row, its snapshot and every route on it go (Back never opens it), then its device cache entry (the snapshot and its row in the cached list); a cache that couldn't be cleared is said apart (`Removed <title>. This device's cached copy couldn't be cleared: Settings › Clear cache.`); back online meanwhile (`409`) the row stays (`<title> came back online: kept.`); a failure or no answer within 10 s keeps the row and its cache entry (`Couldn't remove <title>. Try again.`). `404` (the relay doesn't have it, only this device did) removes this device's copy.
+- **Cache-only rows:** a list only the device cache shows (MA-15), once the relay didn't answer, gets Remove on every row (`Remove <title> from this device`): this device's copy only, nothing asked of the relay; the row goes only once the device's storage removed it (else `Couldn't remove <title> from this device's storage. Try again.`); still on the relay, it shows up again with the next live list. None while the live list is on its way.
+- **Settings › Offline sessions › Clear offline (n):** n is the live list's offline sessions; the card is hidden at 0 (and for a cached list). Asked again if the count changed under the confirm. The relay removes what is offline at that instant and names it; exactly those go here, with their routes, and the toast says only that (`Removed 2 offline sessions.`).
+- One removal at a time, single or bulk, from its confirm to its last write (`Another removal is still running: try again in a moment.`); ids, never positions. `EXPIRE_MS` (24 h) and `ONLINE_MS` (90 s) are unchanged.
+
 ## Snapshot v1
 
 The TypeScript type is `Snapshot` in [`miniapp/shared/snapshot.ts`](../miniapp/shared/snapshot.ts), shared by Pi, the relay and the app.
@@ -758,6 +769,7 @@ The rules, held by `test/miniapp-layout-mar1.test.ts`: no module over 600 lines,
 | `miniapp/shared/diff-order.ts` | MA-2: the diff-comments order body (`diffOrderBody`, the 4000 cap, `leadFallback`) and Pi's read of it (`diffOrderMeta`). |
 | `miniapp/web/synced.ts` | rv-48: `SyncedStore`, the device copy and CloudStorage by key (drafts, quick actions): no cloud write before a cloud read; the newer copy wins. |
 | `miniapp/web/chips.ts` | MA-4: quick actions: defaults, placeholders, routing, the editor's limits, `ChipStore` (MA-6: and "Require biometrics for approvals"). |
+| `miniapp/web/forget.ts` | MA-19: which rows get Remove (`removeKind`), Clear offline's sessions (`offlineIds`), what goes from the app and its routes (`dropFrom`), the confirms and toasts, `Remover` (one removal at a time: confirm, the relay's answer, the device); `cache.ts` `forget` drops their device cache entries. |
 | `miniapp/web/guard.ts` | MA-6: the second confirmation: risky kinds, biometrics, confirm, hold. |
 | `miniapp/web/comments.ts` | MA-2: line numbers from hunk headers, the quote's context, drafts (24 h, CloudStorage), the older-commit warning, the confirm. |
 | `pi-extension/subagents/miniapp-conversation.ts` | MA-1: `conversationItems` (the branch's user messages with their source, the lead's final texts), `conversationArtifact`, the source marker. |

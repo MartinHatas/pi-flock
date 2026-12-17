@@ -35,6 +35,8 @@ export { ACTION_EXPIRE_MS };
 /** A settled action stays this long for `GET …/actions/:id` and for its id's idempotency. */
 const ACTION_KEEP_MS = 10 * 60_000;
 const ACTIONS_PER_MIN = 30;
+/** MA-19 rv-67: an app user's removals (Remove, Clear offline): a bucket of their own, never the actions'. */
+const REMOVALS_PER_MIN = 10;
 /** Pi's long poll: `wait` seconds at most. */
 const WAIT_MAX_SEC = 30;
 /** MA-8: a launch request's task is up to 8000 characters (32 KB of UTF-8 at most). */
@@ -137,6 +139,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const putLimit = rateLimit(PUT_PER_SEC);
   const getLimit = tokenBucket(GET_BURST, GET_PER_SEC);
   const actLimit = rateLimit(ACTIONS_PER_MIN, 60_000);
+  const removeLimit = rateLimit(REMOVALS_PER_MIN, 60_000);
   /** M3: artifacts by `<sessionId>/<artifactId>`, oldest first (Map order), and their total size. */
   const artifacts = new Map<string, { body: string; size: number; at: number }>();
   let artifactBytes = 0;
@@ -224,15 +227,19 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     ...((total) => (total && Number.isFinite(total.today) && Number.isFinite(total.week) ? { cost: { today: total.today, week: total.week } } : {}))(stored.snapshot.cost?.total), ...stamp(stored, at),
   });
 
+  /** A session gone, and what goes with it (its actions, artifacts); the app hears `removed`. The 24 h sweep, MA-19's Remove. */
+  const drop = (id: string, stored: Stored) => {
+    sessions.delete(id);
+    dropActions(id);
+    dropArtifacts(id);
+    emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
+  };
+
   const sweep = () => {
     const at = now();
     for (const [id, stored] of sessions) {
-      if (at - stored.receivedAt > EXPIRE_MS) {
-        sessions.delete(id);
-        dropActions(id);
-        dropArtifacts(id);
-        emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
-      } else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
+      if (at - stored.receivedAt > EXPIRE_MS) drop(id, stored);
+      else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
         stored.online = false;
         emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, online: false });
       }
@@ -247,6 +254,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     putLimit.prune(at);
     getLimit.prune(at);
     actLimit.prune(at);
+    removeLimit.prune(at);
   };
 
   const json = (res: ServerResponse, status: number, body: unknown) =>
@@ -459,6 +467,35 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     json(res, 202, { id: request.id, status: "queued" });
   }
 
+  /**
+   * MA-19, app: `DELETE …/sessions/:id` (`id`) and `POST …/sessions/clear-offline`: offline sessions only, by the relay's
+   * clock now (the app's list may be stale: 409 for one back online). Synchronous from the check to the removal: a PUT
+   * can't come in between.
+   */
+  function appForget(req: IncomingMessage, res: ServerResponse, id?: string) {
+    const user = appUser(req);
+    if (user === undefined) return empty(res, 401);
+    if (!removeLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "10" });
+    const at = now();
+    const offline = (stored: Stored) => at - stored.receivedAt > ONLINE_MS;
+    if (id === undefined) {
+      const removed = [...sessions].filter(([, stored]) => offline(stored));
+      for (const [gone, stored] of removed) drop(gone, stored);
+      return json(res, 200, { removed: removed.map(([gone]) => gone) });
+    }
+    const stored = sessions.get(id);
+    if (!stored) return json(res, 404, { error: "not found" });
+    if (!offline(stored)) return json(res, 409, { error: "the session is online" });
+    drop(id, stored);
+    empty(res, 204);
+  }
+
+  /** rv-67: a method the route doesn't take: 405 with all it takes, after auth (401 first, as everywhere). */
+  function appNotAllowed(req: IncomingMessage, res: ServerResponse, allow: string) {
+    if (appUser(req) === undefined) return empty(res, 401);
+    empty(res, 405, { allow });
+  }
+
   async function app(req: IncomingMessage, res: ServerResponse, rest: string) {
     const user = appUser(req);
     if (user === undefined) return empty(res, 401);
@@ -518,7 +555,15 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (path === "/api/v1/app/sessions") return { template: path, run: (req, res) => app(req, res, "sessions") };
     if (path === "/api/v1/app/events") return { template: path, run: (req, res) => app(req, res, "events") };
     const one = /^\/api\/v1\/app\/sessions\/([^/]+)$/.exec(path);
-    if (one && SESSION_ID.test(decodeURIComponent(one[1]))) return { template: "/api/v1/app/sessions/:sessionId", run: (req, res) => app(req, res, `sessions/${one[1]}`) };
+    // MA-19: POST is clear-offline's (no session takes a POST here), DELETE removes one; a session so named still reads.
+    if (one && SESSION_ID.test(decodeURIComponent(one[1]))) {
+      const clear = one[1] === "clear-offline";
+      return {
+        template: clear ? "/api/v1/app/sessions/clear-offline" : "/api/v1/app/sessions/:sessionId",
+        run: (req, res) => (req.method === "GET" ? app(req, res, `sessions/${one[1]}`) : req.method === "DELETE" ? appForget(req, res, decodeURIComponent(one[1]))
+          : req.method === "POST" && clear ? appForget(req, res) : appNotAllowed(req, res, clear ? "GET, DELETE, POST" : "GET, DELETE")),
+      };
+    }
     if (web.has(path) || path === "/index.html") return { template: path, run: (req, res) => staticFile(req, res, path) };
     return { template: "*", run: (_req, res) => json(res, 404, { error: "not found" }) };
   }

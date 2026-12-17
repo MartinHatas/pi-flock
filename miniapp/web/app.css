@@ -144,6 +144,11 @@ button.card:active, .row:active { transform: scale(0.985); }
 .chevron { color: var(--hint); display: grid; }
 .chevron .icon { width: 18px; height: 18px; }
 .session-card .chevron { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
+/* MA-19: Remove sits on an offline card's bottom line, a sibling of the card's button. */
+.session-row { position: relative; }
+.session-card.has-remove { padding-bottom: 40px; }
+.remove-session { font-size: 14px; }
+.session-row > .remove-session { position: absolute; right: 8px; bottom: 4px; min-height: 36px; padding: 6px 10px; color: var(--danger); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .dot.on { background: var(--done); box-shadow: 0 0 0 3px var(--done-bg); }
 .dot.off { background: var(--hint); opacity: 0.5; }
