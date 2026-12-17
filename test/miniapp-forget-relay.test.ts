@@ -137,20 +137,39 @@ describe("MA-19: the relay removes offline sessions for the app", () => {
     assert.equal((await read.json()).sessionId, "clear-offline");
     clock += ONLINE_MS + 1;
     assert.equal((await remove("clear-offline")).status, 204);
-    assert.equal((await fetch(`${base}/api/v1/app/sessions/lead-1`, { method: "POST", headers: { "x-telegram-init-data": fresh() } })).status, 405, "POST is clear-offline's only");
-    assert.equal((await fetch(`${base}/api/v1/app/sessions/clear-offline`, { method: "PUT", headers: { "x-telegram-init-data": fresh() } })).status, 405);
   });
 
-  it("through the app's write limit (30 a minute per user, shared with actions), 429 with Retry-After", async () => {
+  it("rv-67 5: a 405 (after auth) names every method of its route", async () => {
+    const call = (method: string, path: string, data: string | null = fresh()) => fetch(`${base}/api/v1/app/${path}`, { method, headers: data === null ? {} : { "x-telegram-init-data": data } });
+    for (const [method, path, allow] of [
+      ["PUT", "sessions", "GET"], ["DELETE", "sessions", "GET"], ["POST", "events", "GET"],
+      ["PUT", "sessions/lead-1", "GET, DELETE"], ["POST", "sessions/lead-1", "GET, DELETE"], ["PATCH", "sessions/lead-1", "GET, DELETE"], ["HEAD", "sessions/lead-1", "GET, DELETE"],
+      ["PUT", "sessions/clear-offline", "GET, DELETE, POST"], ["PATCH", "sessions/clear-offline", "GET, DELETE, POST"],
+    ] as const) {
+      const res = await call(method, path);
+      assert.equal(res.status, 405, `${method} ${path}`);
+      assert.equal(res.headers.get("allow"), allow, `${method} ${path}`);
+      assert.equal((await call(method, path, null)).status, 401, `${method} ${path}: auth first`);
+    }
+  });
+
+  it("rv-67: removals have their own bucket (10 a minute per user): they never use up the 30 actions a minute, nor do actions block them", async () => {
+    await put("lead-1");
     const statuses: number[] = [];
-    for (let i = 0; i < 30; i++) statuses.push((await remove(`gone-${i}`)).status);
-    assert.deepEqual(statuses, Array(30).fill(404));
+    for (let i = 0; i < 10; i++) statuses.push((await remove(`gone-${i}`)).status);
+    assert.deepEqual(statuses, Array(10).fill(404));
     const refused = await clear();
     assert.equal(refused.status, 429);
     assert.equal(refused.headers.get("retry-after"), "10");
     assert.equal((await remove("gone-x")).status, 429);
+    const acts: number[] = [];
+    for (let i = 0; i < 30; i++) acts.push((await act("lead-1", i + 1)).status);
+    assert.deepEqual(acts, Array(30).fill(202), "every action of the minute still goes");
+    assert.equal((await act("lead-1", 99)).status, 429, "actions keep their own 30");
     clock += 60_000;
-    assert.equal((await clear()).status, 200);
+    await put("lead-1");
+    for (let i = 0; i < 30; i++) await act("lead-1", 100 + i);
+    assert.equal((await clear()).status, 200, "a minute of actions leaves removals alone");
   });
 
   it("logs the path's template only, never the session id", async () => {

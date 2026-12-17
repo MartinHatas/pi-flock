@@ -1,5 +1,5 @@
 import { agoText, banner, type Child, h, icon, ICONS, pill } from "./dom.ts";
-import { actions, removing } from "../data.ts";
+import { actions, remover } from "../data.ts";
 import { removeKind } from "../forget.ts";
 import { cachedChip, freshness, healthBanner, openedHint, pendingView, type ReviewChip } from "../model.ts";
 import { unreachable } from "../open-flow.ts";
@@ -42,7 +42,7 @@ export function networkBanner(id?: string): HTMLElement | null {
     now.reason === "pi" && id && removeKind(state.list, id) === "relay" && removeButton(id, `Remove ${summaryOf(id)?.title ?? id}`));
 }
 /** MA-19: a session's Remove (screens/sessions.ts removeSession: a confirm, and the relay re-checks it is offline). */
-export const removeButton = (id: string, label: string) => h("button", { class: "link remove-session", "data-act": "remove-session", "data-id": id, disabled: removing.has(id), "aria-label": label }, removing.has(id) ? "Removing…" : "Remove");
+export const removeButton = (id: string, label: string) => h("button", { class: "link remove-session", "data-act": "remove-session", "data-id": id, disabled: !!remover.current, "aria-label": label }, remover.current === id ? "Removing…" : "Remove");
 /** A session's freshness (model.ts freshness): its own text and colour, kept current by the clock below. */
 /** MA-7's freshness; MA-15: cached data says so, and when it was cached. */
 export const chipFor = (id: string) => (isCached(id) ? cachedChip(cachedAt(id)!, Date.now()) : freshness(ageOf(id)));

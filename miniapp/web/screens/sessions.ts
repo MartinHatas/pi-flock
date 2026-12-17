@@ -1,9 +1,8 @@
-import { removeSessions, removing } from "../data.ts";
-import { removeKind } from "../forget.ts";
+import { remover } from "../data.ts";
+import { removeKind, removeToast } from "../forget.ts";
 import { sessionCards } from "../model.ts";
-import { savePrefs } from "../prefs.ts";
-import { render, state, summaryOf } from "../state.ts";
-import { confirmAsk, haptic } from "../tg.ts";
+import { state, summaryOf } from "../state.ts";
+import { haptic } from "../tg.ts";
 import { agoText, emptyState, h, icon, ICONS, pill, skeleton } from "../ui/dom.ts";
 import { freshChip, header, networkBanner, removeButton } from "../ui/parts.ts";
 import { showToast } from "../ui/toast.ts";
@@ -37,36 +36,13 @@ export function sessionsTab(): HTMLElement[] {
   return [header("Sessions", `${data?.filter((row) => row.online).length ?? 0} online`, { refresh: true }), networkBanner()!, body].filter(Boolean) as HTMLElement[];
 }
 
-/** MA-19: a session's Remove (its row, its offline banner): a plain confirm; the relay re-checks it is offline. */
+/** MA-19: a session's Remove (its row, its offline banner): a plain confirm, then forget.ts's Remover; its toast. */
 async function removeSession(id: string): Promise<void> {
   const title = summaryOf(id)?.title ?? id;
-  const asked = removeKind(state.list, id);
-  if (!asked || removing.has(id)) return;
-  if (!(await confirmAsk(asked === "local"
-    ? `Remove ${title} from this device? The relay isn't answering; if the session is still there, it shows up again.`
-    : `Remove ${title}? It's offline; if its Pi comes back, it shows up again.`))) return;
-  // Read again after the confirm: the list may have changed meanwhile (back online, gone, live now).
-  const kind = removeKind(state.list, id);
-  if (removing.has(id)) return;
-  if (!kind) return void (summaryOf(id)?.online && showToast(`${title} came back online: kept.`));
-  const outcome = await removeSessions(kind, id);
-  if (outcome.kind === "online") {
-    haptic("warning");
-    return showToast(`${title} came back online: kept.`);
-  }
-  if (outcome.kind === "failed") {
-    haptic("error");
-    return showToast(`Couldn't remove ${title}. Try again.`);
-  }
-  haptic("success");
-  showToast(`Removed ${title}${kind === "local" ? " from this device" : ""}.`);
-  // Off its screens (a child's too), back to where it was opened from.
-  const stack = state.stack.filter((route) => !("id" in route) || route.id !== id);
-  if (stack.length !== state.stack.length) {
-    state.stack = stack.length ? stack : [{ view: "tabs", tab: "sessions" }];
-    savePrefs();
-    render(true);
-  }
+  const toast = removeToast(await remover.removeOne(id), title);
+  if (!toast) return;
+  haptic(toast.tone);
+  showToast(toast.text);
 }
 
 export const sessionsHandlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {

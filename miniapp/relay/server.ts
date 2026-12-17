@@ -35,6 +35,8 @@ export { ACTION_EXPIRE_MS };
 /** A settled action stays this long for `GET …/actions/:id` and for its id's idempotency. */
 const ACTION_KEEP_MS = 10 * 60_000;
 const ACTIONS_PER_MIN = 30;
+/** MA-19 rv-67: an app user's removals (Remove, Clear offline): a bucket of their own, never the actions'. */
+const REMOVALS_PER_MIN = 10;
 /** Pi's long poll: `wait` seconds at most. */
 const WAIT_MAX_SEC = 30;
 /** MA-8: a launch request's task is up to 8000 characters (32 KB of UTF-8 at most). */
@@ -137,6 +139,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   const putLimit = rateLimit(PUT_PER_SEC);
   const getLimit = tokenBucket(GET_BURST, GET_PER_SEC);
   const actLimit = rateLimit(ACTIONS_PER_MIN, 60_000);
+  const removeLimit = rateLimit(REMOVALS_PER_MIN, 60_000);
   /** M3: artifacts by `<sessionId>/<artifactId>`, oldest first (Map order), and their total size. */
   const artifacts = new Map<string, { body: string; size: number; at: number }>();
   let artifactBytes = 0;
@@ -251,6 +254,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     putLimit.prune(at);
     getLimit.prune(at);
     actLimit.prune(at);
+    removeLimit.prune(at);
   };
 
   const json = (res: ServerResponse, status: number, body: unknown) =>
@@ -471,7 +475,7 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
   function appForget(req: IncomingMessage, res: ServerResponse, id?: string) {
     const user = appUser(req);
     if (user === undefined) return empty(res, 401);
-    if (!actLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "10" });
+    if (!removeLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "10" });
     const at = now();
     const offline = (stored: Stored) => at - stored.receivedAt > ONLINE_MS;
     if (id === undefined) {
@@ -484,6 +488,12 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (!offline(stored)) return json(res, 409, { error: "the session is online" });
     drop(id, stored);
     empty(res, 204);
+  }
+
+  /** rv-67: a method the route doesn't take: 405 with all it takes, after auth (401 first, as everywhere). */
+  function appNotAllowed(req: IncomingMessage, res: ServerResponse, allow: string) {
+    if (appUser(req) === undefined) return empty(res, 401);
+    empty(res, 405, { allow });
   }
 
   async function app(req: IncomingMessage, res: ServerResponse, rest: string) {
@@ -550,7 +560,8 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
       const clear = one[1] === "clear-offline";
       return {
         template: clear ? "/api/v1/app/sessions/clear-offline" : "/api/v1/app/sessions/:sessionId",
-        run: (req, res) => (req.method === "DELETE" ? appForget(req, res, decodeURIComponent(one[1])) : req.method === "POST" ? (clear ? appForget(req, res) : empty(res, 405, { allow: "GET, DELETE" })) : app(req, res, `sessions/${one[1]}`)),
+        run: (req, res) => (req.method === "GET" ? app(req, res, `sessions/${one[1]}`) : req.method === "DELETE" ? appForget(req, res, decodeURIComponent(one[1]))
+          : req.method === "POST" && clear ? appForget(req, res) : appNotAllowed(req, res, clear ? "GET, DELETE, POST" : "GET, DELETE")),
       };
     }
     if (web.has(path) || path === "/index.html") return { template: path, run: (req, res) => staticFile(req, res, path) };
