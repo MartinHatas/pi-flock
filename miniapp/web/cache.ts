@@ -205,6 +205,26 @@ export class SnapshotCache {
     return this.serial(async () => this.wipeAll(await this.rawIndex())).catch(() => false);
   }
 
+  /** MA-19: these sessions off this device: their snapshots and their rows in the cached list; false when storage failed. */
+  forget(ids: readonly string[]): Promise<boolean> {
+    return this.serial(async () => {
+      const index = await this.index();
+      if (!index) return true;
+      const gone = new Set(ids);
+      for (const slot of index.sessions.filter((item) => gone.has(item.id))) await this.kv.remove(slot.key);
+      index.sessions = index.sessions.filter((item) => !gone.has(item.id));
+      const list = await this.read<SessionSummary[]>(index.list);
+      if (index.list && list && Array.isArray(list.data) && list.data.some((row) => gone.has(row.sessionId))) {
+        // Its time stays: the rows left are as old as they were.
+        const value = JSON.stringify({ v: CACHE_VERSION, user: this.user, at: list.at, data: list.data.filter((row) => !gone.has(row.sessionId)) });
+        await this.kv.set(index.list.key, value);
+        index.list = { ...index.list, bytes: bytes(value) };
+      }
+      await this.kv.set(INDEX_KEY, JSON.stringify(index));
+      return true;
+    }).catch(() => false);
+  }
+
   /** Writes one entry, then evicts the oldest sessions (count, then bytes); one bigger than the cap alone isn't kept. */
   private async put(index: Index, slot: Slot, value: string, place: (slot: Slot) => void): Promise<void> {
     const indexBytes = 512;

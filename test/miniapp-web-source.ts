@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 const WEB = new URL("../miniapp/web/", import.meta.url);
 
 /** The DOM-free helpers: each has tests of its own, and none is part of the app's wiring. */
-export const WEB_HELPERS = ["actions.ts", "artifacts.ts", "cache.ts", "chips.ts", "comments.ts", "filters.ts", "guard.ts", "launch.ts", "model.ts", "open-flow.ts", "scroll.ts", "search.ts", "seen.ts", "synced.ts"];
+export const WEB_HELPERS = ["actions.ts", "artifacts.ts", "cache.ts", "chips.ts", "comments.ts", "filters.ts", "forget.ts", "guard.ts", "launch.ts", "model.ts", "open-flow.ts", "scroll.ts", "search.ts", "seen.ts", "synced.ts"];
 
 /** Every .ts of miniapp/web (its subdirectories too), sorted, relative to it. */
 export function webFiles(): string[] {

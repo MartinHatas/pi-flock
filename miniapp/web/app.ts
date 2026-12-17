@@ -22,7 +22,7 @@ import { findCard, needsHandlers, needsTab } from "./screens/needs.ts";
 import { remoteHandlers, remoteScreen } from "./screens/remote.ts";
 import { closeSearch, initSearch, search, searchHandlers } from "./screens/search.ts";
 import { childScreen, sessionHandlers, sessionScreen } from "./screens/session.ts";
-import { sessionsTab } from "./screens/sessions.ts";
+import { sessionsHandlers, sessionsTab } from "./screens/sessions.ts";
 import { closeFix, fixRoot, initBudget, initFix, initQuiet, quietDrafts, settingsHandlers, settingsScreen } from "./screens/settings.ts";
 import { worktreesHandlers, worktreesScreen } from "./screens/worktrees.ts";
 import { anchorShift } from "./scroll.ts";
@@ -440,6 +440,7 @@ const handlers: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     return refresh();
   },
   ...sessionHandlers,
+  ...sessionsHandlers,
   ...needsHandlers,
   ...feedHandlers,
   ...artifactHandlers,

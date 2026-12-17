@@ -1,5 +1,6 @@
 import { agoText, banner, type Child, h, icon, ICONS, pill } from "./dom.ts";
-import { actions } from "../data.ts";
+import { actions, removing } from "../data.ts";
+import { removeKind } from "../forget.ts";
 import { cachedChip, freshness, healthBanner, openedHint, pendingView, type ReviewChip } from "../model.ts";
 import { unreachable } from "../open-flow.ts";
 import { ageOf, cachedAt, health, isCached, openedAt, state, summaryOf } from "../state.ts";
@@ -36,8 +37,12 @@ export function networkBanner(id?: string): HTMLElement | null {
   if (!now) return null;
   return h("div", { class: "banner banner-warn health-banner", role: "status", "data-key": `health-${now.reason}` },
     h("span", {}, `${now.reason === "relay" ? "📡" : now.reason === "pi" ? "💤" : "⏸"} ${now.text} `),
-    now.retry && h("button", { class: "link", "data-act": "health-retry", "data-retry": now.retry }, "Retry"));
+    now.retry && h("button", { class: "link", "data-act": "health-retry", "data-retry": now.retry }, "Retry"),
+    // MA-19: Pi offline: the session can be removed.
+    now.reason === "pi" && id && removeKind(state.list, id) === "relay" && removeButton(id, `Remove ${summaryOf(id)?.title ?? id}`));
 }
+/** MA-19: a session's Remove (screens/sessions.ts removeSession: a confirm, and the relay re-checks it is offline). */
+export const removeButton = (id: string, label: string) => h("button", { class: "link remove-session", "data-act": "remove-session", "data-id": id, disabled: removing.has(id), "aria-label": label }, removing.has(id) ? "Removing…" : "Remove");
 /** A session's freshness (model.ts freshness): its own text and colour, kept current by the clock below. */
 /** MA-7's freshness; MA-15: cached data says so, and when it was cached. */
 export const chipFor = (id: string) => (isCached(id) ? cachedChip(cachedAt(id)!, Date.now()) : freshness(ageOf(id)));
@@ -60,5 +65,7 @@ export const reviewPill = (review: ReviewChip) => pill(`🦉 ${review.text}`, `p
 
 export function offlineBanner(id: string): HTMLElement | null {
   const summary = summaryOf(id);
-  return summary && !summary.online ? banner("dim", ["💤 Pi is offline since ", agoText(summary.updatedAt), " · actions are off until it's back"], "offline") : null;
+  // MA-19: and, offline in the live list, it can be removed (the relay re-checks it is offline).
+  return summary && !summary.online ? banner("dim", ["💤 Pi is offline since ", agoText(summary.updatedAt), " · actions are off until it's back ",
+    removeKind(state.list, id) === "relay" && removeButton(id, `Remove ${summary.title}`)], "offline") : null;
 }

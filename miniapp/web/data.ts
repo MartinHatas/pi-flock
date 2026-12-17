@@ -1,10 +1,11 @@
 import { type ActionBody, ActionClient, RelayReader } from "./actions.ts";
 import { draftsAfterSend } from "./comments.ts";
+import { dropFrom, forgetSessions, type Forgotten, type RemoveKind } from "./forget.ts";
 import { type GuardTexts } from "./guard.ts";
 import { CACHED_BLOCK, conversationNext, conversationPage, conversationRecent, hapticFor, type NeedsCard, type Outgoing, pendingView, unseenReplies } from "./model.ts";
 import { afterFailure } from "./open-flow.ts";
 import { SeenDwell } from "./seen.ts";
-import { afterLoad, atBottom, blockedFor, cacheLater, deviceCache, drafts, draftSends, health, isCached, launchTracks, loadingSessions, newMessages, noteHeard, openedSessions, pruneTracks, render, sentAt, setLeadToBottom, type Spec, specKey, state, store, summaryOf, telegramActive, top, uuid } from "./state.ts";
+import { afterLoad, atBottom, blockedFor, cacheLater, cacheSoon, deviceCache, drafts, draftSends, health, isCached, launchTracks, loadingSessions, newMessages, noteHeard, openedSessions, pruneTracks, render, sentAt, setLeadToBottom, type Spec, specKey, state, store, summaryOf, telegramActive, top, uuid } from "./state.ts";
 import { haptic, tg } from "./tg.ts";
 import { showToast } from "./ui/toast.ts";
 import { type Artifact, type ConversationArtifact, type ConversationItem, type SessionSummary, type Snapshot } from "../shared/snapshot.ts";
@@ -57,6 +58,32 @@ export async function loadSession(id: string): Promise<void> {
     state.sessions.set(id, afterFailure(state.sessions.get(id)));
   } finally {
     loadingSessions.delete(id);
+  }
+}
+
+// ── MA-19: removing inactive sessions by hand (forget.ts) ──
+/** What is being removed: a session's id, or "*" for Clear offline (a second tap waits for the first). */
+export const removing = new Set<string>();
+/** Gone from this app and this device: its state, a cache write still to come, its cache entry (snapshot, list row). */
+async function dropSessions(ids: readonly string[]): Promise<void> {
+  for (const id of ids) {
+    clearTimeout(cacheSoon.get(`s:${id}`));
+    cacheSoon.delete(`s:${id}`);
+  }
+  dropFrom(state, ids);
+  await deviceCache.forget(ids);
+}
+/** One session (`id`) or every offline one: on the relay (it re-checks: 409 when back online), or `local` (this device only). */
+export async function removeSessions(kind: RemoveKind, id?: string): Promise<Forgotten> {
+  const key = id ?? "*";
+  if (removing.has(key)) return { kind: "failed" };
+  removing.add(key);
+  render();
+  try {
+    return await forgetSessions({ kind, ...(id === undefined ? {} : { id }) }, { fetch: (url, init) => fetch(url, init), headers, drop: dropSessions });
+  } finally {
+    removing.delete(key);
+    render();
   }
 }
 

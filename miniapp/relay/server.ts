@@ -224,15 +224,19 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     ...((total) => (total && Number.isFinite(total.today) && Number.isFinite(total.week) ? { cost: { today: total.today, week: total.week } } : {}))(stored.snapshot.cost?.total), ...stamp(stored, at),
   });
 
+  /** A session gone, and what goes with it (its actions, artifacts); the app hears `removed`. The 24 h sweep, MA-19's Remove. */
+  const drop = (id: string, stored: Stored) => {
+    sessions.delete(id);
+    dropActions(id);
+    dropArtifacts(id);
+    emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
+  };
+
   const sweep = () => {
     const at = now();
     for (const [id, stored] of sessions) {
-      if (at - stored.receivedAt > EXPIRE_MS) {
-        sessions.delete(id);
-        dropActions(id);
-        dropArtifacts(id);
-        emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, removed: true });
-      } else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
+      if (at - stored.receivedAt > EXPIRE_MS) drop(id, stored);
+      else if (stored.online && at - stored.receivedAt > ONLINE_MS) {
         stored.online = false;
         emit({ sessionId: id, updatedAt: stored.snapshot.updatedAt, online: false });
       }
@@ -459,6 +463,29 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     json(res, 202, { id: request.id, status: "queued" });
   }
 
+  /**
+   * MA-19, app: `DELETE …/sessions/:id` (`id`) and `POST …/sessions/clear-offline`: offline sessions only, by the relay's
+   * clock now (the app's list may be stale: 409 for one back online). Synchronous from the check to the removal: a PUT
+   * can't come in between.
+   */
+  function appForget(req: IncomingMessage, res: ServerResponse, id?: string) {
+    const user = appUser(req);
+    if (user === undefined) return empty(res, 401);
+    if (!actLimit.allow(String(user), now())) return empty(res, 429, { "retry-after": "10" });
+    const at = now();
+    const offline = (stored: Stored) => at - stored.receivedAt > ONLINE_MS;
+    if (id === undefined) {
+      const removed = [...sessions].filter(([, stored]) => offline(stored));
+      for (const [gone, stored] of removed) drop(gone, stored);
+      return json(res, 200, { removed: removed.map(([gone]) => gone) });
+    }
+    const stored = sessions.get(id);
+    if (!stored) return json(res, 404, { error: "not found" });
+    if (!offline(stored)) return json(res, 409, { error: "the session is online" });
+    drop(id, stored);
+    empty(res, 204);
+  }
+
   async function app(req: IncomingMessage, res: ServerResponse, rest: string) {
     const user = appUser(req);
     if (user === undefined) return empty(res, 401);
@@ -518,7 +545,14 @@ export function createRelay(options: RelayOptions): { server: Server; sweep(): v
     if (path === "/api/v1/app/sessions") return { template: path, run: (req, res) => app(req, res, "sessions") };
     if (path === "/api/v1/app/events") return { template: path, run: (req, res) => app(req, res, "events") };
     const one = /^\/api\/v1\/app\/sessions\/([^/]+)$/.exec(path);
-    if (one && SESSION_ID.test(decodeURIComponent(one[1]))) return { template: "/api/v1/app/sessions/:sessionId", run: (req, res) => app(req, res, `sessions/${one[1]}`) };
+    // MA-19: POST is clear-offline's (no session takes a POST here), DELETE removes one; a session so named still reads.
+    if (one && SESSION_ID.test(decodeURIComponent(one[1]))) {
+      const clear = one[1] === "clear-offline";
+      return {
+        template: clear ? "/api/v1/app/sessions/clear-offline" : "/api/v1/app/sessions/:sessionId",
+        run: (req, res) => (req.method === "DELETE" ? appForget(req, res, decodeURIComponent(one[1])) : req.method === "POST" ? (clear ? appForget(req, res) : empty(res, 405, { allow: "GET, DELETE" })) : app(req, res, `sessions/${one[1]}`)),
+      };
+    }
     if (web.has(path) || path === "/index.html") return { template: path, run: (req, res) => staticFile(req, res, path) };
     return { template: "*", run: (_req, res) => json(res, 404, { error: "not found" }) };
   }
