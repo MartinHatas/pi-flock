@@ -10,6 +10,7 @@ import { TopicSession, type TopicHost } from "./topic.ts";
 import type { RemoteActions } from "./consumer.ts";
 import type { AskKind, EventExtras, LeadQuestion, OpenQuestion } from "./publisher.ts";
 import { logLine } from "./files.ts";
+import { floodText, readFlood } from "./flood.ts";
 import { MiniAppPusher, newRelaySecret, relaySecret, urlHost, type ExecInput } from "./miniapp.ts";
 import { runAction, type ActionHost } from "./miniapp-actions.ts";
 import { readLine } from "./remote-audit.ts";
@@ -166,7 +167,7 @@ async function setup(ui: TelegramUi, deps: TelegramDeps, json: boolean): Promise
       run: async () => {
         const found = await token();
         if (found.source === "none") return;
-        await createBotClient({ baseUrl: deps.baseUrl, token: found.token }).call("setMySettings", BOT_SETTINGS);
+        await createBotClient({ baseUrl: deps.baseUrl, token: found.token, dir }).call("setMySettings", BOT_SETTINGS);
         ui.notify("✓ bot settings set (topics on, no groups)", "info");
       },
     },
@@ -227,7 +228,7 @@ export async function openTopicSession(deps: TelegramDeps, ui: TelegramUi): Prom
   const found = await (deps.token ?? getToken)();
   if (found.source === "none") return `No Telegram bot token. ${found.help}`;
   const binding = new PairingBinding(dir, pairing);
-  const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert() });
+  const client = createBotClient({ baseUrl: deps.baseUrl, token: found.token, guard: () => binding.assert(), dir });
   const host = deps.topic;
   const app = deps.miniApp;
   /** M2: what the app's actions run against: the topic's own RemoteActions and fences (lead sessions with input only). */
@@ -284,7 +285,7 @@ async function joinPoller(deps: TelegramDeps, ui: TelegramUi, token?: Token): Pr
   if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
   const found = token ?? (await (deps.token ?? getToken)());
   if (found.source === "none") return;
-  startPoller({ client: createBotClient({ baseUrl: deps.baseUrl, token: found.token }), sessionId: sessionOf(deps), dir, notify: (text, type) => ui.notify(text, type), timing: deps.timing });
+  startPoller({ client: createBotClient({ baseUrl: deps.baseUrl, token: found.token, dir }), sessionId: sessionOf(deps), dir, notify: (text, type) => ui.notify(text, type), timing: deps.timing });
 }
 
 async function topicOff(ui: TelegramUi): Promise<void> {
@@ -369,12 +370,13 @@ async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
   let bot = "– (no token)";
   if (found.source !== "none") {
     try {
-      bot = `@${(await createBotClient({ baseUrl, token: found.token }).call<{ username: string }>("getMe")).username}`;
+      bot = `@${(await createBotClient({ baseUrl, token: found.token, dir }).call<{ username: string }>("getMe")).username}`;
     } catch (error) {
       bot = `✗ ${redact((error as Error).message, found.token)}`;
     }
   }
   const pairing = readPairing(dir);
+  const flood = readFlood(dir);
   ui.notify([
     "Telegram",
     `  base URL  ${host(baseUrl)}`,
@@ -382,9 +384,11 @@ async function status(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
     `  bot       ${bot}`,
     `  paired    ${pairing ? `yes · ${who(pairing)}` : "no · /fl telegram pair"}`,
     `  poller    ${pollerLine(deps)}`,
+    // TG-8: the shared flood gate, while it holds.
+    ...(flood ? [`  flood     ${floodText(flood)} · a 429 on ${flood.method}`] : []),
     ...(deps.topic ? [`  topic     ${topicLine(deps.topic)}`, `  mini app  ${miniAppLine(deps)}`] : []),
     ...(found.help ? ["", found.help] : []),
-  ].join("\n"), found.source === "none" || bot.startsWith("✗") ? "warning" : "info");
+  ].join("\n"), found.source === "none" || bot.startsWith("✗") || flood ? "warning" : "info");
 }
 
 /**
@@ -407,7 +411,7 @@ async function pair(ui: TelegramUi, deps: TelegramDeps): Promise<void> {
     if (signal.aborted) return;
     if (found.source === "none") return ui.notify(`No Telegram bot token. ${found.help}`, "warning");
     secret = found.token;
-    const client = createBotClient({ baseUrl, token: found.token });
+    const client = createBotClient({ baseUrl, token: found.token, dir });
     const { username } = await client.call<{ username: string }>("getMe", {}, { signal });
     if (signal.aborted) return;
     const code = newPairCode(Date.now(), deps.codeTtlMs ?? PAIR_CODE_TTL_MS);

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed (TG-8): Telegram flood control. A 429 from Telegram now pauses every lead until its `retry_after` ends, through a shared `flood.json` in the Telegram state dir (the later `until` wins; a missing or corrupt file is no gate; never more than 48 h). Before, each lead kept calling (a long `retry_after` was waited 60 s and retried three times), and Telegram's ban grew from 110 s to ~15 h on 2026-12-17 and ran ~6 h on 2026-12-15. During the pause no Bot API call goes out (getUpdates aside: Telegram answered it through both bans); the card and the topic name go once after it, as they are then; other messages are dropped and counted instead of queued, with one silent line about them after it. One `telegram.log` line and one TUI warning per pause (`Telegram paused by flood control until HH:MM`), not one per call; `/fl telegram status` and setup step 2 show it. Pacing per topic: the card at most once a minute (was 3 s), the name once a minute (was 30 s), queued messages 3 s apart (was 1 s). `/reload` every lead after updating: older code ignores the gate ([flood control](docs/telegram.md#flood-control-tg-8)).
+
 ## [0.24.0] - 2026-12-17
 
 - Fixed: the tests no longer read the developer's `config.json` (7 failed with `flock.defaults.review: "auto"`). New env var `PI_FLOCK_CONFIG` names the config file to read instead of the package's `config.json` (a missing one reads like none: defaults and `config.json.example`); the shared test setup points it at a missing file. Pi without it reads `config.json` as before.

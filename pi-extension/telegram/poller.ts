@@ -3,6 +3,7 @@ import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BotClient, TelegramError } from "./client.ts";
 import { createExclusive, logLine, pidAlive, privateDir, readJson, writePrivate } from "./files.ts";
+import { isFlood } from "./flood.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { appendToInbox, publishingTopics, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
 import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Update } from "./pairing.ts";
@@ -436,6 +437,8 @@ export class Poller {
       return this.sleep(this.t.conflictMs);
     }
     telegramFailed("poller");
+    // TG-8: a 429 on getUpdates itself (none seen so far) is waited out; the gate logged it once.
+    if (error.floodUntil !== undefined) return this.sleep(Math.max(0, error.floodUntil - Date.now()));
     this.backoff = Math.min(this.backoff ? this.backoff * 2 : this.t.backoffMs, this.t.maxBackoffMs);
     this.log(`getUpdates failed, retrying in ${this.backoff} ms: ${error.message}`);
     return this.sleep(this.backoff);
@@ -512,7 +515,8 @@ export class Poller {
       }
       await this.client.call("sendMessage", reply);
     } catch (error) {
-      this.log(`reply failed: ${(error as Error).message}`);
+      // TG-8: dropped during a flood wait; the gate logged it once.
+      if (!isFlood(error)) this.log(`reply failed: ${(error as Error).message}`);
     }
   }
 

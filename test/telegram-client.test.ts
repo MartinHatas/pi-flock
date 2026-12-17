@@ -142,13 +142,14 @@ describe("transport (rv-25)", () => {
   it("an abort stops a 429 wait", async () => {
     const api = await fakeBotApi();
     try {
-      api.on("slow", () => ({ ok: false, error_code: 429, description: "Too Many Requests: retry after 30", parameters: { retry_after: 30 } }));
+      // TG-8: only a short retry_after (≤ 5 s) is waited out in the call; that wait is what an abort stops.
+      api.on("slow", () => ({ ok: false, error_code: 429, description: "Too Many Requests: retry after 5", parameters: { retry_after: 5 } }));
       const abort = new AbortController();
       const started = Date.now();
       setTimeout(() => abort.abort(), 100);
       const error = await thrown(() => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }).call("slow", {}, { signal: abort.signal }));
       assert.match(error.message, /aborted/);
-      assert.ok(Date.now() - started < 5_000);
+      assert.ok(Date.now() - started < 4_000);
     } finally {
       await api.close();
     }

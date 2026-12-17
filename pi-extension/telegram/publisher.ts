@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import type { BotClient } from "./client.ts";
+import { MAX_RETRY_AFTER_S, type BotClient } from "./client.ts";
 import { logLine, readJson, writePrivate } from "./files.ts";
+import { readFlood } from "./flood.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
@@ -19,7 +20,8 @@ import { DEFAULT_NOTIFY, NEVER_OFF, type NotifyKind, type NotifyMode } from "../
 export const TEXT_MAX = 4096;
 export const CAPTION_MAX = 1024;
 export const QUEUE_MAX = 100;
-export const SEND_GAP_MS = 1_000;
+/** TG-8: at most 20 a minute from one topic; every lead shares one chat. */
+export const SEND_GAP_MS = 3_000;
 export const MAX_OPTIONS = 8;
 export const LABEL_MAX = 40;
 /** A settled message's resolution line, at most (rv-47: cut here, not before). */
@@ -56,8 +58,11 @@ export const DIFF_LABEL = "🧾 diff";
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
 type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
 type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
-/** rv-60 `drop`: told when it leaves the queue without running (off, stop). */
-type Item = { ring: boolean; key?: string; edit?: string; run: () => Promise<void>; drop?: () => void };
+/**
+ * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 `again`: its source sends it again
+ * by itself (an open question at the next reconcile, an unsent budget warning), so a flood drop doesn't count it.
+ */
+type Item = { ring: boolean; key?: string; edit?: string; again?: boolean; run: () => Promise<void>; drop?: () => void };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
@@ -120,6 +125,8 @@ export class Publisher {
   private stopped = false;
   private lastSentAt = 0;
   private wake?: () => void;
+  /** TG-8: messages dropped during a flood wait that nothing sends again; said in one line after it. */
+  private floodDropped = 0;
   /** Settlement edits on their way now (rv-33: one per message). */
   private readonly editing = new Set<string>();
 
@@ -223,7 +230,7 @@ export class Publisher {
   budget(text: string): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
     return new Promise((resolve) => {
-      this.push({ ring: true, drop: () => resolve(false), run: async () => {
+      this.push({ ring: true, again: true, drop: () => resolve(false), run: async () => {
         try {
           await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
           resolve(true);
@@ -403,7 +410,7 @@ export class Publisher {
     }
     const entry: Pending = { kind, ref, text, inFlight: false };
     this.pending.set(key, entry);
-    this.push({ ring: true, key, run: async () => {
+    this.push({ ring: true, key, again: kind === "question", run: async () => {
       entry.inFlight = true;
       try {
         // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
@@ -508,19 +515,54 @@ export class Publisher {
     void this.pump();
   }
 
+  private sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  /**
+   * TG-8: a long flood wait drops the queue at once, without a call, so nothing piles up to burst out after it. Edits
+   * stay owed on disk and open questions and budget warnings come again; the rest is counted for floodSummary.
+   */
+  private dropForFlood(): void {
+    const dropped = this.queue;
+    this.queue = [];
+    for (const item of dropped) item.drop?.();
+    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
+    this.floodDropped += dropped.filter((item) => item.edit === undefined && !item.again).length;
+  }
+
+  /** TG-8: once the gate is over, one silent line (before the next message) says how many were dropped. */
+  private floodSummary(): void {
+    const count = this.floodDropped;
+    this.floodDropped = 0;
+    logLine(this.o.dir, `topic flood control: ${count} message(s) dropped while paused`);
+    this.queue.unshift({ ring: false, run: async () => {
+      await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control paused flock (the TUI and the Mini App have them)`, disable_notification: true });
+    } });
+  }
+
   private async pump(): Promise<void> {
     if (this.pumping) return;
     this.pumping = true;
     try {
       while (this.queue.length && !this.stopped) {
-        const wait = this.lastSentAt + this.gapMs - Date.now();
-        if (wait > 0) await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, wait);
-          this.wake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
+        // TG-8: a short flood wait is waited out; read again after every wait, as another process may set the gate.
+        let flood = readFlood(this.o.dir);
+        const wait = Math.max(this.lastSentAt + this.gapMs, flood && flood.until - Date.now() <= MAX_RETRY_AFTER_S * 1000 ? flood.until : 0) - Date.now();
+        if (wait > 0) await this.sleep(wait);
+        if (this.stopped) break;
+        flood = readFlood(this.o.dir);
+        if (flood) {
+          this.dropForFlood();
+          break;
+        }
+        if (this.floodDropped) this.floodSummary();
         const item = this.queue.shift();
         if (!item || this.stopped) {
           item?.drop?.();
