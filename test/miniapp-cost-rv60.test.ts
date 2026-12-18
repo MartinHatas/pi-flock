@@ -62,7 +62,8 @@ describe("rv-60 1: checked where the money is spent", () => {
   });
 
   it("a budget set below what is spent warns at once", async () => {
-    const s = await lead({ entries: [assistant(Date.now() - 1_000, 4.2)] });
+    // Its own session id: the lead's cost ledger is per session (test 1's `s-1` ledger is not this session's).
+    const s = await lead({ sessionId: "s-1b", entries: [assistant(Date.now() - 1_000, 4.2)] });
     assert.equal(s.remote.budget!({ daily: 5 }).status, "done");
     await until(() => s.sent.length === 1);
     assert.match(s.sent[0], /^💸 Budget: 80 % of today's \$5\.00 spent \(\$4\.20\)/);

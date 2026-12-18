@@ -740,7 +740,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     };
   });
   // Goal changes and session tree moves refresh the panel; mode switches call updateWidget directly.
-  pi.events?.on(PROGRESS_CHANGED, () => updateWidget());
+  const stopPanelRefresh = pi.events?.on(PROGRESS_CHANGED, () => updateWidget());
   pi.on("session_tree", (_event, ctx) => {
     loadEvents(ctx.sessionManager.getBranch());
     updateWidget();
@@ -864,6 +864,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     dropHandoffs();
     // Open and pending review dialogs close undecided; their held reports stay on disk for the next session.
     abortReviews();
+    // SC-1: Pi keeps this module for the next session (/new, /fork, /resume): its handlers must never reach this session's ctx or pi.
+    stopPanelRefresh?.();
+    live.ctx = null;
+    live.pi = null;
     // A quit waits for the topic to close, but never long: Telegram must not hold up the exit.
     if (event.reason === "quit") await Promise.race([telegram, new Promise((resolve) => setTimeout(resolve, 8_000).unref())]);
   });
