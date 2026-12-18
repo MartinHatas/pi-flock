@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-18
+
 - Fixed: `/new`, `/fork` and `/resume` in a lead no longer log `This extension ctx is stale after session replacement or reload` from `updateWidget`. Pi keeps the extension's module for the next session, so the panel's shared `live.ctx` still held the ended session's ctx when the new session's goal refresh redrew the panel. Session shutdown now clears `live.ctx` and `live.pi` and removes flock's `pi.events` listeners (the lead panel's, a child card's and its approval pulse), whatever the reason, once the quit's wait for Telegram is over (a budget warning Telegram confirms meanwhile is still recorded in the session). A budget warning's receipt or a Telegram topic save confirmed after its session ended is dropped (`NODE_DEBUG=pi-flock` logs it), never written to the next session. The panel draws in the new session as before.
 
 ## [0.25.0] - 2026-12-17
