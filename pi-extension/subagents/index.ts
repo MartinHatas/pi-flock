@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
+import { debuglog } from "node:util";
 import { latestRecap, PROGRESS_CHANGED } from "./progress.ts";
 import { checkLines, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { answeredFrom, answerRemote } from "./remote.ts";
@@ -240,7 +241,7 @@ export const __test__ = {
   setBudgetSend: (send: typeof budgetSend) => { budgetSend = send; },
   /** MA-16: the worktrees the session's list is made of (instead of the scan). */
   setWorktrees: (list: (() => FlockWorktree[] | Promise<FlockWorktree[]>) | undefined) => { worktreesOverride = list; },
-  liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot };
+  liveChildCwds, telegramRemote: () => telegramRemote, miniAppSnapshot: () => miniAppSnapshot, topicHost };
 
 /** Fallback peek for tmux without display-popup: the captured screen in a pi overlay, any key closes. */
 function peekOverlay(ctx: ExtensionContext, name: string, lines: string[]): Promise<void> {
@@ -334,6 +335,13 @@ const effectiveBudget = (change: BudgetChange): Budget => {
 const usd = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const budgetText = (budget: Budget) => `daily ${budget.daily ? usd(budget.daily) : "none"}, weekly ${budget.weekly ? usd(budget.weekly) : "none"}`;
 let budgetCache: { session: string; change: BudgetChange } | undefined;
+/** `NODE_DEBUG=pi-flock`. */
+const debug = debuglog("pi-flock");
+/** rv-69: an entry for the session `writer` (its `live.pi`, read when the work started) belongs to; dropped once that session ended or another started. */
+const appendOwn = (writer: ExtensionAPI | null, type: string, data: unknown) => {
+  if (writer && live.pi === writer) writer.appendEntry(type, data);
+  else debug("%s entry dropped: its session ended", type);
+};
 const BUDGET_ALERT_ENTRY = "flock-budget-alert";
 /** The budget's warnings of this session (what was sent is kept in the session: a reload doesn't ring again). */
 let budgetAlerts: { session: string; alerts: BudgetAlerts } | undefined;
@@ -363,10 +371,12 @@ function checkBudget(ctx: ExtensionContext): Promise<void> {
   const now = Date.now();
   const cost = costFor(ctx, now);
   const title = topicTitle(readGoal(ctx)?.ticket, ctx.cwd ?? process.cwd());
+  // rv-69: a receipt confirmed after this session ended (or another started) is dropped.
+  const writer = live.pi;
   return ringBudget(budgetAlerts.alerts, cost, periodStarts(now, cost.tz), {
     text: (alert) => alertText(alert, title),
     send: (text) => budgetSend(text),
-    persist: (key) => live.pi?.appendEntry(BUDGET_ALERT_ENTRY, { v: 1, session: sessionId, key }),
+    persist: (key) => appendOwn(writer, BUDGET_ALERT_ENTRY, { v: 1, session: sessionId, key }),
     notice: (text, key) => {
       if (budgetNoticed.has(`${sessionId}|${key}`)) return;
       budgetNoticed.add(`${sessionId}|${key}`);
@@ -485,6 +495,8 @@ let miniAppItems: { choices(ref: string): string[] | undefined; settled(ref: str
 /** TG-3: a lead session's side of its Telegram topic: name, card, end summary, and its state in `flock-telegram` entries. */
 function topicHost(ctx: ExtensionContext): TopicHost {
   const sessionId = ctx.sessionManager.getSessionId?.() ?? `pid-${process.pid}`;
+  // rv-69: the topic's state is this session's: a save after it ended (a late card or pin) is dropped.
+  const writer = live.pi;
   return {
     sessionId,
     cwd: ctx.cwd ?? process.cwd(),
@@ -496,7 +508,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
       return `🏁 session ended · ${Math.max(0, registryNames(ctx).length - open)} children closed · ${open} open · ${unreadChildren().length} unread · ${goal ? `goal ${goal.status}` : "no goal"}`;
     },
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
-    save: (state) => live.pi?.appendEntry(TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
+    save: (state) => appendOwn(writer, TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
     snapshot: (secrets) => miniAppSnapshot?.(ctx, secrets),
     notify: () => notifySettings(ctx),
     // TG-7 M3: a diff, report or timeline for the Mini App, from this session's own records only.
@@ -848,28 +860,32 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Clean up on session shutdown
   pi.on("session_shutdown", async (event, _ctx) => {
-    stopWidgetRefresh();
-    stopStatusRefresh();
-    // TG-2: the pair attempt and this session's Telegram poller; the lock goes, another lead takes over.
-    // TG-3: a quit also closes this session's topic (its summary and card are read now, before the state below goes).
-    const telegram = stopTelegram(event.reason);
-    const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
-    const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
-    if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
-    moduleAbort?.abort(reason);
-    for (const [_id, agent] of runningSubagents) {
-      agent.abortController?.abort(reason);
+    try {
+      stopWidgetRefresh();
+      stopStatusRefresh();
+      // TG-2: the pair attempt and this session's Telegram poller; the lock goes, another lead takes over.
+      // TG-3: a quit also closes this session's topic (its summary and card are read now, before the state below goes).
+      const telegram = stopTelegram(event.reason);
+      const moduleAbort = (globalThis as any)[POLL_ABORT_KEY] as AbortController | undefined;
+      const reason = event.reason === "reload" ? undefined : CLOSE_ON_SHUTDOWN;
+      if (reason && !process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) unmarkLeadPane(process.env.TMUX_PANE);
+      moduleAbort?.abort(reason);
+      for (const [_id, agent] of runningSubagents) {
+        agent.abortController?.abort(reason);
+      }
+      runningSubagents.clear();
+      dropHandoffs();
+      // Open and pending review dialogs close undecided; their held reports stay on disk for the next session.
+      abortReviews();
+      // A quit waits for the topic to close, but never long: Telegram must not hold up the exit.
+      if (event.reason === "quit") await Promise.race([telegram, new Promise((resolve) => setTimeout(resolve, 8_000).unref())]);
+    } finally {
+      // SC-1: Pi keeps this module for the next session (/new, /fork, /resume): its handlers must never reach this
+      // session's ctx or pi. rv-69: only after the quit's wait, so receipts Telegram confirms meanwhile are still written.
+      stopPanelRefresh?.();
+      live.ctx = null;
+      live.pi = null;
     }
-    runningSubagents.clear();
-    dropHandoffs();
-    // Open and pending review dialogs close undecided; their held reports stay on disk for the next session.
-    abortReviews();
-    // SC-1: Pi keeps this module for the next session (/new, /fork, /resume): its handlers must never reach this session's ctx or pi.
-    stopPanelRefresh?.();
-    live.ctx = null;
-    live.pi = null;
-    // A quit waits for the topic to close, but never long: Telegram must not hold up the exit.
-    if (event.reason === "quit") await Promise.race([telegram, new Promise((resolve) => setTimeout(resolve, 8_000).unref())]);
   });
 
   // The lead asks the user in flock's question dialog, flock mode on or off; children have ask_question.
