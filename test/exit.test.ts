@@ -78,6 +78,8 @@ describe("module side effects (A2-27)", () => {
       const ui = new Proxy({}, { get: () => noop });
       runningSubagents.set("api", { id: "api", name: "api", task: "t", surface: "%9", startTime: Date.now(), sessionFile: process.env.PI_SUBAGENT_SESSION + ".lead", statusState: createStatusState({ startTimeMs: Date.now() }) });
       live.ctx = { hasUI: true, ui, isIdle: () => true, sessionManager: { getEntries: noop } };
+      // SC-2: the status timer runs only for the current session's pi.
+      live.pi = pi;
       startWidgetRefresh();
       startStatusRefresh(pi);
       child.default(pi);

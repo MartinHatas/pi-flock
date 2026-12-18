@@ -68,6 +68,7 @@ import {
   CLOSE_ON_SHUTDOWN,
   live,
   observeRunningSubagent,
+  ownsSession,
   POLL_ABORT_KEY,
   runningSubagents,
   onWidgetRefresh,
@@ -447,6 +448,15 @@ const telegramDeps = (ctx: ExtensionContext): TelegramDeps => ({
 });
 /** TG-5: set by the extension (it needs its dashboard host): what the topic's input may do. */
 let telegramRemote: ((ctx: ExtensionContext) => RemoteActions) | undefined;
+/**
+ * SC-2: what the topic's input may do, only while `writer`'s session is the current one: an action from an ended
+ * session's poller is refused at its entry (its ctx and UI are never read, nothing is written), as an error. `audit`
+ * reads no ctx and drops its own late event (recordEvent's writer), so the refusal's audit never throws.
+ */
+const ownedRemote = (writer: ExtensionAPI, actions: RemoteActions): RemoteActions => Object.fromEntries(Object.entries(actions).map(([name, action]) => [name, name === "audit" ? action : (...args: unknown[]) => {
+  if (!ownsSession(writer, `remote ${name}`)) throw new Error("its lead session ended");
+  return (action as (...args: unknown[]) => unknown)(...args);
+}])) as RemoteActions;
 /** TG-7: set by the extension (it holds the lead's switches): this session's Mini App snapshot. */
 /** rv-49: the app's close found the pane moved on since its check (tmux's own condition refused the kill). */
 const MOVED = "moved";
@@ -1867,7 +1877,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // Autoclose goes through dashboard `c`'s close, so the close note is the same.
   setAutoCloser((agent) => { if (live.ctx) flockHost.close(live.ctx, agent.name); });
   // TG-5: what the session's Telegram topic can do: the same paths as the TUI (dashboard sends, dialogs, Esc).
-  telegramRemote = (ctx) => ({
+  telegramRemote = (ctx) => ownedRemote(pi, {
     // A user message like one typed in the TUI: a turn when idle, a steer while the lead works (no prefix: the channel
     // doesn't change what the user means, and the lead's reply reaches the phone anyway).
     steer: (text, via) => {

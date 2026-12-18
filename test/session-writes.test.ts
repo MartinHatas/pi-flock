@@ -1,19 +1,23 @@
 // SC-2: every write flock makes into a lead's Pi session goes to the session the work started in. Pi keeps the extension's
 // module for the next session (/new, /fork, /resume), so the shared `live.pi` is another session's by the time late work
 // ends: such a write is dropped and logged under NODE_DEBUG=pi-flock, never written to the next session, never thrown.
-import { createMockExtensionApi, settle } from "./helpers.ts";
+import { createMockExtensionApi, queuedInbox, setEnv, settle, until } from "./helpers.ts";
 import { child, fixture, repo, report } from "./review-fixtures.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { format } from "node:util";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { askLeadFor, closeNote, deliverPendingReport, sendFinal, userClosedNote } from "../pi-extension/subagents/orders.ts";
 import { queueReport } from "../pi-extension/subagents/reports.ts";
-import { registerName } from "../pi-extension/subagents/session.ts";
-import { dropLog, live, runningSubagents } from "../pi-extension/subagents/state.ts";
+import { registerName, writeSubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { dropLog, live, runningSubagents, STATUS_INTERVAL_KEY } from "../pi-extension/subagents/state.ts";
+import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
+import { createStatusState } from "../pi-extension/subagents/status.ts";
+import { resumeSubagent } from "../pi-extension/subagents/launch.ts";
+import { reportWhenDone, startStatusRefresh, stopStatusRefresh } from "../pi-extension/subagents/watch.ts";
 import { reviewGate, reviewNow } from "../pi-extension/subagents/review.ts";
 import { flockEvents, hasUnread, loadEvents, recordEvent } from "../pi-extension/subagents/events.ts";
 
@@ -58,20 +62,21 @@ afterEach(() => {
 describe("SC-2 events: a Telegram input A's poller hands over after the switch", () => {
   const audit = { surface: "telegram" as const, action: "order", target: "api", userId: 1, result: "done" as const };
 
-  it("started in A, finished in B: no flock_event or flock_seen in B, nothing in B's feed, nothing thrown, logged", async () => {
+  it("started in A, finished in B: no flock_event or flock_seen in B, nothing in B's feed, the audit throws nothing, logged", async () => {
     const a = session("sc2-ev-a");
     const remote = testApi.telegramRemote()(a.lead.ctx);
     const b = await switchTo(a, "new", "sc2-ev-b");
     recordEvent({ kind: "report", level: "info", child: "api", text: "api ✓ reported done" });
     const feed = flockEvents().length;
     remote.audit(audit);
-    remote.seen({ child: "api" });
+    // rv-70: an action is refused at its entry, as an error the consumer audits (its audit, above, drops quietly).
+    assert.throws(() => remote.seen({ child: "api" }), /^Error: its lead session ended$/);
     assert.deepEqual(b.of("flock_event").length, 1, "only B's own event");
     assert.deepEqual(b.of("flock_seen"), []);
     assert.equal(flockEvents().length, feed, "B's feed (and Telegram topic) never hears it");
     assert.equal(hasUnread("api"), true, "B's unread mark stays");
     assert.deepEqual(a.of("flock_event"), [], "A has ended: nothing written there either");
-    assert.deepEqual(drops, ["flock_event entry dropped: its session ended", "flock_seen entry dropped: its session ended"]);
+    assert.deepEqual(drops, ["flock_event entry dropped: its session ended", "remote seen dropped: its session ended"]);
     await b.shutdown("quit");
   });
 
@@ -229,5 +234,152 @@ describe("SC-2: the drop log", () => {
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, NODE_DEBUG: "pi-flock" }, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stderr, /^PI-FLOCK \d+: flock_event entry dropped: its session ended$/m);
+  });
+});
+
+// ── rv-70 ──
+
+/** Pi's message for an ended session's API and ctx (loader.js assertActive, runner.invalidate). */
+const STALE = "This extension ctx is stale after session replacement or reload.";
+/** Pi invalidated `s`: its API throws on every write, as Pi's does; returns how many writes it refused. */
+function invalidate(s: Session) {
+  let refused = 0;
+  for (const key of ["sendMessage", "sendUserMessage", "appendEntry"]) s.api[key] = () => { refused++; throw new Error(STALE); };
+  return () => refused;
+}
+const statusTimer = () => (globalThis as any)[STATUS_INTERVAL_KEY];
+/** A non-interactive child stalled for 2 minutes: the status timer's next tick steers about it. */
+const stalled = (name: string) => {
+  const now = Date.now();
+  return child(name, fixture.root, undefined, { interactive: false, statusState: { ...createStatusState({ startTimeMs: now - 120_000 }), firstObservationAtMs: now - 120_000 } });
+};
+/** Every file of `sessionFile`'s child (inbox, archive, reports, orders, loadout), with its bytes. */
+function childFiles(sessionFile: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const walk = (path: string) => {
+    if (statSync(path).isDirectory()) for (const name of readdirSync(path)) walk(join(path, name));
+    else files[path] = readFileSync(path, "utf8");
+  };
+  for (const name of readdirSync(dirname(sessionFile))) if (name.startsWith(`${sessionFile.slice(dirname(sessionFile).length + 1)}`)) walk(join(dirname(sessionFile), name));
+  return files;
+}
+
+describe("rv-70: timers, remote actions and completions of an ended session", () => {
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown) => void uncaught.push(error);
+  let restoreEnv = () => {};
+  beforeEach(() => {
+    uncaught.length = 0;
+    process.on("uncaughtException", onUncaught);
+  });
+  afterEach(() => {
+    process.off("uncaughtException", onUncaught);
+    stopStatusRefresh();
+    runningSubagents.clear();
+    restoreEnv();
+    restoreEnv = () => {};
+  });
+
+  it("a due reminder on a timer whose session ended: nothing thrown or sent, the timer stops", async () => {
+    // The child's pane says `reported` with order 1 open for an hour: its idle-order reminder is due at the next tick.
+    restoreEnv = setEnv({ TMUX: "/tmp/flock-fake,1,0", TMUX_PANE: "%1" });
+    fixture.tmux.write(() => `case "$*" in *@pi-child-phase*) echo "%42 reported";; esac`);
+    const a = session("rv70-rem-a");
+    const api = child("api", fixture.root, undefined, { surface: "%42", reminders: new Map([["order:wo-1", { since: 0, fired: false }]]) });
+    runningSubagents.set("api", api);
+    startStatusRefresh(a.api);
+    assert.ok(statusTimer(), "A's timer runs");
+    // A's timer outlived its session (started during the quit's wait): A ended, Pi invalidated it.
+    const refused = invalidate(a);
+    live.pi = null;
+    await until(() => !statusTimer(), "the timer stops itself", 5_000);
+    assert.equal(refused(), 0, "nothing sent through A's invalidated API");
+    assert.deepEqual(uncaught, []);
+    assert.ok(drops.includes("status refresh tick dropped: its session ended"), drops.join("\n"));
+  });
+
+  it("a status send that throws (Pi's assertActive) is caught and logged, and the timer stops", async () => {
+    const a = session("rv70-throw-a");
+    runningSubagents.set("web", stalled("web"));
+    const refused = invalidate(a);
+    startStatusRefresh(a.api);
+    await until(() => !statusTimer(), "the timer stops", 5_000);
+    assert.equal(refused(), 1, "the steer was tried once");
+    assert.deepEqual(uncaught, []);
+    assert.ok(drops.includes("status refresh stopped: its tick threw"), drops.join("\n"));
+    await a.shutdown("quit");
+  });
+
+  it("a reopen that ends after A's shutdown: no A timer or watcher; B's status refresh starts and steers; nothing uncaught", async () => {
+    restoreEnv = setEnv({ TMUX: "/tmp/flock-fake,1,0", PI_SUBAGENT_SHELL_READY_DELAY_MS: "300" });
+    fixture.tmux.write(() => `case "$*" in *split-window*) echo "%42";; *display-message*|*capture-pane*) exit 1;; esac`);
+    const a = session("rv70-reopen-a");
+    a.lead.ctx.hasUI = true;
+    const cwd = join(fixture.root, "repo-api");
+    mkdirSync(cwd, { recursive: true });
+    const sessionFile = join(fixture.root, "api-closed.jsonl");
+    writeFileSync(sessionFile, `${JSON.stringify({ type: "session", id: "sid-api" })}\n`);
+    writeSubagentLoadout(sessionFile, { agent: null, toolAllowlist: null, model: null, thinking: null, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd } as any);
+    registerName(a.registryDir, "api", { sessionFile, sessionId: "sid-api", lastOrder: 1, tmuxSocket: join(fixture.root, "tmux.sock") });
+    // The reopen waits for the new pane's shell; meanwhile the user starts a new session.
+    const reopening = resumeSubagent(a.api, a.lead.ctx, "api", { message: "Goal: again", autoSpawn: true }, undefined);
+    await a.shutdown("new");
+    const refused = invalidate(a);
+    const b = session("rv70-reopen-b");
+    const reopened = await reopening;
+    assert.equal((reopened.details as any).status, "started", "its pane opened (A's next start reconnects it)");
+    assert.equal(statusTimer(), null, "no timer for A");
+    assert.deepEqual([...runningSubagents.values()].map((item) => item.name), [], "not watched in B");
+    // B's own child: B's status refresh starts and steers in B.
+    runningSubagents.set("web", stalled("web"));
+    startStatusRefresh(b.api);
+    await until(() => b.of("subagent_status").length === 1, "B's status steer", 5_000);
+    assert.equal(refused(), 0, "nothing through A's API");
+    assert.deepEqual(uncaught, []);
+    assert.ok(drops.includes("status refresh dropped: its session ended"), drops.join("\n"));
+    assert.ok(drops.includes("api's watcher dropped: its session ended"), drops.join("\n"));
+    await b.shutdown("quit");
+  });
+
+  it("an order or answer from A's poller to a same-named child in B: refused at entry, A's ctx and UI never read", async () => {
+    const a = session("rv70-remote-a");
+    const reads: string[] = [];
+    // A's ctx once Pi invalidated it: every read throws.
+    const staleCtx = new Proxy({}, { get: (_, key) => { reads.push(String(key)); throw new Error(STALE); } });
+    const remote = testApi.telegramRemote()(staleCtx);
+    const b = await switchTo(a, "new", "rv70-remote-b");
+    const api = child("api", fixture.root, undefined, { questions: new Map([["q-1", { re: "wo-1", audience: "orchestrator" }]]) });
+    runningSubagents.set("api", api);
+    assert.throws(() => remote.order("api", "Goal: x"), /^Error: its lead session ended$/);
+    assert.throws(() => remote.answer("api/q-1", { kind: "question", text: "yes" }), /^Error: its lead session ended$/);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(queuedInbox(api.sessionFile), [], "nothing sent to the child");
+    assert.ok(api.questions.has("q-1"), "its question stays open");
+    assert.deepEqual(b.lead.entries, []);
+    assert.deepEqual(drops, ["remote order dropped: its session ended", "remote answer dropped: its session ended"]);
+    await b.shutdown("quit");
+  });
+
+  it("a completion after A ended: inbox, archive and reports byte-identical; the lead that resumes A closes it once", async () => {
+    // The child's pane is gone: a watcher sees it at its first look.
+    fixture.tmux.write(() => `case "$*" in *capture-pane*|*display-message*) exit 1;; esac`);
+    const a = session("rv70-done-a");
+    const api = child("api", fixture.root);
+    registerName(a.registryDir, "api", { sessionFile: api.sessionFile, sessionId: null, lastOrder: 1, tmuxSocket: join(fixture.root, "tmux.sock") });
+    queueInboxMessage(api.sessionFile, { v: 2, id: "wo-2", kind: "order", text: "Goal: more" } as any);
+    const b = await switchTo(a, "new", "rv70-done-b");
+    const before = childFiles(api.sessionFile);
+    reportWhenDone(api, a.api); // the late reopen's watcher of A
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(childFiles(api.sessionFile), before, "nothing archived, moved or saved");
+    assert.deepEqual(b.lead.entries, []);
+    const resumed = await switchTo(b, "resume", "rv70-done-a");
+    await settle();
+    const closes = resumed.of("subagent_undelivered");
+    assert.equal(closes.length, 1, "one close, in the resumed A");
+    assert.match(closes[0].content, /wo-1 \(accepted\)/);
+    assert.match(closes[0].content, /Goal: more/);
+    assert.deepEqual(queuedInbox(api.sessionFile), [], "its inbox moved once");
+    await resumed.shutdown("quit");
   });
 });
