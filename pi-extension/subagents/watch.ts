@@ -10,6 +10,8 @@ import { recordMessage } from "./events.ts";
 import { closeNote, deliverPendingQuestion, deliverPendingReport, sendDueReminders, sendFinal, userClosedNote, type FinalMessage, type ParentMessage } from "./orders.ts";
 import {
   CLOSE_ON_SHUTDOWN,
+  dropLog,
+  ownsSession,
   getModuleAbortSignal,
   live,
   observeRunningSubagent,
@@ -63,66 +65,85 @@ export function resolveResultPresentation(
 
 /** Interval timer for status transition checks. */
 let statusInterval: ReturnType<typeof setInterval> | null = null;
+/** SC-2: the lead session the status timer works for (its `pi`). */
+let statusWriter: ExtensionAPI | null = null;
 
+/**
+ * Status transitions and reminders for `pi`'s session, once a second. SC-2: a launch that ends after its session did
+ * starts none; a timer of an ended session gives way to the current one's, and stops itself at its next tick without
+ * sending. Nothing a tick throws escapes: it is logged (`NODE_DEBUG=pi-flock`) and the timer stops.
+ */
 export function startStatusRefresh(pi: ExtensionAPI) {
-  if (!statusConfig.enabled || statusInterval) return;
-
-  statusInterval = setInterval(() => {
-    if (runningSubagents.size === 0) {
-      if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
-      return;
-    }
-
-    const transitionLines: string[] = [];
-    const transitioned = new Set<string>();
-    const now = Date.now();
-    let shouldRefreshWidget = false;
-
-    for (const running of runningSubagents.values()) {
-      observeRunningSubagent(running, now);
-      const { nextState, snapshot, transition } = advanceStatusState(running.statusState, now);
-      if (nextState.currentKind !== running.statusState.currentKind) {
-        shouldRefreshWidget = true;
-      }
-      running.statusState = nextState;
-
-      // Interactive subagents (long-running, user-driven) intentionally don't
-      // wake the parent session on stalled/recovered transitions — the user is
-      // working in the subagent's pane, and a steer message here would burn an
-      // orchestrator turn on a no-op "still waiting" ping. Widget still updates.
-      if (transition && !running.interactive) {
-        transitionLines.push(formatTransitionLine(running.name, snapshot, transition));
-        transitioned.add(running.name);
-      }
-    }
-
-    if (shouldRefreshWidget) updateWidget();
-
-    if (now - lastReminderCheck >= REMINDER_CHECK_MS) {
-      lastReminderCheck = now;
-      refreshChildPhases();
-      sendDueReminders(pi, now, live.childPhases);
-    }
-
-    if (transitionLines.length > 0) {
-      const capped = capStatusLines(transitionLines, statusConfig.lineLimit);
-      const message = {
-        customType: "subagent_status",
-        content: formatStatusAggregate(transitionLines, statusConfig.lineLimit),
-        display: true,
-        details: { lines: capped.visibleLines, overflow: capped.overflow },
-      };
-      pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
-      recordMessage(message, transitioned.size === 1 ? { child: [...transitioned][0] } : {});
+  if (!statusConfig.enabled || !ownsSession(pi, "status refresh")) return;
+  if (statusInterval && statusWriter === pi) return;
+  stopStatusRefresh();
+  statusWriter = pi;
+  const timer: ReturnType<typeof setInterval> = setInterval(() => {
+    const stop = () => (statusInterval === timer ? stopStatusRefresh() : clearInterval(timer));
+    if (!ownsSession(pi, "status refresh tick")) return stop();
+    try {
+      statusTick(pi, stop);
+    } catch {
+      dropLog.write("status refresh stopped: its tick threw");
+      stop();
     }
   }, 1000);
+  statusInterval = timer;
   statusInterval.unref?.(); // Pi's TUI keeps the process alive; a script or test that never stops it still exits.
 
   (globalThis as any)[STATUS_INTERVAL_KEY] = statusInterval;
 }
 
+function statusTick(pi: ExtensionAPI, stop: () => void): void {
+  if (runningSubagents.size === 0) return stop();
+
+  const transitionLines: string[] = [];
+  const transitioned = new Set<string>();
+  const now = Date.now();
+  let shouldRefreshWidget = false;
+
+  for (const running of runningSubagents.values()) {
+    observeRunningSubagent(running, now);
+    const { nextState, snapshot, transition } = advanceStatusState(running.statusState, now);
+    if (nextState.currentKind !== running.statusState.currentKind) {
+      shouldRefreshWidget = true;
+    }
+    running.statusState = nextState;
+
+    // Interactive subagents (long-running, user-driven) intentionally don't
+    // wake the parent session on stalled/recovered transitions — the user is
+    // working in the subagent's pane, and a steer message here would burn an
+    // orchestrator turn on a no-op "still waiting" ping. Widget still updates.
+    if (transition && !running.interactive) {
+      transitionLines.push(formatTransitionLine(running.name, snapshot, transition));
+      transitioned.add(running.name);
+    }
+  }
+
+  if (shouldRefreshWidget) updateWidget();
+
+  if (now - lastReminderCheck >= REMINDER_CHECK_MS) {
+    lastReminderCheck = now;
+    refreshChildPhases();
+    sendDueReminders(pi, now, live.childPhases);
+  }
+
+  if (transitionLines.length > 0) {
+    const capped = capStatusLines(transitionLines, statusConfig.lineLimit);
+    const message = {
+      customType: "subagent_status",
+      content: formatStatusAggregate(transitionLines, statusConfig.lineLimit),
+      display: true,
+      details: { lines: capped.visibleLines, overflow: capped.overflow },
+    };
+    pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
+    recordMessage(message, transitioned.size === 1 ? { child: [...transitioned][0] } : {}, pi);
+  }
+}
+
 export function stopStatusRefresh(): void {
   if (statusInterval) statusInterval = stopTimer(STATUS_INTERVAL_KEY);
+  statusWriter = null;
 }
 
 const REMINDER_CHECK_MS = 10_000;
@@ -276,19 +297,30 @@ function withLeftBehind(running: RunningSubagent, final: ParentMessage): ParentM
  * Watch a child until it exits and send its completionMessage. Spawn, reopen
  * and reconnect all go through here.
  * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
+ * `writer` (SC-2): the lead session watching it (its `pi`); what it sends goes there, or nowhere once that session ended.
  */
-export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+export function reportWhenDone(running: RunningSubagent, writer: ExtensionAPI, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+  // SC-2: launched after its session ended (a late reopen or spawn): not watched here, nothing closed or sent. Its pane is
+  // labelled with that session, whose next start reconnects it, or finds it ended and closes it (A2-6).
+  if (!ownsSession(writer, `${running.name}'s watcher`)) {
+    if (runningSubagents.get(running.id) === running) runningSubagents.delete(running.id);
+    return;
+  }
+  running.writer = writer;
   running.abortController ??= new AbortController();
   watchSubagent(running, running.abortController.signal, opts.fromEntry)
     .then((raw) => {
       // Parent shutdown/reload: this session's pi handle is stale and the
       // child may live on (persistent panes). Report nothing.
       if (raw.error === "cancelled") return;
+      // SC-2: its session ended meanwhile: no close here (inbox, orders, `.reports/` as they are); that session's next start does it.
+      if (!ownsSession(writer, `${running.name}'s completion`)) return;
       updateWidget();
       const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
-      sendFinal(running.sessionFile, final);
+      sendFinal(running.sessionFile, final, writer);
     })
     .catch((err) => {
+      if (!ownsSession(writer, `${running.name}'s completion`)) return;
       updateWidget();
       sendFinal(running.sessionFile, {
         message: {
@@ -298,6 +330,6 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
           details: { name: running.name, task: running.task, error: err?.message },
         },
         options: { triggerTurn: true, deliverAs: "steer" },
-      });
+      }, writer);
     });
 }

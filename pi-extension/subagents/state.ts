@@ -6,6 +6,7 @@ import type { SessionStats } from "./session.ts";
 import { readChildPhases } from "./tmux.ts";
 import { loadStatusConfig, observeStatus, type SubagentStatusState } from "./status.ts";
 import { readSubagentActivityFile, type ActivityReadResult, type SubagentActivityState } from "./activity.ts";
+import { debuglog } from "node:util";
 
 export const WIDGET_INTERVAL_KEY = Symbol.for("pi-subagents/widget-interval");
 export const STATUS_INTERVAL_KEY = Symbol.for("pi-subagents/status-interval");
@@ -144,6 +145,8 @@ export interface RunningSubagent {
   /** Latest `ac-recap` read from the child's session file (refreshed every 10s). */
   recapCursor?: RecapCursor;
   recapCheckedAt?: number;
+  /** SC-2: the lead session this child's work belongs to (its `pi`, set when it is watched: reportWhenDone); see childWriter. */
+  writer?: ExtensionAPI | null;
 }
 
 /** What a gate-launched reviewer reviews: review id, the writing child, its order and the reviewed commit. */
@@ -180,6 +183,32 @@ export const live = {
   /** Latest `@pi-child-phase` per pane id, refreshed once per slow widget tick. */
   childPhases: new Map<string, string>(),
 };
+
+/** SC-2: a write whose session ended is logged here (`NODE_DEBUG=pi-flock`); tests listen by replacing `write`. */
+export const dropLog = { write: debuglog("pi-flock") as (format: string, ...args: unknown[]) => void };
+
+/**
+ * rv-69/SC-2: `writer` is the session some work belongs to (its `pi`, taken when the work started). Pi keeps this module
+ * for the next session (/new, /fork, /resume), so `live.pi` may be another session's by the time the work ends: only
+ * while `writer` is still the current session does the work write; else it is dropped and logged, never sent to the next.
+ */
+export function ownsSession(writer: ExtensionAPI | null | undefined, what: string): boolean {
+  if (writer && live.pi === writer) return true;
+  dropLog.write("%s dropped: its session ended", what);
+  return false;
+}
+/** An entry for `writer`'s session (rv-69). */
+export const appendOwn = (writer: ExtensionAPI | null | undefined, type: string, data: unknown) => {
+  if (ownsSession(writer, `${type} entry`)) writer!.appendEntry(type, data);
+};
+/** A message for `writer`'s session; false when dropped. */
+export function sendOwn(writer: ExtensionAPI | null | undefined, message: Parameters<ExtensionAPI["sendMessage"]>[0], options?: Parameters<ExtensionAPI["sendMessage"]>[1]): boolean {
+  if (!ownsSession(writer, `${message.customType} message`)) return false;
+  writer!.sendMessage(message, options);
+  return true;
+}
+/** The session `running`'s work belongs to: its writer; one never watched (a lead-start reconcile, a test) is the current one. */
+export const childWriter = (running: Pick<RunningSubagent, "writer">) => (running.writer === undefined ? live.pi : running.writer);
 
 /** Panel refresh hook: index.ts installs the panel's updateWidget, so modules below the panel can refresh it. */
 let widgetRefresh = () => {};
