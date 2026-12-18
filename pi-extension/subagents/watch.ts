@@ -272,6 +272,10 @@ function withLeftBehind(running: RunningSubagent, final: ParentMessage): ParentM
   return { ...final, message: { ...final.message, content: `${final.message.content}\n\n${leftBehind.join("\n")}`, details: { ...final.message.details, leftBehind } } };
 }
 
+/** WT-1: hears each child that closed (after its close note; not on the lead's own shutdown or reload). index.ts: auto-prune. */
+let childClosed: ((running: RunningSubagent) => void) | undefined;
+export const onChildClosed = (listener: ((running: RunningSubagent) => void) | undefined) => void (childClosed = listener);
+
 /**
  * Watch a child until it exits and send its completionMessage. Spawn, reopen
  * and reconnect all go through here.
@@ -287,6 +291,7 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
       updateWidget();
       const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
       sendFinal(running.sessionFile, final);
+      try { childClosed?.(running); } catch {} // A listener's failure is its own.
     })
     .catch((err) => {
       updateWidget();

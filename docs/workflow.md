@@ -143,6 +143,25 @@ A child is ready to close when its card shows `✓ READY TO CLOSE` or its panel 
   Only the child the worktree was made for names it. A reviewer or a spawn given the worktree's path as `cwd` doesn't, nor does a child launched before the review gate (no recorded `base`).
 - **`/fl worktrees`** (dashboard `w`, the [Worktrees tab](ui.md#worktrees-tab)) lists the flock worktrees of every repository this session's children used. Each line reads `✓ prune` or `• keep` with its branch, `merged into <branch>` or not, `clean` or why not (`uncommitted changes`, `ignored files`, `node_modules is not a symlink`), and `child running` or `no child running` (any flock child pane on the tmux server counts). `p` and one confirmation (`Prune 2 merged, clean worktrees?`) remove each merged, clean, idle one, or `Enter` the selected one (on a `• keep` line it says why it stays): its `node_modules` link, then `git worktree remove` and `git branch -d`. It never uses `--force` or `-D` and re-checks each worktree right before removing it. Clean means `git status --porcelain --ignored` lists only a `node_modules` symlink, because `git worktree remove` deletes ignored files. A flock worktree switched to another branch reads `• keep … · not flock's (branch changed)` and is never pruned. What counts as a flock worktree: [delivery.md](delivery.md#worktrees).
 
+### Auto-prune (WT-1)
+
+With `"flock": { "worktrees": { "autoPrune": true } }` in [config.json](reference.md#config-file) (off by default), the prune above runs by itself, through the same checks:
+
+- **When a child closes**, on the worktree it was created for (not one it only borrowed).
+- **Once at lead start**, over the flock worktrees of the lead's repository, in the background: the session starts without waiting, and a shutdown stops the sweep.
+
+A branch counts as merged, here and in `/fl worktrees`, on one of three signals; the tab names a non-ancestry one (`merged into main (mr-merged) · clean`):
+
+| Signal | Holds when |
+| --- | --- |
+| `ancestor` | The branch's tip is in the main checkout's `HEAD` (as before). |
+| `upstream-gone+squash` | One `git fetch --prune --all` per repository per sweep found the branch's upstream gone, that upstream was at exactly the local tip before the fetch, and `HEAD` already holds the branch's changes (`git commit-tree <tip>^{tree} -p <merge-base>`, then `git cherry HEAD <that commit>` prints a single `-` line). |
+| `mr-merged` | For a GitLab remote `glab mr list --source-branch <b> --merged -F json`, for a GitHub one `gh pr list --head <b> --state merged --json headRefOid`, lists a merged MR/PR whose head commit is the local tip. |
+
+Anything less keeps the worktree: an upstream deleted without a merge (a closed MR), commits made after the push or after the merge, an upstream already gone before the sweep's fetch, a fetch or CLI that fails, times out (10 s, its whole process group killed) or isn't installed, a host neither CLI serves. No remote branch is ever deleted. An `ancestor` branch goes with `git branch -d`; a squash or MR one, which `-d` refuses, with `git update-ref -d refs/heads/<b> <tip>`, which deletes it only while it still points at the tip the merge was confirmed for, plus its `branch.<b>` config. The tip is in the receipt: `git branch <b> <tip>` restores it until Git's garbage collection.
+
+A sweep that pruned something writes one Feed line, `🧹 auto-pruned 2 worktrees: …/a (mr-merged), …/b (ancestor)`, whose detail lists each removed worktree with its signal and tip and each kept one with why; a sweep that pruned nothing writes none. A manual prune and the sweep never both remove one worktree: each re-checks and removes it in one synchronous step, and the second finds it gone.
+
 ## Reload, resume and reopen
 
 - **Reload or resume the lead** in the same tmux window and it reconnects to every live child pane it started. Reload never kills panes. Reports queued meanwhile arrive on reconnect. A child that closed while the lead was away gets its queued reports and questions delivered at start, then one close note for its open orders and unread inbox.

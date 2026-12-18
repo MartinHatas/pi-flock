@@ -34,7 +34,7 @@ export function worktreeRows(list: readonly FlockWorktree[], scope: string, owne
     const child = owners.find((owner) => inside(owner.cwd, worktree.path))?.name;
     return {
       key: worktreeKey(worktree.path, worktree.branch, scope), repo: basename(worktree.root), path: `…/${basename(worktree.path)}`, branch: worktree.branch,
-      ...(child ? { child } : {}), merged: worktree.merged, clean: !worktree.dirty, prunable: !reason, ...(reason ? { reason } : {}),
+      ...(child ? { child } : {}), merged: worktree.merged, ...(worktree.signal ? { signal: worktree.signal } : {}), clean: !worktree.dirty, prunable: !reason, ...(reason ? { reason } : {}),
     };
   });
 }
@@ -115,7 +115,8 @@ export async function pruneConfirmed(keys: readonly string[], scan: () => Promis
       kept = String((error as Error).message ?? error).slice(0, 160);
     }
     if (kept) skipped.push({ key, name, reason: kept });
-    else removed.push({ key, name });
+    // The prune deleted exactly this tip for this signal (it refuses when either moved since the scan).
+    else removed.push({ key, name, ...(worktree.signal && worktree.tip ? { signal: worktree.signal, tip: worktree.tip } : {}) });
   }
   return { receipt: { removed, skipped } };
 }

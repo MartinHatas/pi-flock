@@ -46,6 +46,8 @@ export interface StatusConfig {
   childBashTimeoutSec: number;
   /** CX-1: `flock.defaults.childCompactAtTokens`: a reused child over this many context tokens compacts after its report; 0 is off. */
   childCompactAtTokens: number;
+  /** WT-1: `flock.worktrees.autoPrune`: prune merged, clean flock worktrees when their child closes and once at lead start (off by default). */
+  worktreesAutoPrune: boolean;
   /** Why `worktrees.branchPattern` is unusable. Flock still loads; named-branch launches are refused until it is fixed. */
   branchPatternError?: string;
 }
@@ -202,9 +204,13 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   let telegramMiniAppLaunchProfiles: string[] | undefined;
   let telegramMiniAppPeek = true;
   let telegramMiniAppBudget: { daily?: number; weekly?: number } = {};
+  let worktreesAutoPrune = false;
   if (config.flock !== undefined) {
     const flock = requireObject(config.flock, source, "flock");
-    rejectUnsupportedKeys(flock, ["defaults", "telegram"], source, "flock");
+    rejectUnsupportedKeys(flock, ["defaults", "telegram", "worktrees"], source, "flock");
+    const flockWorktrees = requireObject(flock.worktrees ?? {}, source, "flock.worktrees");
+    rejectUnsupportedKeys(flockWorktrees, ["autoPrune"], source, "flock.worktrees");
+    if (flockWorktrees.autoPrune !== undefined) worktreesAutoPrune = requireBoolean(flockWorktrees.autoPrune, source, "flock.worktrees.autoPrune");
     const defaults = requireObject(flock.defaults ?? {}, source, "flock.defaults");
     rejectUnsupportedKeys(defaults, ["delegate", "autospawn", "autoclose", "review", "rounds", "transcript", "emoji", "childBashTimeoutSec", "childCompactAtTokens"], source, "flock.defaults");
     for (const key of ["delegate", "autospawn", "autoclose"] as const) {
@@ -292,6 +298,7 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
     telegramMiniAppBudget,
     childBashTimeoutSec,
     childCompactAtTokens,
+    worktreesAutoPrune,
     ...(branchPattern ? { branchPattern } : {}),
     ...(branchPatternError ? { branchPatternError } : {}),
   };

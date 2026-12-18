@@ -588,7 +588,7 @@ async function pruneWorktrees(ctx: ExtensionContext, host: FlockHost, worktrees:
   const prunable = worktrees.filter(canPrune);
   if (!prunable.length) return;
   const title = `Prune ${prunable.length} merged, clean worktree${prunable.length === 1 ? "" : "s"}?`;
-  const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d. Unmerged, dirty and running ones are kept.";
+  const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d (a squash or MR merge: git update-ref -d at the tip it was confirmed for). Unmerged, dirty and running ones are kept.";
   if (!(await ctx.ui.confirm(title, [...worktrees.map(worktreeLine), "", how].join("\n")))) return;
   const kept = prunable.flatMap((worktree) => {
     const reason = host.pruneWorktree(ctx, worktree);

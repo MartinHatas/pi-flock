@@ -1,9 +1,10 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { canonicalDir } from "./agents.ts";
+import { flair, QUACK } from "./flair.ts";
 
 function ensureWorktreesIgnored(root: string, exclude: string): void {
   const isIgnored = () => {
@@ -90,7 +91,9 @@ export function createIntentWorktree(cwd: string, name: string, opts: { branch?:
  * `dirty`: why it isn't clean (undefined when clean); `live`: a running child works in it.
  * `changed`: flock made it, but it is now on another branch than the one flock created: not flock's, never pruned.
  */
-export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: string | undefined; live: boolean; changed?: true };
+export type FlockWorktree = { path: string; branch: string; root: string; target: string; merged: boolean; dirty: string | undefined; live: boolean; changed?: true; signal?: MergeSignal; tip?: string };
+/** WT-1: why a branch counts as merged (mergeSignalG); `tip`: the branch's commit it was checked at. */
+export type MergeSignal = "ancestor" | "upstream-gone+squash" | "mr-merged";
 
 const gitOut = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -209,9 +212,141 @@ function* dirtyReasonG(path: string): GitScan<string | undefined> {
 
 function* inspectWorktreeG(root: string, target: string, path: string, branch: string, liveCwds: readonly string[]): GitScan<FlockWorktree> {
   const dirty = yield* dirtyReasonG(path);
-  const merged = yield* gitOkG(root, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
+  const { signal, tip } = yield* mergeSignalG(root, branch);
   const live = liveCwds.some((cwd) => inside(canonicalDir(cwd), path));
-  return { path, branch, root, target, merged, dirty, live };
+  return { path, branch, root, target, merged: !!signal, dirty, live, ...(signal ? { signal } : {}), ...(tip ? { tip } : {}) };
+}
+
+// ── WT-1: merged detection, one function for the manual prune and the auto-prune. The network (a fetch, glab/gh) runs
+// only in probeRemote, async and bounded; what it learns is kept per branch tip, and the scan reads it from there. ──
+type RemoteEvidence = { goneAfterPush?: true; mrMerged?: true };
+// shortcut: never trimmed (a few bytes per probed branch tip, this process only); bound it if a lead ever probes thousands.
+const remoteEvidence = new Map<string, RemoteEvidence>();
+const evidenceKey = (root: string, branch: string, tip: string) => `${root}\0${branch}\0${tip}`;
+const addEvidence = (root: string, branch: string, tip: string, add: RemoteEvidence) => {
+  const key = evidenceKey(root, branch, tip);
+  remoteEvidence.set(key, { ...remoteEvidence.get(key), ...add });
+};
+
+/**
+ * Whether `branch` is merged into the main checkout's HEAD, and why: `ancestor` (its tip is in HEAD);
+ * `upstream-gone+squash` (its upstream was at this very tip until a fetch --prune found it gone, and HEAD already
+ * holds its changes: the commit-tree + git cherry squash check); `mr-merged` (a merged MR/PR's head is this tip).
+ * Any failure or doubt: no signal (not merged).
+ */
+function* mergeSignalG(root: string, branch: string): GitScan<{ signal?: MergeSignal; tip?: string }> {
+  let tip: string;
+  try { tip = yield* gitOutG(root, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`); } catch { return {}; }
+  if (yield* gitOkG(root, "merge-base", "--is-ancestor", tip, "HEAD")) return { signal: "ancestor", tip };
+  const seen = remoteEvidence.get(evidenceKey(root, branch, tip));
+  if (seen?.mrMerged) return { signal: "mr-merged", tip };
+  if (seen?.goneAfterPush && (yield* squashMergedG(root, tip))) return { signal: "upstream-gone+squash", tip };
+  return { tip };
+}
+
+/** HEAD holds the changes of `tip` (a squash merge): one commit of tip's tree on their merge base, and git cherry calls it applied (`-`). */
+function* squashMergedG(root: string, tip: string): GitScan<boolean> {
+  try {
+    const base = yield* gitOutG(root, "merge-base", "HEAD", tip);
+    // A throwaway object (gc removes it); the identity only makes commit-tree work without the user's config.
+    const probe = yield* gitOutG(root, "-c", "user.name=pi-flock", "-c", "user.email=pi-flock@localhost", "commit-tree", `${tip}^{tree}`, "-p", base, "-m", "_");
+    const lines = (yield* gitOutG(root, "cherry", "HEAD", probe)).split("\n").filter(Boolean);
+    return lines.length === 1 && lines[0].startsWith("-");
+  } catch {
+    return false;
+  }
+}
+
+/** WT-1: how long one network call (fetch, glab, gh) of a probe may take. */
+export const REMOTE_PROBE_TIMEOUT_MS = 10_000;
+const NO_PROMPTS = { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", NO_PROMPT: "1" };
+/**
+ * One command, killed with its whole process group at `timeoutMs` or on `signal` (an ssh under git fetch, or a shell's
+ * child, would otherwise keep the pipes and the wait open). Rejects on any failure; never prompts.
+ */
+function runBounded(cmd: string, args: string[], cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("aborted"));
+    // Its own process group (execFile ignores `detached`), so the kill reaches its children too.
+    const child = spawn(cmd, args, { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...NO_PROMPTS } });
+    let out = "";
+    const done = (error?: Error) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      if (error) reject(error);
+      else resolve(out);
+    };
+    function stop() {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+      done(new Error("timed out or aborted"));
+    }
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+      out += chunk;
+      if (out.length > 16 * 1024 * 1024) stop();
+    });
+    child.on("error", done);
+    child.on("close", (code) => done(code === 0 ? undefined : new Error(`${cmd} exited with ${code}`)));
+  });
+}
+
+/** The CLI that knows the remote's host: glab for a GitLab host, gh for a GitHub one, else none. */
+function reviewCli(url: string): "glab" | "gh" | undefined {
+  const host = (url.match(/^[a-z+]+:\/\/(?:[^@/]*@)?([^/:]+)/i) ?? url.match(/^(?:[^@/]*@)?([^/:]+):/))?.[1]?.toLowerCase() ?? "";
+  if (host.includes("gitlab")) return "glab";
+  if (host === "github.com" || host.includes("github")) return "gh";
+}
+
+/** The merged MR/PR heads of `branch` the CLI lists; throws when it can't say (missing, auth, timeout, odd JSON). */
+async function mergedHeads(cli: "glab" | "gh", root: string, branch: string, timeoutMs: number, signal?: AbortSignal): Promise<string[]> {
+  const args = cli === "glab" ? ["mr", "list", "--source-branch", branch, "--merged", "-F", "json"] : ["pr", "list", "--head", branch, "--state", "merged", "--json", "headRefOid"];
+  const list = JSON.parse(await runBounded(cli, args, root, timeoutMs, signal));
+  if (!Array.isArray(list)) throw new Error("not a list");
+  return list.map((item) => {
+    const sha = item?.[cli === "glab" ? "sha" : "headRefOid"];
+    if (typeof sha !== "string" || !sha) throw new Error("no head sha");
+    return sha;
+  });
+}
+
+/**
+ * WT-1: what the remote knows about `branches` of the repo at `root` (their tips kept as evidence for mergeSignalG):
+ * one bounded `git fetch --prune --all` (when one of them has a remote-tracking ref) and, per branch, the merged MRs
+ * via glab or gh when the remote's host matches. A failure or timeout only means no evidence: never merged by it.
+ */
+export async function probeRemote(root: string, branches: readonly string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? REMOTE_PROBE_TIMEOUT_MS;
+  const git = (...args: string[]) => runBounded("git", ["-C", root, ...args], root, timeoutMs, opts.signal);
+  const heads = async () => new Map((await git("for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:track)%00%(upstream:remotename)", "refs/heads/"))
+    .split("\n").filter(Boolean).map((line) => { const [name, tip, upstream, track, remote] = line.split("\0"); return [name, { tip, upstream, track, remote }] as const; }));
+  const remoteRefs = async () => new Map((await git("for-each-ref", "--format=%(refname)%00%(objectname)", "refs/remotes/")).split("\n").filter(Boolean).map((line) => line.split("\0") as [string, string]));
+  const before = await heads();
+  const tracked = await remoteRefs();
+  // The tip each upstream had before the fetch: gone only counts for a branch pushed exactly as it is now.
+  const pushed = new Map(branches.flatMap((branch) => {
+    const head = before.get(branch);
+    return head?.upstream && tracked.get(head.upstream) === head.tip ? [[branch, head.tip] as const] : [];
+  }));
+  if (pushed.size) {
+    try {
+      await git("fetch", "--prune", "--all", "--quiet");
+      const after = await heads();
+      for (const [branch, tip] of pushed) if (after.get(branch)?.track === "[gone]" && after.get(branch)?.tip === tip) addEvidence(root, branch, tip, { goneAfterPush: true });
+    } catch {} // No fetch: no gone evidence.
+  }
+  const urls = new Map<string, string | undefined>();
+  for (const branch of branches) {
+    const head = before.get(branch);
+    if (!head || opts.signal?.aborted) continue;
+    const remote = head.remote || "origin";
+    if (!urls.has(remote)) urls.set(remote, await git("remote", "get-url", remote).then((url) => url.trim(), () => undefined));
+    const cli = reviewCli(urls.get(remote) ?? "");
+    if (!cli) continue;
+    try {
+      if ((await mergedHeads(cli, root, branch, timeoutMs, opts.signal)).includes(head.tip)) addEvidence(root, branch, head.tip, { mrMerged: true });
+    } catch {} // Unknown: no evidence.
+  }
 }
 
 /** The branch in flock's mark of the worktree at `path` (its `.git` file names its git dir); undefined without a mark. */
@@ -268,8 +403,8 @@ export function flockWorktrees(cwds: Iterable<string>, liveCwds: readonly string
   return runScanSync(flockWorktreesG(cwds, liveCwds, within, false));
 }
 /** rv-62: the same scan, async (each git call with a timeout); `strict`: a repo git can't read fails it. */
-export function flockWorktreesAsync(cwds: Iterable<string>, liveCwds: readonly string[] = [], opts: { strict?: boolean; timeoutMs?: number } = {}): Promise<FlockWorktree[]> {
-  return runScanAsync(flockWorktreesG([...cwds], liveCwds, undefined, !!opts.strict), opts.timeoutMs);
+export function flockWorktreesAsync(cwds: Iterable<string>, liveCwds: readonly string[] = [], opts: { strict?: boolean; timeoutMs?: number; within?: string } = {}): Promise<FlockWorktree[]> {
+  return runScanAsync(flockWorktreesG([...cwds], liveCwds, opts.within && canonicalDir(opts.within), !!opts.strict), opts.timeoutMs);
 }
 
 /** Main checkout of the flock-made worktree `cwd` lies in; undefined outside one or when git can't read it. One `git worktree list`. */
@@ -301,7 +436,9 @@ export const canPrune = (worktree: FlockWorktree) => !keepReason(worktree);
 /** `merged into main · clean`: the state a cleanup depends on; a dirty one names why (`ignored files`, …). */
 export function worktreeState(worktree: FlockWorktree): string {
   if (worktree.changed) return "not flock's (branch changed)";
-  return `${worktree.merged ? "merged" : "not merged"} into ${worktree.target} · ${worktree.dirty ?? "clean"}`;
+  // WT-1: plain ancestry reads as before; a squash or MR merge names its signal.
+  const how = worktree.signal && worktree.signal !== "ancestor" ? ` (${worktree.signal})` : "";
+  return `${worktree.merged ? "merged" : "not merged"} into ${worktree.target}${how} · ${worktree.dirty ?? "clean"}`;
 }
 
 /** What a closed child leaves behind and how to remove it (UX-9). No shell command: only the prune checks what it deletes. */
@@ -312,15 +449,24 @@ export function leftBehindLines(worktree: FlockWorktree): string[] {
   ];
 }
 
+export const ALREADY_PRUNED = "already pruned";
 /**
- * Remove a merged, clean worktree of a closed child: its `node_modules` link, then `git worktree remove` and `git branch -d`
- * (never forced). The state is checked again first. Returns why it was kept, or undefined once removed.
+ * Remove a merged, clean worktree of a closed child: its `node_modules` link (the link only, never its target), then
+ * `git worktree remove` (never forced), then its branch. The state is checked again first, all synchronously, so no
+ * other prune can run between the check and the removal. The branch: `git branch -d` for an `ancestor` merge; for a
+ * squash or MR merge (which -d refuses), `git update-ref -d refs/heads/<branch> <tip>`, deleting it only while it
+ * still points at the tip the merge was confirmed for, and its `branch.<name>` config. A listed `tip`/`signal` must
+ * still hold. Returns why it was kept, or undefined once removed.
  */
 export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly string[] = []): string | undefined {
   if (worktree.changed) return keepReason(worktree);
+  // Gone since the list (the other of a manual prune and the sweep got there first): nothing to do, nothing failed.
+  if (!existsSync(worktree.path)) return ALREADY_PRUNED;
   const now = runScanSync(inspectWorktreeG(worktree.root, worktree.target, worktree.path, worktree.branch, liveCwds));
   const kept = keepReason(now);
   if (kept) return kept;
+  if (worktree.tip && now.tip !== worktree.tip) return "branch moved since the list";
+  if (worktree.signal && now.signal !== worktree.signal) return "merge state changed since the list";
   // Still on the branch flock made: a switch since the list must not get someone's own branch deleted.
   let current: string;
   try { current = gitOut(now.path, "symbolic-ref", "--quiet", "--short", "HEAD"); } catch { current = "a detached HEAD"; }
@@ -329,8 +475,71 @@ export function pruneFlockWorktree(worktree: FlockWorktree, liveCwds: readonly s
     const link = join(now.path, "node_modules");
     if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
     gitOut(now.root, "worktree", "remove", now.path);
-    gitOut(now.root, "branch", "-d", now.branch);
+    if (now.signal === "ancestor") gitOut(now.root, "branch", "-d", now.branch);
+    else {
+      gitOut(now.root, "update-ref", "-d", `refs/heads/${now.branch}`, now.tip!);
+      // Its upstream settings; none set is fine.
+      gitOk(now.root, "config", "--remove-section", `branch.${now.branch}`);
+    }
   } catch (error) {
     return String((error as { stderr?: string }).stderr || (error as Error).message).trim();
   }
+}
+
+/** WT-1: one auto-prune's outcome per worktree: removed (with the signal and the branch tip it deleted) or kept and why. */
+export type AutoPruneReceipt = {
+  removed: Array<{ path: string; branch: string; signal: MergeSignal; tip: string }>;
+  kept: Array<{ path: string; branch: string; reason: string }>;
+};
+
+/**
+ * WT-1: prune the flock worktrees of the repos of `cwds` (only the one holding `within`, if given) that are merged,
+ * clean, idle and flock's, each through `prune` (flock's checked prune). Worktrees that are clean and idle but not
+ * merged by ancestry get one probeRemote per repo first; then a fresh scan decides. One failure never stops the rest;
+ * `signal` stops it between worktrees. Never throws.
+ */
+export async function autoPruneWorktrees(cwds: readonly string[], opts: { live: () => readonly string[]; prune: (worktree: FlockWorktree) => string | undefined; within?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<AutoPruneReceipt> {
+  const receipt: AutoPruneReceipt = { removed: [], kept: [] };
+  const scan = () => flockWorktreesAsync(cwds, opts.live(), { within: opts.within });
+  let list: FlockWorktree[];
+  try {
+    list = await scan();
+    const unsure = list.filter((worktree) => !worktree.changed && !worktree.live && !worktree.dirty && !worktree.merged);
+    for (const root of new Set(unsure.map((worktree) => worktree.root))) {
+      if (opts.signal?.aborted) return receipt;
+      await probeRemote(root, unsure.filter((worktree) => worktree.root === root).map((worktree) => worktree.branch), { timeoutMs: opts.timeoutMs, signal: opts.signal }).catch(() => {});
+    }
+    // Read again after the probes: children, changes and branches may have moved meanwhile.
+    if (unsure.length) list = await scan();
+  } catch {
+    return receipt;
+  }
+  for (const worktree of list) {
+    if (opts.signal?.aborted) break;
+    let reason = keepReason(worktree);
+    if (!reason) {
+      // One prune per turn of the event loop: the lead stays responsive through a long sweep.
+      await new Promise((resolve) => setImmediate(resolve));
+      try { reason = opts.prune(worktree); } catch { reason = "prune failed"; }
+    }
+    if (reason) receipt.kept.push({ path: worktree.path, branch: worktree.branch, reason });
+    else receipt.removed.push({ path: worktree.path, branch: worktree.branch, signal: worktree.signal!, tip: worktree.tip! });
+  }
+  return receipt;
+}
+
+/** A keep reason fit for the Feed: flock's own words pass; anything else (git's error text, with its paths) doesn't. */
+const feedReason = (reason: string) => (/^(not |a child is running|already pruned|branch moved|merge state changed)/.test(reason) ? reason : "removal failed (see /fl worktrees)");
+/**
+ * WT-1: the one Feed line of an auto-prune that removed something: `🧹 auto-pruned 2 worktrees: …/a (mr-merged), …`;
+ * the detail has each worktree's receipt (signal and the deleted tip, to restore the branch) or keep reason. Basenames only.
+ */
+export function autoPruneEvent(receipt: AutoPruneReceipt) {
+  const count = receipt.removed.length;
+  const text = `auto-pruned ${count} worktree${count === 1 ? "" : "s"}: ${receipt.removed.map((item) => `…/${basename(item.path)} (${item.signal})`).join(", ")}`;
+  const detail = [
+    ...receipt.removed.map((item) => `removed …/${basename(item.path)} · ${item.branch} · ${item.signal} · tip ${item.tip} (restore: git branch ${item.branch} ${item.tip})`),
+    ...receipt.kept.map((item) => `kept …/${basename(item.path)} · ${item.branch}: ${feedReason(item.reason)}`),
+  ].join("\n");
+  return { kind: "note" as const, level: "info" as const, text: flair(`${QUACK.swept} ${text}`, text), detail };
 }

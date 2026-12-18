@@ -148,7 +148,7 @@ The lead's own sends are events too: a spawn or order (`order`), an answer, info
 
 ## Config file
 
-Copy [`config.json.example`](../config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example. `status.enabled` is required. An unknown key inside `status`, `flock`, `flock.defaults`, `flock.telegram`, `flock.telegram.miniApp`, `review` or `worktrees`, or a value of the wrong type, stops pi-flock from loading with `Invalid subagent status config in <file>: …`; only a bad `worktrees.branchPattern` regex is soft.
+Copy [`config.json.example`](../config.json.example) to `config.json` in the installed package's root. Without `config.json`, pi-flock reads the example. `status.enabled` is required. An unknown key inside `status`, `flock`, `flock.defaults`, `flock.worktrees`, `flock.telegram`, `flock.telegram.miniApp`, `review` or `worktrees`, or a value of the wrong type, stops pi-flock from loading with `Invalid subagent status config in <file>: …`; only a bad `worktrees.branchPattern` regex is soft.
 
 | Key | Default | Effect |
 | --- | --- | --- |
@@ -168,6 +168,7 @@ Copy [`config.json.example`](../config.json.example) to `config.json` in the ins
 | `flock.telegram.miniApp.peek` | `true` | MA-11: the Mini App may [Peek](miniapp.md#live-child-activity-and-peek-ma-11) at a running child's pane (its last 60 lines, redacted). `false` refuses it in Pi and hides the button. |
 | `flock.telegram.miniApp.launchProfiles` | all but `reviewer`, `oracle`, `helper`, `evidence-auditor` | MA-8: the profiles the Mini App may [ask the lead to launch](miniapp.md#launch-a-child-ma-8), such as `["repo", "worker", "scout"]`. Names that don't exist are left out. |
 | `review.maxRounds` | `1` | Older name for the round cap; `flock.defaults.rounds` wins. |
+| `flock.worktrees.autoPrune` | `false` | WT-1: prune merged, clean, idle flock worktrees by themselves: a closed child's own worktree, and the lead's repository once in the background at session start. Merged also counts squash and MR merges; see [workflow.md](workflow.md#auto-prune-wt-1). |
 | `worktrees.branchPattern` | none | A regex every `branch` passed to a worktree launch must match, such as `"^(feat\|fix\|refactor\|test\|docs\|ci\|chore)/[A-Z][A-Z0-9]+-[0-9]+$"` for `<type>/<JIRA-KEY>` (the example file has it under `"//"`). Generated `pi-intent/*` branches aren't checked. An invalid regex only blocks named-branch launches. |
 
 A saved session restores its own settings instead (see [ui.md](ui.md#settings-tab)).

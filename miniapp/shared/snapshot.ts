@@ -192,10 +192,12 @@ export type RelayStamp = { receivedAt?: number; ageMs?: number; relay?: { versio
  * MA-16: one flock worktree: its repo's and its own basename (never a path), branch, the child in it, whether it is
  * merged and clean, and prunable (the TUI's rule) or why not; `key`: this session's id for it (a prune request names it).
  */
-export type WorktreeRow = { key: string; repo: string; path: string; branch: string; child?: string; merged: boolean; clean: boolean; prunable: boolean; reason?: string };
+/** WT-1 `signal`: why it counts as merged (`ancestor`, `upstream-gone+squash`, `mr-merged`). */
+export type WorktreeRow = { key: string; repo: string; path: string; branch: string; child?: string; merged: boolean; signal?: string; clean: boolean; prunable: boolean; reason?: string };
 export const WORKTREE_KEY = /^[0-9a-f]{12}$/;
 /** MA-16 rv-62: a prune's receipt (Pi's own): `id` the action's; each worktree by its key and basename (`…/<dir>`). */
-export type PruneReceipt = { id: string; at: number; removed: Array<{ key: string; name: string }>; skipped: Array<{ key: string; name: string; reason: string }> };
+/** WT-1: a removed one's `signal` and the branch `tip` it deleted (to restore it). */
+export type PruneReceipt = { id: string; at: number; removed: Array<{ key: string; name: string; signal?: string; tip?: string }>; skipped: Array<{ key: string; name: string; reason: string }> };
 /** MA-14 `cost`: the snapshot's total today and this week (USD). */
 export type SessionSummary = { sessionId: string; title: string; updatedAt: number; online: boolean; needsYou: number; counts: Counts; unread?: number; cost?: { today: number; week: number } } & RelayStamp;
 /** One Server-Sent Event of `GET /api/v1/app/events`: a snapshot changed (`online: false`: it went offline; `removed`: gone). */
