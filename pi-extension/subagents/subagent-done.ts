@@ -633,6 +633,7 @@ export default function (pi: ExtensionAPI) {
     inboxTimer = null;
     if (mergeTimer) clearInterval(mergeTimer);
     mergeTimer = undefined;
+    stopApprovalDialog?.();
     borderSpinner.stop();
     recorder.sessionShutdown((event as any).reason);
   });
@@ -716,7 +717,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   // P1-7: this child's own launch approval (index.ts, nested spawn) waits here: same pulse and bell as a question.
-  pi.events?.on(APPROVAL_DIALOG, (data) => {
+  const stopApprovalDialog = pi.events?.on(APPROVAL_DIALOG, (data) => {
     const { open, reason } = data as { open: boolean; reason: string };
     if (open) {
       if (!dialogsOpen++) phaseBeforeDialog = goalState;

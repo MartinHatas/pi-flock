@@ -180,8 +180,8 @@ export function registerProgress(pi: ExtensionAPI, stateFor: (ctx: ExtensionCont
 
   pi.on("session_start", (_event, ctx) => { context = ctx; refresh(); });
   pi.on("session_tree", () => refresh());
-  pi.on("session_shutdown", () => { context = undefined; liveTui = undefined; stopTimer(); });
-  pi.events?.on(PROGRESS_CHANGED, refresh);
+  const stopRefresh = pi.events?.on(PROGRESS_CHANGED, refresh);
+  pi.on("session_shutdown", () => { context = undefined; liveTui = undefined; stopTimer(); stopRefresh?.(); });
   return refresh;
 }
 
