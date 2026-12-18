@@ -17,7 +17,7 @@ import { dropLog, live, runningSubagents, STATUS_INTERVAL_KEY } from "../pi-exte
 import { queueInboxMessage } from "../pi-extension/subagents/child-inbox.ts";
 import { createStatusState } from "../pi-extension/subagents/status.ts";
 import { resumeSubagent } from "../pi-extension/subagents/launch.ts";
-import { reportWhenDone, startStatusRefresh, stopStatusRefresh } from "../pi-extension/subagents/watch.ts";
+import { onChildClosed, reportWhenDone, startStatusRefresh, stopStatusRefresh } from "../pi-extension/subagents/watch.ts";
 import { reviewGate, reviewNow } from "../pi-extension/subagents/review.ts";
 import { flockEvents, hasUnread, loadEvents, recordEvent } from "../pi-extension/subagents/events.ts";
 
@@ -358,6 +358,27 @@ describe("rv-70: timers, remote actions and completions of an ended session", ()
     assert.deepEqual(b.lead.entries, []);
     assert.deepEqual(drops, ["remote order dropped: its session ended", "remote answer dropped: its session ended"]);
     await b.shutdown("quit");
+  });
+
+  it("WT-1: a stale completion (watched for A, done after A lost its session) doesn't trigger the auto-prune; one in its own session does, once", async (t) => {
+    const a = session("rv70-prune-a");
+    t.after(() => { live.pi = a.api; return a.shutdown("quit"); });
+    const closed: string[] = [];
+    onChildClosed((running) => closed.push(running.name)); // after A's start, which sets its own
+    reportWhenDone(child("api", fixture.root), a.api); // A's watcher, its pane still there
+    await settle();
+    // A's session ends under its watcher (without the shutdown's abort: the completion lands in the gap SC-2 guards).
+    live.pi = createMockExtensionApi().api;
+    fixture.tmux.write(() => `case "$*" in *capture-pane*|*display-message*) exit 1;; esac`);
+    await until(() => drops.some((line) => line.includes("api's completion dropped")), "A's watcher saw it end");
+    await settle();
+    assert.deepEqual(closed, [], "no hook on a stale completion");
+    live.pi = a.api;
+    reportWhenDone(child("web", fixture.root), a.api);
+    await until(() => closed.length > 0, "A's own completion");
+    await settle();
+    assert.deepEqual(closed, ["web"]);
+    assert.equal(a.of("subagent_result").length + a.of("subagent_undelivered").length > 0, true, "its close note went to A");
   });
 
   it("a completion after A ended: inbox, archive and reports byte-identical; the lead that resumes A closes it once", async () => {

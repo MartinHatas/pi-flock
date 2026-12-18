@@ -79,7 +79,8 @@ export type FlockHost = {
   /** Flock-made worktrees of the repos this session's children used. */
   worktrees(ctx: ExtensionContext): FlockWorktree[];
   /** Remove one merged, clean worktree of a closed child; returns why it was kept, or undefined once removed. */
-  pruneWorktree(ctx: ExtensionContext, worktree: FlockWorktree): string | undefined;
+  /** Flock's checked prune (worktree.ts pruneFlockWorktree): why it was kept, or undefined once removed; `opts.steps` gets its receipt lines. */
+  pruneWorktree(ctx: ExtensionContext, worktree: FlockWorktree, opts?: { auto?: boolean; steps?: string[] }): string | undefined;
   goal(ctx: ExtensionContext, command: GoalCommand, text?: string): Promise<void>;
   /** DX-9: settles once the open launch and review dialogs are closed, so the dashboard reopens after a review decision. */
   reviewDialogs(): Promise<void>;
@@ -588,12 +589,19 @@ async function pruneWorktrees(ctx: ExtensionContext, host: FlockHost, worktrees:
   const prunable = worktrees.filter(canPrune);
   if (!prunable.length) return;
   const title = `Prune ${prunable.length} merged, clean worktree${prunable.length === 1 ? "" : "s"}?`;
-  const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d. Unmerged, dirty and running ones are kept.";
+  const how = "Prune removes each one's node_modules link, then runs git worktree remove and git branch -d (a squash or MR merge: git update-ref -d at the tip it was confirmed for). Unmerged, dirty and running ones are kept.";
   if (!(await ctx.ui.confirm(title, [...worktrees.map(worktreeLine), "", how].join("\n")))) return;
+  // rv-71: a checkout removed whose ref or config stayed is said, never dropped.
+  const partial: string[] = [];
   const kept = prunable.flatMap((worktree) => {
-    const reason = host.pruneWorktree(ctx, worktree);
+    const steps: string[] = [];
+    const reason = host.pruneWorktree(ctx, worktree, { steps });
+    const left = steps.filter((step) => /^(ref kept|config kept|config cleanup failed)/.test(step));
+    if (!reason && left.length) partial.push(`${worktree.branch}: ${left.join(", ")}`);
     return reason ? [`${worktree.branch}: ${reason}`] : [];
   });
   const pruned = prunable.length - kept.length;
-  ctx.ui.notify(kept.length ? [`Pruned ${pruned} of ${prunable.length} worktrees. Kept:`, ...kept].join("\n") : sweptNote(pruned), kept.length ? "warning" : "info");
+  const head = kept.length ? [`Pruned ${pruned} of ${prunable.length} worktrees. Kept:`, ...kept] : partial.length ? [`Pruned ${pruned} worktree${pruned === 1 ? "" : "s"}.`] : [sweptNote(pruned)];
+  const lines = [...head, ...(partial.length ? ["Removed, but left behind:", ...partial] : [])];
+  ctx.ui.notify(lines.join("\n"), kept.length || partial.length ? "warning" : "info");
 }

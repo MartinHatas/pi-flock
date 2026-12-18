@@ -893,6 +893,24 @@ export function allChildPaneStates(socket?: string): Array<{ cwd?: unknown; owne
   });
 }
 
+/**
+ * rv-71: the current dir of every lead pane (`@pi-lead`, markLeadPane) on this tmux server. No tmux or no server: none;
+ * any other failure throws, so no caller mistakes a lead for gone.
+ */
+export function allLeadPaneCwds(): string[] {
+  const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{@pi-lead}\t#{pane_current_path}"], { encoding: "utf8", timeout: TMUX_TIMEOUT.writeMs });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    if (/no server running|error connecting to .* \(No such file or directory\)/i.test(result.stderr)) return [];
+    throw new Error(result.stderr.trim() || `tmux list-panes exited with ${result.status}`);
+  }
+  return result.stdout.split("\n").flatMap((line) => {
+    const [lead, cwd] = line.split("\t");
+    return lead === "1" && cwd ? [cwd] : [];
+  });
+}
+
 /** Cwd of every flock child pane on the tmux server (allChildPaneStates). */
 export function allChildPaneCwds(): string[] {
   return allChildPaneStates().flatMap(({ cwd }) => (typeof cwd === "string" ? [cwd] : []));

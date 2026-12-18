@@ -143,6 +143,29 @@ A child is ready to close when its card shows `✓ READY TO CLOSE` or its panel 
   Only the child the worktree was made for names it. A reviewer or a spawn given the worktree's path as `cwd` doesn't, nor does a child launched before the review gate (no recorded `base`).
 - **`/fl worktrees`** (dashboard `w`, the [Worktrees tab](ui.md#worktrees-tab)) lists the flock worktrees of every repository this session's children used. Each line reads `✓ prune` or `• keep` with its branch, `merged into <branch>` or not, `clean` or why not (`uncommitted changes`, `ignored files`, `node_modules is not a symlink`), and `child running` or `no child running` (any flock child pane on the tmux server counts). `p` and one confirmation (`Prune 2 merged, clean worktrees?`) remove each merged, clean, idle one, or `Enter` the selected one (on a `• keep` line it says why it stays): its `node_modules` link, then `git worktree remove` and `git branch -d`. It never uses `--force` or `-D` and re-checks each worktree right before removing it. Clean means `git status --porcelain --ignored` lists only a `node_modules` symlink, because `git worktree remove` deletes ignored files. A flock worktree switched to another branch reads `• keep … · not flock's (branch changed)` and is never pruned. What counts as a flock worktree: [delivery.md](delivery.md#worktrees).
 
+### Auto-prune (WT-1)
+
+With `"flock": { "worktrees": { "autoPrune": true } }` in [config.json](reference.md#config-file) (off by default), the prune above runs by itself, through the same checks:
+
+- **When a child closes**, on the worktree it was created for (not one it only borrowed).
+- **Once at lead start**, over the flock worktrees of the lead's repository, in the background: the session starts without waiting, and a shutdown stops the sweep at once (before anything else it waits for), and no prune starts after that.
+
+The auto-prune is stricter than the tab in two ways. It only touches a worktree whose flock mark (the `pi-flock-worktree` file in its git dir) names exactly its branch: a `pi-intent/*` branch without the mark, or with another branch in it, stays, though the tab still prunes it after its confirmation. And no prune, manual or auto, removes a worktree a lead runs in: this lead's dir, the process's, or the dir of any lead pane (`@pi-lead`) on the tmux server.
+
+A branch counts as merged, here and in `/fl worktrees`, on one of three signals; the tab names a non-ancestry one (`merged into main (mr-merged) · clean`):
+
+| Signal | Holds when |
+| --- | --- |
+| `ancestor` | The branch's tip is in the main checkout's `HEAD` (as before). |
+| `upstream-gone+tree` | One `git fetch --prune --all` per repository per sweep found the branch's upstream gone, that upstream was at exactly the local tip before the fetch, and merging the branch into `HEAD` changes nothing: `git merge-tree --write-tree HEAD <tip>` succeeds without a conflict and its tree is `HEAD^{tree}`. Whitespace counts: `wire id` merged as `wireid` is no merge. |
+| `mr-merged` | A merged MR/PR into the main checkout's branch, in the repository of that branch's upstream remote, has the local tip as its head: for a GitLab remote `glab mr list -R <group/project> --source-branch <b> --merged -F json` (with `GITLAB_HOST` set to the remote's host; fields `sha`, `target_branch`), for a GitHub one `gh pr list -R <owner/repo> --head <b> --state merged --json headRefOid,baseRefName` (with `GH_HOST`). A branch that tracks another remote (a fork) is not asked about. |
+
+Anything less keeps the worktree: an upstream deleted without a merge (a closed MR), commits made after the push or after the merge, an upstream already gone before the sweep's fetch, an MR merged into another branch or listed without its head or target, a fetch or CLI that fails, times out (10 s, its whole process group killed) or isn't installed, a host neither CLI serves, a main checkout without an upstream. Clean is the tab's rule, with no exception for build output: only flock's `node_modules` symlink may be left; any other untracked or ignored file keeps the worktree. No remote branch is ever deleted.
+
+The steps, each with its receipt line: the `node_modules` link, then `git worktree remove` (`checkout removed`, once the dir is confirmed gone); then the ref: `git branch -d` for an `ancestor` branch (`ref deleted (git branch -d)`); when `-d` refuses (its upstream lags behind) or for a squash or MR merge, `git update-ref -d refs/heads/<b> <tip>`, which deletes it only while it still points at the tip the merge was confirmed for (`ref deleted at <tip>`), else `ref kept: git refused to delete it at <tip>`; then its `branch.<b>` config (`config cleaned`, `no branch config`, `config cleanup failed`, or `config kept with the ref`). A worktree whose checkout went is reported removed even when its ref or config stayed, with what stayed. The tip is in the receipt: `git branch <b> <tip>` restores it until Git's garbage collection.
+
+A sweep that pruned something writes one Feed line, `🧹 auto-pruned 2 worktrees: …/a (mr-merged), …/b (ancestor)`, whose detail lists each removed worktree with its signal, tip and steps, and each kept one with why; a sweep that pruned nothing writes none. Two prunes never both remove one worktree: each takes the worktree's lock (`<git common dir>/pi-flock-locks/`, shared by every lead process; a lead holding it makes the other keep it as `busy: another prune holds it`, a dead holder's lock is broken) and re-checks and removes it in one synchronous step, so the second finds it gone (`already pruned`).
+
 ## Reload, resume and reopen
 
 - **Reload or resume the lead** in the same tmux window and it reconnects to every live child pane it started. Reload never kills panes. Reports queued meanwhile arrive on reconnect. A child that closed while the lead was away gets its queued reports and questions delivered at start, then one close note for its open orders and unread inbox.

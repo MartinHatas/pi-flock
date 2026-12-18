@@ -41,6 +41,7 @@ describe("status.ts", () => {
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
       childCompactAtTokens: 250000,
+      worktreesAutoPrune: false,
     });
   });
 
@@ -138,6 +139,7 @@ describe("status.ts", () => {
       flockDefaults: FLOCK_DEFAULTS,
       childBashTimeoutSec: 7200,
       childCompactAtTokens: 250000,
+      worktreesAutoPrune: false,
     });
   });
 
@@ -182,6 +184,7 @@ describe("status.ts", () => {
         flockDefaults: FLOCK_DEFAULTS,
         childBashTimeoutSec: 7200,
         childCompactAtTokens: 250000,
+        worktreesAutoPrune: false,
       });
     });
   });

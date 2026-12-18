@@ -12,7 +12,7 @@ import type { RemoteActions } from "../telegram/consumer.ts";
 import { registerLeadRole } from "./lead-role.ts";
 import { askUserQuestionTool } from "./lead-question.ts";
 import { FLOCK_COMMANDS, FLOCK_SHORTCUT, TOGGLE_SHORTCUTS, flockCompletions, runFlock, toggleFlock, type FlockHost, type FlockToggle } from "./flock-command.ts";
-import { branchError, createIntentWorktree, flockWorktrees, flockWorktreesAsync, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
+import { autoPruneEvent, autoPruneWorktrees, branchError, createIntentWorktree, flockWorktrees, flockWorktreesAsync, pruneFlockWorktree, worktreeSlug } from "./worktree.ts";
 import { checkContextFiles, EMPTY_REPO_ORDER, ensureClone, hasNoCommits, launchPreviewLines, planClone, remoteDefaultBranch, remoteIsEmpty, withReadFirst } from "./checkout.ts";
 import { displayPath, humanIds, oneLine } from "./display.ts";
 import { MESSAGE_KINDS, type MessageKind } from "./reports.ts";
@@ -33,6 +33,7 @@ import {
   paneBadge,
   readChildPanes,
   allChildPaneCwds,
+  allLeadPaneCwds,
   allChildPaneStates,
   tmuxSocket,
   peekSurface,
@@ -104,6 +105,7 @@ import {
 
 import {
   leftBehindOf,
+  onChildClosed,
   reportWhenDone,
   startStatusRefresh,
   stopStatusRefresh,
@@ -769,6 +771,27 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (refresh) updateWidget();
   };
 
+  // WT-1 (flock.worktrees.autoPrune): merged, clean, idle flock worktrees go through flock's checked prune, in the
+  // background: the lead's repo once at session_start, and a closed child's own worktree. Shutdown aborts it.
+  let autoPruneAbort: AbortController | undefined;
+  const autoPrune = (cwds: string[], within?: string) => {
+    const signal = autoPruneAbort?.signal;
+    // No session (shut down, or not started): nothing runs.
+    if (!signal || signal.aborted) return;
+    void autoPruneWorktrees(cwds, { live: liveChildCwds, within, signal, prune: (worktree, opts) => flockHost.pruneWorktree(live.ctx!, worktree, opts) }).then((receipt) => {
+      // One Feed line per sweep, none when nothing went; a sweep shutdown stopped says nothing.
+      if (signal.aborted || !receipt.removed.length) return;
+      recordEvent(autoPruneEvent(receipt));
+      telegramOut.snapshot();
+    }).catch(() => {}); // The prunes are done; a failed Feed or push loses only the note.
+  };
+  const autoPruneClosed = (running: RunningSubagent) => {
+    if (!statusConfig.worktreesAutoPrune || !running.cwd || !running.registryDir) return;
+    // RG-1c, as leftBehindOf: only the child that created the worktree (its registry entry has the base).
+    if (!readNameRegistry(running.registryDir)[running.name]?.base) return;
+    autoPrune([running.cwd], running.cwd);
+  };
+
   // Capture the UI context for widget updates
   pi.on("session_start", (event, ctx) => {
     live.ctx = ctx;
@@ -807,6 +830,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui, event.reason).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
     const patternProblem = branchPatternProblem(statusConfig);
     if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
+    if (!process.env.PI_SUBAGENT_SESSION) {
+      autoPruneAbort?.abort();
+      autoPruneAbort = new AbortController();
+      onChildClosed(autoPruneClosed);
+      // Never on session_start's path: the sweep's first step (the live children) runs on a later turn.
+      const cwd = ctx.cwd ?? process.cwd();
+      if (statusConfig.worktreesAutoPrune) setImmediate(() => autoPrune([cwd]));
+    }
     if (!process.env.PI_SUBAGENT_SESSION && process.env.TMUX_PANE) markLeadPane(process.env.TMUX_PANE, pi.getSessionName?.() || basename(ctx.cwd ?? process.cwd()));
     else if (saved.delegate !== undefined) setOrchestrating(saved.delegate);
     applyReviewMode();
@@ -863,6 +894,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Clean up on session shutdown
   pi.on("session_shutdown", async (event, _ctx) => {
+    // WT-1 rv-71: the sweep stops first, before any wait below.
+    autoPruneAbort?.abort();
+    autoPruneAbort = undefined;
     try {
       stopWidgetRefresh();
       stopStatusRefresh();
@@ -886,6 +920,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // SC-1: Pi keeps this module for the next session (/new, /fork, /resume): its handlers must never reach this
       // session's ctx or pi. rv-69: only after the quit's wait, so receipts Telegram confirms meanwhile are still written.
       stopPanelRefresh?.();
+      onChildClosed(undefined);
       live.ctx = null;
       live.pi = null;
     }
@@ -1705,9 +1740,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return [];
       }
     },
-    pruneWorktree: (_ctx, worktree) => {
+    pruneWorktree: (_ctx, worktree, opts) => {
       worktreeCache.invalidate();
-      try { return pruneFlockWorktree(worktree, liveChildCwds()); }
+      // rv-71: no lead's checkout goes either: this lead's (its session dir and the process's) and every lead pane's.
+      let leads: string[];
+      try {
+        let own: string | undefined;
+        try { own = live.ctx?.cwd; } catch {} // A replaced session's ctx: the process's dir still counts.
+        leads = [...(own ? [own] : []), process.cwd(), ...allLeadPaneCwds()];
+      } catch { return "could not check the running leads"; }
+      try { return pruneFlockWorktree(worktree, liveChildCwds(), { ...opts, leads }); }
       catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
@@ -1954,7 +1996,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // found by its key (session, real path, branch) in a fresh, complete scan; a failed scan prunes nothing. No lead.
     prune: async (keys, actionId) => {
       const scope = ctx.sessionManager.getSessionId?.() ?? "";
-      const result = await pruneConfirmed(keys, () => worktreeCache.fresh(), scope, (worktree) => flockHost.pruneWorktree(ctx, worktree));
+      const result = await pruneConfirmed(keys, () => worktreeCache.fresh(), scope, (worktree, steps) => flockHost.pruneWorktree(ctx, worktree, { steps }));
       worktreeCache.invalidate();
       if ("error" in result) return { error: result.error };
       const { removed, skipped } = result.receipt;

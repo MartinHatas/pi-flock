@@ -14,11 +14,15 @@
       "childBashTimeoutSec": 7200,
       "childCompactAtTokens": 250000
     },
+    "worktrees": {
+      "autoPrune": false
+    },
     "telegram": {
       "baseUrl": "https://api.telegram.org"
     }
   },
   "//miniApp": "Optional (TG-7, docs/miniapp.md): the Mini App relay, \"telegram\": { \"miniApp\": { \"url\": \"https://flock.example.net\" } }. Its secret lives in the Keychain or PI_FLOCK_RELAY_SECRET, never here.",
+  "//autoPrune": "flock.worktrees.autoPrune: prune merged (also squash- or MR-merged), clean, idle flock worktrees when their child closes and once at lead start (docs/workflow.md#auto-prune-wt-1).",
   "//childBashTimeoutSec": "Seconds a child's bash/safe_bash call without its own timeout may run (default 7200 = 2 h); 0 turns the default off. The lead is never affected.",
   "//childCompactAtTokens": "A reused child whose context is over this many tokens compacts after its report on an order, before the next one (default 250000); 0 turns it off. The lead and auto-exit children are never affected.",
   "//": "Optional: a branch passed to a worktree launch must match worktrees.branchPattern. Example (<type>/<JIRA-KEY>): \"worktrees\": { \"branchPattern\": \"^(feat|fix|refactor|test|docs|ci|chore)/[A-Z][A-Z0-9]+-[0-9]+$\" }"
