@@ -1,7 +1,8 @@
 import { humanIds, modelText, oneLine, shortModel } from "./display.ts";
 import { REPORT_BADGES } from "./renderers.ts";
 import type { ReportStatus } from "./reports.ts";
-import { live } from "./state.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { live, ownsSession } from "./state.ts";
 import type { OrderMeta, RemoteEntry } from "../../miniapp/shared/snapshot.ts";
 
 /**
@@ -51,9 +52,16 @@ function index(event: FlockEvent): void {
   if (event.child) newest.set(event.child, Math.max(newest.get(event.child) ?? 0, event.ts));
 }
 
-/** Record one event: a `flock_event` entry in the lead's session and the in-memory index; returns it. A child records nothing. */
-export function recordEvent(e: FlockEventInput): FlockEvent | undefined {
-  if (isChild()) return;
+/** SC-2: `writer` (the session the work that ends here belongs to) is still the current one; a call with none is the current session's. */
+const current = (writer: ExtensionAPI | null | undefined, what: string) => writer === undefined || ownsSession(writer, `${what} entry`);
+
+/**
+ * Record one event: a `flock_event` entry in the lead's session and the in-memory index; returns it. A child records nothing.
+ * `writer` (SC-2): the session the work belongs to, for work that ends after an await; once another session is current
+ * the event is dropped, index and Telegram included (the index is that session's now).
+ */
+export function recordEvent(e: FlockEventInput, writer?: ExtensionAPI | null): FlockEvent | undefined {
+  if (isChild() || !current(writer, EVENT_ENTRY)) return;
   const { ts, kind, level, child, re, text, detail, envelope, commit, meta, remote } = e;
   const event: FlockEvent = { v: 1, ts: ts ?? Date.now(), kind, level, ...(child ? { child } : {}), ...(re ? { re } : {}), text: chipText(text), ...(detail?.trim() ? { detail: detail.trim() } : {}), ...(envelope ? { envelope } : {}), ...(commit ? { commit } : {}), ...(meta ? { meta } : {}), ...(remote ? { remote } : {}) };
   try {
@@ -112,8 +120,8 @@ export function lastSeen(child: string): number | undefined {
 }
 
 /** The user has seen `child` up to `ts`: saved in a `flock_seen` entry, so it survives /reload. */
-export function markSeen(child: string, ts = Date.now()): void {
-  if (isChild() || ts <= (seen.get(child) ?? -Infinity)) return;
+export function markSeen(child: string, ts = Date.now(), writer?: ExtensionAPI | null): void {
+  if (isChild() || ts <= (seen.get(child) ?? -Infinity) || !current(writer, SEEN_ENTRY)) return;
   seen.set(child, ts);
   try {
     live.pi?.appendEntry(SEEN_ENTRY, { v: 1, child, ts });
@@ -136,7 +144,8 @@ export function unreadChildren(): string[] {
 }
 
 /** HL-1: mark every child with unread events seen up to now (or its newest event, if later); returns how many. */
-export function markAllSeen(now = Date.now()): number {
+export function markAllSeen(now = Date.now(), writer?: ExtensionAPI | null): number {
+  if (!current(writer, SEEN_ENTRY)) return 0;
   const unread = unreadChildren();
   for (const child of unread) markSeen(child, Math.max(now, newest.get(child) ?? 0));
   return unread.length;
@@ -236,11 +245,11 @@ export function sendEvent(from: "you" | "lead", child: string, kind: string | un
 }
 
 /** Record the event for a message sent to the lead; `extra` overrides fields the message can't tell (a status line's child). */
-export function recordMessage(message: Message, extra: Partial<FlockEventInput> = {}): FlockEvent | undefined {
+export function recordMessage(message: Message, extra: Partial<FlockEventInput> = {}, writer?: ExtensionAPI | null): FlockEvent | undefined {
   const event = messageEvent(message);
   // MA-2: a diff-comments order reads as one (its first line is only the body's `## Goal`).
   const meta = extra.meta ? { text: `${event?.text.replace(/ · .*$/, "")} (from diff, ${extra.meta.comments} comment${extra.meta.comments === 1 ? "" : "s"})` } : {};
-  return event && recordEvent({ ...event, ...meta, ...extra });
+  return event && recordEvent({ ...event, ...meta, ...extra }, writer);
 }
 
 /** The lead's own send, from a tool result: a spawn, an order/answer/info/cancel or reopen, a review decision; a failed send is an error. */

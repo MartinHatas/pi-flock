@@ -53,7 +53,7 @@ describe("WT-1 config and the lead's hooks", () => {
     const pi = createMockExtensionApi();
     (subagentsModule as any).default(pi.api);
     const ctx = { ...pi.lead.ctx, cwd };
-    return { start: () => pi.fire("session_start", { type: "session_start", reason: "startup" }, ctx), stop: () => Promise.all(pi.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)) };
+    return { api: pi.api, start: () => pi.fire("session_start", { type: "session_start", reason: "startup" }, ctx), stop: () => Promise.all(pi.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)) };
   };
   const mergedWorktree = (name: string) => {
     const { repo } = repoWithOrigin();
@@ -111,7 +111,7 @@ describe("WT-1 config and the lead's hooks", () => {
       registerName(registryDir, name, { sessionFile, sessionId: null, ...(base ? { base } : {}) });
       const exitFile = join(away, `${name}.exit`);
       writeFileSync(exitFile, "0");
-      reportWhenDone({ id: name, name, agent: "repo", task: "", surface: `%${name}`, sessionFile, exitFile, persistent: true, interactive: true, cwd, registryDir, startTime: Date.now() } as any);
+      reportWhenDone({ id: name, name, agent: "repo", task: "", surface: `%${name}`, sessionFile, exitFile, persistent: true, interactive: true, cwd, registryDir, startTime: Date.now() } as any, session.api);
     };
     close("reviewer", borrowed.cwd);
     close("api", wt.cwd, wt.base);
