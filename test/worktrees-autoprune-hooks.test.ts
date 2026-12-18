@@ -1,7 +1,8 @@
 // WT-1: flock.worktrees.autoPrune's config, and the lead's two triggers: the sweep at session_start (never on its
 // path) and a closed child's own worktree. The merge detection and keep rules: worktrees-autoprune.test.ts.
-import { createMockExtensionApi, createTestDir, fakeTmux, settle, until } from "./helpers.ts";
-import { autoPruneDirs, branchExists, commitIn, git, repoWithOrigin } from "./worktree-fixtures.ts";
+import { createMockExtensionApi, createTestDir, dashboardHost, dashboardUi, fakeTmux, settle, until } from "./helpers.ts";
+import { autoPruneDirs, branchExists, commitIn, fakeCli, git, repoWithOrigin } from "./worktree-fixtures.ts";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +26,24 @@ describe("WT-1 config and the lead's hooks", () => {
     assert.throws(() => parseStatusConfig({ ...base, flock: { worktrees: { prune: true } } }), /flock.worktrees has unsupported key\(s\): prune/);
     const example = JSON.parse(readFileSync(new URL("../config.json.example", import.meta.url), "utf8"));
     assert.equal(parseStatusConfig(example).worktreesAutoPrune, false);
+  });
+
+  it("rv-71 P1: the Worktrees tab's prune says a removal whose ref stayed, never just \"Pruned\"", async () => {
+    const { runFlock } = await import("../pi-extension/subagents/flock-command.ts");
+    const worktree = { path: "/r/.worktrees/a-1", branch: "pi-intent/a-1", root: "/r", target: "main", merged: true, dirty: undefined, live: false, signal: "ancestor", tip: "f".repeat(40) };
+    const notes: Array<[string, string]> = [];
+    const ctx = { ui: { confirm: async () => true, notify: (text: string, level: string) => notes.push([text, level]), custom: dashboardUi([["p"], []]) } } as any;
+    const host = {
+      ...dashboardHost(),
+      state: () => ({ children: [], flockOn: true, autoSpawn: false }),
+      worktrees: () => [worktree],
+      pruneWorktree: (_: unknown, _wt: unknown, opts: { steps: string[] }) => {
+        opts.steps.push("checkout removed", `ref kept: git refused to delete it at ${"f".repeat(40)}`, "config kept with the ref");
+        return undefined;
+      },
+    } as any;
+    await runFlock("worktrees", ctx, host);
+    assert.deepEqual(notes, [[`Pruned 1 worktree.\nRemoved, but left behind:\npi-intent/a-1: ref kept: git refused to delete it at ${"f".repeat(40)}, config kept with the ref`, "warning"]]);
   });
 
   let tmux: ReturnType<typeof fakeTmux>;
@@ -101,6 +120,40 @@ describe("WT-1 config and the lead's hooks", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.ok(existsSync(borrowed.path) && branchExists(repo, borrowed.branch));
     await session.stop();
+  });
+
+  it("rv-71 P1: a lead whose cwd is in a merged worktree never auto-prunes that one", async () => {
+    statusConfig.worktreesAutoPrune = true;
+    const { repo, wt } = mergedWorktree("lead-cwd");
+    const other = createIntentWorktree(repo, "other");
+    commitIn(other.path, "o");
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", other.branch);
+    const session = lead(wt.cwd);
+    session.start();
+    await until(() => !existsSync(other.path), "the sweep ran (and pruned the other one)");
+    assert.ok(existsSync(wt.path) && branchExists(repo, wt.branch));
+    await session.stop();
+  });
+
+  it("rv-71 P2: session_shutdown aborts a running sweep on entry, before any wait: its hanging glab is killed in the same tick", async (t) => {
+    statusConfig.worktreesAutoPrune = true;
+    const { dir, repo } = repoWithOrigin();
+    git(repo, "remote", "set-url", "origin", "https://gitlab.example.invalid/group/repo.git");
+    const wt = createIntentWorktree(repo, "hang");
+    commitIn(wt.path, "a");
+    const pidFile = join(dir, "glab.pid");
+    const glab = fakeCli("glab", `echo $$ > '${pidFile}'; exec sleep 30`);
+    t.after(glab.restore);
+    const session = lead(repo);
+    session.start();
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "glab running");
+    const pid = readFileSync(pidFile, "utf8").trim();
+    const stopping = session.stop();
+    let state = "";
+    try { state = execFileSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).trim(); } catch {} // Gone already.
+    assert.ok(state === "" || state.startsWith("Z"), `glab still ${state}`);
+    await stopping;
+    assert.ok(existsSync(wt.path));
   });
 
   it("on, nothing to prune: no Feed line", async () => {

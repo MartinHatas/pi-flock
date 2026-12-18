@@ -91,7 +91,7 @@ export const NOT_LISTED = "no longer listed (pruned, moved, or its branch change
  * branch), it goes through `prune` (flock's checked prune: merged, clean, ignored files, a child in it, its branch,
  * again at removal, never forced) or is skipped with why; not found, it is skipped. A failed scan prunes nothing.
  */
-export async function pruneConfirmed(keys: readonly string[], scan: () => Promise<FlockWorktree[]>, scope: string, prune: (worktree: FlockWorktree) => string | undefined): Promise<{ receipt: Omit<PruneReceipt, "id" | "at"> } | { error: string }> {
+export async function pruneConfirmed(keys: readonly string[], scan: () => Promise<FlockWorktree[]>, scope: string, prune: (worktree: FlockWorktree, steps: string[]) => string | undefined): Promise<{ receipt: Omit<PruneReceipt, "id" | "at"> } | { error: string }> {
   let list: FlockWorktree[];
   try {
     list = await scan();
@@ -109,14 +109,15 @@ export async function pruneConfirmed(keys: readonly string[], scan: () => Promis
     }
     const name = `…/${basename(worktree.path)}`;
     let kept: string | undefined;
+    const steps: string[] = [];
     try {
-      kept = prune(worktree);
+      kept = prune(worktree, steps);
     } catch (error) {
       kept = String((error as Error).message ?? error).slice(0, 160);
     }
     if (kept) skipped.push({ key, name, reason: kept });
     // The prune deleted exactly this tip for this signal (it refuses when either moved since the scan).
-    else removed.push({ key, name, ...(worktree.signal && worktree.tip ? { signal: worktree.signal, tip: worktree.tip } : {}) });
+    else removed.push({ key, name, ...(worktree.signal && worktree.tip ? { signal: worktree.signal, tip: worktree.tip } : {}), ...(steps.length ? { steps } : {}) });
   }
   return { receipt: { removed, skipped } };
 }

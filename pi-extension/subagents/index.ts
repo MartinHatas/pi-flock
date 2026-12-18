@@ -34,6 +34,7 @@ import {
   paneBadge,
   readChildPanes,
   allChildPaneCwds,
+  allLeadPaneCwds,
   allChildPaneStates,
   tmuxSocket,
   peekSurface,
@@ -774,7 +775,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     const signal = autoPruneAbort?.signal;
     // No session (shut down, or not started): nothing runs.
     if (!signal || signal.aborted) return;
-    void autoPruneWorktrees(cwds, { live: liveChildCwds, within, signal, prune: (worktree) => flockHost.pruneWorktree(live.ctx!, worktree) }).then((receipt) => {
+    void autoPruneWorktrees(cwds, { live: liveChildCwds, within, signal, prune: (worktree, opts) => flockHost.pruneWorktree(live.ctx!, worktree, opts) }).then((receipt) => {
       // One Feed line per sweep, none when nothing went; a sweep shutdown stopped says nothing.
       if (signal.aborted || !receipt.removed.length) return;
       recordEvent(autoPruneEvent(receipt));
@@ -890,6 +891,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
   // Clean up on session shutdown
   pi.on("session_shutdown", async (event, _ctx) => {
+    // WT-1 rv-71: the sweep stops first, before any wait below.
+    autoPruneAbort?.abort();
+    autoPruneAbort = undefined;
     try {
       stopWidgetRefresh();
       stopStatusRefresh();
@@ -913,8 +917,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // SC-1: Pi keeps this module for the next session (/new, /fork, /resume): its handlers must never reach this
       // session's ctx or pi. rv-69: only after the quit's wait, so receipts Telegram confirms meanwhile are still written.
       stopPanelRefresh?.();
-      autoPruneAbort?.abort();
-      autoPruneAbort = undefined;
       onChildClosed(undefined);
       live.ctx = null;
       live.pi = null;
@@ -1734,9 +1736,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         return [];
       }
     },
-    pruneWorktree: (_ctx, worktree) => {
+    pruneWorktree: (_ctx, worktree, opts) => {
       worktreeCache.invalidate();
-      try { return pruneFlockWorktree(worktree, liveChildCwds()); }
+      // rv-71: no lead's checkout goes either: this lead's (its session dir and the process's) and every lead pane's.
+      let leads: string[];
+      try {
+        let own: string | undefined;
+        try { own = live.ctx?.cwd; } catch {} // A replaced session's ctx: the process's dir still counts.
+        leads = [...(own ? [own] : []), process.cwd(), ...allLeadPaneCwds()];
+      } catch { return "could not check the running leads"; }
+      try { return pruneFlockWorktree(worktree, liveChildCwds(), { ...opts, leads }); }
       catch (error) { return `could not check running children: ${(error as Error).message}`; }
     },
     goal: (ctx, command, text) => runGoal(pi, ctx, command, text),
@@ -1983,7 +1992,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // found by its key (session, real path, branch) in a fresh, complete scan; a failed scan prunes nothing. No lead.
     prune: async (keys, actionId) => {
       const scope = ctx.sessionManager.getSessionId?.() ?? "";
-      const result = await pruneConfirmed(keys, () => worktreeCache.fresh(), scope, (worktree) => flockHost.pruneWorktree(ctx, worktree));
+      const result = await pruneConfirmed(keys, () => worktreeCache.fresh(), scope, (worktree, steps) => flockHost.pruneWorktree(ctx, worktree, { steps }));
       worktreeCache.invalidate();
       if ("error" in result) return { error: result.error };
       const { removed, skipped } = result.receipt;
