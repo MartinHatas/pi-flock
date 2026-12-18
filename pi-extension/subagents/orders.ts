@@ -17,8 +17,11 @@ import { formatElapsed, formatTokens } from "./renderers.ts";
 import { humanIds, oneLine, wholeDuration } from "./display.ts";
 import { markSeen, recordEvent, recordMessage } from "./events.ts";
 import {
+  childWriter,
   live,
   observeRunningSubagent,
+  ownsSession,
+  sendOwn,
   PANE_CLOSED,
   runningSubagents,
   updateWidget,
@@ -236,18 +239,24 @@ export function handleSubagentSteer(params: { name?: string; message?: string; k
  * note so the lead's model sees it on its next turn.
  */
 /** `meta` (MA-2): an order made of diff comments in the Mini App, kept on its event. */
-export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true; from?: "miniapp"; meta?: OrderMeta }) {
+/** `writer` (SC-2): the lead session the send comes from; once another is current nothing is sent. */
+export function sendUserMessage(params: { name: string; kind: MessageKind; message: string; re?: string; pane?: true; from?: "miniapp"; meta?: OrderMeta }, writer: ExtensionAPI | null = live.pi) {
   const { meta, ...send } = params;
+  if (!ownsSession(writer, `flock_user_message to ${params.name}`)) {
+    const text = `Message not sent to "${params.name}": its lead session ended.`;
+    return { content: [{ type: "text" as const, text }], details: { error: text, name: params.name } };
+  }
   const result = handleSubagentSteer(send);
   const details = result.details as { error?: string; name?: string; messageId?: string; seq?: number };
   if (details.error) return result;
-  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message, seq: details.seq, ...(meta ? { meta } : {}) });
+  noteUserMessage({ name: details.name!, kind: params.kind, id: details.messageId!, re: params.re, text: params.message, seq: details.seq, ...(meta ? { meta } : {}) }, writer);
   return result;
 }
 
 /** The lead's quiet note for a message the user sent from the dashboard: its first line only, no turn; `full` keeps the whole text for the dashboard timeline. */
 /** `seq`: the report it answers (RX-1), so a lead reload can tell. */
-export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number; meta?: OrderMeta }) {
+/** `writer` (SC-2): the lead session the send was made in (a reopen ends after its launch); dropped once another is current. */
+export function noteUserMessage(note: { name: string; kind: MessageKind; id: string; re?: string; text: string; reopened?: boolean; seq?: number; meta?: OrderMeta }, writer: ExtensionAPI | null = live.pi) {
   const { name, kind, id, re, reopened, seq } = note;
   const firstLine = note.text.trim().split("\n")[0];
   const message = {
@@ -256,10 +265,10 @@ export function noteUserMessage(note: { name: string; kind: MessageKind; id: str
     display: true,
     details: { name, kind, id, ...(re ? { re } : {}), ...(reopened !== undefined ? { reopened } : {}), text: firstLine, ...(note.text.trim() !== firstLine ? { full: note.text.trim() } : {}), ...(seq !== undefined ? { seq } : {}) },
   };
-  live.pi?.sendMessage(message, { triggerTurn: false });
-  recordMessage(message, note.meta ? { meta: note.meta } : {});
+  if (!sendOwn(writer, message, { triggerTurn: false })) return;
+  recordMessage(message, note.meta ? { meta: note.meta } : {}, writer);
   // DX-3: the user's own send is nothing new to them.
-  markSeen(name);
+  markSeen(name, undefined, writer);
 }
 
 /**
@@ -305,7 +314,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
       // A question open in the child's pane is the user's: toast and bell in the lead, never a model steer.
       // DX-5: a feed event, not a toast; the panel row and the bell keep it in sight.
       if (question && running.questions?.get(question)?.inPane) {
-        recordEvent({ kind: "status", level: "warn", child: running.name, re: question, text: `⏰ ${humanIds(line)} Answer it in its pane: /fl → f.` });
+        recordEvent({ kind: "status", level: "warn", child: running.name, re: question, text: `⏰ ${humanIds(line)} Answer it in its pane: /fl → f.` }, pi);
         ringBell(`${running.name} still waits for your answer in its pane`);
       } else {
         lines.push(line);
@@ -316,7 +325,7 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
   if (!lines.length) return;
   const message = { customType: "subagent_status", content: lines.join("\n"), display: true, details: { lines, overflow: 0 } };
   pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
-  recordMessage(message, about.size === 1 ? { child: [...about][0] } : {});
+  recordMessage(message, about.size === 1 ? { child: [...about][0] } : {}, pi);
   updateWidget();
 }
 
@@ -335,7 +344,8 @@ export function sendDueReminders(pi: ExtensionAPI, now: number, phases: Map<stri
  * one already in the session takes effect without a resend.
  */
 /** `rebuild`: the message as it reads now, made again before every send (a report's review line follows its decision). */
-type Handoff = ParentMessage & { file: string; sessionFile: string; re?: string; apply: () => void; settled?: () => ParentMessage | undefined; rebuild?: () => ParentMessage; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
+/** `writer` (SC-2): the lead session the child's work belongs to; another session never gets it (the file stays for its next scan). */
+type Handoff = ParentMessage & { writer: ExtensionAPI | null; file: string; sessionFile: string; re?: string; apply: () => void; settled?: () => ParentMessage | undefined; rebuild?: () => ParentMessage; sends: number; attempt?: { settles: number; at: number }; gaveUp?: boolean };
 const handoffs = new Map<string, Handoff>();
 const HANDOFF_SENDS = 3;
 const HANDOFF_RETRY_MS = 1000;
@@ -360,10 +370,10 @@ function confirmHandoff(envelope: string, handoff: Handoff): boolean {
   handoffs.delete(envelope);
   handoff.apply();
   // DX-1: one event per message, when it lands; one sent by an earlier lead session (before a /reload) recorded its own.
-  const event = handoff.sends ? recordMessage(handoff.message) : undefined;
+  const event = handoff.sends ? recordMessage(handoff.message, {}, handoff.writer) : undefined;
   // UC-1: the lead handled the closed child's work, so it is seen up to its close; anything later is unread again.
   const name = handoff.message.details?.name;
-  if (CLOSES.has(handoff.message.customType) && typeof name === "string") markSeen(name, event?.ts ?? Date.now());
+  if (CLOSES.has(handoff.message.customType) && typeof name === "string") markSeen(name, event?.ts ?? Date.now(), handoff.writer);
   try {
     unlinkSync(handoff.file);
   } catch {} // Gone already; a leftover file is read again and confirmed without a resend.
@@ -399,6 +409,11 @@ function drainHandoffs(): void {
     return false;
   };
   for (const [envelope, handoff] of handoffs) {
+    // SC-2: its session ended: dropped here, its file stays for that session's next scan.
+    if (!ownsSession(handoff.writer, `${handoff.message.customType} message`)) {
+      handoffs.delete(envelope);
+      continue;
+    }
     if (behind(handoff)) {
       waiting = true;
       continue;
@@ -429,7 +444,7 @@ function drainHandoffs(): void {
     if (turn(handoff)) turnBusy = true;
     handoff.sends++;
     handoff.attempt = { settles, at: Date.now() };
-    live.pi?.sendMessage(handoff.message, handoff.options);
+    handoff.writer!.sendMessage(handoff.message, handoff.options);
     // A terminal message in the session at once: what follows it from the same child may go now. Only a terminal one
     // set the barrier; a question or note confirming leaves it.
     if (confirmHandoff(envelope, handoff) && TERMINAL.has(handoff.message.customType)) terminalAhead.delete(handoff.sessionFile);
@@ -450,11 +465,13 @@ function drainHandoffs(): void {
  * `settled`: what to send instead once the message no longer needs the lead (checked before every send).
  * Returns false: the file stays until then.
  */
-function handOff(file: string, sessionFile: string, build: () => ParentMessage & { apply?: () => void; re?: string; settled?: Handoff["settled"]; rebuild?: Handoff["rebuild"] }): false {
+/** `writer` (SC-2): the lead session the child's work belongs to; once another is current nothing is handed off. */
+function handOff(file: string, sessionFile: string, writer: ExtensionAPI | null, build: () => ParentMessage & { apply?: () => void; re?: string; settled?: Handoff["settled"]; rebuild?: Handoff["rebuild"] }): false {
   const envelope = basename(file);
+  if (!ownsSession(writer, `${envelope} handoff`)) return false;
   if (!handoffs.has(envelope)) {
     const { message, options, apply = () => {}, re, settled, rebuild } = build();
-    handoffs.set(envelope, { message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, settled, rebuild, sends: 0 });
+    handoffs.set(envelope, { writer, message: { ...message, details: { ...message.details, envelope } }, options, file, sessionFile, re, apply, settled, rebuild, sends: 0 });
   }
   drainHandoffs();
   return false;
@@ -561,12 +578,14 @@ export function askLeadText(running: Pick<RunningSubagent, "name" | "lastReport"
  * settles after it, so a second press sends nothing; a send no run took up frees it after 30 s idle. False when the child isn't waiting.
  */
 export function askLeadFor(running: RunningSubagent, phase: string | undefined): boolean {
-  if (phase !== "reported" || !live.pi || !canAskLead(running)) return false;
+  // SC-2: the lead session whose child it is; once another is current, nothing is asked.
+  const writer = childWriter(running);
+  if (phase !== "reported" || !canAskLead(running) || !ownsSession(writer, "flock_ask_lead message")) return false;
   running.askedLead = { settles, at: Date.now() };
   const message = { customType: "flock_ask_lead", content: askLeadText(running), display: true, details: { name: running.name, ...(running.lastReport?.re ? { re: running.lastReport.re } : {}) } };
-  live.pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
-  recordMessage(message);
-  markSeen(running.name);
+  writer!.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
+  recordMessage(message, {}, writer);
+  markSeen(running.name, undefined, writer);
   updateWidget();
   return true;
 }
@@ -695,7 +714,7 @@ function userQuestionNoteMessage(running: RunningSubagent, payload: UserQuestion
  * message so each keeps its own reply hint and details.
  */
 export function deliverPendingQuestion(running: RunningSubagent): void {
-  deliverQuestions(running.sessionFile, (payload, file) => handOff(file, running.sessionFile, () => {
+  deliverQuestions(running.sessionFile, (payload, file) => handOff(file, running.sessionFile, childWriter(running), () => {
     const name = running.name; // unique per session (deduped at spawn) — targets the reply
     const sessionId = existsSync(running.sessionFile) ? getSessionId(running.sessionFile) : null;
     const elapsed = Math.floor((Date.now() - running.startTime) / 1000);
@@ -774,7 +793,9 @@ function relayCandidates(provider: RunningSubagent) {
  * written by subagent-done.ts) to the orchestrator. The child keeps running.
  */
 export function deliverPendingReport(running: RunningSubagent): void {
-  if (!live.pi) return;
+  // SC-2: the lead session whose child it is; once another is current its reports stay on disk for that session's next scan.
+  const writer = childWriter(running);
+  if (!ownsSession(writer, `${running.name}'s reports`)) return;
   // A terminal message held by the review gate keeps its place: later reports and the close note of this child wait
   // behind it (the lead gets them in order, lastReport stays the newest), while acks and notes go on.
   let behindHeld = false;
@@ -786,7 +807,7 @@ export function deliverPendingReport(running: RunningSubagent): void {
       return true;
     }
     if (isShellTimeout(payload)) {
-      recordEvent({ kind: "note", level: "warn", child: running.name, text: `${running.name} shell command timed out after ${wholeDuration(payload.seconds)}` });
+      recordEvent({ kind: "note", level: "warn", child: running.name, text: `${running.name} shell command timed out after ${wholeDuration(payload.seconds)}` }, writer);
       return true;
     }
     if (isCompacted(payload)) {
@@ -796,21 +817,21 @@ export function deliverPendingReport(running: RunningSubagent): void {
       const text = failure === "stuck" ? `${running.name} compaction stuck`
         : failure ? `${running.name} compaction failed: ${failure}`
         : `${running.name} compacted ${formatTokens(payload.before)}${Number.isFinite(payload.after) ? ` → ~${formatTokens(payload.after!)}` : ""}`;
-      recordEvent({ kind: "note", level: failure ? "warn" : "info", child: running.name, text });
+      recordEvent({ kind: "note", level: failure ? "warn" : "info", child: running.name, text }, writer);
       return true;
     }
-    if (isTakeover(payload)) return handOff(file, running.sessionFile, () => takeoverMessage(running, payload));
-    if (isInboxNote(payload)) return handOff(file, running.sessionFile, () => inboxNoteMessage(running, payload));
-    if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, () => userQuestionNoteMessage(running, payload));
+    if (isTakeover(payload)) return handOff(file, running.sessionFile, writer, () => takeoverMessage(running, payload));
+    if (isInboxNote(payload)) return handOff(file, running.sessionFile, writer, () => inboxNoteMessage(running, payload));
+    if (isUserQuestionNote(payload)) return handOff(file, running.sessionFile, writer, () => userQuestionNoteMessage(running, payload));
     if (behindHeld) return false;
-    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
+    if (isCloseEnvelope(payload)) return handOff(file, running.sessionFile, writer, () => ({ ...closeEnvelopeMessage(payload), apply: () => payload.cleanup && runClosePlan(payload.cleanup, running) }));
     // The review gate may hold a done report until the user decides; the file stays until then.
     const gate = gateReport(running, payload, file, isLateReport(running, payload), () => deliverPendingReport(running));
     if ("hold" in gate) {
       behindHeld = true;
       return false;
     }
-    return handOff(file, running.sessionFile, () => {
+    return handOff(file, running.sessionFile, writer, () => {
       // The review line as the decision reads at each send: one made in auto may have ended since (a mode change).
       const current = () => reportMessage(running, payload, ...gateTrailer(running, file, gate));
       const message = current();
@@ -1083,7 +1104,8 @@ function closeEnvelopeMessage(payload: CloseEnvelope): ParentMessage {
  * already did when it closed something) and delivered like a report (A2-4), so Esc or a lead restart doesn't
  * lose it. One that can't be saved is retried from memory for this lead session.
  */
-export function sendFinal(sessionFile: string, final: FinalMessage): void {
+/** `writer` (SC-2): the lead session whose child it is (saved first: another session finds the file on its next scan). */
+export function sendFinal(sessionFile: string, final: FinalMessage, writer: ExtensionAPI | null = live.pi): void {
   const { envelope, onConfirm, ...message } = final;
   let file = envelope;
   if (!file && !onConfirm) {
@@ -1094,7 +1116,7 @@ export function sendFinal(sessionFile: string, final: FinalMessage): void {
   // Saved behind a report the review gate holds: that report's release delivers it, in order (deliverPendingReport).
   if (file && holdsReport(sessionFile)) return;
   // Unsaved: kept in memory and retried like a saved one for this lead session.
-  handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, () => ({ ...message, apply: onConfirm }));
+  handOff(file ?? join(`${sessionFile}.reports`, `unsaved-${randomUUID()}.json`), sessionFile, writer, () => ({ ...message, apply: onConfirm }));
 }
 
 /**

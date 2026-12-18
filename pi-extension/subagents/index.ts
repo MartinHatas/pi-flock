@@ -5,7 +5,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
-import { debuglog } from "node:util";
 import { latestRecap, PROGRESS_CHANGED } from "./progress.ts";
 import { checkLines, goalChecks, goalNotes, readGoal, registerGoal, runGoal } from "./goal.ts";
 import { answeredFrom, answerRemote } from "./remote.ts";
@@ -65,6 +64,7 @@ import {
 } from "./agents.ts";
 
 import {
+  appendOwn,
   CLOSE_ON_SHUTDOWN,
   live,
   observeRunningSubagent,
@@ -335,13 +335,6 @@ const effectiveBudget = (change: BudgetChange): Budget => {
 const usd = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const budgetText = (budget: Budget) => `daily ${budget.daily ? usd(budget.daily) : "none"}, weekly ${budget.weekly ? usd(budget.weekly) : "none"}`;
 let budgetCache: { session: string; change: BudgetChange } | undefined;
-/** `NODE_DEBUG=pi-flock`. */
-const debug = debuglog("pi-flock");
-/** rv-69: an entry for the session `writer` (its `live.pi`, read when the work started) belongs to; dropped once that session ended or another started. */
-const appendOwn = (writer: ExtensionAPI | null, type: string, data: unknown) => {
-  if (writer && live.pi === writer) writer.appendEntry(type, data);
-  else debug("%s entry dropped: its session ended", type);
-};
 const BUDGET_ALERT_ENTRY = "flock-budget-alert";
 /** The budget's warnings of this session (what was sent is kept in the session: a reload doesn't ring again). */
 let budgetAlerts: { session: string; alerts: BudgetAlerts } | undefined;
@@ -563,7 +556,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     startWidgetRefresh();
     startStatusRefresh(pi);
     // Fire-and-forget: its own AbortController, since the tool's signal completes when we return.
-    reportWhenDone(running);
+    reportWhenDone(running, pi);
   };
 
   /** `/flock autospawn` and the rest: the lead's settings, saved in the session (SETTINGS_ENTRY), defaults from config.json `flock.defaults`. */
@@ -833,7 +826,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         restoreReply(running, branch);
         runningSubagents.set(running.id, running);
         labelChild(running, owner);
-        reportWhenDone(running);
+        reportWhenDone(running, pi);
       }
       if (runningSubagents.size) {
         startWidgetRefresh();
@@ -927,7 +920,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     execute: async (...args: any[]) => {
       const result = await tool.execute(...args);
       const event = toolEvent(tool.name, args[1], result?.details);
-      if (event) recordEvent(event);
+      // SC-2: this session's tool; one that ends after a switch (a launch approval, a reopen) records nothing in the next.
+      if (event) recordEvent(event, pi);
       return result;
     },
   });
@@ -1717,7 +1711,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       return dashboardView(undefined, undefined, undefined, sessionDir && sessionId ? closedChildren(getArtifactDir(sessionDir, sessionId), open) : []);
     },
     message: (ctx, name, kind, text, re, meta) => {
-      const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re, ...(meta ? { meta } : {}) });
+      const result = sendUserMessage({ name, kind, message: liveMessage(ctx, kind, text), re, ...(meta ? { meta } : {}) }, pi);
       if (!("error" in result.details)) return undefined;
       ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
       // rv-46: not delivered (an inbox write failed): the caller says so (a remote action is an `error`, not `done`).
@@ -1729,7 +1723,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const details = result.details as { error?: string; messageId?: string; status?: string };
       if (details.error) return ctx.ui.notify(refusalText(result.content[0].text, details), "warning");
       // Reopened since the dashboard opened: the order was steered to the live child instead.
-      noteUserMessage({ name, kind: "order", id: details.messageId!, text: order, reopened: details.status === "started" });
+      noteUserMessage({ name, kind: "order", id: details.messageId!, text: order, reopened: details.status === "started" }, pi);
     },
     defaultName: (ctx, profile) => uniqueRunningName(profile, new Set(registryNames(ctx))),
     nameTaken: (ctx, name) => takenNameError(name, registryNames(ctx)),
@@ -1936,7 +1930,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // rv-36: asked in its pane: the child decides there (its dialog may have been answered first) and its note says
       // who won; marked `pane`, the answer never reaches its model.
       notePaneAnswer(ref, value.text);
-      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true, ...(value.via === "Mini App" ? { from: "miniapp" as const } : {}) });
+      const result = sendUserMessage({ name: child.name, kind: "answer", message: value.text, re: id, pane: true, ...(value.via === "Mini App" ? { from: "miniapp" as const } : {}) }, pi);
       if ("error" in result.details) {
         ctx.ui.notify(refusalText(result.content[0].text, result.details), "warning");
         throw new Error(result.content[0].text);
@@ -2045,7 +2039,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // redraws, the snapshot follows (pushed with the result).
     seen: (target) => {
       if ("all" in target) {
-        const marked = markAllSeen();
+        const marked = markAllSeen(undefined, pi);
         if (!marked) return { status: "already", message: "nothing unread" };
         updateWidget();
         return { status: "done", message: `✓ ${marked} marked seen` };
@@ -2055,7 +2049,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         const known = [...runningSubagents.values()].some((item) => item.name === child) || registryNames(ctx).includes(child) || flockEvents().some((event) => event.child === child);
         return known ? { status: "already", message: `${child} has nothing unread` } : { status: "rejected", message: `unknown child: ${child.slice(0, 80)}` };
       }
-      markSeen(child);
+      markSeen(child, undefined, pi);
       updateWidget();
       return { status: "done", message: `✓ ${child} seen` };
     },
@@ -2092,7 +2086,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // MA-6: the audit trail: a TUI-only `remote` event (never sent to the model), its line in the Feed.
     audit: (input) => {
       const entry = auditEntry(input);
-      recordEvent({ kind: "remote", level: entry.result === "error" ? "error" : entry.result === "done" || entry.result === "already" ? "info" : "warn", text: remoteLine(entry), remote: entry, ts: entry.at });
+      recordEvent({ kind: "remote", level: entry.result === "error" ? "error" : entry.result === "done" || entry.result === "already" ? "info" : "warn", text: remoteLine(entry), remote: entry, ts: entry.at }, pi);
     },
     stop: () => {
       if (ctx.isIdle()) return { status: "already", message: "The lead is idle: nothing to stop." };

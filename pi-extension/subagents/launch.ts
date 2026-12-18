@@ -694,7 +694,7 @@ export async function resumeSubagent(
   startWidgetRefresh();
   startStatusRefresh(pi);
 
-  reportWhenDone(running, { fromEntry: entryCountBefore, sessionId: resumedSessionId });
+  reportWhenDone(running, pi, { fromEntry: entryCountBefore, sessionId: resumedSessionId });
 
   return {
     content: [{ type: "text", text: `Order ${orderId} queued for "${name}"; its session reopens in a new pane. Expect exactly one report on ${orderId}.${notesText(launchModel.notes)}` }],

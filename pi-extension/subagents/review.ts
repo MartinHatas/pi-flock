@@ -23,7 +23,7 @@ import { humanIds, modelText, oneLine } from "./display.ts";
 import { childOrders, confirmHandoffs } from "./orders.ts";
 import { writeAtomic, type OrderReport, type ReportFields } from "./reports.ts";
 import { readNameRegistry, readSubagentLoadout, sessionModel } from "./session.ts";
-import { live, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
+import { live, sendOwn, updateWidget, type ReviewRef, type RunningSubagent } from "./state.ts";
 import { recordEvent, recordMessage } from "./events.ts";
 import { REVIEW_CAP_TEXT, REVIEW_PALETTE, type ReviewPhase } from "./palette.ts";
 
@@ -593,6 +593,8 @@ const REVIEW_DIFF_LINES = 5000;
  * the report goes on unreviewed, saying so.
  */
 async function decide(found: ReviewTarget, envelope: string, file: string, signal: AbortSignal): Promise<void> {
+  // SC-2: the lead session the held report came to; its decision is never recorded in another.
+  const writer = live.pi;
   // RB-2: the report's order, so a review recorded later for this commit finds it.
   const base = { child: found.child, sha: found.sha, ...(found.re ? { re: found.re } : {}) };
   let decision: Decision;
@@ -615,7 +617,7 @@ async function decide(found: ReviewTarget, envelope: string, file: string, signa
     if (signal.aborted) return;
     decision = { ...base, skipped: "error", error: (error as Error)?.message ?? String(error), at: Date.now() };
   }
-  recordEvent(gateEvent(found, decision, reviewGate.mode === "always"));
+  recordEvent(gateEvent(found, decision, reviewGate.mode === "always"), writer);
   settle(file, decision);
 }
 
@@ -766,6 +768,8 @@ function manualTarget(child: RunningSubagent): { fields: ReportFields; re?: stri
  * time: a running one is joined, not doubled. Resolves to what the user is told; the lead gets a quiet note.
  */
 export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; text: string }> {
+  // SC-2: the lead session that asked; the note after the reviewer's launch goes there, or nowhere once it ended.
+  const writer = live.pi;
   const { fields, re } = manualTarget(child);
   const found = target(child, fields, re, true);
   if (typeof found === "string") return { ok: false, text: `Cannot review ${child.name}: ${found}.` };
@@ -774,8 +778,7 @@ export async function reviewNow(child: RunningSubagent): Promise<{ ok: boolean; 
   if (shared) return { ok: true, text: `Review ${record.id} of ${child.name} @${short(found.sha)} is already running (${record.reviewer}); its verdict arrives as the reviewer's result.` };
   const text = `You started review ${record.id} of "${child.name}"${found.re ? ` ${found.re}` : ""} @${short(found.sha)} (${record.reviewer}); its verdict arrives as the reviewer's result.`;
   const message = { customType: "flock_review", content: text, display: true, details: { id: record.id, child: child.name, re: found.re, sha: found.sha, reviewer: record.reviewer } };
-  live.pi?.sendMessage(message, { triggerTurn: false });
-  recordMessage(message);
+  if (sendOwn(writer, message, { triggerTurn: false })) recordMessage(message, {}, writer);
   return { ok: true, text: humanIds(text) };
 }
 

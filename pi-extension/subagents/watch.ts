@@ -113,7 +113,7 @@ export function startStatusRefresh(pi: ExtensionAPI) {
         details: { lines: capped.visibleLines, overflow: capped.overflow },
       };
       pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
-      recordMessage(message, transitioned.size === 1 ? { child: [...transitioned][0] } : {});
+      recordMessage(message, transitioned.size === 1 ? { child: [...transitioned][0] } : {}, pi);
     }
   }, 1000);
   statusInterval.unref?.(); // Pi's TUI keeps the process alive; a script or test that never stops it still exits.
@@ -276,8 +276,10 @@ function withLeftBehind(running: RunningSubagent, final: ParentMessage): ParentM
  * Watch a child until it exits and send its completionMessage. Spawn, reopen
  * and reconnect all go through here.
  * `fromEntry`: session entries before a reopen; `sessionId`: the registry's id.
+ * `writer` (SC-2): the lead session watching it (its `pi`); what it sends goes there, or nowhere once that session ended.
  */
-export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+export function reportWhenDone(running: RunningSubagent, writer: ExtensionAPI, opts: { fromEntry?: number; sessionId?: string } = {}): void {
+  running.writer = writer;
   running.abortController ??= new AbortController();
   watchSubagent(running, running.abortController.signal, opts.fromEntry)
     .then((raw) => {
@@ -286,7 +288,7 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
       if (raw.error === "cancelled") return;
       updateWidget();
       const final = completionMessage(running, opts.sessionId ? { ...raw, sessionId: opts.sessionId } : raw);
-      sendFinal(running.sessionFile, final);
+      sendFinal(running.sessionFile, final, writer);
     })
     .catch((err) => {
       updateWidget();
@@ -298,6 +300,6 @@ export function reportWhenDone(running: RunningSubagent, opts: { fromEntry?: num
           details: { name: running.name, task: running.task, error: err?.message },
         },
         options: { triggerTurn: true, deliverAs: "steer" },
-      });
+      }, writer);
     });
 }
