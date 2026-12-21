@@ -57,7 +57,11 @@ export const DETAILS_LABEL = "ⓘ details";
 export const LESS_LABEL = "▴ less";
 export const DIFF_LABEL = "🧾 diff";
 /** One on its way: queued or in flight, in this process only. Never in the outbox, so never taken for sent. */
-type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string };
+/**
+ * rv-72: `inFlight` once its request has started (not while it waits for its chat slot); `cancel` ends that wait when
+ * it is settled first, so a question answered meanwhile never rings.
+ */
+type Pending = { kind: EntryKind; ref: string; text: string; inFlight: boolean; resolution?: string; cancel: AbortController };
 type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
 /**
  * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 / rv-68 `held`: kept through a flood
@@ -138,6 +142,8 @@ export class Publisher {
   private readonly editing = new Set<string>();
   /** TG-9: aborted by stop: a send still waiting for its chat slot gives up at once (counted), one on its way doesn't. */
   private readonly halt = new AbortController();
+  /** rv-72: while a quit flushes, the latest chat slot a send may take. */
+  private slotBy?: number;
 
   constructor(options: PublisherOptions) {
     this.o = options;
@@ -351,7 +357,9 @@ export class Publisher {
    * stay: they are owed whether publishing is on or off (rv-33).
    */
   clear(): void {
-    for (const item of this.queue) if (item.edit === undefined) item.drop?.();
+    this.countUnsent("publishing off");
+    // rv-72: only what leaves the queue stops being pending; one running (waiting for its slot) still goes.
+    for (const item of this.queue) if (item.edit === undefined) this.dropItem(item);
     this.queue = this.queue.filter((item) => item.edit !== undefined);
     this.summaryQueued = false;
     // rv-68: off says nothing new at the gate's end; owed edits still go then.
@@ -361,7 +369,11 @@ export class Publisher {
       this.recovery = undefined;
       if (gate) this.recoverAt(gate.until, false);
     }
-    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
+  }
+
+  private dropItem(item: Item): void {
+    item.drop?.();
+    if (item.key) this.pending.delete(item.key);
   }
 
   /** For good (reload, switch, a changed pairing): nothing more is sent; a send already on its way still records itself. */
@@ -369,9 +381,9 @@ export class Publisher {
     this.stopped = true;
     this.halt.abort();
     clearTimeout(this.recovery);
-    for (const item of this.queue) item.drop?.();
+    this.countUnsent("stopped");
+    for (const item of this.queue) this.dropItem(item);
     this.queue = [];
-    for (const [key, entry] of this.pending) if (!entry.inFlight) this.pending.delete(key);
     this.wake?.();
   }
 
@@ -380,10 +392,30 @@ export class Publisher {
     for (const [key, entry] of Object.entries(this.outbox())) if (entry.edited === false && this.current(entry)) this.pushEdit(key);
   }
 
-  /** Waits until the queue is sent, or `ms` passed (a quit's window). */
-  async flush(ms: number): Promise<void> {
-    const until = Date.now() + ms;
-    while ((this.queue.length || this.pumping) && Date.now() < until && !this.stopped) await new Promise((resolve) => setTimeout(resolve, 20));
+  /**
+   * rv-72: what a stop or off drops from the queue, counted (and said later) unless it comes again by itself: a child's
+   * question (the next reconcile offers it again while it is open), a budget warning (its sender keeps it unsent), the
+   * drop summary (its count stays on disk) and edits (owed in the outbox). Everything else is counted.
+   */
+  private countUnsent(why: string): void {
+    const unsent = this.queue.filter(Publisher.counts).length;
+    if (!unsent) return;
+    this.addDropped(unsent);
+    logLine(this.o.dir, `topic ${why}: ${unsent} queued message(s) not sent, counted`);
+  }
+
+  /**
+   * Waits until the queue is sent, or `ms` passed (a quit's window). rv-72 `slotBy`: meanwhile no send takes a chat slot
+   * later than this (the quit keeps the slots after it for the summary and the close).
+   */
+  async flush(ms: number, slotBy?: number): Promise<void> {
+    this.slotBy = slotBy;
+    try {
+      const until = Date.now() + ms;
+      while ((this.queue.length || this.pumping) && Date.now() < until && !this.stopped) await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      this.slotBy = undefined;
+    }
   }
 
   /** The outbox on disk: every write is by key (rv-29), so it is read fresh, never cached. */
@@ -433,15 +465,21 @@ export class Publisher {
     } catch (error) {
       return this.o.onError("keyboard", error);
     }
-    const entry: Pending = { kind, ref, text, inFlight: false };
+    const entry: Pending = { kind, ref, text, inFlight: false, cancel: new AbortController() };
     this.pending.set(key, entry);
     this.push({ ring: true, key, held: kind === "question", run: async () => {
-      entry.inFlight = true;
       try {
         // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
         const mode = this.modeOf(NOTIFY_OF[kind as keyof typeof NOTIFY_OF] ?? "child-question");
         if (mode === "off") return;
-        const sent = await this.send({ text, parse_mode: "HTML", disable_notification: mode !== "ring", reply_markup: { inline_keyboard: rows } });
+        let sent: { message_id: number };
+        try {
+          // rv-72: on its way only once its request starts; settled while it waits for its chat slot, it never goes.
+          sent = await this.send({ text, parse_mode: "HTML", disable_notification: mode !== "ring", reply_markup: { inline_keyboard: rows } }, undefined, { signal: entry.cancel.signal, started: () => (entry.inFlight = true) });
+        } catch (error) {
+          if (entry.cancel.signal.aborted && !entry.inFlight) return;
+          throw error;
+        }
         // Sent: now, and only now, it is in the outbox (rv-29), also when this publisher was stopped meanwhile. A dialog
         // of a stopped run waits for nothing (its question, though, is still the next publisher's to settle).
         if (this.stopped && kind !== "question" && !entry.resolution) entry.resolution = "✗ no longer waiting";
@@ -463,6 +501,8 @@ export class Publisher {
       else {
         this.pending.delete(key);
         this.queue = this.queue.filter((item) => item.key !== key);
+        // rv-72: one waiting for its chat slot now never goes.
+        pending.cancel.abort();
       }
       return;
     }
@@ -521,13 +561,15 @@ export class Publisher {
     );
   }
 
-  /** Every call of this publisher: its chat-slot wait ends when it stops (TG-9). */
+  /** Every call of this publisher: its chat-slot wait ends when it stops (TG-9), and stays inside a quit's flush (rv-72). */
   private call<T>(method: string, params: object, options: CallOptions = {}): Promise<T> {
-    return this.o.client.call<T>(method, params, { ...options, pace: { ...options.pace, signal: this.halt.signal } });
+    const signal = options.pace?.signal ? AbortSignal.any([options.pace.signal, this.halt.signal]) : this.halt.signal;
+    const maxWaitMs = this.slotBy === undefined ? options.pace?.maxWaitMs : Math.max(0, this.slotBy - Date.now());
+    return this.o.client.call<T>(method, params, { ...options, pace: { ...options.pace, signal, ...(maxWaitMs === undefined ? {} : { maxWaitMs }) } });
   }
 
-  private send(params: Record<string, unknown>, signal?: AbortSignal): Promise<{ message_id: number }> {
-    return this.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params }, signal ? { signal } : undefined);
+  private send(params: Record<string, unknown>, signal?: AbortSignal, pace?: CallOptions["pace"]): Promise<{ message_id: number }> {
+    return this.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params }, { ...(signal ? { signal } : {}), ...(pace ? { pace } : {}) });
   }
 
   private push(item: Item): void {
@@ -618,7 +660,7 @@ export class Publisher {
       try {
         const count = this.dropped();
         if (!count) return;
-        await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control or chat pacing held flock back (the TUI and the Mini App have them)`, disable_notification: true });
+        await this.send({ text: `⏸ ${count} message(s) not sent here (Telegram's rate limits, or flock stopped before they went): the TUI and the Mini App have them`, disable_notification: true });
         this.addDropped(-count);
         logLine(this.o.dir, `topic flood control: said ${count} message(s) dropped while paused`);
       } finally {

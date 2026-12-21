@@ -82,10 +82,11 @@ describe("TG-6: the topic's name shows the state", () => {
     await topic.close();
     const order = api.requests.map((req) => req.method);
     assert.equal(renames().at(-1), "ABC-1 · api");
-    assert.ok(order.lastIndexOf("editForumTopic") < order.indexOf("closeForumTopic"), "renamed back before it closes");
+    // rv-72: the close beats the cosmetics: the title goes back after it, in what is left of the quit's window.
+    assert.ok(order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "renamed back after it closes");
   });
 
-  it("rv-38: a quit while a rename hangs: renames stop at once, the plain title goes in its own bounded slot, early", async () => {
+  it("rv-38: a quit while a rename hangs: renames stop at once, the plain title goes in its own bounded slot (rv-72: after the close)", async () => {
     let edits = 0;
     api.on("editForumTopic", (params) => (++edits === 1 ? "hang" : (api.topics.get(params.message_thread_id)!.name = params.name, { ok: true, result: true })));
     await topic.on();
@@ -96,7 +97,7 @@ describe("TG-6: the topic's name shows the state", () => {
     assert.ok(Date.now() - started < 4_000, `closed in ${Date.now() - started} ms`);
     assert.deepEqual(renames(), ["🦆 ABC-1 · api", "ABC-1 · api"]);
     const order = api.requests.map((req) => req.method);
-    assert.ok(order.lastIndexOf("editForumTopic") < order.indexOf("closeForumTopic"));
+    assert.ok(order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "rv-72: the close first");
     topic.setState("🙋");
     await sleep(500);
     assert.equal(renames().length, 2, "no rename after the quit");

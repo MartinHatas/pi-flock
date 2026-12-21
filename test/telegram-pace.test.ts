@@ -4,6 +4,7 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { createBotClient, type CallOptions } from "../pi-extension/telegram/client.ts";
 import { FLOOD_FILE, isFlood } from "../pi-extension/telegram/flood.ts";
-import { isPaced, isPacedMethod, MAX_PACE_WAIT_MS, PACE_FILE, PACE_GAP_MS, pacing, reserveSlot } from "../pi-extension/telegram/pace.ts";
+import { isPaced, isPacedMethod, MAX_PACE_WAIT_MS, PACE_FILE, PACE_GAP_MS, PACE_LOCK_MS, pacing, reserveSlot } from "../pi-extension/telegram/pace.ts";
 import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { Poller } from "../pi-extension/telegram/poller.ts";
@@ -19,6 +20,23 @@ import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/t
 import { FAKE_TOKEN, FAST, fakeBotApi, privateMessage, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** rv-72: the longest the event loop went without running a 5 ms timer, while `run` runs. */
+async function maxStall(run: () => Promise<unknown>): Promise<number> {
+  let last = performance.now();
+  let worst = 0;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    worst = Math.max(worst, now - last - 5);
+    last = now;
+  }, 5);
+  try {
+    await run();
+  } finally {
+    clearInterval(timer);
+  }
+  return Math.max(worst, performance.now() - last - 5);
+}
 const GAP = PACE_GAP_MS;
 const T0 = 1_800_000_000_000;
 
@@ -48,15 +66,20 @@ describe("TG-9: the chat-wide pacer, on fake time", () => {
       return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { status: 200 });
     },
   });
-  /** Moves fake time on in steps, letting each step's promises settle (setImmediate is real). */
-  const advance = async (ms: number, step = 250) => {
-    for (let done = 0; done < ms; done += step) {
-      mock.timers.tick(Math.min(step, ms - done));
-      for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  /** Until no file operation is pending for a few turns of the (real) event loop: the pacer's I/O is async (rv-72). */
+  const settle = async () => {
+    for (let quiet = 0; quiet < 5; ) {
+      await new Promise((resolve) => setImmediate(resolve));
+      quiet = process.getActiveResourcesInfo().some((name) => /FSReq|CloseReq|FileHandle/.test(name)) ? 0 : quiet + 1;
     }
   };
-  const settle = async () => {
-    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  /** Moves fake time on in steps, each step's I/O and promises settled first. */
+  const advance = async (ms: number, step = 250) => {
+    for (let done = 0; done < ms; done += step) {
+      await settle();
+      mock.timers.tick(Math.min(step, ms - done));
+      await settle();
+    }
   };
   const outcome = (promise: Promise<unknown>) => promise.then(() => "sent", (error) => error);
 
@@ -196,9 +219,9 @@ describe("TG-9: the chat-wide pacer, across processes", () => {
     assert.equal(paceNext(), times.at(-1)! + GAP);
   });
 
-  it("concurrent reservers in one process take each slot once (the lock and the atomic write)", () => {
-    const slots = Array.from({ length: 20 }, () => reserveSlot(dir) as { at: number });
-    const times = slots.map((slot) => slot.at);
+  it("concurrent reservers in one process take each slot once (the lock and the atomic write)", async () => {
+    const slots = (await Promise.all(Array.from({ length: 20 }, () => reserveSlot(dir)))) as Array<{ at: number }>;
+    const times = slots.map((slot) => slot.at).sort((x, y) => x - y);
     assert.equal(new Set(times).size, 20, "all within the 60 s bound, each once");
     for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= GAP);
   });
@@ -208,7 +231,16 @@ describe("TG-9: topics and the publisher under the pacer", () => {
   let api: FakeBotApi;
   let sessions: TopicSession[];
   const notes: string[] = [];
-  const client = () => createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN, dir });
+  /** What each client dispatched, in order (the fake's arrival order can differ under load: connections race). */
+  let dispatched: Array<{ method: string; text?: string }>;
+  const client = () => createBotClient({
+    baseUrl: api.baseUrl, token: FAKE_TOKEN, dir,
+    fetch: (url, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      dispatched.push({ method: String(url).split("/").at(-1)!, text: body.text ?? body.name });
+      return globalThis.fetch(url, init);
+    },
+  });
   function host() {
     let card = ["card v1"];
     const saves: TopicState[] = [];
@@ -227,6 +259,7 @@ describe("TG-9: topics and the publisher under the pacer", () => {
   beforeEach(async () => {
     api = await fakeBotApi();
     sessions = [];
+    dispatched = [];
   });
   afterEach(async () => {
     for (const item of sessions) item.stop();
@@ -257,8 +290,9 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(edits().map((req) => req.params.text), ["<pre>card v3</pre>"], "one edit, the latest");
     assert.deepEqual(renames().map((req) => req.params.name), ["🙋 ABC-1 · api"], "one rename, the latest");
-    const lastMessage = api.requests.filter((req) => req.method === "sendMessage" && /^m\d$/.test(req.params.text)).at(-1)!;
-    assert.ok(edits()[0].at! >= lastMessage.at! && renames()[0].at! >= lastMessage.at!, "after the queued messages");
+    const order = dispatched.map((item) => item.text);
+    const lastMessage = order.lastIndexOf("m4");
+    assert.ok(lastMessage >= 0 && order.indexOf("<pre>card v3</pre>") > lastMessage && order.indexOf("🙋 ABC-1 · api") > lastMessage, `dispatched after the queued messages: ${JSON.stringify(dispatched)}`);
     assert.doesNotMatch(log(), /failed/, "a yield is no failure");
   });
 
@@ -277,8 +311,114 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     } finally {
       await poller.stop();
     }
-    await until(() => /reply failed: Telegram sendMessage: aborted while waiting for its chat send slot/.test(log()), 5_000, "the aborted reply logged");
+    await until(() => /reply dropped: Telegram sendMessage: aborted while waiting for its chat send slot/.test(log()), 5_000, "the aborted reply logged");
     assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, 0);
+  });
+
+  const question = { ref: "q1", child: "api", question: "Which way?", options: ["left", "right"], freeText: true };
+  const dropped = () => (existsSync(join(dir, "outbox", "lead-1.dropped.json")) ? JSON.parse(readFileSync(join(dir, "outbox", "lead-1.dropped.json"), "utf8")).count : 0);
+  const sendsOf = (match: RegExp) => api.requests.filter((req) => req.method === "sendMessage" && match.test(req.params.text ?? ""));
+
+  it("rv-72: a reload (stop) with a question waiting for its slot and two reports behind it counts the reports; the open question comes again", async () => {
+    pacing.gapMs = 0;
+    const { host: h } = host();
+    const session = topic(h);
+    await session.on();
+    pacing.gapMs = 200;
+    writeNext(Date.now() + 5_000);
+    const out = session.out!;
+    out.questions([question], () => "✓ answered");
+    out.event("report 1");
+    out.event("report 2");
+    await sleep(150);
+    session.stop();
+    await sleep(200);
+    assert.equal(sendsOf(/Which way|report/).length, 0, "nothing sent");
+    assert.equal(dropped(), 2, "both reports counted; the open question is offered again by the next reconcile");
+    assert.match(log(), /topic stopped: 2 queued message\(s\) not sent, counted/);
+  });
+
+  it("rv-72: off counts the queued messages it drops", async () => {
+    pacing.gapMs = 0;
+    const { host: h } = host();
+    const session = topic(h);
+    await session.on();
+    pacing.gapMs = 100;
+    writeNext(Date.now() + 600);
+    session.out!.event("report 1");
+    session.out!.event("report 2");
+    session.out!.event("report 3");
+    await sleep(50);
+    await session.off();
+    assert.equal(dropped(), 2, "the one waiting for its slot still goes; the two queued behind it are counted");
+  });
+
+  it("rv-72: a question answered while it waits for its chat slot never rings, and isn't counted", async () => {
+    pacing.gapMs = 0;
+    const { host: h } = host();
+    const session = topic(h);
+    await session.on();
+    pacing.gapMs = 200;
+    writeNext(Date.now() + 1_000);
+    const out = session.out!;
+    out.questions([question], () => "✓ answered");
+    await sleep(150);
+    out.done("q1", "✓ answered in the TUI: left");
+    await sleep(1_500);
+    assert.equal(sendsOf(/Which way/).length, 0, "the question never went");
+    assert.equal(api.requests.filter((req) => req.method === "editMessageText" && /Which way/.test(req.params.text)).length, 0, "no settlement edit either");
+    assert.equal(dropped(), 0);
+  });
+
+  it("rv-72 (P2-7): at the real 3 s gap, a quit with a non-plain title closes the topic within 8 s", async () => {
+    assert.equal(pacing.gapMs, PACE_GAP_MS);
+    const { host: h } = host();
+    const session = topic(h);
+    await session.on();
+    session.setState("🦆");
+    const thread = session.topic!.threadId;
+    await until(() => api.topics.get(thread)?.name.startsWith("🦆") === true, 30_000, "the non-plain title");
+    const started = Date.now();
+    await session.close();
+    const took = Date.now() - started;
+    assert.ok(took < 8_000, `the quit took ${took} ms`);
+    assert.equal(api.topics.get(thread)?.closed, true, `the topic is closed (${took} ms; ${log().split("\n").filter((line) => /topic|pacing/.test(line)).map((line) => line.slice(24)).join(" | ")})`);
+    const order = api.requests.map((req) => req.method);
+    assert.ok(order.lastIndexOf("sendMessage") < order.indexOf("closeForumTopic"), "the summary before the close");
+  });
+
+  it("rv-72: a poller stopped while its reply waits for getMe sends nothing after stop", async () => {
+    // An older pi-flock's route (no generalInput): the reply links its topic, so it asks getMe for the bot's name.
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-17T00:00:00.000Z" });
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open", chatId: 42 });
+    let release!: (reply: object) => void;
+    api.on("getMe", () => new Promise((resolve) => (release = resolve)));
+    const poller = new Poller({ client: client(), sessionId: "p", dir, timing: FAST }).start();
+    api.push(privateMessage("hello?"));
+    await until(() => api.requests.some((req) => req.method === "getMe"), 5_000, "getMe asked");
+    const started = Date.now();
+    await poller.stop();
+    assert.ok(Date.now() - started < 2_000, "stop doesn't wait for getMe");
+    release({ ok: true, result: { id: 777, is_bot: true, first_name: "flock", username: "flock27_bot" } });
+    await sleep(300);
+    assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, 0, "no reply after stop");
+  });
+
+  it("rv-72: a reply whose pairing changed while it waited for its slot is not sent", async () => {
+    pacing.gapMs = 200;
+    registerTopic(dir, 11, { sessionId: "s1", cwd: "/r/a", title: "A", state: "open", chatId: 42, publishing: false });
+    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-17T00:00:00.000Z" });
+    writeNext(Date.now() + 800);
+    const poller = new Poller({ client: client(), sessionId: "p", dir, timing: FAST }).start();
+    try {
+      api.push(privateMessage("anyone?"));
+      await until(() => existsSync(join(dir, "inbox", "_unrouted.jsonl")), 5_000, "the update read");
+      savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-18T00:00:00.000Z" });
+      await until(() => /reply failed: the pairing changed/.test(log()), 5_000, "the reply refused");
+      assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, 0);
+    } finally {
+      await poller.stop();
+    }
   });
 
   it("a quit aborts the waits within its window and counts what didn't go as dropped", async () => {
@@ -301,5 +441,106 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     assert.equal(dropped.count, 2, "the event and the end-of-session summary");
     assert.match(log(), /not sent: Telegram sendMessage: aborted while waiting for its chat send slot/);
     assert.ok(!log().includes(FAKE_TOKEN));
+  });
+});
+
+describe("rv-72: the pace lock and dispatch, on real time", () => {
+  let sent: number[];
+  const client = () => createBotClient({
+    baseUrl: "http://127.0.0.1:9", token: FAKE_TOKEN, dir,
+    fetch: async () => {
+      sent.push(Date.now());
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { status: 200 });
+    },
+  });
+  const lock = () => join(dir, `${PACE_FILE}.lock`);
+  beforeEach(() => {
+    sent = [];
+  });
+
+  it("a live, fresh lock held by another holder: the send waits without stalling the event loop, then goes", async () => {
+    writeFileSync(lock(), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    let released = 0;
+    setTimeout(() => {
+      rmSync(lock());
+      released = Date.now();
+    }, 300);
+    const stall = await maxStall(() => client().call("sendMessage", { chat_id: 42, text: "x" }));
+    assert.ok(stall < 50, `the event loop stalled ${Math.round(stall)} ms`);
+    assert.equal(sent.length, 1);
+    assert.ok(released && sent[0] >= released, "after the lock was let go");
+  });
+
+  it("a lock busy past its bound: the send goes unpaced (fail-open), logged once, no stall", async () => {
+    // The other holder keeps it fresh (async, so the measured stalls are the pacer's own).
+    writeFileSync(lock(), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const holder = setInterval(() => void writeFile(lock(), JSON.stringify({ pid: process.pid, at: Date.now() })), 100);
+    try {
+      const started = Date.now();
+      const stall = await maxStall(async () => {
+        await client().call("sendMessage", { chat_id: 42, text: "x" });
+        await client().call("sendMessage", { chat_id: 42, text: "y" });
+      });
+      assert.ok(stall < 50, `the event loop stalled ${Math.round(stall)} ms`);
+      assert.equal(sent.length, 2);
+      assert.ok(Date.now() - started >= PACE_LOCK_MS, "it waited the bound first");
+      assert.equal(log().split("\n").filter((line) => /busy past/.test(line)).length, 1, "logged once");
+    } finally {
+      clearInterval(holder);
+    }
+  });
+
+  it("overdue slots that wake together (a stalled process) still go a gap apart", async () => {
+    pacing.gapMs = 400;
+    writeNext(Date.now() + 100);
+    const c = client();
+    const both = Promise.all([c.call("sendMessage", { chat_id: 42, text: "a" }), c.call("sendMessage", { chat_id: 42, text: "b" })]);
+    await sleep(50);
+    // Both slots (+100, +500) pass while the process is stuck.
+    for (const until = Date.now() + 900; Date.now() < until;);
+    await both;
+    assert.equal(sent.length, 2);
+    // Measured at fetch, a few ms after each claim (the claims themselves are a gap apart); without the claim: ~0 ms.
+    assert.ok(sent[1] - sent[0] >= 300, `sent ${sent[1] - sent[0]} ms apart`);
+  });
+
+  it("overdue sends of one process still go in slot order (FIFO), a gap apart", async () => {
+    pacing.gapMs = 100;
+    const texts: string[] = [];
+    const c = createBotClient({
+      baseUrl: "http://127.0.0.1:9", token: FAKE_TOKEN, dir,
+      fetch: async (_url, init) => {
+        texts.push(JSON.parse(String(init?.body)).text);
+        sent.push(Date.now());
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+      },
+    });
+    writeNext(Date.now() + 100);
+    const all = Promise.all([0, 1, 2, 3, 4].map((i) => c.call("sendMessage", { chat_id: 42, text: `m${i}` })));
+    await sleep(50);
+    for (const until = Date.now() + 700; Date.now() < until;);
+    await all;
+    assert.deepEqual(texts, ["m0", "m1", "m2", "m3", "m4"]);
+    for (let i = 1; i < sent.length; i++) assert.ok(sent[i] - sent[i - 1] >= 70, `${sent[i] - sent[i - 1]} ms apart`);
+  });
+
+  it("a cancelled send reserves nothing, even with a free slot", async () => {
+    const stop = new AbortController();
+    stop.abort();
+    const paced = await client().call("sendMessage", { chat_id: 42, text: "x" }, { pace: { signal: stop.signal } }).catch((error) => error);
+    assert.ok(isPaced(paced));
+    const aborted = await client().call("sendMessage", { chat_id: 42, text: "x" }, { signal: stop.signal }).catch((error) => error);
+    assert.match(aborted.message, /aborted/);
+    assert.equal(sent.length, 0);
+    assert.ok(!existsSync(join(dir, PACE_FILE)), "no slot reserved");
+  });
+
+  it("a missing pace.json is logged once", async () => {
+    pacing.gapMs = 0;
+    await client().call("sendMessage", { chat_id: 42, text: "x" });
+    rmSync(join(dir, PACE_FILE));
+    await client().call("sendMessage", { chat_id: 42, text: "y" });
+    assert.equal(sent.length, 2);
+    assert.equal(log().split("\n").filter((line) => /no pace\.json/.test(line)).length, 1);
   });
 });

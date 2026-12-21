@@ -5,5 +5,5 @@ import { reserveSlot } from "../pi-extension/telegram/pace.ts";
 const [dir, count, startAt] = process.argv.slice(2);
 while (Date.now() < Number(startAt));
 const slots: unknown[] = [];
-for (let i = 0; i < Number(count); i++) slots.push(reserveSlot(dir));
+for (let i = 0; i < Number(count); i++) slots.push(await reserveSlot(dir));
 process.stdout.write(`${JSON.stringify(slots)}\n`);
