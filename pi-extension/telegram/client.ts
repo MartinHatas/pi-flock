@@ -1,9 +1,11 @@
 import { clock, noteFlood, POLL_METHOD, readFlood } from "./flood.ts";
+import { claimDispatch, isPacedMethod, MAX_PACE_WAIT_MS, pacing, reserveSlot, takeTurn, type PaceOptions } from "./pace.ts";
 
 /**
  * TG-1: the Telegram Bot API client. `call(method, params)` POSTs JSON to `<baseUrl>/bot<token>/<method>` and returns
  * `result`. The URL holds the token, so every error it throws goes through `redact` first, and keeps no `cause`.
  * TG-8: with `dir`, it honours the shared flood gate (flood.ts): no call before its `until`, getUpdates aside.
+ * TG-9: with `dir`, every call that posts to the chat waits for its slot in the chat-wide pacer (pace.ts) first.
  */
 
 export const DEFAULT_BASE_URL = "https://api.telegram.org";
@@ -36,20 +38,23 @@ export function debugLogsRequests(nodeDebug = process.env.NODE_DEBUG ?? ""): boo
 
 /**
  * A failed call: `code` is Telegram's error_code (or the HTTP status), `retryAfter` its 429 wait in seconds. TG-8
- * `floodUntil`: the flood gate's end, on a 429 that set it and on a call refused before it went.
+ * `floodUntil`: the flood gate's end, on a 429 that set it and on a call refused before it went. TG-9 `paced`: not sent
+ * for the chat's pacing (pace.ts `isPaced`).
  */
 export class TelegramError extends Error {
   readonly method: string;
   readonly code?: number;
   readonly retryAfter?: number;
   readonly floodUntil?: number;
-  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number, floodUntil?: number) {
+  readonly paced?: boolean;
+  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number, floodUntil?: number, paced?: boolean) {
     super(redact(message, token));
     this.name = "TelegramError";
     this.method = method;
     if (code !== undefined) this.code = code;
     if (retryAfter !== undefined) this.retryAfter = retryAfter;
     if (floodUntil !== undefined) this.floodUntil = floodUntil;
+    if (paced) this.paced = true;
   }
 }
 
@@ -62,8 +67,17 @@ export function redact(text: string, token?: string): string {
 
 /** TG-4: a file to upload (sendDocument): multipart form data instead of JSON. */
 export type BotFile = { field: string; name: string; content: string };
-/** `retries`: 429 retries for this call (rv-38: a quit's restore takes none). */
-export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile; retries?: number };
+/**
+ * `retries`: 429 retries for this call (rv-38: a quit's restore takes none). TG-9 `pace`: how it waits for its chat
+ * slot (pace.ts); its `signal` cancels the call until it is sent (aborted before, it reserves nothing), never a request
+ * already on its way; `started` is told right before the request goes. rv-72 `guard`: this call's own check, run with
+ * the client's before every reservation and right before the request; it throws to stop the call. rv-72 `deadline`:
+ * one end (epoch ms) for the slot wait, the request and any 429 retry together (a quit's window).
+ */
+export type CallOptions = {
+  timeoutMs?: number; signal?: AbortSignal; file?: BotFile; retries?: number; guard?: () => void; deadline?: number;
+  pace?: PaceOptions & { signal?: AbortSignal; started?: () => void };
+};
 export type BotClient = {
   call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
 };
@@ -84,6 +98,17 @@ const chain = (error: unknown): string => {
   for (let e = error, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) parts.push(e instanceof Error ? e.message : String(e));
   return parts.join(": ");
 };
+
+/** `promise`, or `signal`'s reason as soon as it aborts. */
+const untilAborted = <T>(promise: Promise<T>, signal?: AbortSignal) => !signal ? promise : new Promise<T>((resolve, reject) => {
+  if (signal.aborted) return reject(signal.reason);
+  const stop = () => reject(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  void promise.then((value) => {
+    signal.removeEventListener("abort", stop);
+    resolve(value);
+  });
+});
 
 /** Sleeps `ms`; rejects at once when `signal` aborts. */
 const wait = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -113,7 +138,7 @@ export function createBotClient(options: {
 }): BotClient {
   const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch, guard, dir } = options;
   const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const fail = (method: string, message: string, code?: number, retryAfter?: number, floodUntil?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter, floodUntil);
+  const fail = (method: string, message: string, code?: number, retryAfter?: number, floodUntil?: number, paced?: boolean) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter, floodUntil, paced);
   /**
    * TG-8: read fresh before every attempt: another process may have set the gate meanwhile. Telegram kept answering
    * getUpdates through both bans (telegram.log: not one getUpdates 429), so the poll waits only for its own 429 (`poll`).
@@ -122,6 +147,57 @@ export function createBotClient(options: {
     const flood = dir ? readFlood(dir) : undefined;
     const end = method === POLL_METHOD ? flood?.poll : flood?.until;
     if (end) throw fail(method, `flood-wait until ${clock(end)}`, 429, Math.ceil((end - Date.now()) / 1000), end);
+  };
+  /** The checks before a reservation and right before the request: pairing, flood gate, the call's guard, cancels. */
+  const check = (method: string, callOptions: CallOptions) => {
+    guard?.();
+    gate(method);
+    callOptions.guard?.();
+    if (callOptions.signal?.aborted) throw fail(method, "aborted");
+    if (callOptions.pace?.signal?.aborted) throw fail(method, "aborted while waiting for its chat send slot", undefined, undefined, undefined, true);
+  };
+  /**
+   * TG-9: waits for this call's chat slot, then (rv-72) claims the dispatch, so overdue slots that wake together still go
+   * a gap apart. A yield, a slot past the bound (a coalescing send: past its slot's gap), or a wait aborted by
+   * `pace.signal` fail it as paced (counted like a flood drop); `signal` aborts it as any call. Never blocks the event loop.
+   */
+  const pace = async (method: string, callOptions: CallOptions) => {
+    if (!dir || !isPacedMethod(method)) return;
+    const options = callOptions.pace ?? {};
+    const signals = [callOptions.signal, options.signal].filter((signal): signal is AbortSignal => !!signal);
+    const abort = signals.length ? AbortSignal.any(signals) : undefined;
+    const aborted = () => (callOptions.signal?.aborted ? fail(method, "aborted") : fail(method, "aborted while waiting for its chat send slot", undefined, undefined, undefined, true));
+    const asked = Date.now();
+    const maxWaitMs = Math.max(0, Math.min(options.maxWaitMs ?? MAX_PACE_WAIT_MS, (callOptions.deadline ?? Infinity) - asked));
+    const late = () => fail(method, options.coalesce ? "yields to the messages queued ahead (chat pacing)" : `no chat send slot within ${Math.round(maxWaitMs / 1000)} s`, undefined, undefined, undefined, true);
+    const slot = await reserveSlot(dir, { ...options, maxWaitMs }, abort).catch(() => {
+      throw aborted();
+    });
+    if (!slot) return;
+    if ("refused" in slot) throw late();
+    const deadline = Math.min(options.coalesce ? slot.at + pacing.gapMs : asked + maxWaitMs, callOptions.deadline ?? Infinity);
+    const turn = takeTurn(dir, slot.at);
+    try {
+      for (let ms = slot.at - Date.now(); ; ) {
+        if (ms > 0) await wait(ms, abort).catch(() => {
+          throw aborted();
+        });
+        // rv-72: this process's earlier slots claim first (FIFO); each of them is bounded, so this wait is too.
+        await untilAborted(turn.ahead(), abort).catch(() => {
+          throw aborted();
+        });
+        if (!options.coalesce && Date.now() > deadline) throw late();
+        const more = await claimDispatch(dir, abort).catch(() => {
+          throw aborted();
+        });
+        if (!more) return;
+        // A coalescing send that finds the chat running late yields: a message whose slot came first may still be waiting.
+        if (options.coalesce || Date.now() + more > deadline) throw late();
+        ms = more;
+      }
+    } finally {
+      turn.leave();
+    }
   };
   /** The gate's new end after this 429; undefined without a dir or retry_after, or when flood.json can't be written. */
   const flooded = (method: string, retryAfter: number | undefined) => {
@@ -171,15 +247,20 @@ export function createBotClient(options: {
   return {
     async call<T>(method: string, params: object = {}, callOptions: CallOptions = {}): Promise<T> {
       for (let attempt = 0; ; attempt++) {
-        guard?.();
-        gate(method);
-        const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal, callOptions.file);
+        check(method, callOptions);
+        await pace(method, callOptions);
+        // Read again after the wait: the pairing, the gate or the caller may have changed; a slot inside a new gate is let go.
+        check(method, callOptions);
+        callOptions.pace?.started?.();
+        const left = callOptions.deadline === undefined ? Infinity : Math.max(1, callOptions.deadline - Date.now());
+        const { reply, status } = await once(method, params, Math.min(callOptions.timeoutMs ?? timeoutMs, left), callOptions.signal, callOptions.file);
         if (reply.ok) return reply.result as T;
         const code = reply.error_code ?? status;
         const retryAfter = reply.parameters?.retry_after;
         const floodUntil = code === 429 ? flooded(method, retryAfter) : undefined;
         // TG-8: only a short wait is waited out here (it ends the gate it set); a long one fails now, never in a loop.
-        if (code === 429 && attempt < Math.min(callOptions.retries ?? retries, 1) && (retryAfter ?? 1) <= MAX_RETRY_AFTER_S) {
+        const retryEnd = Date.now() + (retryAfter ?? 1) * 1000;
+        if (code === 429 && attempt < Math.min(callOptions.retries ?? retries, 1) && (retryAfter ?? 1) <= MAX_RETRY_AFTER_S && retryEnd < (callOptions.deadline ?? Infinity)) {
           await wait((retryAfter ?? 1) * 1000, callOptions.signal).catch(() => {
             throw fail(method, "aborted");
           });

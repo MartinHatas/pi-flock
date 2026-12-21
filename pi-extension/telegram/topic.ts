@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import type { BotClient } from "./client.ts";
+import type { BotClient, CallOptions } from "./client.ts";
+import { isPaced, pacing } from "./pace.ts";
 import { logLine } from "./files.ts";
 import { floodWarning, isFlood, readFlood } from "./flood.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
@@ -32,6 +33,17 @@ export const CARD_EVERY_MS = 60_000;
 export const NAME_EVERY_MS = 60_000;
 /** rv-38: the plain title's one try at off or quit, out of the quit's 8 s. */
 const RESTORE_MS = 2_000;
+/**
+ * rv-72: the quit's one deadline for its own slot waits and requests together, inside index.ts's 8 s (which also covers
+ * what runs before this close starts).
+ */
+const QUIT_MS = 7_500;
+/**
+ * rv-72: the quit's messages leave closeForumTopic a slot this long before the deadline (room for a late slot and its
+ * request); the close itself may take a slot up to CLOSE_LAST_MS before it.
+ */
+const CLOSE_REQUEST_MS = 1_500;
+const CLOSE_LAST_MS = 500;
 /** What the topic's name shows when it isn't known (a reload, a rename that failed or was aborted). */
 const UNKNOWN_NAME = "?";
 const NOTICE_EVERY_MS = 60_000;
@@ -100,6 +112,13 @@ export function savedTopic(branch: readonly any[], sessionId: string | undefined
 
 const gone = (error: unknown) => /TOPIC_ID_INVALID|TOPIC_DELETED|thread not found/i.test((error as Error).message);
 const notModified = (error: unknown) => /not modified|TOPIC_NOT_MODIFIED/i.test((error as Error).message);
+/**
+ * wo-3: whether the chat's topics can be closed and reopened: only a supergroup forum's (a negative chat id). Topics
+ * in the bot's private chat can't (Telegram: 400 "the chat is not a supergroup forum"); there they stay open.
+ */
+export const closableTopics = (chatId: number) => chatId < 0;
+/** wo-3: the 400 a close or reopen gets outside a supergroup forum, taken as not modified all the same. */
+const notForum = (error: unknown) => /not a supergroup forum/i.test((error as Error).message);
 const cardGone = (error: unknown) => /message to edit not found|MESSAGE_ID_INVALID/i.test((error as Error).message);
 
 export type TopicOptions = {
@@ -321,18 +340,18 @@ export class TopicSession {
     this.consumer = undefined;
   }
 
-  /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
+  /** The saved topic, reopened when it was closed (a supergroup forum only, wo-3), with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
   private async reuse(saved: TopicState, announce: boolean): Promise<boolean> {
     const { client, chatId, dir } = this.o;
     try {
-      if (readTopics(dir)[saved.threadId]?.state === "closed") {
+      if (closableTopics(chatId) && readTopics(dir)[saved.threadId]?.state === "closed") {
         await client.call("reopenForumTopic", { chat_id: chatId, message_thread_id: saved.threadId }).catch((error) => {
-          if (!notModified(error)) throw error;
+          if (!notModified(error) && !notForum(error)) throw error;
         });
       }
       // TG-8: during a flood wait the topic is taken as it is; the note is dropped, like any message then.
       if (announce) await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true }).catch((error) => {
-        if (!isFlood(error)) throw error;
+        if (!isFlood(error) && !isPaced(error)) throw error;
       });
       return true;
     } catch (error) {
@@ -395,9 +414,9 @@ export class TopicSession {
   /**
    * Names the topic for `state`. A success or "not modified" (the name is right already) clears the topic's failure;
    * a failure leaves the name unknown (`?`), so it is tried again. `restore` is the plain title at off or quit: one
-   * try within RESTORE_MS, no 429 wait.
+   * try within RESTORE_MS, no 429 wait; rv-72 `by`: a quit's deadline, for its slot wait and request together.
    */
-  private async rename(state: string, restore = false): Promise<void> {
+  private async rename(state: string, restore = false, by?: number): Promise<void> {
     const topic = this.state;
     if (!topic) return;
     this.renaming = true;
@@ -406,13 +425,18 @@ export class TopicSession {
     const name = Array.from(state ? `${state} ${topic.title}` : topic.title).slice(0, 128).join("");
     try {
       // rv-68: one try: after a 429 the coalescer (syncName) sends the name wanted by then, not this one again.
-      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name }, { signal: abort.signal, retries: 0, ...(restore ? { timeoutMs: RESTORE_MS } : {}) });
+      // TG-9: a name is latest-wins: it yields to messages queued in the chat; the restore waits at most its own bound.
+      const pace = restore ? { maxWaitMs: RESTORE_MS } : { coalesce: true };
+      await this.o.client.call("editForumTopic", { chat_id: this.o.chatId, message_thread_id: topic.threadId, name }, { signal: abort.signal, retries: 0, pace, ...(restore ? { timeoutMs: RESTORE_MS } : {}), ...(by === undefined ? {} : { deadline: by }) });
       this.shownState = state;
       telegramOk("topic");
     } catch (error) {
       if (notModified(error)) {
         this.shownState = state;
         telegramOk("topic");
+      } else if (isPaced(error)) {
+        // TG-9: not sent, so the name is as it was; after a yield the name wanted then goes one gap later.
+        if (!restore) this.lastRenameAt = Date.now() - (this.o.nameEveryMs ?? NAME_EVERY_MS) + Math.max(10, pacing.gapMs);
       } else {
         // It may have landed (a timeout, an abort): what the name shows is unknown.
         this.shownState = UNKNOWN_NAME;
@@ -428,17 +452,27 @@ export class TopicSession {
    * rv-38, off or quit: the plain title back. Renames ended already (`life++`); one still under way is aborted and
    * waited for, so the restore comes after it, and the restore is one bounded try whatever the name may show.
    */
-  private async plainName(): Promise<void> {
+  private async plainName(by?: number): Promise<void> {
+    await this.endRenames();
+    if (this.shownState) await this.rename("", true, by);
+  }
+
+  /** Renames end: none timed, one under way aborted and waited for. */
+  private async endRenames(): Promise<void> {
     clearTimeout(this.nameTimer);
     this.nameTimer = undefined;
     this.wantedState = "";
     this.renameAbort?.abort();
     await this.renamed;
-    if (this.shownState) await this.rename("", true);
   }
 
-  /** A real quit: a silent summary and the card's final state (while publishing), then the topic is closed. */
+  /**
+   * A real quit: what is queued and a silent summary (while publishing), then the topic is closed, then the card's
+   * final state and the plain title. rv-72: one deadline for every slot wait and request, and the close beats the
+   * cosmetics: the messages take only slots that leave the close one, and the card and title get what is left after it.
+   */
   async close(): Promise<void> {
+    const end = Date.now() + QUIT_MS;
     this.life++;
     this.stopTimers();
     this.stopConsumer();
@@ -454,18 +488,30 @@ export class TopicSession {
     // topic with "session not running" instead of filing messages for a session that has ended.
     // TG-5b: only this session's route in this chat: a re-pair since may have given another chat's topic the same id.
     closeTopic(dir, state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
-    // rv-38: the plain title first, in its own bounded slot (≤ RESTORE_MS), before the queue may use up the quit's wait.
-    await this.plainName();
-    // TG-4: what is queued goes first, within the quit's window.
-    await this.publisher?.flush(4_000);
+    await this.endRenames();
+    // The latest slot each may take: the close's leaves time for its request; the summary's one gap before; the queue's one more.
+    const gap = pacing.gapMs;
+    const closeBy = end - CLOSE_REQUEST_MS;
+    const left = (by: number) => Math.max(0, by - Date.now());
+    /** Its slot by `slotBy`, its request (and slot) done by `doneBy`. */
+    const quit = (slotBy: number, doneBy: number): CallOptions => ({ pace: { maxWaitMs: left(slotBy) }, deadline: doneBy });
+    // TG-4: what is queued goes first, within its part of the window; what doesn't go is counted (rv-72).
+    await this.publisher?.flush(left(closeBy - 2 * gap), closeBy - 2 * gap);
     this.publisher?.stop();
     if (state.enabled) {
-      await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }).catch((error) => this.problem("summary", error));
-      await this.writeCard(card).catch((error) => this.problem("card", error));
+      await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }, quit(closeBy - gap, closeBy)).catch((error) => {
+        // TG-9: a summary the window had no slot for is counted, like any message not sent.
+        if (isPaced(error)) this.publisher?.addDropped(1);
+        this.problem("summary", error);
+      });
     }
-    await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }).catch((error) => {
-      if (!notModified(error)) this.problem("closeForumTopic", error);
+    // wo-3: a private chat's topic stays open in Telegram (it can't be closed there); it is closed locally all the same.
+    if (closableTopics(chatId)) await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }, quit(end - CLOSE_LAST_MS, end)).catch((error) => {
+      if (!notModified(error) && !notForum(error)) this.problem("closeForumTopic", error);
     });
+    // Cosmetic, after the close: whatever of the window is left.
+    if (state.enabled) await this.writeCard(card, { deadline: end }).catch((error) => this.problem("card", error));
+    if (this.shownState) await this.rename("", true, end);
     await removed;
     this.active = false;
   }
@@ -505,7 +551,7 @@ export class TopicSession {
     if (this.state.pinned === false && this.state.cardId !== undefined && !this.editing && Date.now() - this.lastPinAt >= this.everyMs) {
       this.editing = true;
       try {
-        await this.pin();
+        await this.pin({ pace: { coalesce: true } });
       } catch (error) {
         this.problem("pinChatMessage", error);
       } finally {
@@ -516,10 +562,16 @@ export class TopicSession {
     if (text === this.lastText) return;
     const wait = this.lastEditAt + this.everyMs - Date.now();
     if (wait > 0 || this.editing) return this.later(Math.max(wait, 10));
+    const before = this.lastEditAt;
     this.editing = true;
     try {
-      await this.writeCard(text);
+      // TG-9: the card is latest-wins: it yields to messages queued in the chat, and the card as it is then goes a gap later.
+      await this.writeCard(text, { pace: { coalesce: true } });
     } catch (error) {
+      if (isPaced(error)) {
+        this.lastEditAt = before;
+        return this.later(Math.max(10, pacing.gapMs));
+      }
       this.problem("editMessageText", error);
       // rv-68: after a 429 the coalescer runs again at the gate's end, with the card as it is then.
       if (isFlood(error)) this.later(Math.max(10, (readFlood(this.o.dir)?.until ?? 0) - Date.now()));
@@ -538,7 +590,7 @@ export class TopicSession {
   }
 
   /** Edit the card, or send and pin one when there is none (or it was deleted). */
-  private async writeCard(text: string): Promise<void> {
+  private async writeCard(text: string, options: CallOptions = {}): Promise<void> {
     const { client, chatId } = this.o;
     const state = this.state!;
     this.lastEditAt = Date.now();
@@ -547,7 +599,7 @@ export class TopicSession {
     if (state.cardId !== undefined) {
       try {
         // rv-68: one try each: after a 429 the card is rebuilt, never this payload sent again.
-        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML", ...markup }, { retries: 0 });
+        await client.call("editMessageText", { chat_id: chatId, message_id: state.cardId, text, parse_mode: "HTML", ...markup }, { ...options, retries: 0 });
         this.lastText = text;
         telegramOk("topic");
         return;
@@ -560,19 +612,19 @@ export class TopicSession {
         if (!cardGone(error)) throw error;
       }
     }
-    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true, ...markup }, { retries: 0 });
+    const sent = await client.call<{ message_id: number }>("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text, parse_mode: "HTML", disable_notification: true, ...markup }, { ...options, retries: 0 });
     // rv-35: saved unpinned first, so a failed pin is retried by a later refresh, never by sending the card again.
     this.state = { ...this.state!, cardId: sent.message_id, pinned: false };
     this.lastText = text;
     this.save();
-    await this.pin();
+    await this.pin(options);
   }
 
   /** Pins the card and records it; a failure leaves `pinned: false` for the next refresh to try again. */
-  private async pin(): Promise<void> {
+  private async pin(options: CallOptions = {}): Promise<void> {
     const state = this.state!;
     this.lastPinAt = Date.now();
-    await this.o.client.call("pinChatMessage", { chat_id: this.o.chatId, message_id: state.cardId, disable_notification: true }, { retries: 0 });
+    await this.o.client.call("pinChatMessage", { chat_id: this.o.chatId, message_id: state.cardId, disable_notification: true }, { ...options, retries: 0 });
     if (this.state?.cardId === state.cardId) {
       this.state = { ...this.state, pinned: true };
       this.save();
@@ -611,6 +663,8 @@ export class TopicSession {
     // TG-8: the gate logged its one line; the TUI gets one warning per gate, not one per refused call.
     if (isFlood(error)) return this.floodSeen();
     const message = (error as Error).message;
+    // TG-9: not sent for the chat's pacing: logged; counted and said in the topic by the publisher, no failure.
+    if (isPaced(error)) return logLine(this.o.dir, `topic ${what} not sent: ${message}`);
     logLine(this.o.dir, `topic ${what} failed: ${message}`);
     telegramFailed("topic");
     if (Date.now() - this.lastNoticeAt < NOTICE_EVERY_MS) return;

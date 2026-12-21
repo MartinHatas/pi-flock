@@ -36,8 +36,8 @@ describe("TG-4: what the topic gets", () => {
   const sent = () => api.requests.filter((req) => (req.method === "sendMessage" || req.method === "sendDocument") && !/^<pre>/.test(req.params.text ?? ""));
   const edits = () => api.requests.filter((req) => req.method === "editMessageText" && !/^<pre>/.test(req.params.text ?? ""));
   const outbox = () => (existsSync(join(dir, "outbox", "lead-1.json")) ? JSON.parse(readFileSync(join(dir, "outbox", "lead-1.json"), "utf8")) : {});
-  const on = async (extra: Partial<TelegramDeps> = {}) => {
-    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-12T00:00:00.000Z" });
+  const on = async (extra: Partial<TelegramDeps> = {}, chatId = 42) => {
+    savePairing(dir, { userId: 42, chatId, pairedAt: "2026-12-12T00:00:00.000Z" });
     await runTelegram("on", ui, deps(extra));
     assert.equal(telegramIndicator(dir), "on");
   };
@@ -251,7 +251,8 @@ describe("TG-4: what the topic gets", () => {
   });
 
   it("quit flushes what is queued before the topic closes; reload drops it", async () => {
-    await on({ publish: { gapMs: 100 } });
+    // wo-3: a supergroup forum, where the quit closes the topic in Telegram.
+    await on({ publish: { gapMs: 100 } }, -1001234567890);
     for (const text of ["q1", "q2", "q3"]) telegramOut.event(text);
     await stopTelegram("quit");
     const order = api.requests.map((req) => (req.method === "sendMessage" ? req.params.text : req.method));

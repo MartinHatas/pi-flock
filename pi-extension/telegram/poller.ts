@@ -6,7 +6,7 @@ import { createExclusive, logLine, pidAlive, privateDir, readJson, writePrivate 
 import { isFlood } from "./flood.ts";
 import { telegramFailed, telegramOk } from "./health.ts";
 import { appendToInbox, publishingTopics, readTopics, safeName, threadOf, UNROUTED } from "./inbox.ts";
-import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Update } from "./pairing.ts";
+import { hashCode, isAllowed, origin, PAIRED_REPLY, pairCodeIn, pairOnCode, readPairing, readPendingPair, TELEGRAM_DIR, type Pairing, type Update } from "./pairing.ts";
 
 /**
  * TG-2: the shared poller. Telegram allows one getUpdates consumer per bot (a second gets 409), so the lead sessions on a
@@ -122,6 +122,10 @@ let newerNoticed = false;
 const olderNoticed = new Set<string>();
 /** In a reply built under the commit lock, the bot's username (getMe) goes here when it is sent. */
 const BOT_PLACEHOLDER = "\u0000bot\u0000";
+/** rv-72: replies waiting to go at most; more are dropped (logged). */
+const MAX_REPLIES = 20;
+/** rv-72: a pairing's immutable identity: who, which chat, when. */
+const pairingKey = (pairing: Pairing | undefined) => (pairing ? `${pairing.userId}:${pairing.chatId}:${pairing.pairedAt}` : undefined);
 /** Tests: the notice may show again. */
 export const resetNewerNotice = () => {
   newerNoticed = false;
@@ -178,6 +182,12 @@ export class Poller {
   private readonly instance = randomUUID();
   private readonly proto: number;
   private botName?: string;
+  /**
+   * TG-9: replies go in order behind the poll, never holding it up while they wait for a chat slot. rv-72: at most
+   * MAX_REPLIES wait; stop drops the rest and waits for the chain.
+   */
+  private replying = Promise.resolve();
+  private waitingReplies = 0;
   /** TG-2c: a higher proto holds the lock: this poller is done for good (one notice). */
   private superseded = false;
   private started = false;
@@ -234,6 +244,8 @@ export class Poller {
     this.stopper.abort();
     this.inflight?.abort();
     await this.done;
+    // rv-72: no reply goes after stop: the waiting ones are aborted (and skipped), the chain is joined.
+    await this.replying;
   }
 
   private async run(): Promise<void> {
@@ -420,7 +432,17 @@ export class Poller {
       return out;
     });
     if (!replies) return this.lose();
-    for (const reply of replies) await this.send(reply);
+    // rv-72: each reply is this generation's, under this pairing: one that outlives either is not sent.
+    const fence = { generation: this.generation, pairing: pairingKey(readPairing(this.dir)) };
+    for (const reply of replies) {
+      if (this.waitingReplies >= MAX_REPLIES) {
+        this.log(`reply dropped: ${MAX_REPLIES} replies wait already`);
+        continue;
+      }
+      this.waitingReplies++;
+      // `send` never throws, so the chain never breaks.
+      this.replying = this.replying.then(() => this.send(reply, fence)).finally(() => this.waitingReplies--);
+    }
   }
 
   private async failed(error: TelegramError): Promise<void> {
@@ -506,17 +528,26 @@ export class Poller {
     return true;
   }
 
-  private async send(reply: Reply): Promise<void> {
+  private async send(reply: Reply, fence: { generation: number; pairing?: string }): Promise<void> {
+    // rv-72: checked before the reservation and right before the request (the client runs it): still polling, as the
+    // same owner generation (its lock on disk too), and the pairing the reply was made under, to its chat.
+    const guard = () => {
+      const pairing = readPairing(this.dir);
+      if (this.stopped || !this.owner || this.generation !== fence.generation || !this.isMine(readLock(this.dir))) throw new Error("the poller stopped or lost its lock");
+      if (pairingKey(pairing) !== fence.pairing || pairing?.chatId !== reply.chat_id) throw new Error("the pairing changed");
+    };
     try {
+      if (this.stopped) return;
       // The bot's username for topic links: asked once.
       if (reply.text.includes(BOT_PLACEHOLDER)) {
-        this.botName ??= (await this.client.call<{ username: string }>("getMe")).username;
+        this.botName ??= (await this.client.call<{ username: string }>("getMe", {}, { signal: this.stopper.signal })).username;
         reply = { ...reply, text: reply.text.replaceAll(BOT_PLACEHOLDER, this.botName) };
       }
-      await this.client.call("sendMessage", reply);
+      // TG-9: a stop ends its wait for a chat slot.
+      await this.client.call("sendMessage", reply, { guard, pace: { signal: this.stopper.signal } });
     } catch (error) {
       // TG-8: dropped during a flood wait; the gate logged it once.
-      if (!isFlood(error)) this.log(`reply failed: ${(error as Error).message}`);
+      if (!isFlood(error)) this.log(`reply ${this.stopped ? "dropped" : "failed"}: ${(error as Error).message}`);
     }
   }
 

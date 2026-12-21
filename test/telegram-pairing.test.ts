@@ -244,6 +244,9 @@ describe("/fl telegram pair | revoke | status (TG-1, TG-2: pairing on the shared
     api.push(privateMessage(`/pair ${code}`, { id: 66, username: "eve" }));
     await until(() => api.requests.filter((req) => req.method === "getUpdates" && req.params.offset === 1002).length > 0, 3_000, "the poller read past it");
     assert.equal(readPairing(dir)!.userId, 42);
+    // TG-9: replies go behind the poll, in order; any reply to the second /pair would follow the first within ms.
+    await until(() => sent().length >= 1, 3_000, "the paired reply");
+    await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(sent().length, 1);
   });
 

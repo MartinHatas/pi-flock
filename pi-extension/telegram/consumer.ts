@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { BotClient } from "./client.ts";
 import { logLine, readJson } from "./files.ts";
 import { isFlood } from "./flood.ts";
+import { isPaced } from "./pace.ts";
 import { epochOf, readInbox, readUnrouted, takeUnrouted, threadOf } from "./inbox.ts";
 import { readPairing, type Update } from "./pairing.ts";
 import { PENDING_MARK, TEXT_MAX, type OutboxEntry, type Publisher } from "./publisher.ts";
@@ -414,6 +415,7 @@ export class Consumer {
 
   /** A receipt, in the background: never awaited by an action. */
   private react(messageId: number, emoji: string): void {
-    void this.o.client.call("setMessageReaction", { chat_id: this.o.chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }).catch((error) => isFlood(error) || logLine(this.o.dir, `reaction failed: ${(error as Error).message}`));
+    // TG-9: a receipt is best effort: it yields to messages queued in the chat rather than delay them.
+    void this.o.client.call("setMessageReaction", { chat_id: this.o.chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }, { pace: { coalesce: true } }).catch((error) => isFlood(error) || isPaced(error) || logLine(this.o.dir, `reaction failed: ${(error as Error).message}`));
   }
 }
