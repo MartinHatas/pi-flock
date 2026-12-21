@@ -187,7 +187,7 @@ describe("TG-8: the shared flood gate", () => {
     await sleep(200);
     const texts = sends().slice(before).map((req) => req.params.text);
     assert.equal(texts.length, 2, "the dropped ones never go: no burst after the gate");
-    assert.match(texts[0], /^⏸ 6 message\(s\) not sent while Telegram's flood control paused flock/);
+    assert.match(texts[0], /^⏸ 6 message\(s\) not sent while Telegram's flood control or chat pacing held flock back/);
     assert.equal(texts[1], "after");
     assert.match(log(), /topic flood control: said 6 message\(s\) dropped while paused/);
   });

@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { MAX_RETRY_AFTER_S, type BotClient } from "./client.ts";
+import { MAX_RETRY_AFTER_S, type BotClient, type CallOptions } from "./client.ts";
 import { logLine, readJson, writePrivate } from "./files.ts";
 import { isFlood, readFlood } from "./flood.ts";
+import { isPaced } from "./pace.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
@@ -135,6 +136,8 @@ export class Publisher {
   private recovery?: ReturnType<typeof setTimeout>;
   /** Settlement edits on their way now (rv-33: one per message). */
   private readonly editing = new Set<string>();
+  /** TG-9: aborted by stop: a send still waiting for its chat slot gives up at once (counted), one on its way doesn't. */
+  private readonly halt = new AbortController();
 
   constructor(options: PublisherOptions) {
     this.o = options;
@@ -294,7 +297,7 @@ export class Publisher {
     this.push({ ring: true, run: async () => {
       const entry = this.entry(key);
       if (!entry || entry.kind !== "event") return;
-      await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: cut(full ?? entry.text, TEXT_MAX), reply_markup: { inline_keyboard: this.eventKeyboard(key, entry, full !== undefined) } }).catch((error) => {
+      await this.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: cut(full ?? entry.text, TEXT_MAX), reply_markup: { inline_keyboard: this.eventKeyboard(key, entry, full !== undefined) } }).catch((error) => {
         if (!/not modified/i.test((error as Error).message)) throw error;
       });
       this.write(key, { ...entry, expanded: full !== undefined });
@@ -312,7 +315,7 @@ export class Publisher {
     // included) stops; an aborted upload is no failure.
     this.push({ ring: false, run: async () => {
       if (signal?.aborted) return;
-      await this.o.client.call(
+      await this.call(
         "sendDocument",
         { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...(caption ? { caption: cut(caption, CAPTION_MAX) } : {}), disable_notification: true, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) },
         { file: { field: "document", name, content }, timeoutMs: 60_000, ...(signal ? { signal } : {}) },
@@ -364,6 +367,7 @@ export class Publisher {
   /** For good (reload, switch, a changed pairing): nothing more is sent; a send already on its way still records itself. */
   stop(): void {
     this.stopped = true;
+    this.halt.abort();
     clearTimeout(this.recovery);
     for (const item of this.queue) item.drop?.();
     this.queue = [];
@@ -479,7 +483,7 @@ export class Publisher {
       if (!entry || entry.edited !== false || !this.current(entry)) return;
       this.editing.add(key);
       try {
-        await this.o.client.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
+        await this.call("editMessageText", { chat_id: this.o.chatId, message_id: entry.messageId, text: `${entry.text}\n\n${escapeHtml(entry.resolution ?? "")}`, parse_mode: "HTML" }).catch((error) => {
           if (!/not modified/i.test((error as Error).message)) throw error;
         });
         // Only if nothing newer came meanwhile (an amended answer): that one is owed still.
@@ -510,15 +514,20 @@ export class Publisher {
   }
 
   private async sendDocument(markdown: string): Promise<void> {
-    await this.o.client.call(
+    await this.call(
       "sendDocument",
       { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: this.modeOf("lead-reply") !== "ring", ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
       { file: { field: "document", name: "reply.md", content: markdown }, timeoutMs: 60_000 },
     );
   }
 
+  /** Every call of this publisher: its chat-slot wait ends when it stops (TG-9). */
+  private call<T>(method: string, params: object, options: CallOptions = {}): Promise<T> {
+    return this.o.client.call<T>(method, params, { ...options, pace: { ...options.pace, signal: this.halt.signal } });
+  }
+
   private send(params: Record<string, unknown>, signal?: AbortSignal): Promise<{ message_id: number }> {
-    return this.o.client.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params }, signal ? { signal } : undefined);
+    return this.call<{ message_id: number }>("sendMessage", { chat_id: this.o.chatId, message_thread_id: this.o.thread(), ...params }, signal ? { signal } : undefined);
   }
 
   private push(item: Item): void {
@@ -559,7 +568,8 @@ export class Publisher {
     }
   }
 
-  private addDropped(delta: number): void {
+  /** TG-9: public for the quit's summary line, which goes past the stopped queue. */
+  addDropped(delta: number): void {
     try {
       writePrivate(this.droppedFile, `${JSON.stringify({ count: Math.max(0, this.dropped() + delta), chat: this.o.chatId })}\n`);
     } catch (error) {
@@ -608,7 +618,7 @@ export class Publisher {
       try {
         const count = this.dropped();
         if (!count) return;
-        await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control paused flock (the TUI and the Mini App have them)`, disable_notification: true });
+        await this.send({ text: `⏸ ${count} message(s) not sent while Telegram's flood control or chat pacing held flock back (the TUI and the Mini App have them)`, disable_notification: true });
         this.addDropped(-count);
         logLine(this.o.dir, `topic flood control: said ${count} message(s) dropped while paused`);
       } finally {
@@ -648,6 +658,8 @@ export class Publisher {
           this.o.onOk();
         } catch (error) {
           // rv-68: refused or failed for flood control: counted (unless held: it went back in the queue, or comes again).
+          // TG-9: so is one the chat's pacing didn't send (no slot within its bound, or a stop aborted its wait).
+          if (isPaced(error) && Publisher.counts(item)) this.addDropped(1);
           if (isFlood(error)) {
             if (Publisher.counts(item)) this.addDropped(1);
             const gate = readFlood(this.o.dir);

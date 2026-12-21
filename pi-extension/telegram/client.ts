@@ -1,9 +1,11 @@
 import { clock, noteFlood, POLL_METHOD, readFlood } from "./flood.ts";
+import { isPacedMethod, MAX_PACE_WAIT_MS, reserveSlot, type PaceOptions } from "./pace.ts";
 
 /**
  * TG-1: the Telegram Bot API client. `call(method, params)` POSTs JSON to `<baseUrl>/bot<token>/<method>` and returns
  * `result`. The URL holds the token, so every error it throws goes through `redact` first, and keeps no `cause`.
  * TG-8: with `dir`, it honours the shared flood gate (flood.ts): no call before its `until`, getUpdates aside.
+ * TG-9: with `dir`, every call that posts to the chat waits for its slot in the chat-wide pacer (pace.ts) first.
  */
 
 export const DEFAULT_BASE_URL = "https://api.telegram.org";
@@ -36,20 +38,23 @@ export function debugLogsRequests(nodeDebug = process.env.NODE_DEBUG ?? ""): boo
 
 /**
  * A failed call: `code` is Telegram's error_code (or the HTTP status), `retryAfter` its 429 wait in seconds. TG-8
- * `floodUntil`: the flood gate's end, on a 429 that set it and on a call refused before it went.
+ * `floodUntil`: the flood gate's end, on a 429 that set it and on a call refused before it went. TG-9 `paced`: not sent
+ * for the chat's pacing (pace.ts `isPaced`).
  */
 export class TelegramError extends Error {
   readonly method: string;
   readonly code?: number;
   readonly retryAfter?: number;
   readonly floodUntil?: number;
-  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number, floodUntil?: number) {
+  readonly paced?: boolean;
+  constructor(method: string, message: string, token?: string, code?: number, retryAfter?: number, floodUntil?: number, paced?: boolean) {
     super(redact(message, token));
     this.name = "TelegramError";
     this.method = method;
     if (code !== undefined) this.code = code;
     if (retryAfter !== undefined) this.retryAfter = retryAfter;
     if (floodUntil !== undefined) this.floodUntil = floodUntil;
+    if (paced) this.paced = true;
   }
 }
 
@@ -62,8 +67,11 @@ export function redact(text: string, token?: string): string {
 
 /** TG-4: a file to upload (sendDocument): multipart form data instead of JSON. */
 export type BotFile = { field: string; name: string; content: string };
-/** `retries`: 429 retries for this call (rv-38: a quit's restore takes none). */
-export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile; retries?: number };
+/**
+ * `retries`: 429 retries for this call (rv-38: a quit's restore takes none). TG-9 `pace`: how it waits for its chat
+ * slot (pace.ts); its `signal` aborts only that wait (a stopping publisher), never a request already on its way.
+ */
+export type CallOptions = { timeoutMs?: number; signal?: AbortSignal; file?: BotFile; retries?: number; pace?: PaceOptions & { signal?: AbortSignal } };
 export type BotClient = {
   call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
 };
@@ -113,7 +121,7 @@ export function createBotClient(options: {
 }): BotClient {
   const { token, timeoutMs = DEFAULT_TIMEOUT_MS, retries = DEFAULT_RETRIES, fetch = globalThis.fetch, guard, dir } = options;
   const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const fail = (method: string, message: string, code?: number, retryAfter?: number, floodUntil?: number) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter, floodUntil);
+  const fail = (method: string, message: string, code?: number, retryAfter?: number, floodUntil?: number, paced?: boolean) => new TelegramError(method, `Telegram ${method}: ${message}`, token, code, retryAfter, floodUntil, paced);
   /**
    * TG-8: read fresh before every attempt: another process may have set the gate meanwhile. Telegram kept answering
    * getUpdates through both bans (telegram.log: not one getUpdates 429), so the poll waits only for its own 429 (`poll`).
@@ -122,6 +130,26 @@ export function createBotClient(options: {
     const flood = dir ? readFlood(dir) : undefined;
     const end = method === POLL_METHOD ? flood?.poll : flood?.until;
     if (end) throw fail(method, `flood-wait until ${clock(end)}`, 429, Math.ceil((end - Date.now()) / 1000), end);
+  };
+  /**
+   * TG-9: waits for this call's chat slot. A yield, a slot past the bound, or a wait aborted by `pace.signal` fail it
+   * as paced (counted like a flood drop); `signal` aborts it as any call.
+   */
+  const pace = async (method: string, callOptions: CallOptions) => {
+    if (!dir || !isPacedMethod(method)) return;
+    const slot = reserveSlot(dir, callOptions.pace);
+    if (!slot) return;
+    if ("refused" in slot) {
+      const why = slot.refused === "yield" ? "yields to the messages queued ahead (chat pacing)" : `no chat send slot within ${Math.round((callOptions.pace?.maxWaitMs ?? MAX_PACE_WAIT_MS) / 1000)} s`;
+      throw fail(method, why, undefined, undefined, undefined, true);
+    }
+    const ms = slot.at - Date.now();
+    if (ms <= 0) return;
+    const signals = [callOptions.signal, callOptions.pace?.signal].filter((signal): signal is AbortSignal => !!signal);
+    await wait(ms, signals.length ? AbortSignal.any(signals) : undefined).catch(() => {
+      if (callOptions.signal?.aborted) throw fail(method, "aborted");
+      throw fail(method, "aborted while waiting for its chat send slot", undefined, undefined, undefined, true);
+    });
   };
   /** The gate's new end after this 429; undefined without a dir or retry_after, or when flood.json can't be written. */
   const flooded = (method: string, retryAfter: number | undefined) => {
@@ -171,6 +199,10 @@ export function createBotClient(options: {
   return {
     async call<T>(method: string, params: object = {}, callOptions: CallOptions = {}): Promise<T> {
       for (let attempt = 0; ; attempt++) {
+        guard?.();
+        gate(method);
+        await pace(method, callOptions);
+        // Read again after the wait: the pairing or the gate may have changed; a slot inside a new gate is let go.
         guard?.();
         gate(method);
         const { reply, status } = await once(method, params, callOptions.timeoutMs ?? timeoutMs, callOptions.signal, callOptions.file);

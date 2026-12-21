@@ -178,6 +178,8 @@ export class Poller {
   private readonly instance = randomUUID();
   private readonly proto: number;
   private botName?: string;
+  /** TG-9: replies go in order behind the poll, never holding it up while they wait for a chat slot. */
+  private replying = Promise.resolve();
   /** TG-2c: a higher proto holds the lock: this poller is done for good (one notice). */
   private superseded = false;
   private started = false;
@@ -420,7 +422,10 @@ export class Poller {
       return out;
     });
     if (!replies) return this.lose();
-    for (const reply of replies) await this.send(reply);
+    // `send` never throws, so the chain never breaks.
+    this.replying = this.replying.then(async () => {
+      for (const reply of replies) await this.send(reply);
+    });
   }
 
   private async failed(error: TelegramError): Promise<void> {
@@ -513,7 +518,8 @@ export class Poller {
         this.botName ??= (await this.client.call<{ username: string }>("getMe")).username;
         reply = { ...reply, text: reply.text.replaceAll(BOT_PLACEHOLDER, this.botName) };
       }
-      await this.client.call("sendMessage", reply);
+      // TG-9: a stop ends its wait for a chat slot.
+      await this.client.call("sendMessage", reply, { pace: { signal: this.stopper.signal } });
     } catch (error) {
       // TG-8: dropped during a flood wait; the gate logged it once.
       if (!isFlood(error)) this.log(`reply failed: ${(error as Error).message}`);
