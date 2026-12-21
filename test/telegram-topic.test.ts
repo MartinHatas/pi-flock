@@ -21,6 +21,8 @@ import { at, flock, GOAL, NOW, PHASES } from "./quack-fixtures.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const EVERY = 300;
+/** wo-3: a supergroup forum's chat id (negative): its topics can be closed and reopened; a private chat's can't. */
+const FORUM = -1001234567890;
 
 describe("Telegram topic and pinned card (TG-3)", () => {
   let api: FakeBotApi;
@@ -45,10 +47,10 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     };
     return { saves, host: value, setCard: (lines: string[]) => void (card = lines) };
   }
-  const session = (h: TopicHost, everyMs = EVERY) => {
+  const session = (h: TopicHost, everyMs = EVERY, chatId = 42) => {
     // A topic in chat 42 is registered only while chat 42 is the paired one (TG-2b).
-    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
-    const created = new TopicSession({ client: client(), dir, chatId: 42, host: h, notify: ui.notify, everyMs });
+    savePairing(dir, { userId: 42, chatId, pairedAt: "2026-12-11T00:00:00.000Z" });
+    const created = new TopicSession({ client: client(), dir, chatId, host: h, notify: ui.notify, everyMs });
     sessions.push(created);
     return created;
   };
@@ -107,14 +109,14 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(calls("sendMessage").length, 1);
   });
 
-  it("resume: the saved topic is reused, reopened when closed, with a silent `↩ resumed`", async () => {
+  it("resume (a supergroup forum): the saved topic is reused, reopened when closed, with a silent `↩ resumed`", async () => {
     const h = host();
-    const first = session(h.host);
+    const first = session(h.host, EVERY, FORUM);
     await first.on();
     await first.close();
     const threadId = h.saves.at(-1)!.threadId;
     assert.equal(api.topics.get(threadId)!.closed, true);
-    const resumed = session({ ...h.host, saved: () => h.saves.at(-1) });
+    const resumed = session({ ...h.host, saved: () => h.saves.at(-1) }, EVERY, FORUM);
     await resumed.on();
     assert.equal(calls("createForumTopic").length, 1);
     assert.equal(calls("reopenForumTopic").length, 1);
@@ -123,7 +125,7 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     const note = calls("sendMessage").find((req) => req.params.text === "↩ resumed")!;
     assert.deepEqual([note.params.message_thread_id, note.params.disable_notification], [threadId, true]);
     // Open already (a /reload): no reopen.
-    const again = session({ ...h.host, saved: () => h.saves.at(-1) });
+    const again = session({ ...h.host, saved: () => h.saves.at(-1) }, EVERY, FORUM);
     await again.on();
     assert.equal(calls("reopenForumTopic").length, 1);
     assert.equal(calls("createForumTopic").length, 1);
@@ -252,9 +254,9 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(edits().length, count, "off twice: once");
   });
 
-  it("exit: a silent summary, the card's final state, then the topic is closed (Telegram and topics.json)", async () => {
+  it("exit (a supergroup forum): a silent summary, the card's final state, then the topic is closed (Telegram and topics.json)", async () => {
     const h = host();
-    const topic = session(h.host);
+    const topic = session(h.host, EVERY, FORUM);
     await topic.on();
     const { threadId, cardId } = h.saves.at(-1)!;
     await topic.close();
@@ -414,9 +416,91 @@ describe("Telegram topic and pinned card (TG-3)", () => {
       await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
       assert.equal(calls("createForumTopic").length, 1);
       await stopTelegram("quit");
-      assert.equal(calls("closeForumTopic").length, 1, "quit closes it");
-      assert.equal(api.topics.get(threadId)!.closed, true);
+      // wo-3: a private chat's topic can't be closed in Telegram: closed here only.
+      assert.equal(calls("closeForumTopic").length, 0, "no close in a private chat");
+      assert.equal(api.topics.get(threadId)!.closed, false);
       assert.equal(readTopics(dir)[threadId].state, "closed");
+    });
+
+    describe("wo-3: topics in the bot's private chat can't be closed or reopened", () => {
+      /** Telegram's answer to a close or reopen outside a supergroup forum. */
+      const notForum = (params: any) => (params.chat_id > 0 ? { ok: false, error_code: 400, description: "Bad Request: the chat is not a supergroup forum" } : undefined);
+      const like = (method: "closeForumTopic" | "reopenForumTopic", closed: boolean) => api.on(method, (params) => notForum(params) ?? (api.topics.get(params.message_thread_id)!.closed = closed, { ok: true, result: true }));
+      beforeEach(() => {
+        like("closeForumTopic", true);
+        like("reopenForumTopic", false);
+      });
+
+      it("a quit sends the summary and final card, closes the topic locally, and calls no closeForumTopic (nothing logged)", async () => {
+        const h = host();
+        const topic = session(h.host);
+        await topic.on();
+        const { threadId, cardId } = h.saves.at(-1)!;
+        await topic.close();
+        assert.ok(calls("sendMessage").some((req) => /session ended/.test(req.params.text)), "the summary");
+        assert.match(api.messages.get(cardId!)!.text, /■ session ended/);
+        assert.equal(calls("closeForumTopic").length, 0);
+        assert.equal(readTopics(dir)[threadId].state, "closed");
+        assert.ok(!existsSync(join(dir, "telegram.log")) || !/closeForumTopic|supergroup/.test(readFileSync(join(dir, "telegram.log"), "utf8")));
+        assert.deepEqual(notes, []);
+      });
+
+      it("a topic closed locally by a quit, then /reload: re-attached as it is, no reopenForumTopic, no warning", async () => {
+        savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
+        const h = host();
+        await runTelegram("on", ui, deps(h.host));
+        await stopTelegram("quit");
+        const threadId = h.saves.at(-1)!.threadId;
+        assert.equal(readTopics(dir)[threadId].state, "closed");
+        notes = [];
+        await startTelegram(deps(h.host), ui);
+        await until(() => readTopics(dir)[threadId]?.state === "open", 3_000, "re-attached");
+        await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
+        assert.equal(calls("reopenForumTopic").length, 0);
+        assert.equal(calls("createForumTopic").length, 1, "the same topic");
+        assert.equal(h.saves.at(-1)!.enabled, true);
+        assert.deepEqual(notes.filter((note) => note.type === "warning"), []);
+      });
+
+      it("a deleted topic is still found gone: a new one is made", async () => {
+        savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
+        const h = host();
+        await runTelegram("on", ui, deps(h.host));
+        await stopTelegram("quit");
+        const threadId = h.saves.at(-1)!.threadId;
+        api.topics.delete(threadId);
+        await startTelegram(deps(h.host), ui);
+        await until(() => calls("createForumTopic").length === 2, 3_000, "a new topic");
+        assert.notEqual(h.saves.at(-1)!.threadId, threadId);
+      });
+
+      it("a supergroup forum: quit closes, resume reopens", async () => {
+        const h = host();
+        const first = session(h.host, EVERY, FORUM);
+        await first.on();
+        await first.close();
+        const threadId = h.saves.at(-1)!.threadId;
+        assert.equal(calls("closeForumTopic").length, 1);
+        assert.equal(api.topics.get(threadId)!.closed, true);
+        await session({ ...h.host, saved: () => h.saves.at(-1) }, EVERY, FORUM).on();
+        assert.equal(calls("reopenForumTopic").length, 1);
+        assert.equal(api.topics.get(threadId)!.closed, false);
+      });
+
+      it("a 400 \"not a supergroup forum\" from either call is taken as not modified: re-attached, nothing logged", async () => {
+        api.on("closeForumTopic", () => notForum({ chat_id: 1 }));
+        api.on("reopenForumTopic", () => notForum({ chat_id: 1 }));
+        const h = host();
+        const first = session(h.host, EVERY, FORUM);
+        await first.on();
+        await first.close();
+        assert.equal(calls("closeForumTopic").length, 1);
+        assert.match(await session({ ...h.host, saved: () => h.saves.at(-1) }, EVERY, FORUM).on(), /publishing again/);
+        assert.equal(calls("reopenForumTopic").length, 1);
+        assert.equal(calls("createForumTopic").length, 1, "re-attached, not replaced");
+        assert.deepEqual(notes, []);
+        assert.ok(!existsSync(join(dir, "telegram.log")) || !/closeForumTopic|reopenForumTopic|supergroup/.test(readFileSync(join(dir, "telegram.log"), "utf8")));
+      });
     });
 
     it("rv-27: session start after a reload re-attaches quietly; a resume says `↩ resumed`", async () => {

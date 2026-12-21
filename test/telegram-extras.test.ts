@@ -38,8 +38,9 @@ describe("TG-6: the topic's name shows the state", () => {
   beforeEach(async () => {
     api = await fakeBotApi();
     dir = join(mkdtempSync(join(tmpdir(), "flock-tg6-")), "telegram");
-    savePairing(dir, { userId: 42, chatId: 42, pairedAt: new Date().toISOString() });
-    topic = new TopicSession({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), dir, chatId: 42, host: host(), notify: () => {}, everyMs: 60_000, nameEveryMs: 300 });
+    // wo-3: a supergroup forum (only there is a topic closed in Telegram, which the quit's ordering checks).
+    savePairing(dir, { userId: 42, chatId: -1001234567890, pairedAt: new Date().toISOString() });
+    topic = new TopicSession({ client: createBotClient({ baseUrl: api.baseUrl, token: FAKE_TOKEN }), dir, chatId: -1001234567890, host: host(), notify: () => {}, everyMs: 60_000, nameEveryMs: 300 });
   });
   afterEach(async () => {
     telegramOk("topic");
@@ -83,7 +84,7 @@ describe("TG-6: the topic's name shows the state", () => {
     const order = api.requests.map((req) => req.method);
     assert.equal(renames().at(-1), "ABC-1 · api");
     // rv-72: the close beats the cosmetics: the title goes back after it, in what is left of the quit's window.
-    assert.ok(order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "renamed back after it closes");
+    assert.ok(order.includes("closeForumTopic") && order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "renamed back after it closes");
   });
 
   it("rv-38: a quit while a rename hangs: renames stop at once, the plain title goes in its own bounded slot (rv-72: after the close)", async () => {
@@ -97,7 +98,7 @@ describe("TG-6: the topic's name shows the state", () => {
     assert.ok(Date.now() - started < 4_000, `closed in ${Date.now() - started} ms`);
     assert.deepEqual(renames(), ["🦆 ABC-1 · api", "ABC-1 · api"]);
     const order = api.requests.map((req) => req.method);
-    assert.ok(order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "rv-72: the close first");
+    assert.ok(order.includes("closeForumTopic") && order.indexOf("closeForumTopic") < order.lastIndexOf("editForumTopic"), "rv-72: the close first");
     topic.setState("🙋");
     await sleep(500);
     assert.equal(renames().length, 2, "no rename after the quit");

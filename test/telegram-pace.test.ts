@@ -250,9 +250,9 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     };
     return { host: value, setCard: (text: string) => void (card = [text]) };
   }
-  const topic = (h: TopicHost) => {
-    savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-17T00:00:00.000Z" });
-    const made = new TopicSession({ client: client(), dir, chatId: 42, host: h, notify: (text) => void notes.push(text), everyMs: 50, nameEveryMs: 50, publish: { gapMs: 10 } });
+  const topic = (h: TopicHost, chatId = 42) => {
+    savePairing(dir, { userId: 42, chatId, pairedAt: "2026-12-17T00:00:00.000Z" });
+    const made = new TopicSession({ client: client(), dir, chatId, host: h, notify: (text) => void notes.push(text), everyMs: 50, nameEveryMs: 50, publish: { gapMs: 10 } });
     sessions.push(made);
     return made;
   };
@@ -373,7 +373,8 @@ describe("TG-9: topics and the publisher under the pacer", () => {
   it("rv-72 (P2-7): at the real 3 s gap, a quit with a non-plain title closes the topic within 8 s", async () => {
     assert.equal(pacing.gapMs, PACE_GAP_MS);
     const { host: h } = host();
-    const session = topic(h);
+    // wo-3: a supergroup forum, where the topic is closed in Telegram.
+    const session = topic(h, -1001234567890);
     await session.on();
     session.setState("🦆");
     const thread = session.topic!.threadId;

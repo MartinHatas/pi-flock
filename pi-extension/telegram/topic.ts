@@ -112,6 +112,13 @@ export function savedTopic(branch: readonly any[], sessionId: string | undefined
 
 const gone = (error: unknown) => /TOPIC_ID_INVALID|TOPIC_DELETED|thread not found/i.test((error as Error).message);
 const notModified = (error: unknown) => /not modified|TOPIC_NOT_MODIFIED/i.test((error as Error).message);
+/**
+ * wo-3: whether the chat's topics can be closed and reopened: only a supergroup forum's (a negative chat id). Topics
+ * in the bot's private chat can't (Telegram: 400 "the chat is not a supergroup forum"); there they stay open.
+ */
+export const closableTopics = (chatId: number) => chatId < 0;
+/** wo-3: the 400 a close or reopen gets outside a supergroup forum, taken as not modified all the same. */
+const notForum = (error: unknown) => /not a supergroup forum/i.test((error as Error).message);
 const cardGone = (error: unknown) => /message to edit not found|MESSAGE_ID_INVALID/i.test((error as Error).message);
 
 export type TopicOptions = {
@@ -333,13 +340,13 @@ export class TopicSession {
     this.consumer = undefined;
   }
 
-  /** The saved topic, reopened when it was closed, with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
+  /** The saved topic, reopened when it was closed (a supergroup forum only, wo-3), with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
   private async reuse(saved: TopicState, announce: boolean): Promise<boolean> {
     const { client, chatId, dir } = this.o;
     try {
-      if (readTopics(dir)[saved.threadId]?.state === "closed") {
+      if (closableTopics(chatId) && readTopics(dir)[saved.threadId]?.state === "closed") {
         await client.call("reopenForumTopic", { chat_id: chatId, message_thread_id: saved.threadId }).catch((error) => {
-          if (!notModified(error)) throw error;
+          if (!notModified(error) && !notForum(error)) throw error;
         });
       }
       // TG-8: during a flood wait the topic is taken as it is; the note is dropped, like any message then.
@@ -498,8 +505,9 @@ export class TopicSession {
         this.problem("summary", error);
       });
     }
-    await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }, quit(end - CLOSE_LAST_MS, end)).catch((error) => {
-      if (!notModified(error)) this.problem("closeForumTopic", error);
+    // wo-3: a private chat's topic stays open in Telegram (it can't be closed there); it is closed locally all the same.
+    if (closableTopics(chatId)) await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }, quit(end - CLOSE_LAST_MS, end)).catch((error) => {
+      if (!notModified(error) && !notForum(error)) this.problem("closeForumTopic", error);
     });
     // Cosmetic, after the close: whatever of the window is left.
     if (state.enabled) await this.writeCard(card, { deadline: end }).catch((error) => this.problem("card", error));
