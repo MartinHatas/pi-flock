@@ -39,8 +39,8 @@ const RESTORE_MS = 2_000;
  */
 const QUIT_MS = 7_500;
 /**
- * rv-72: the quit's messages leave closeForumTopic a slot this long before the deadline (room for a late slot and its
- * request); the close itself may take a slot up to CLOSE_LAST_MS before it.
+ * rv-72: the quit's queue leaves a slot this long before the deadline (room for a late slot and its request; rv-73: the
+ * final card's, one gap after the close's); the close itself may take a slot up to CLOSE_LAST_MS before it.
  */
 const CLOSE_REQUEST_MS = 1_500;
 const CLOSE_LAST_MS = 500;
@@ -473,8 +473,9 @@ export class TopicSession {
   /**
    * A real quit: what is queued (while publishing), then the topic is closed, then the card's final state with the
    * session's summary (TG-10: no summary message) and the plain title. rv-72: one deadline for every slot wait and
-   * request, and the close beats the cosmetics: the queue takes only slots that leave the close one, and the card and
-   * title get what is left after it.
+   * request, and the close beats the cosmetics. rv-73: the queue takes only slots that leave two, the close's and then
+   * the final card's (it carries the summary now); the title gets what is left. When the window still can't hold both
+   * (another lead's sends), the close keeps its slot and the card is what is dropped (logged).
    */
   async close(): Promise<void> {
     const end = Date.now() + QUIT_MS;
@@ -493,20 +494,20 @@ export class TopicSession {
     // TG-5b: only this session's route in this chat: a re-pair since may have given another chat's topic the same id.
     closeTopic(dir, state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
     await this.endRenames();
-    // The latest slot each may take: the close's leaves time for its request; the queue's one gap before.
+    // The latest slot each may take: the card's leaves time for its request; the close's one gap before; the queue's two.
     const gap = pacing.gapMs;
-    const closeBy = end - CLOSE_REQUEST_MS;
+    const cardBy = end - CLOSE_REQUEST_MS;
     const left = (by: number) => Math.max(0, by - Date.now());
     /** Its slot by `slotBy`, its request (and slot) done by `doneBy`. */
     const quit = (slotBy: number, doneBy: number): CallOptions => ({ pace: { maxWaitMs: left(slotBy) }, deadline: doneBy });
     // TG-4: what is queued goes first, within its part of the window; what doesn't go is counted (rv-72).
-    await this.publisher?.flush(left(closeBy - gap), closeBy - gap);
+    await this.publisher?.flush(left(cardBy - 2 * gap), cardBy - 2 * gap);
     this.publisher?.stop();
     // wo-3: a private chat's topic stays open in Telegram (it can't be closed there); it is closed locally all the same.
     if (closableTopics(chatId)) await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }, quit(end - CLOSE_LAST_MS, end)).catch((error) => {
       if (!notModified(error) && !notForum(error)) this.problem("closeForumTopic", error);
     });
-    // Cosmetic, after the close: whatever of the window is left.
+    // After the close, in the slot kept for it (or whatever of the window is left): not sent, it is logged (problem).
     if (state.enabled) await this.writeCard(card, { deadline: end }).catch((error) => this.problem("card", error));
     if (this.shownState) await this.rename("", true, end);
     await removed;

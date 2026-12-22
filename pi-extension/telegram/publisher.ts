@@ -67,8 +67,11 @@ type Button = { text: string; callback_data: string } | { text: string; web_app:
  * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 / rv-68 `held`: kept through a flood
  * wait and sent after it (an open question, a budget warning, the drop summary; edits too), never counted as dropped.
  */
-/** TG-10 `alerts`: one that would ring or needs you (a question, a decision, an asked reply): dropped, it is said (`⏸`); others are logged only. */
-type Item = { ring: boolean; key?: string; edit?: string; held?: boolean; summary?: boolean; summed?: boolean; alerts?: boolean; run: () => Promise<void>; drop?: () => void };
+/**
+ * TG-10 `alerts`: whether it would ring now (rv-73: its effective mode, read when it is dropped: settings and quiet hours
+ * may have changed since it was queued): dropped, it is said (`⏸`); others are logged only.
+ */
+type Item = { ring: boolean; key?: string; edit?: string; held?: boolean; summary?: boolean; summed?: boolean; alerts?: () => boolean; run: () => Promise<void>; drop?: () => void };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
@@ -243,7 +246,7 @@ export class Publisher {
   reply(markdown: string, asked = false): void {
     const mode = this.modeOf("lead-reply", asked);
     if (!markdown.trim() || mode === "off") return;
-    this.push({ ring: true, alerts: asked || mode === "ring", run: () => (this.modeOf("lead-reply", asked) === "off" ? Promise.resolve() : this.sendReply(markdown, asked)) });
+    this.push({ ring: true, alerts: () => this.modeOf("lead-reply", asked) === "ring", run: () => (this.modeOf("lead-reply", asked) === "off" ? Promise.resolve() : this.sendReply(markdown, asked)) });
   }
 
   /**
@@ -253,7 +256,7 @@ export class Publisher {
   budget(text: string): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const item: Item = { ring: true, held: true, alerts: true, drop: () => resolve(false), run: async () => {
+      const item: Item = { ring: true, held: true, alerts: () => this.modeOf("budget") === "ring", drop: () => resolve(false), run: async () => {
         try {
           await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
           resolve(true);
@@ -280,7 +283,7 @@ export class Publisher {
     const buttons = !!child && !!extras && (extras.details || !!extras.sha || report);
     const now = this.modeOf("events");
     if (now === "off") return;
-    this.push({ ring: false, alerts: now === "ring", run: async () => {
+    this.push({ ring: false, alerts: () => this.modeOf("events") === "ring", run: async () => {
       const mode = this.modeOf("events");
       if (mode === "off") return;
       const key = this.newKey();
@@ -405,7 +408,7 @@ export class Publisher {
   private countUnsent(why: string): void {
     const unsent = this.queue.filter(Publisher.counts);
     if (!unsent.length) return;
-    this.addDropped(unsent.length, unsent.filter((item) => item.alerts).length);
+    this.countDropped(unsent);
     logLine(this.o.dir, `topic ${why}: ${unsent.length} queued message(s) not sent, counted`);
   }
 
@@ -472,10 +475,11 @@ export class Publisher {
     }
     const entry: Pending = { kind, ref, text, inFlight: false, cancel: new AbortController() };
     this.pending.set(key, entry);
-    this.push({ ring: true, key, held: kind === "question", alerts: true, run: async () => {
+    const notifyKind = NOTIFY_OF[kind as keyof typeof NOTIFY_OF] ?? "child-question";
+    this.push({ ring: true, key, held: kind === "question", alerts: () => this.modeOf(notifyKind) === "ring", run: async () => {
       try {
         // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
-        const mode = this.modeOf(NOTIFY_OF[kind as keyof typeof NOTIFY_OF] ?? "child-question");
+        const mode = this.modeOf(notifyKind);
         if (mode === "off") return;
         let sent: { message_id: number };
         try {
@@ -616,6 +620,11 @@ export class Publisher {
     }
   }
 
+  /** rv-73: dropped now: all of them in the count, in `rings` those that would ring now. */
+  private countDropped(items: Item[]): void {
+    if (items.length) this.addDropped(items.length, items.filter((item) => item.alerts?.() === true).length);
+  }
+
   private addDropped(delta: number, rings: number): void {
     try {
       const now = this.dropped();
@@ -637,7 +646,7 @@ export class Publisher {
       item.drop?.();
       if (item.key) this.pending.delete(item.key);
     }
-    if (dropped.length) this.addDropped(dropped.length, dropped.filter((item) => item.alerts).length);
+    this.countDropped(dropped);
     this.o.onFlood?.();
     this.recoverAt(until);
   }
@@ -658,7 +667,7 @@ export class Publisher {
   /**
    * TG-8: one silent line, before the next message, says how many were dropped. rv-68 (invariant 3): the count is
    * taken off only once Telegram took the line; a failed one leaves it for the next try (the next message, a reload).
-   * TG-10: only when one of them alerts (would ring, or needs you); else the count is logged and cleared, never said.
+   * TG-10: only when one of them would have rung when it was dropped (rv-73); else the count is logged and cleared, never said.
    */
   private queueSummary(): void {
     if (this.summaryQueued || this.stopped) return;
@@ -714,9 +723,9 @@ export class Publisher {
         } catch (error) {
           // rv-68: refused or failed for flood control: counted (unless held: it went back in the queue, or comes again).
           // TG-9: so is one the chat's pacing didn't send (no slot within its bound, or a stop aborted its wait).
-          if (isPaced(error) && Publisher.counts(item)) this.addDropped(1, item.alerts ? 1 : 0);
+          if (isPaced(error) && Publisher.counts(item)) this.countDropped([item]);
           if (isFlood(error)) {
-            if (Publisher.counts(item)) this.addDropped(1, item.alerts ? 1 : 0);
+            if (Publisher.counts(item)) this.countDropped([item]);
             const gate = readFlood(this.o.dir);
             if (gate) this.recoverAt(gate.until);
           }

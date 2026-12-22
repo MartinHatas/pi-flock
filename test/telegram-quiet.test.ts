@@ -2,7 +2,7 @@
 // reply goes only to a turn his own Telegram text or Mini App message started or steered (`asked`); event lines are
 // off; `↩ resumed` and the quit summary are never messages; `⏸` only for a dropped message that would have rung.
 // `flock-notify` is v2: a v1 entry is ignored (the new defaults), a v2 one honoured; `asked` is the lead reply's only.
-import { createMockExtensionApi, piRun } from "./helpers.ts";
+import { createMockExtensionApi } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +17,8 @@ import type { RemoteActions } from "../pi-extension/telegram/consumer.ts";
 import { appendToInbox } from "../pi-extension/telegram/inbox.ts";
 import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { Publisher } from "../pi-extension/telegram/publisher.ts";
+import { askUserQuestionTool } from "../pi-extension/subagents/lead-question.ts";
+import { answerRemote } from "../pi-extension/subagents/remote.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
 import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
 
@@ -158,6 +160,66 @@ describe("TG-10: `⏸ N not sent` only for a dropped message that would have run
     assert.equal(next.sends()[1].params.text, "after");
   });
 
+  // rv-73 P1-2: what would have rung is read from the effective mode when the drop happens, not from the kind.
+  const allDay = { start: "00:00", end: "23:59", tz: "UTC" };
+  const settled = (settings: NotifySettings) => (kind: NotifyKind, asked?: boolean) => effectiveMode(settings, kind, Date.now(), asked);
+
+  it("rv-73: an asked reply and an approval dropped in quiet hours (silent then): logged, not said", async () => {
+    const quiet = settled({ kinds: { ...DEFAULT_NOTIFY.kinds, events: "silent" }, quiet: allDay });
+    const first = publisher(dir, quiet, 60_000);
+    first.pub.event("zero");
+    await until(() => first.sends().length === 1);
+    first.pub.reply("Deployed.", true);
+    first.pub.ask("approval", "launch-1", "🛂 Launch web?");
+    first.pub.stop();
+    const next = publisher(dir, quiet);
+    next.pub.event("after");
+    await until(() => next.sends().length === 1);
+    await sleep(30);
+    assert.deepEqual(next.sends().map((call) => call.params.text), ["after"]);
+    assert.match(log(), /2 quiet message\(s\) were dropped/);
+  });
+
+  it("rv-73: an approval set to silent, dropped: logged, not said", async () => {
+    const silentApproval = settled({ kinds: { ...DEFAULT_NOTIFY.kinds, events: "silent", approval: "silent" }, quiet: null });
+    const first = publisher(dir, silentApproval, 60_000);
+    first.pub.event("zero");
+    await until(() => first.sends().length === 1);
+    first.pub.ask("approval", "launch-1", "🛂 Launch web?");
+    first.pub.stop();
+    const next = publisher(dir, silentApproval);
+    next.pub.event("after");
+    await until(() => next.sends().length === 1);
+    await sleep(30);
+    assert.equal(summaries(next.sends).length, 0);
+  });
+
+  it("rv-73: an event queued while events rang, dropped after they turned silent: not said; and the other way round: said", async () => {
+    let events: NotifyMode = "ring";
+    const changing = (kind: NotifyKind) => (kind === "events" ? events : DEFAULT_NOTIFY.kinds[kind]);
+    const first = publisher(dir, changing, 60_000);
+    first.pub.event("zero");
+    await until(() => first.sends().length === 1);
+    first.pub.event("queued ringing");
+    events = "silent";
+    first.pub.stop();
+    const next = publisher(dir, changing);
+    next.pub.event("after");
+    await until(() => next.sends().length === 1);
+    await sleep(30);
+    assert.equal(summaries(next.sends).length, 0, "silent when it was dropped");
+    const third = publisher(dir, changing, 60_000);
+    third.pub.event("zero");
+    await until(() => third.sends().length === 1);
+    third.pub.event("queued silent");
+    events = "ring";
+    third.pub.stop();
+    const last = publisher(dir, changing);
+    last.pub.event("after");
+    await until(() => last.sends().length === 2);
+    assert.match(last.sends()[0].params.text, /^⏸ 1 message\(s\) not sent here/);
+  });
+
   it("an unasked reply under the defaults isn't queued, so it is never counted as dropped", async () => {
     const first = publisher(dir, undefined, 60_000);
     first.pub.reply("TUI turn done.");
@@ -192,6 +254,29 @@ describe("TG-10: the turn's origin (index.ts)", () => {
     const sessionManager = { ...pi.lead.ctx.sessionManager, getSessionId: () => "s-1", getEntries: () => [...entries], getBranch: () => [...entries] };
     const ctx: any = { ...pi.lead.ctx, sessionManager, hasUI: true, ui: { ...pi.lead.ctx.ui, notify() {}, confirm: async () => true, setWidget() {}, setStatus() {} } };
     pi.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
+    // Pi's queue as far as the turn's origin needs it: every input (an extension's sendUserMessage, a TUI prompt) fires
+    // `input` and waits in the queue; a run delivers a user message (message_start) and takes it out; Esc clears it.
+    const queue: string[] = [];
+    ctx.hasPendingMessages = () => queue.length > 0;
+    const input = (text: string, source: "extension" | "interactive") => {
+      pi.fire("input", { type: "input", text, source }, ctx);
+      queue.push(text);
+    };
+    const send = pi.api.sendUserMessage;
+    pi.api.sendUserMessage = (text: string, options?: unknown) => (send.call(pi.api, text, options), input(text, "extension"));
+    /** One run as Pi emits it: each attempt's messages delivered (message_start), its agent_end; agent_settled after the last. */
+    const run = (...attempts: any[][]) => {
+      for (const messages of attempts) {
+        pi.fire("agent_start", {}, ctx);
+        for (const message of messages) {
+          const at = message.role === "user" ? queue.indexOf(message.content[0].text) : -1;
+          if (at >= 0) queue.splice(at, 1);
+          pi.fire("message_start", { type: "message_start", message }, ctx);
+        }
+        pi.fire("agent_end", { type: "agent_end", messages }, ctx);
+      }
+      pi.fire("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+    };
     const remote = index.__test__.telegramRemote()!(ctx);
     const settings = () => index.__test__.miniAppSnapshot()!(ctx).notify as NotifySettings;
     // The real publisher behind telegramOut.reply, with this session's settings as the topic applies them.
@@ -205,13 +290,13 @@ describe("TG-10: the turn's origin (index.ts)", () => {
       pi.fire("session_shutdown", { reason: "reload" });
       rmSync(dir, { recursive: true, force: true });
     };
-    return { pi, remote, settings, sends, replies, ctx };
+    return { pi, remote, settings, sends, replies, ctx, run, tui: (text: string) => input(text, "interactive"), escape: () => void (queue.length = 0) };
   }
 
   it("default settings: a TUI turn's reply and a child report's turn send nothing", async () => {
     const s = await leadSession();
-    piRun(s.pi.fire, [[user("what's up?"), lead("All green.")]]);
-    piRun(s.pi.fire, [[report("api reported wo-1"), lead("Noted api's report.")]]);
+    s.run([user("what's up?"), lead("All green.")]);
+    s.run([report("api reported wo-1"), lead("Noted api's report.")]);
     await sleep(50);
     assert.deepEqual(s.replies, [["All green.", false], ["Noted api's report.", false]]);
     assert.equal(s.sends().length, 0);
@@ -221,7 +306,7 @@ describe("TG-10: the turn's origin (index.ts)", () => {
     const s = await leadSession();
     s.remote.steer("deploy api?");
     assert.deepEqual(s.pi.sentUserMessages, ["deploy api?"]);
-    piRun(s.pi.fire, [[user("deploy api?"), lead("Deployed.")]]);
+    s.run([user("deploy api?"), lead("Deployed.")]);
     await until(() => s.sends().length === 1);
     assert.equal(s.sends()[0].params.disable_notification, false);
   });
@@ -229,7 +314,7 @@ describe("TG-10: the turn's origin (index.ts)", () => {
   it("a Mini App message starts the turn: its reply rings", async () => {
     const s = await leadSession();
     s.remote.steer("status of web?", "Mini App");
-    piRun(s.pi.fire, [[user("status of web?"), lead("web is reviewing.")]]);
+    s.run([user("status of web?"), lead("web is reviewing.")]);
     await until(() => s.sends().length === 1);
     assert.equal(s.sends()[0].params.disable_notification, false);
   });
@@ -240,7 +325,7 @@ describe("TG-10: the turn's origin (index.ts)", () => {
     s.remote.steer("also check web");
     s.remote.steer("and docs");
     // The first attempt took both steers in and failed; the retry has the reply.
-    piRun(s.pi.fire, [[user("refactor api"), user("also check web"), user("and docs"), { role: "assistant", stopReason: "error", content: [] }], [lead("Done: api, web, docs.")]]);
+    s.run([user("refactor api"), user("also check web"), user("and docs"), { role: "assistant", stopReason: "error", content: [] }], [lead("Done: api, web, docs.")]);
     await until(() => s.sends().length === 1);
     await sleep(30);
     assert.equal(s.sends().length, 1, "one reply");
@@ -250,15 +335,15 @@ describe("TG-10: the turn's origin (index.ts)", () => {
   it("a child report's turn right after an asked turn is not asked; a remote message not yet taken in isn't either", async () => {
     const s = await leadSession();
     s.remote.steer("ship it");
-    piRun(s.pi.fire, [[user("ship it"), lead("Shipping.")]]);
-    piRun(s.pi.fire, [[report("api reported wo-2"), lead("api is done.")]]);
+    s.run([user("ship it"), lead("Shipping.")]);
+    s.run([report("api reported wo-2"), lead("api is done.")]);
     // Sent while the previous run settles, taken in by the next run only: the one settling now isn't asked.
     s.remote.steer("and then?");
-    piRun(s.pi.fire, [[report("web reported"), lead("web is done.")]]);
+    s.run([report("web reported"), lead("web is done.")]);
     await until(() => s.sends().length === 1);
     await sleep(30);
     assert.deepEqual(s.replies.map(([, asked]) => asked), [true, false, false]);
-    piRun(s.pi.fire, [[user("and then?"), lead("Then docs.")]]);
+    s.run([user("and then?"), lead("Then docs.")]);
     await until(() => s.sends().length === 2);
     assert.deepEqual(s.replies.at(-1), ["Then docs.", true]);
   });
@@ -268,22 +353,85 @@ describe("TG-10: the turn's origin (index.ts)", () => {
     before.remote.steer("deploy web");
     restore();
     const after = await leadSession();
-    piRun(after.pi.fire, [[user("deploy web"), lead("Deployed web.")]]);
+    after.run([user("deploy web"), lead("Deployed web.")]);
     await sleep(50);
     assert.deepEqual(after.replies, [["Deployed web.", false]]);
     assert.equal(after.sends().length, 0);
   });
 
+  // rv-73 P1-1: a mark is bound to the delivery Pi took in for it; one not delivered never makes a turn asked.
+  it("rv-73: a Telegram steer cleared from the queue (Esc), then the same text typed in the TUI: not asked", async () => {
+    const s = await leadSession();
+    s.pi.lead.start();
+    s.remote.steer("deploy web");
+    s.escape();
+    s.tui("deploy web");
+    s.run([user("refactor api"), user("deploy web"), lead("Deployed web.")]);
+    await sleep(50);
+    assert.deepEqual(s.replies, [["Deployed web.", false]]);
+    assert.equal(s.sends().length, 0);
+  });
+
+  it("rv-73: a Telegram steer cleared with its run, then the same text in a later TUI turn: not asked", async () => {
+    const s = await leadSession();
+    s.pi.lead.start();
+    s.remote.steer("deploy web");
+    s.escape();
+    s.run([user("refactor api"), lead("Stopped.")]);
+    s.tui("deploy web");
+    s.run([user("deploy web"), lead("Deployed web.")]);
+    await sleep(50);
+    assert.deepEqual(s.replies.map(([, asked]) => asked), [false, false]);
+    assert.equal(s.sends().length, 0);
+  });
+
+  it("rv-73: the same text queued from Telegram and from the TUI: which delivery is which is unknown, so not asked", async () => {
+    const s = await leadSession();
+    s.pi.lead.start();
+    s.remote.steer("deploy web");
+    s.tui("deploy web");
+    s.run([user("refactor api"), user("deploy web"), lead("Deployed web.")]);
+    await sleep(50);
+    assert.deepEqual(s.replies, [["Deployed web.", false]]);
+  });
+
+  // wo-2: an answer to the lead's own question from Telegram or the app makes the turn it continues asked.
+  const leadAnswer = async (via?: "Mini App" | "Telegram") => {
+    let answer: ((value: unknown) => void) | undefined;
+    const ui = { notify() {}, custom: (factory: Function) => new Promise((resolve) => (answer = resolve, factory({ terminal: { rows: 40 }, requestRender() {} }, {}, {}, resolve))) };
+    const call = `call-${Math.random().toString(36).slice(2, 8)}`;
+    const running = askUserQuestionTool.execute(call, { question: "Ship it?", options: [{ label: "yes" }, { label: "no" }] } as any, undefined, undefined, { hasUI: true, mode: "tui", ui });
+    await sleep(30);
+    if (via) assert.equal(answerRemote(`lead/${call}`, { kind: "lead", text: "yes", index: 0, ...(via === "Mini App" ? { via } : {}) }), "done");
+    else answer?.({ picked: [0], text: "yes" });
+    const out = await running;
+    return { role: "toolResult", toolCallId: call, toolName: "ask_user_question", content: out.content, details: out.details, isError: false };
+  };
+
+  it("an answer to the lead's own question from Telegram or the Mini App makes its TUI turn asked; one from the TUI doesn't", async () => {
+    const s = await leadSession();
+    for (const via of ["Telegram", "Mini App", undefined] as const) {
+      s.tui("ship?");
+      s.run([user("ship?"), { role: "assistant", stopReason: "toolUse", content: [] }, await leadAnswer(via), lead(`Shipped (${via ?? "TUI"}).`)]);
+    }
+    await until(() => s.sends().length === 2);
+    await sleep(30);
+    assert.deepEqual(s.replies.map(([, asked]) => asked), [true, true, false]);
+    // The next turn (a child's report) isn't asked by it.
+    s.run([report("api reported"), lead("Noted.")]);
+    assert.equal(s.replies.at(-1)![1], false);
+  });
+
   it("a v1 `flock-notify` entry is ignored (lead-reply back to asked, events off); a v2 one honoured and written as v2", async () => {
     const v1 = await leadSession([{ customType: "flock-notify", data: { v: 1, session: "s-1", kinds: { ...DEFAULT_NOTIFY.kinds, "lead-reply": "ring", events: "silent" }, quiet: null } }]);
     assert.deepEqual(v1.settings(), DEFAULT_NOTIFY);
-    piRun(v1.pi.fire, [[user("from the TUI"), lead("TUI reply.")]]);
+    v1.run([user("from the TUI"), lead("TUI reply.")]);
     await sleep(50);
     assert.equal(v1.sends().length, 0);
     restore();
     const v2 = await leadSession([{ customType: "flock-notify", data: { v: 2, session: "s-1", kinds: { ...DEFAULT_NOTIFY.kinds, "lead-reply": "ring" }, quiet: null } }]);
     assert.equal(v2.settings().kinds["lead-reply"], "ring");
-    piRun(v2.pi.fire, [[user("from the TUI"), lead("TUI reply.")]]);
+    v2.run([user("from the TUI"), lead("TUI reply.")]);
     await until(() => v2.sends().length === 1);
     assert.deepEqual(v2.remote.notify!({ type: "events", mode: "silent" }), { status: "done", message: "✓ events silent" });
     assert.deepEqual(v2.remote.notify!({ type: "events", mode: "asked" }).status, "rejected");

@@ -149,7 +149,8 @@ import { launchBlock, launchDirs, launchMessage, launchProfiles, PendingLaunches
 const pendingLaunches = new PendingLaunches();
 import { buildSnapshot, checkSeen, goalRev } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
-import { conversationItems, MESSAGE_SOURCE_ENTRY, messageDigest, sourceMarker, takeRemote } from "./miniapp-conversation.ts";
+import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
+import { TurnOrigin } from "./turn-origin.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
@@ -657,16 +658,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
   // TG-4: the lead's flock events, launch approvals, review decisions and turn-end replies go to its topic while it
   // publishes (telegramOut does nothing otherwise, and nothing in a child pane).
-  /**
-   * TG-10: what Telegram and the app sent the lead (texts, steers, launch requests), by digest, until a run takes it in.
-   * In memory only: after a reload a turn's origin is unknown, and its reply isn't sent.
-   */
-  const remoteAsks: string[] = [];
-  const askedRemotely = (text: string) => {
-    remoteAsks.push(messageDigest(text));
-    // shortcut: a message no run ever took in (cleared from the queue) stays until 20 newer ones push it out.
-    if (remoteAsks.length > 20) remoteAsks.shift();
-  };
+  /** TG-10 / rv-73: whether a turn was asked from Telegram or the app, by the delivery of what they sent (turn-origin.ts). */
+  const origin = new TurnOrigin();
+  const askedRemotely = (text: string) => origin.sent(text);
   if (!process.env.PI_SUBAGENT_SESSION) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
@@ -691,20 +685,22 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       done: (ref, text) => { waitingOnYou.delete(ref); settle(ref, text); pushTopicState(); updateWidget(); },
     });
     // agent_end can come again (a retry, queued messages): the reply goes once the run has settled. TG-10: `asked` when
-    // one of its runs took in a message Telegram or the app sent (by its digest: a run that starts later isn't asked).
+    // one of its runs took in what Telegram or the app sent (rv-73: that very delivery, turn-origin.ts).
     let reply: string | undefined;
-    let asked = false;
-    pi.on("agent_end", (event) => {
-      const messages = (event as { messages?: any[] }).messages;
-      reply = lastAssistantText(messages) || undefined;
-      if (takeRemote(messages, remoteAsks)) asked = true;
-    });
-    pi.on("agent_settled", () => {
+    pi.on("agent_end", (event) => { reply = lastAssistantText((event as { messages?: any[] }).messages) || undefined; });
+    pi.on("message_start", (event) => origin.delivered((event as { message?: any }).message));
+    pi.on("agent_settled", (_event, ctx) => {
+      let queued = false;
+      try {
+        queued = ctx?.hasPendingMessages?.() === true;
+      } catch {
+        // Unknown: taken as nothing queued, so an undelivered mark is dropped (it never makes a turn asked).
+      }
+      const asked = origin.settled(queued);
       if (reply) telegramOut.reply(reply, asked);
       // rv-60: a solo lead has no panel tick: its turn's cost is checked as it settles.
       if (live.ctx) void checkBudget(live.ctx).catch(() => {});
       reply = undefined;
-      asked = false;
       // MA-1: the reply reaches the Mini App's Lead segment now, not at the next keepalive.
       telegramOut.snapshot();
     });
@@ -713,6 +709,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // and the app's steers leave theirs in `steer`.
     pi.on("input", (event) => {
       if (event.source === "interactive" && event.text.trim()) pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(event.text, "tui"));
+      origin.input(event.text, event.source);
     });
   }
   registerGoal(pi, isOrchestrating);
