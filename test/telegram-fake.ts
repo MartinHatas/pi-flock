@@ -2,6 +2,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { FAKE } from "./fake-secrets.ts";
+import { DEFAULT_NOTIFY, type NotifySettings } from "../miniapp/shared/notify.ts";
 
 /** Not a real token: shaped like one, so redaction is tested on the real format. */
 export const FAKE_TOKEN = FAKE.telegramTest;
@@ -213,6 +214,9 @@ export async function fakeBotApi(): Promise<FakeBotApi> {
  * Poller timings for tests: fast heartbeats and checks; staleMs well above any heartbeat lag a loaded machine shows (a
  * stale owner would be taken over and its successor wait out a 25 s deadline: tests that need a short stale set their own).
  */
+/** TG-10: the modes from before it (an event line silent, every lead reply rings), for tests of the sending itself. */
+export const SEND_ALL: NotifySettings = { kinds: { ...DEFAULT_NOTIFY.kinds, "lead-reply": "ring", events: "silent" }, quiet: null };
+
 export const FAST = { heartbeatMs: 50, staleMs: 3_000, checkMs: 50, conflictMs: 150, backoffMs: 10, maxBackoffMs: 100, pollSeconds: 25, pollMarginMs: 200, minPollMs: 50, commitStaleMs: 300, closedReplyMs: 600_000 };
 
 /** wo-9: no wait gives up before this; a met condition returns at once, so it costs nothing when the machine is fast. */

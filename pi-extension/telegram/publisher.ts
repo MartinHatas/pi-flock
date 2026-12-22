@@ -7,12 +7,12 @@ import { isPaced } from "./pace.ts";
 import { safeName } from "./inbox.ts";
 import { markdownToHtml } from "./markdown.ts";
 import { OPEN_IN_APP, type AppFocus } from "./miniapp.ts";
-import { DEFAULT_NOTIFY, NEVER_OFF, type NotifyKind, type NotifyMode } from "../../miniapp/shared/notify.ts";
+import { DEFAULT_NOTIFY, NEVER_OFF, sendMode, type NotifyKind, type NotifyMode, type SendMode } from "../../miniapp/shared/notify.ts";
 
 /**
  * TG-4: what a publishing session sends its topic, through one paced queue (docs/telegram.md#events-out-tg-4).
  * Ringing (`disable_notification: false`): a child's question to you, a launch approval, a review-gate decision, the
- * lead's reply at the end of a turn. Silent: one line per flock event. MA-12: per kind as the session's settings say
+ * lead's reply at the end of a turn you asked for (TG-10). Event lines: off by default. MA-12: per kind as the session's settings say
  * (`mode`: ring, silent, or off: not sent), read at each send; settlement edits of sent messages go whatever the mode. Items with buttons get a short key in
  * `outbox/<sessionId>.json`; their callback_data is `q:<key>:<i>|reply`, `a:<key>:y|n`, `g:<key>:review|skip|user`
  * (TG-5 reads them). Resolved in the TUI, the message is edited to say so and loses its keyboard.
@@ -67,7 +67,8 @@ type Button = { text: string; callback_data: string } | { text: string; web_app:
  * rv-60 `drop`: told when it leaves the queue without running (off, stop). TG-8 / rv-68 `held`: kept through a flood
  * wait and sent after it (an open question, a budget warning, the drop summary; edits too), never counted as dropped.
  */
-type Item = { ring: boolean; key?: string; edit?: string; held?: boolean; summary?: boolean; summed?: boolean; run: () => Promise<void>; drop?: () => void };
+/** TG-10 `alerts`: one that would ring or needs you (a question, a decision, an asked reply): dropped, it is said (`⏸`); others are logged only. */
+type Item = { ring: boolean; key?: string; edit?: string; held?: boolean; summary?: boolean; summed?: boolean; alerts?: boolean; run: () => Promise<void>; drop?: () => void };
 
 /** A question settled with this is edited again once its answer is known (rv-29: the answer event comes after). */
 export const NOT_OPEN = "✓ no longer open";
@@ -116,8 +117,8 @@ export type PublisherOptions = {
   onFlood?: () => void;
   /** MA-3: the Mini App's URL for a focus (none: no Mini App, or not https): ringing messages get `📲 Open in app`. */
   appUrl?: (focus: AppFocus) => string | undefined;
-  /** MA-12: what a message of this kind does now (quiet hours applied); none: TG-4's defaults. */
-  mode?: (kind: NotifyKind) => NotifyMode;
+  /** MA-12: what a message of this kind does now (quiet hours applied; TG-10 `asked`: a reply the operator asked for); none: the defaults. */
+  mode?: (kind: NotifyKind, asked?: boolean) => NotifyMode;
 };
 const NOTIFY_OF: Record<AskKind | "question" | "lead", NotifyKind> = { question: "child-question", lead: "lead-question", approval: "approval", gate: "gate" };
 
@@ -235,10 +236,14 @@ export class Publisher {
     this.resumeEdits();
   }
 
-  /** The lead's reply at the end of a turn: Telegram HTML, plain text if refused, a .md file when too long. */
-  reply(markdown: string): void {
-    if (!markdown.trim() || this.modeOf("lead-reply") === "off") return;
-    this.push({ ring: true, run: () => (this.modeOf("lead-reply") === "off" ? Promise.resolve() : this.sendReply(markdown)) });
+  /**
+   * The lead's reply at the end of a turn: Telegram HTML, plain text if refused, a .md file when too long. TG-10 `asked`:
+   * the turn's input came from Telegram or the Mini App (mode `asked`: only then it goes, and rings).
+   */
+  reply(markdown: string, asked = false): void {
+    const mode = this.modeOf("lead-reply", asked);
+    if (!markdown.trim() || mode === "off") return;
+    this.push({ ring: true, alerts: asked || mode === "ring", run: () => (this.modeOf("lead-reply", asked) === "off" ? Promise.resolve() : this.sendReply(markdown, asked)) });
   }
 
   /**
@@ -248,7 +253,7 @@ export class Publisher {
   budget(text: string): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const item: Item = { ring: true, held: true, drop: () => resolve(false), run: async () => {
+      const item: Item = { ring: true, held: true, alerts: true, drop: () => resolve(false), run: async () => {
         try {
           await this.send({ text: cut(text, TEXT_MAX), disable_notification: this.modeOf("budget") !== "ring" });
           resolve(true);
@@ -263,9 +268,8 @@ export class Publisher {
     });
   }
 
-  /** One silent line (a flock event). */
   /**
-   * One silent line (a flock event). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
+   * One line for a flock event (TG-10: off by default, silent when on). TG-5: one about a child is recorded (kind `event`, ref the child, closed) so a reply
    * to it can go to that child.
    */
   event(text: string, child?: string, extras?: EventExtras): void {
@@ -274,8 +278,9 @@ export class Publisher {
     // MA-3: a report line also opens the report in the app.
     const report = !!child && !!extras?.report && !!this.o.appUrl?.({ report: { child, at: extras.ts } });
     const buttons = !!child && !!extras && (extras.details || !!extras.sha || report);
-    if (this.modeOf("events") === "off") return;
-    this.push({ ring: false, run: async () => {
+    const now = this.modeOf("events");
+    if (now === "off") return;
+    this.push({ ring: false, alerts: now === "ring", run: async () => {
       const mode = this.modeOf("events");
       if (mode === "off") return;
       const key = this.newKey();
@@ -285,13 +290,13 @@ export class Publisher {
     } });
   }
 
-  /** MA-12: what a message of `kind` does now; a decision (approval, gate) is never off: silent at least. */
-  private modeOf(kind: NotifyKind): NotifyMode {
-    let mode: NotifyMode = DEFAULT_NOTIFY.kinds[kind];
+  /** MA-12: what a message of `kind` does now; a decision (approval, gate) is never off: silent at least. TG-10 `asked`: see reply. */
+  private modeOf(kind: NotifyKind, asked = false): SendMode {
+    let mode = sendMode(DEFAULT_NOTIFY.kinds[kind], asked);
     try {
       // rv-57: never a throw in the send path: broken settings are the defaults (logged).
-      const asked = this.o.mode?.(kind);
-      if (asked === "ring" || asked === "silent" || asked === "off") mode = asked;
+      const set = this.o.mode?.(kind, asked);
+      if (set === "ring" || set === "silent" || set === "off" || set === "asked") mode = sendMode(set, asked);
     } catch (error) {
       logLine(this.o.dir, `notify settings unreadable (${kind}): ${(error as Error).message}; the default goes`);
     }
@@ -398,10 +403,10 @@ export class Publisher {
    * drop summary (its count stays on disk) and edits (owed in the outbox). Everything else is counted.
    */
   private countUnsent(why: string): void {
-    const unsent = this.queue.filter(Publisher.counts).length;
-    if (!unsent) return;
-    this.addDropped(unsent);
-    logLine(this.o.dir, `topic ${why}: ${unsent} queued message(s) not sent, counted`);
+    const unsent = this.queue.filter(Publisher.counts);
+    if (!unsent.length) return;
+    this.addDropped(unsent.length, unsent.filter((item) => item.alerts).length);
+    logLine(this.o.dir, `topic ${why}: ${unsent.length} queued message(s) not sent, counted`);
   }
 
   /**
@@ -467,7 +472,7 @@ export class Publisher {
     }
     const entry: Pending = { kind, ref, text, inFlight: false, cancel: new AbortController() };
     this.pending.set(key, entry);
-    this.push({ ring: true, key, held: kind === "question", run: async () => {
+    this.push({ ring: true, key, held: kind === "question", alerts: true, run: async () => {
       try {
         // MA-12: read as it goes: off since it was queued, it never goes (a question goes again once it isn't).
         const mode = this.modeOf(NOTIFY_OF[kind as keyof typeof NOTIFY_OF] ?? "child-question");
@@ -538,25 +543,25 @@ export class Publisher {
     } });
   }
 
-  private async sendReply(markdown: string): Promise<void> {
+  private async sendReply(markdown: string, asked: boolean): Promise<void> {
     const html = markdownToHtml(markdown);
-    if ([...html].length > TEXT_MAX) return this.sendDocument(markdown);
+    if ([...html].length > TEXT_MAX) return this.sendDocument(markdown, asked);
     // MA-3: the reply opens the Lead tab.
     const markup = this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {};
-    const silent = this.modeOf("lead-reply") !== "ring";
+    const silent = this.modeOf("lead-reply", asked) !== "ring";
     try {
       await this.send({ text: html, parse_mode: "HTML", disable_notification: silent, ...markup });
     } catch (error) {
       if (!/can't parse entities/i.test((error as Error).message)) throw error;
-      if ([...markdown].length > TEXT_MAX) return this.sendDocument(markdown);
+      if ([...markdown].length > TEXT_MAX) return this.sendDocument(markdown, asked);
       await this.send({ text: markdown, disable_notification: silent, ...markup });
     }
   }
 
-  private async sendDocument(markdown: string): Promise<void> {
+  private async sendDocument(markdown: string, asked: boolean): Promise<void> {
     await this.call(
       "sendDocument",
-      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: this.modeOf("lead-reply") !== "ring", ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
+      { chat_id: this.o.chatId, message_thread_id: this.o.thread(), caption: cut(firstLine(markdown), CAPTION_MAX), disable_notification: this.modeOf("lead-reply", asked) !== "ring", ...(this.app({ lead: true }).length ? { reply_markup: { inline_keyboard: this.app({ lead: true }) } } : {}) },
       { file: { field: "document", name: "reply.md", content: markdown }, timeoutMs: 60_000 },
     );
   }
@@ -600,20 +605,21 @@ export class Publisher {
   /** Counts dropped items (an edit or a held one never is). */
   private static counts = (item: Item) => item.edit === undefined && !item.held;
 
-  /** rv-68: the unsaid drop count of this chat (another chat's, after a re-pair, is not this one's). */
-  private dropped(): number {
+  /** rv-68: the unsaid drop count of this chat (another chat's, after a re-pair, is not this one's); TG-10 `rings`: of them, the alerting ones. */
+  private dropped(): { count: number; rings: number } {
+    const of = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0);
     try {
-      const saved = readJson<{ count?: unknown; chat?: unknown }>(this.droppedFile);
-      return saved?.chat === this.o.chatId && Number.isSafeInteger(saved.count) && (saved.count as number) > 0 ? (saved.count as number) : 0;
+      const saved = readJson<{ count?: unknown; rings?: unknown; chat?: unknown }>(this.droppedFile);
+      return saved?.chat === this.o.chatId ? { count: of(saved.count), rings: Math.min(of(saved.rings), of(saved.count)) } : { count: 0, rings: 0 };
     } catch {
-      return 0;
+      return { count: 0, rings: 0 };
     }
   }
 
-  /** TG-9: public for the quit's summary line, which goes past the stopped queue. */
-  addDropped(delta: number): void {
+  private addDropped(delta: number, rings: number): void {
     try {
-      writePrivate(this.droppedFile, `${JSON.stringify({ count: Math.max(0, this.dropped() + delta), chat: this.o.chatId })}\n`);
+      const now = this.dropped();
+      writePrivate(this.droppedFile, `${JSON.stringify({ count: Math.max(0, now.count + delta), rings: Math.max(0, now.rings + rings), chat: this.o.chatId })}\n`);
     } catch (error) {
       this.o.onError("outbox", error);
     }
@@ -631,7 +637,7 @@ export class Publisher {
       item.drop?.();
       if (item.key) this.pending.delete(item.key);
     }
-    if (dropped.length) this.addDropped(dropped.length);
+    if (dropped.length) this.addDropped(dropped.length, dropped.filter((item) => item.alerts).length);
     this.o.onFlood?.();
     this.recoverAt(until);
   }
@@ -652,16 +658,23 @@ export class Publisher {
   /**
    * TG-8: one silent line, before the next message, says how many were dropped. rv-68 (invariant 3): the count is
    * taken off only once Telegram took the line; a failed one leaves it for the next try (the next message, a reload).
+   * TG-10: only when one of them alerts (would ring, or needs you); else the count is logged and cleared, never said.
    */
   private queueSummary(): void {
-    if (this.summaryQueued || this.stopped || !this.dropped()) return;
+    if (this.summaryQueued || this.stopped) return;
+    const { count, rings } = this.dropped();
+    if (!count) return;
+    if (!rings) {
+      this.addDropped(-count, 0);
+      return logLine(this.o.dir, `topic: ${count} quiet message(s) were dropped (rate limits or a stop); logged, not said`);
+    }
     this.summaryQueued = true;
     this.queue.unshift({ ring: true, held: true, summary: true, run: async () => {
       try {
-        const count = this.dropped();
-        if (!count) return;
+        const { count, rings } = this.dropped();
+        if (!rings) return;
         await this.send({ text: `⏸ ${count} message(s) not sent here (Telegram's rate limits, or flock stopped before they went): the TUI and the Mini App have them`, disable_notification: true });
-        this.addDropped(-count);
+        this.addDropped(-count, -rings);
         logLine(this.o.dir, `topic flood control: said ${count} message(s) dropped while paused`);
       } finally {
         this.summaryQueued = false;
@@ -689,7 +702,7 @@ export class Publisher {
         const item = this.queue.shift();
         if (!item) break;
         // The summary of what was dropped goes first; one try per message, so a refused one never blocks the queue.
-        if (!item.summary && !item.summed && !this.summaryQueued && this.dropped()) {
+        if (!item.summary && !item.summed && !this.summaryQueued && this.dropped().count) {
           item.summed = true;
           this.queue.unshift(item);
           this.queueSummary();
@@ -701,9 +714,9 @@ export class Publisher {
         } catch (error) {
           // rv-68: refused or failed for flood control: counted (unless held: it went back in the queue, or comes again).
           // TG-9: so is one the chat's pacing didn't send (no slot within its bound, or a stop aborted its wait).
-          if (isPaced(error) && Publisher.counts(item)) this.addDropped(1);
+          if (isPaced(error) && Publisher.counts(item)) this.addDropped(1, item.alerts ? 1 : 0);
           if (isFlood(error)) {
-            if (Publisher.counts(item)) this.addDropped(1);
+            if (Publisher.counts(item)) this.addDropped(1, item.alerts ? 1 : 0);
             const gate = readFlood(this.o.dir);
             if (gate) this.recoverAt(gate.until);
           }

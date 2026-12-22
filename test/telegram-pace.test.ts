@@ -17,7 +17,7 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { registerTopic } from "../pi-extension/telegram/inbox.ts";
 import { Poller } from "../pi-extension/telegram/poller.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, privateMessage, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, privateMessage, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -246,7 +246,7 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     const saves: TopicState[] = [];
     const value: TopicHost = {
       sessionId: "lead-1", cwd: "/r/api", ticket: () => "ABC-1", card: () => card, summary: () => "ended",
-      saved: () => saves.at(-1), save: (state) => void saves.push(state),
+      saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL, /* TG-10: tests of the sending itself */
     };
     return { host: value, setCard: (text: string) => void (card = [text]) };
   }
@@ -385,7 +385,7 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     assert.ok(took < 8_000, `the quit took ${took} ms`);
     assert.equal(api.topics.get(thread)?.closed, true, `the topic is closed (${took} ms; ${log().split("\n").filter((line) => /topic|pacing/.test(line)).map((line) => line.slice(24)).join(" | ")})`);
     const order = api.requests.map((req) => req.method);
-    assert.ok(order.lastIndexOf("sendMessage") < order.indexOf("closeForumTopic"), "the summary before the close");
+    assert.ok(order.lastIndexOf("sendMessage") < order.indexOf("closeForumTopic"), "no message after the close (TG-10: no summary message)");
   });
 
   it("rv-72: a poller stopped while its reply waits for getMe sends nothing after stop", async () => {
@@ -439,7 +439,7 @@ describe("TG-9: topics and the publisher under the pacer", () => {
     assert.ok(took < 8_000, `the quit took ${took} ms`);
     assert.equal(api.requests.filter((req) => req.method === "sendMessage").length, sendsBefore, "nothing sent");
     const dropped = JSON.parse(readFileSync(join(dir, "outbox", "lead-1.dropped.json"), "utf8"));
-    assert.equal(dropped.count, 2, "the event and the end-of-session summary");
+    assert.equal(dropped.count, 1, "the event (TG-10: the summary is the card's, not a message)");
     assert.match(log(), /not sent: Telegram sendMessage: aborted while waiting for its chat send slot/);
     assert.ok(!log().includes(FAKE_TOKEN));
   });

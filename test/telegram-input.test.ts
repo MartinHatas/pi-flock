@@ -16,7 +16,7 @@ import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegr
 import { approvePane, askReview } from "../pi-extension/subagents/approval.ts";
 import { askUserQuestionTool } from "../pi-extension/subagents/lead-question.ts";
 import { answerRemote } from "../pi-extension/subagents/remote.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -41,7 +41,7 @@ describe("TG-5: the topic's input", () => {
   };
   const host = (): TopicHost => {
     const saves: TopicState[] = [];
-    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
   };
   const deps = (topic: TopicHost): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: async () => ({ source: "keychain" as const, token: FAKE_TOKEN }), sessionId: "lead-1", timing: FAST, topic, cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: actions, inboxEveryMs: 30 });
   const outbox = (): Record<string, any> => {

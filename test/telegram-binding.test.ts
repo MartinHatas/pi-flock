@@ -11,7 +11,7 @@ import { telegramOk } from "../pi-extension/telegram/health.ts";
 import { clearPairing, savePairing } from "../pi-extension/telegram/pairing.ts";
 import { stopPoller } from "../pi-extension/telegram/poller.ts";
 import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegram/topic.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,7 +24,7 @@ describe("TG-4 rv-33", () => {
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   const host = (sessionId: string): TopicHost & { saves: TopicState[]; card: string[] } => {
     const saves: TopicState[] = [];
-    const self: any = { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves, lines: ["card"] };
+    const self: any = { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves, lines: ["card"], notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
     self.card = () => self.lines;
     return self;
   };
@@ -133,7 +133,9 @@ describe("TG-4 rv-33", () => {
       await until(() => Object.values(outbox("lead-a")).some((entry) => entry.thread === oldThread));
       // The topic is deleted in Telegram; `on` after `off` makes a new one.
       await runTelegram("off", ui, deps(leadA));
+      // Deleted with its messages (the card too): TG-10 sends no `↩ resumed`, so the card's edit finds it gone.
       api.topics.delete(oldThread);
+      for (const [id, message] of api.messages) if (message.message_thread_id === oldThread) api.deleteMessage(id);
       await runTelegram("on", ui, deps(leadA));
       const newThread = leadA.saves.at(-1)!.threadId;
       assert.notEqual(newThread, oldThread);
@@ -199,7 +201,7 @@ describe("TG-4b (rv-35)", () => {
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   const host = (sessionId: string, saved?: TopicState): TopicHost & { saves: TopicState[] } => {
     const saves: TopicState[] = saved ? [saved] : [];
-    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves, notify: () => SEND_ALL /* TG-10: tests of the sending itself */ } as any;
   };
   const deps = (topic: TopicHost, extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: topic.sessionId, timing: FAST, topic, cardEveryMs: 100, publish: { gapMs: 20 }, ...extra });
   const pair = (chatId: number) => savePairing(dir, { userId: 42, chatId, pairedAt: new Date().toISOString() });
@@ -297,7 +299,7 @@ describe("TG-5b", () => {
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   const host = (sessionId: string): TopicHost & { saves: TopicState[] } => {
     const saves: TopicState[] = [];
-    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves, notify: () => SEND_ALL /* TG-10: tests of the sending itself */ } as any;
   };
   beforeEach(async () => {
     api = await fakeBotApi();
@@ -368,7 +370,7 @@ describe("TG-2b (rv-37)", () => {
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   const host = (sessionId: string): TopicHost & { saves: TopicState[] } => {
     const saves: TopicState[] = [];
-    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves } as any;
+    return { sessionId, cwd: `/r/${sessionId}`, ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state: TopicState) => void saves.push(state), saves, notify: () => SEND_ALL /* TG-10: tests of the sending itself */ } as any;
   };
   const WEEK = 7 * 24 * 3_600_000;
   beforeEach(async () => {

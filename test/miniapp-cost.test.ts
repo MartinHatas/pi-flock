@@ -138,7 +138,7 @@ describe("MA-14: the budget", () => {
     assert.equal(DEFAULT_NOTIFY.kinds.budget, "ring");
     assert.match(notifyChangeProblem({ type: "budget", mode: "off" })!, /never off/);
     assert.equal(notifyChangeProblem({ type: "budget", mode: "silent" }), undefined);
-    assert.equal(parseNotify({ v: 1, kinds: { budget: "off" } })!.kinds.budget, "ring");
+    assert.equal(parseNotify({ v: 2, kinds: { budget: "off" } })!.kinds.budget, "ring");
   });
 
   it("the publisher sends it as the budget kind says: ring, silent (quiet hours), never off", async () => {

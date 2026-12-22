@@ -16,7 +16,7 @@ import { runAction, type ActionHost } from "../pi-extension/telegram/miniapp-act
 import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { audited, type AuditInput } from "../pi-extension/telegram/remote-audit.ts";
 import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegram/topic.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const USER = 42;
 const action = (body: Record<string, unknown>, userId = USER): QueuedAction => ({ id: "00000000-0000-4000-8000-000000000001", userId, queuedAt: 0, ...body } as QueuedAction);
@@ -166,7 +166,7 @@ describe("rv-50: Telegram, thrown deliveries, an idle stop, reads", () => {
   };
   const host = (): TopicHost => {
     const saves: TopicState[] = [];
-    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
   };
   const deps = (topic: TopicHost): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: async () => ({ source: "keychain" as const, token: FAKE_TOKEN }), sessionId: "lead-1", timing: FAST, topic, cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: actions, inboxEveryMs: 30 });
   const outbox = (): Record<string, any> => {

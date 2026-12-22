@@ -1,6 +1,6 @@
 import type { SnapshotCost } from "../shared/cost.ts";
 import { timeStart, type ChildGroup, type FeedKind, type TimeWindow } from "./filters.ts";
-import { NEVER_OFF, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
+import { ASKED_KIND, NEVER_OFF, NOTIFY_KINDS, NOTIFY_MODES, type NotifyChange, type NotifyKind, type NotifyMode, type QuietHours } from "../shared/notify.ts";
 import { ACTION_TEXT_MAX, CHILD_STATES, RECENT_MAX, type ActionStatus, type ConversationArtifact, type ConversationItem, type DiffArtifact, type ReportArtifact, type TimelineArtifact, type ChildState, type FeedItem, type NeedsYou, type NeedsYouAction, type GoalOp, type ChildActivity, type PaneArtifact, SETTING_VALUES, type SettingName, type PiInfo, type RemoteEntry, type RemoteResult, type RemoteSurface, type SessionSummary, type Snapshot, type SnapshotChild, type Tone } from "../shared/snapshot.ts";
 
 /**
@@ -995,11 +995,11 @@ const NOTIFY_TEXT: Record<NotifyKind, { label: string; hint: string; plural: str
   "lead-question": { label: "The lead's question", hint: "The lead asks you something.", plural: "the lead's questions" },
   approval: { label: "Launch approvals", hint: "A launch waits for your yes.", plural: "launch approvals" },
   gate: { label: "Review gate", hint: "Done work waits for review, skip or the lead.", plural: "review-gate decisions" },
-  "lead-reply": { label: "The lead's reply", hint: "The lead's answer at the end of a turn.", plural: "the lead's replies" },
-  events: { label: "Flock events", hint: "One line per launch, report, close.", plural: "flock events" },
+  "lead-reply": { label: "The lead's reply", hint: "The lead's answer at the end of a turn. Asked: only to what you sent from Telegram or this app.", plural: "the lead's replies" },
+  events: { label: "Flock events", hint: "One line per launch, report, close. The card, this app and /status show them anyway.", plural: "flock events" },
   budget: { label: "Budget warnings", hint: "80 % and 100 % of a daily or weekly budget, once each.", plural: "budget warnings" },
 };
-export const NOTIFY_MODE_LABEL: Record<NotifyMode, string> = { ring: "🔔 ring", silent: "🔕 silent", off: "off" };
+export const NOTIFY_MODE_LABEL: Record<NotifyMode, string> = { ring: "🔔 ring", silent: "🔕 silent", asked: "💬 asked", off: "off" };
 export type NotifyRow = { type: NotifyKind; label: string; hint: string; mode: NotifyMode; options: Array<{ mode: NotifyMode; label: string; disabled?: string }> };
 export type NotifyView = { rows: NotifyRow[]; quiet: QuietHours | null; disabled?: string };
 /** The session's notification settings as rows; none from an older Pi (no card). `disabled`: publishing off. */
@@ -1009,7 +1009,8 @@ export function notifyView(snapshot: Pick<Snapshot, "notify" | "accepting" | "sw
   return {
     rows: NOTIFY_KINDS.map((type) => ({
       type, label: NOTIFY_TEXT[type].label, hint: NOTIFY_TEXT[type].hint, mode: notify.kinds[type],
-      options: NOTIFY_MODES.map((mode) => ({ mode, label: NOTIFY_MODE_LABEL[mode], ...(mode === "off" && NEVER_OFF.has(type) ? { disabled: `${NEVER_OFF.get(type)}: ring or silent` } : {}) })),
+      // TG-10: `asked` is the lead reply's only.
+      options: NOTIFY_MODES.filter((mode) => mode !== "asked" || type === ASKED_KIND).map((mode) => ({ mode, label: NOTIFY_MODE_LABEL[mode], ...(mode === "off" && NEVER_OFF.has(type) ? { disabled: `${NEVER_OFF.get(type)}: ring or silent` } : {}) })),
     })),
     quiet: notify.quiet,
     ...(takesActions(snapshot) ? {} : { disabled: PUBLISHING_OFF }),

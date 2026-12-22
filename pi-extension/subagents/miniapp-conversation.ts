@@ -30,6 +30,24 @@ type Part = { type?: string; text?: string };
 
 const partsText = (content: unknown) => (typeof content === "string" ? content : Array.isArray(content) ? (content as Part[]).filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n") : "").trim();
 
+/** TG-10: the digest a remote message is known by until an agent run takes it in (takeRemote). */
+export const messageDigest = digest;
+
+/**
+ * TG-10: whether an agent run's `messages` hold a user message Telegram or the app sent (its digest in `pending`);
+ * each digest found is taken out, so one message counts for one run only.
+ */
+export function takeRemote(messages: readonly { role?: string; content?: unknown }[] | undefined, pending: string[]): boolean {
+  let found = false;
+  for (const message of messages ?? []) {
+    const at = message?.role === "user" ? pending.indexOf(digest(partsText(message.content))) : -1;
+    if (at < 0) continue;
+    pending.splice(at, 1);
+    found = true;
+  }
+  return found;
+}
+
 /** Every item of the branch, oldest first, as written (not redacted yet). */
 export function conversationItems(branch: readonly Entry[]): ConversationItem[] {
   // Pi's context edits: an omitted entry (a recovered attempt) never goes; a replaced one goes as replaced.

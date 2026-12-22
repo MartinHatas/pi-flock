@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { BotClient, CallOptions } from "./client.ts";
 import { isPaced, pacing } from "./pace.ts";
 import { logLine } from "./files.ts";
@@ -62,7 +62,7 @@ export type TopicHost = {
   ticket(): string | undefined;
   /** The card's plain lines, each at most CARD_WIDTH columns. */
   card(): string[];
-  /** One line for the end of the session: children, unread, goal. */
+  /** One line for the end of the session: children, unread, goal (TG-10: shown in the final card, never sent as a message). */
   summary(): string;
   /** This session's saved topic, if any. */
   saved(): TopicState | undefined;
@@ -75,7 +75,7 @@ export type TopicHost = {
   /** TG-7 M2: how a needs-you item ended, by its ref, once it is no longer open. */
   settled?(ref: string): string | undefined;
   /** TG-7 M3: builds what a Mini App `fetch` asks for, checked against this session's own data (miniapp-artifacts.ts). */
-  /** MA-12: what rings (the session's `flock-notify`), read at each send; none: TG-4's defaults. */
+  /** MA-12: what rings (the session's `flock-notify`), read at each send; none: the defaults (TG-10's). */
   notify?(): NotifySettings;
   artifact?(spec: import("../../miniapp/shared/snapshot.ts").FetchSpec, signal?: AbortSignal, secrets?: readonly string[]): Promise<{ artifact: import("../../miniapp/shared/snapshot.ts").Artifact } | { error: string }>;
 };
@@ -92,6 +92,14 @@ export const iconColor = (cwd: string) => ICON_COLORS[createHash("sha256").updat
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 // eslint-disable-next-line no-control-regex
 const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+
+/** TG-10: a ` · `-separated line packed into card lines of at most CARD_WIDTH columns (a longer part is cut by cardHtml). */
+export const cardLines = (text: string) => text.split(" · ").reduce<string[]>((lines, part) => {
+  const joined = lines.length ? `${lines[lines.length - 1]} · ${part}` : part;
+  if (lines.length && visibleWidth(joined) <= CARD_WIDTH) lines[lines.length - 1] = joined;
+  else lines.push(part);
+  return lines;
+}, []);
 
 /** The card message: each line cut to CARD_WIDTH columns, escaped, inside `<pre>` (parse_mode HTML). */
 export const cardHtml = (lines: string[]) => `<pre>${lines.map((line) => escapeHtml(stripAnsi(truncateToWidth(line, CARD_WIDTH, "…")))).join("\n")}</pre>`;
@@ -208,7 +216,7 @@ export class TopicSession {
       // MA-3: with the Mini App configured, ringing messages open it at what they are about.
       ...(this.o.miniApp ? { appUrl: (focus: AppFocus) => focusAppUrl(this.o.miniApp!.url, host.sessionId, focus) } : {}),
       // MA-12: per kind, quiet hours turning a ring silent, as the session says now.
-      ...(host.notify ? { mode: (kind) => effectiveMode(host.notify!(), kind, Date.now()) } : {}),
+      ...(host.notify ? { mode: (kind, asked) => effectiveMode(host.notify!(), kind, Date.now(), asked) } : {}),
       onError: (what, error) => this.problem(what, error),
       onFlood: () => this.floodSeen(),
       onOk: () => telegramOk("topic"),
@@ -247,14 +255,14 @@ export class TopicSession {
 
   /**
    * Create or reuse this session's topic, then publish the card. Throws (redacted) when the topic can't be had.
-   * `announce`: post `↩ resumed` in a reused topic; a reload re-attaches quietly (rv-27).
+   * TG-10: a reused topic gets no `↩ resumed` message: its name and card show it.
    */
-  on(announce = true): Promise<string> {
-    this.starting ??= this.start(announce).finally(() => (this.starting = undefined));
+  on(): Promise<string> {
+    this.starting ??= this.start().finally(() => (this.starting = undefined));
     return this.starting;
   }
 
-  private async start(announce: boolean): Promise<string> {
+  private async start(): Promise<string> {
     const { host } = this.o;
     if (this.active && this.state?.enabled) return `Telegram: already on, topic ${this.state.title} (#${this.state.threadId}).`;
     // rv-36: a stop, off or quit while this start awaits Telegram ends it: nothing is enabled, read or timed after it.
@@ -262,7 +270,7 @@ export class TopicSession {
     const ended = () => life !== this.life;
     const stopped = "Telegram: stopped before publishing started.";
     let resumed = false;
-    if (this.state) resumed = await this.reuse(this.state, announce);
+    if (this.state) resumed = await this.reuse(this.state);
     if (ended()) return stopped;
     if (!resumed) await this.create();
     if (ended()) return stopped;
@@ -340,8 +348,8 @@ export class TopicSession {
     this.consumer = undefined;
   }
 
-  /** The saved topic, reopened when it was closed (a supergroup forum only, wo-3), with a silent `↩ resumed` when announced; false when Telegram no longer has it. */
-  private async reuse(saved: TopicState, announce: boolean): Promise<boolean> {
+  /** The saved topic, reopened when it was closed (a supergroup forum only, wo-3); false when Telegram no longer has it. */
+  private async reuse(saved: TopicState): Promise<boolean> {
     const { client, chatId, dir } = this.o;
     try {
       if (closableTopics(chatId) && readTopics(dir)[saved.threadId]?.state === "closed") {
@@ -349,10 +357,6 @@ export class TopicSession {
           if (!notModified(error) && !notForum(error)) throw error;
         });
       }
-      // TG-8: during a flood wait the topic is taken as it is; the note is dropped, like any message then.
-      if (announce) await client.call("sendMessage", { chat_id: chatId, message_thread_id: saved.threadId, text: "↩ resumed", disable_notification: true }).catch((error) => {
-        if (!isFlood(error) && !isPaced(error)) throw error;
-      });
       return true;
     } catch (error) {
       if (gone(error)) return false;
@@ -467,9 +471,10 @@ export class TopicSession {
   }
 
   /**
-   * A real quit: what is queued and a silent summary (while publishing), then the topic is closed, then the card's
-   * final state and the plain title. rv-72: one deadline for every slot wait and request, and the close beats the
-   * cosmetics: the messages take only slots that leave the close one, and the card and title get what is left after it.
+   * A real quit: what is queued (while publishing), then the topic is closed, then the card's final state with the
+   * session's summary (TG-10: no summary message) and the plain title. rv-72: one deadline for every slot wait and
+   * request, and the close beats the cosmetics: the queue takes only slots that leave the close one, and the card and
+   * title get what is left after it.
    */
   async close(): Promise<void> {
     const end = Date.now() + QUIT_MS;
@@ -481,30 +486,22 @@ export class TopicSession {
     const state = this.state;
     if (!state) return void (await removed);
     const { client, chatId, host, dir } = this.o;
-    // Both now, while the session's state is still there (shutdown clears it right after).
-    const summary = host.summary();
-    const card = cardHtml([...host.card(), "■ session ended"]);
+    // Now, while the session's state is still there (shutdown clears it right after).
+    const card = cardHtml([...host.card(), "■ session ended", ...cardLines(host.summary())]);
     // Local first (rv-27): when Telegram is slow or gone and the quit's wait runs out, the poller still answers this
     // topic with "session not running" instead of filing messages for a session that has ended.
     // TG-5b: only this session's route in this chat: a re-pair since may have given another chat's topic the same id.
     closeTopic(dir, state.threadId, { chatId: this.o.chatId, sessionId: host.sessionId });
     await this.endRenames();
-    // The latest slot each may take: the close's leaves time for its request; the summary's one gap before; the queue's one more.
+    // The latest slot each may take: the close's leaves time for its request; the queue's one gap before.
     const gap = pacing.gapMs;
     const closeBy = end - CLOSE_REQUEST_MS;
     const left = (by: number) => Math.max(0, by - Date.now());
     /** Its slot by `slotBy`, its request (and slot) done by `doneBy`. */
     const quit = (slotBy: number, doneBy: number): CallOptions => ({ pace: { maxWaitMs: left(slotBy) }, deadline: doneBy });
     // TG-4: what is queued goes first, within its part of the window; what doesn't go is counted (rv-72).
-    await this.publisher?.flush(left(closeBy - 2 * gap), closeBy - 2 * gap);
+    await this.publisher?.flush(left(closeBy - gap), closeBy - gap);
     this.publisher?.stop();
-    if (state.enabled) {
-      await client.call("sendMessage", { chat_id: chatId, message_thread_id: state.threadId, text: summary, disable_notification: true }, quit(closeBy - gap, closeBy)).catch((error) => {
-        // TG-9: a summary the window had no slot for is counted, like any message not sent.
-        if (isPaced(error)) this.publisher?.addDropped(1);
-        this.problem("summary", error);
-      });
-    }
     // wo-3: a private chat's topic stays open in Telegram (it can't be closed there); it is closed locally all the same.
     if (closableTopics(chatId)) await client.call("closeForumTopic", { chat_id: chatId, message_thread_id: state.threadId }, quit(end - CLOSE_LAST_MS, end)).catch((error) => {
       if (!notModified(error) && !notForum(error)) this.problem("closeForumTopic", error);
