@@ -28,7 +28,7 @@ export const TELEGRAM_SUBCOMMANDS = [
   { name: "on", description: "Publish this session to its own topic, with a pinned status card" },
   { name: "off", description: "Stop publishing; the topic stays" },
   { name: "setup", description: "Check every step of the Telegram and Mini App setup, with the fix for each (--json for machines)" },
-  { name: "notify", description: "What rings: ring, silent or off per kind, and quiet hours (changed in the Mini App)" },
+  { name: "notify", description: "What rings: ring, silent, asked or off per kind, and quiet hours (changed in the Mini App)" },
   { name: "relay-secret", description: "Make the Mini App relay's secret (Keychain) and show its hash for the relay" },
 ] as const;
 
@@ -89,7 +89,8 @@ export const telegramOut = {
   /** rv-29: the lead's own question (ask_user_question). */
   lead: (ref: string, question: LeadQuestion) => out()?.lead(ref, question),
   done: (ref: string, resolution: string) => edits()?.done(ref, resolution),
-  reply: (markdown: string) => out()?.reply(markdown),
+  /** TG-10 `asked`: the turn's input came from Telegram or the Mini App. */
+  reply: (markdown: string, asked = false) => out()?.reply(markdown, asked),
   event: (text: string, child?: string, extras?: EventExtras) => out()?.event(text, child, extras),
   /** MA-14: a budget warning (rings as the `budget` kind says; never off). */
   budget: (text: string) => out()?.budget(text),
@@ -197,7 +198,7 @@ function notifyStatus(ui: TelegramUi, deps: TelegramDeps): void {
   if (!settings) return ui.notify("Notification settings are for lead sessions only.", "warning");
   const quiet = settings.quiet;
   ui.notify([
-    "🔔 Telegram notifications (this session): ring, silent, or off (not sent; the Mini App still shows it)",
+    "🔔 Telegram notifications (this session): ring, silent, asked (the lead's reply: only to what you asked from Telegram or the Mini App), or off (not sent; the Mini App still shows it)",
     ...NOTIFY_KINDS.map((kind) => `  ${kind.padEnd(15)} ${settings.kinds[kind]}`),
     quiet ? `  quiet hours ${quiet.start}–${quiet.end} ${quiet.tz}${inQuiet(quiet, Date.now()) ? " (now: a ring is silent)" : ""}` : "  quiet hours none",
     "Change them in the Mini App: Settings › Notifications.",
@@ -295,7 +296,7 @@ async function topicOff(ui: TelegramUi): Promise<void> {
 }
 
 /** Session start (lead only): this session's poller, when paired or a pair is pending. Reads no token otherwise. */
-export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?: string): Promise<void> {
+export async function startTelegram(deps: TelegramDeps, ui: TelegramUi): Promise<void> {
   const dir = deps.dir ?? TELEGRAM_DIR;
   if (process.env.PI_SUBAGENT_SESSION || !pollWanted(dir)) return;
   const found = await (deps.token ?? getToken)();
@@ -305,8 +306,8 @@ export async function startTelegram(deps: TelegramDeps, ui: TelegramUi, reason?:
   if (!deps.topic?.saved()) return;
   const topic = await topicFor({ ...deps, token: async () => found }, ui);
   if (typeof topic !== "string" && topic.topic?.enabled) {
-    // A reload re-attaches quietly; a resume (or a new start) says `↩ resumed` in the topic (rv-27).
-    await topic.on(reason !== "reload").catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
+    // Quietly, reload or resume (TG-10: no `↩ resumed`; the topic's name and card show it).
+    await topic.on().catch((error) => ui.notify(`Telegram topic not re-attached: ${redact((error as Error).message)}`, "warning"));
     // TG-3b: the switch turns green once it publishes.
     telegramChanged();
   }

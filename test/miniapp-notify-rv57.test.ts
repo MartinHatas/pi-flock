@@ -28,7 +28,7 @@ describe("rv-57 1: malformed stored quiet hours are none; nothing throws", () =>
   ];
   for (const quiet of bad) {
     it(`stored ${JSON.stringify(quiet)}`, () => {
-      assert.equal(parseNotify({ v: 1, kinds: {}, quiet })!.quiet, null);
+      assert.equal(parseNotify({ v: 2, kinds: {}, quiet })!.quiet, null);
       assert.doesNotThrow(() => notifyChangeProblem({ quiet: quiet as never }));
       assert.ok(notifyChangeProblem({ quiet: quiet as never }), "refused as a change too");
       assert.equal(inQuiet(quiet as never, Date.now()), false, "never quiet (a missing tz is not the host's)");
@@ -59,7 +59,8 @@ describe("rv-57 1: malformed stored quiet hours are none; nothing throws", () =>
       pub.questions([{ ref: "api/q-1", child: "api", question: "Which?", options: [], freeText: true }], () => "✓");
       await pub.flush(2_000);
       const sends = calls.filter((call) => call.method === "sendMessage").map((call) => [call.params.text.slice(0, 7), call.params.disable_notification]);
-      assert.deepEqual(sends, [["Launch ", false], ["Review ", false], ["done", false], ["🦆 line", true], ["❓ api: ", false]]);
+      // TG-10: the defaults: an unasked reply and an event line don't go.
+      assert.deepEqual(sends, [["Launch ", false], ["Review ", false], ["❓ api: ", false]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -93,19 +94,19 @@ describe("rv-57 2: the session's own settings, from its whole history", () => {
 
   it("saved with its session; an older branch keeps them, a reload too; a fork's copies don't count", async () => {
     const s = await lead("s-1");
-    assert.equal(s.remote.notify!({ type: "events", mode: "off" }).status, "done");
+    assert.equal(s.remote.notify!({ type: "events", mode: "silent" }).status, "done");
     assert.equal(s.entries.at(-1).data.session, "s-1", "the owner is saved with it");
     // An older branch (before the change): the setting stays, now and after a reload.
     s.showBranch(() => []);
-    assert.equal(s.notify()!.kinds.events, "off");
+    assert.equal(s.notify()!.kinds.events, "silent");
     s.start();
-    assert.equal(s.notify()!.kinds.events, "off", "reload: read from the session's history, not the branch shown");
+    assert.equal(s.notify()!.kinds.events, "silent", "reload: read from the session's history, not the branch shown");
     // A fork: the same entries copied, a new session id: its own defaults.
     s.becomes("s-2");
     s.start();
-    assert.equal(s.notify()!.kinds.events, "silent");
+    assert.equal(s.notify()!.kinds.events, "off", "a fork: the defaults");
     assert.deepEqual(s.index.savedNotify(s.entries, "s-2"), DEFAULT_NOTIFY);
-    assert.equal(s.index.savedNotify(s.entries, "s-1").kinds.events, "off");
+    assert.equal(s.index.savedNotify(s.entries, "s-1").kinds.events, "silent");
     assert.deepEqual(s.index.savedNotify(s.entries, undefined), DEFAULT_NOTIFY, "no session id: nothing is its own");
     s.pi.fire("session_shutdown", { reason: "reload" });
   });

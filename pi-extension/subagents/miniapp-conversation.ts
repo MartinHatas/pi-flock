@@ -30,6 +30,11 @@ type Part = { type?: string; text?: string };
 
 const partsText = (content: unknown) => (typeof content === "string" ? content : Array.isArray(content) ? (content as Part[]).filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n") : "").trim();
 
+/** TG-10: the digest a remote message is known by until Pi delivers it (turn-origin.ts). */
+export const messageDigest = digest;
+/** TG-10: a delivered message's digest (as messageDigest of its text) when it is a user message. */
+export const userMessageDigest = (message: { role?: string; content?: unknown } | undefined) => (message?.role === "user" ? digest(partsText(message.content)) : undefined);
+
 /** Every item of the branch, oldest first, as written (not redacted yet). */
 export function conversationItems(branch: readonly Entry[]): ConversationItem[] {
   // Pi's context edits: an omitted entry (a recovered attempt) never goes; a replaced one goes as replaced.

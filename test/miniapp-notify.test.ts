@@ -36,8 +36,10 @@ describe("MA-12: the relay checks a notify action's shape", () => {
       [{}, /type and mode, or quiet/],
       [{ type: "events", mode: "ring", quiet: null }, /type and mode, or quiet/],
       [{ type: "reports", mode: "ring" }, /type must be one of child-question, lead-question, approval, gate, lead-reply, events/],
-      [{ type: "events" }, /mode must be ring, silent or off/],
-      [{ type: "events", mode: "loud" }, /mode must be ring, silent or off/],
+      [{ type: "events" }, /mode must be ring, silent, asked or off/],
+      [{ type: "events", mode: "loud" }, /mode must be ring, silent, asked or off/],
+      // TG-10: asked is the lead reply's only.
+      [{ type: "events", mode: "asked" }, /asked is for lead-reply only/],
       [{ quiet: "22:00-07:30" }, /quiet must be/],
       [{ quiet: { ...PRAGUE, start: "24:00" } }, /HH:MM/],
       [{ quiet: { ...PRAGUE, end: "7:30" } }, /HH:MM/],
@@ -93,7 +95,8 @@ describe("MA-12: quiet hours", () => {
     const settings: NotifySettings = { ...DEFAULT_NOTIFY, kinds: { ...DEFAULT_NOTIFY.kinds, "child-question": "off" }, quiet: PRAGUE };
     assert.equal(effectiveMode(settings, "approval", winter("23:00")), "silent");
     assert.equal(effectiveMode(settings, "approval", winter("12:00")), "ring");
-    assert.equal(effectiveMode(settings, "events", winter("23:00")), "silent");
+    assert.equal(effectiveMode(settings, "events", winter("23:00")), "off", "TG-10: events are off by default");
+    assert.equal(effectiveMode({ ...settings, kinds: { ...settings.kinds, events: "ring" } }, "events", winter("23:00")), "silent");
     assert.equal(effectiveMode(settings, "child-question", winter("23:00")), "off");
     assert.equal(inQuiet({ ...PRAGUE, tz: "Nowhere/Land" }, winter("23:00")), false);
   });
@@ -118,27 +121,27 @@ describe("MA-12: stored on Pi, applied, in the snapshot, audited", () => {
     return { pi, index, remote, snap, entries, notes, ctx, flock };
   }
 
-  it("defaults; a change is saved as `flock-notify` {v:1, kinds, quiet}, read back from the branch; off refused for a decision", async () => {
+  it("defaults; a change is saved as `flock-notify` {v:2, kinds, quiet}, read back from the branch; off refused for a decision", async () => {
     const { pi, index, remote, snap, entries, notes } = await lead();
     assert.deepEqual(snap().notify, DEFAULT_NOTIFY);
-    assert.deepEqual(remote.notify!({ type: "events", mode: "off" }), { status: "done", message: "✓ events off" });
-    assert.deepEqual(remote.notify!({ type: "events", mode: "off" }), { status: "already", message: "events is already off" });
+    assert.deepEqual(remote.notify!({ type: "events", mode: "silent" }), { status: "done", message: "✓ events silent" });
+    assert.deepEqual(remote.notify!({ type: "events", mode: "silent" }), { status: "already", message: "events is already silent" });
     assert.deepEqual(remote.notify!({ quiet: PRAGUE }), { status: "done", message: "✓ quiet hours 22:00–07:30 Europe/Prague" });
     const refused = remote.notify!({ type: "approval", mode: "off" });
     assert.deepEqual(refused, { status: "rejected", message: "approval needs a decision: ring or silent, never off" });
     assert.equal(remote.notify!({ quiet: { ...PRAGUE, tz: "Mars/Base" } }).status, "rejected");
     const saved = entries.filter(([type]) => type === "flock-notify").map(([, data]) => data);
     assert.equal(saved.length, 2);
-    assert.deepEqual(saved.at(-1), { v: 1, session: "s-1", kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
-    assert.deepEqual(snap().notify, { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
-    assert.ok(notes.some((note) => /from the Mini App: notify events=off/.test(note)), "the TUI hears of it");
+    assert.deepEqual(saved.at(-1), { v: 2, session: "s-1", kinds: { ...DEFAULT_NOTIFY.kinds, events: "silent" }, quiet: PRAGUE });
+    assert.deepEqual(snap().notify, { kinds: { ...DEFAULT_NOTIFY.kinds, events: "silent" }, quiet: PRAGUE });
+    assert.ok(notes.some((note) => /from the Mini App: notify events=silent/.test(note)), "the TUI hears of it");
     // The round trip: what a resume reads from the branch.
     const branch = entries.map(([customType, data]) => ({ type: "custom", customType, data }));
-    assert.deepEqual(index.savedNotify(branch, "s-1"), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" }, quiet: PRAGUE });
+    assert.deepEqual(index.savedNotify(branch, "s-1"), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "silent" }, quiet: PRAGUE });
     assert.deepEqual(index.savedNotify([], "s-1"), DEFAULT_NOTIFY);
     // A hand-edited entry can't turn a decision off.
-    assert.equal(parseNotify({ v: 1, kinds: { approval: "off", gate: "loud", events: "ring" }, quiet: { start: "x" } })!.kinds.approval, "ring");
-    assert.deepEqual(parseNotify({ v: 1, kinds: { events: "ring" }, quiet: null }), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "ring" }, quiet: null });
+    assert.equal(parseNotify({ v: 2, kinds: { approval: "off", gate: "loud", events: "ring" }, quiet: { start: "x" } })!.kinds.approval, "ring");
+    assert.deepEqual(parseNotify({ v: 2, kinds: { events: "ring" }, quiet: null }), { kinds: { ...DEFAULT_NOTIFY.kinds, events: "ring" }, quiet: null });
     remote.notify!({ quiet: null });
     assert.equal(snap().notify!.quiet, null);
     pi.fire("session_shutdown", { reason: "reload" });
@@ -152,7 +155,8 @@ describe("MA-12: stored on Pi, applied, in the snapshot, audited", () => {
     const said = notes.at(-1)!;
     assert.match(said, /child-question\s+ring/);
     assert.match(said, /gate\s+silent/);
-    assert.match(said, /events\s+silent/);
+    assert.match(said, /events\s+off/);
+    assert.match(said, /lead-reply\s+asked/);
     assert.match(said, /quiet hours 22:00–07:30 Europe\/Prague/);
     pi.fire("session_shutdown", { reason: "reload" });
   });
@@ -211,14 +215,15 @@ describe("MA-12: the publisher applies them at each send", () => {
     done();
   });
 
-  it("defaults: as TG-4 had it (questions, decisions and replies ring; events silent)", async () => {
+  it("defaults (TG-10): questions and decisions ring; a reply only when asked; events not sent", async () => {
     const { pub, sends, done } = publisher({});
     pub.questions([question], () => "✓");
     pub.ask("gate", "review-1", "Review api?");
     pub.reply("All done.");
+    pub.reply("Asked for.", true);
     pub.event("🦆 api reported");
     await pub.flush(2_000);
-    assert.deepEqual(sends().map((call) => call.params.disable_notification), [false, false, false, true]);
+    assert.deepEqual(sends().map((call) => [call.params.text.slice(0, 10), call.params.disable_notification]), [["❓ api: Whi", false], ["Review api", false], ["Asked for.", false]]);
     done();
   });
 
@@ -242,7 +247,7 @@ describe("MA-12: the publisher applies them at each send", () => {
   });
 
   it("a mode is read when it is sent: queued under ring, sent silent after a change", async () => {
-    const { pub, sends, current, done } = publisher({}, 50);
+    const { pub, sends, current, done } = publisher({ events: "silent", "lead-reply": "ring" }, 50);
     pub.event("🦆 first");
     pub.reply("one");
     current["lead-reply"] = "silent";
@@ -255,10 +260,10 @@ describe("MA-12: the publisher applies them at each send", () => {
 describe("MA-12: the app's view-model", () => {
   const withNotify = (notify?: NotifySettings, over: Record<string, unknown> = {}) => ({ ...fixtureSnapshot("s1"), ...(notify ? { notify } : {}), ...over }) as any;
 
-  it("a row per kind with ring/silent/off; off disabled for approval and gate (why); unknown on an older Pi", () => {
+  it("a row per kind with ring/silent/off (and asked for the lead's reply); off disabled for approval and gate (why); unknown on an older Pi", () => {
     const view = notifyView(withNotify({ ...DEFAULT_NOTIFY, kinds: { ...DEFAULT_NOTIFY.kinds, events: "off" } }))!;
     assert.deepEqual(view.rows.map((row) => [row.type, row.mode]), [
-      ["child-question", "ring"], ["lead-question", "ring"], ["approval", "ring"], ["gate", "ring"], ["lead-reply", "ring"], ["events", "off"], ["budget", "ring"],
+      ["child-question", "ring"], ["lead-question", "ring"], ["approval", "ring"], ["gate", "ring"], ["lead-reply", "asked"], ["events", "off"], ["budget", "ring"],
     ]);
     const approval = view.rows.find((row) => row.type === "approval")!;
     assert.deepEqual(approval.options.map((option) => [option.mode, option.disabled]), [["ring", undefined], ["silent", undefined], ["off", "needs a decision: ring or silent"]]);

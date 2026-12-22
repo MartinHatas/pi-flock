@@ -150,6 +150,7 @@ const pendingLaunches = new PendingLaunches();
 import { buildSnapshot, checkSeen, goalRev } from "./miniapp-snapshot.ts";
 import { buildArtifact } from "./miniapp-artifacts.ts";
 import { conversationItems, MESSAGE_SOURCE_ENTRY, sourceMarker } from "./miniapp-conversation.ts";
+import { TurnOrigin } from "./turn-origin.ts";
 import { diffOrderMeta } from "../../miniapp/shared/diff-order.ts";
 import { RECENT_MAX, SETTLED_MAX } from "../../miniapp/shared/snapshot.ts";
 import { settingAllowed, type PiInfo, type Snapshot } from "../../miniapp/shared/snapshot.ts";
@@ -157,7 +158,7 @@ import { BUDGET_ENTRY, BUDGET_MAX, periodStarts, type Budget, type BudgetAlert, 
 import { pruneConfirmed, WorktreeCache, worktreeRows } from "./miniapp-worktrees.ts";
 import type { FlockWorktree } from "./worktree.ts";
 import { BudgetAlerts, buildCost, LeadCosts, ringBudget, SessionFileCosts, type LeadSession } from "./cost.ts";
-import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
+import { applyNotify, DEFAULT_NOTIFY, NOTIFY_ENTRY, NOTIFY_VERSION, notifyChangeProblem, notifySame, notifyTarget, parseNotify, type NotifySettings } from "../../miniapp/shared/notify.ts";
 import { PACKAGE_VERSION, POLLER_PROTO } from "../telegram/poller.ts";
 import { EMOJI_MODES, emojiOn, eventQuip, flair, prefixed, QUACK, QUIPS, setEmoji, type EmojiMode } from "./flair.ts";
 import {
@@ -510,7 +511,7 @@ function topicHost(ctx: ExtensionContext): TopicHost {
     summary: () => {
       const open = runningSubagents.size;
       const goal = readGoal(ctx);
-      return `🏁 session ended · ${Math.max(0, registryNames(ctx).length - open)} children closed · ${open} open · ${unreadChildren().length} unread · ${goal ? `goal ${goal.status}` : "no goal"}`;
+      return `🏁 ${Math.max(0, registryNames(ctx).length - open)} children closed · ${open} open · ${unreadChildren().length} unread · ${goal ? `goal ${goal.status}` : "no goal"}`;
     },
     saved: () => savedTopic(ctx.sessionManager.getBranch() as any[], sessionId),
     save: (state) => appendOwn(writer, TOPIC_ENTRY, { v: 1, session: sessionId, ...state }),
@@ -657,6 +658,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
   // TG-4: the lead's flock events, launch approvals, review decisions and turn-end replies go to its topic while it
   // publishes (telegramOut does nothing otherwise, and nothing in a child pane).
+  /** TG-10 / rv-73: whether a turn was asked from Telegram or the app, by the delivery of what they sent (turn-origin.ts). */
+  const origin = new TurnOrigin();
+  const askedRemotely = (text: string) => origin.sent(text);
   if (!process.env.PI_SUBAGENT_SESSION) {
     onEventRecorded((event) => {
       const text = eventMessage(event);
@@ -680,11 +684,20 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       },
       done: (ref, text) => { waitingOnYou.delete(ref); settle(ref, text); pushTopicState(); updateWidget(); },
     });
-    // agent_end can come again (a retry, queued messages): the reply goes once the run has settled.
+    // agent_end can come again (a retry, queued messages): the reply goes once the run has settled. TG-10: `asked` when
+    // one of its runs took in what Telegram or the app sent (rv-73: that very delivery, turn-origin.ts).
     let reply: string | undefined;
     pi.on("agent_end", (event) => { reply = lastAssistantText((event as { messages?: any[] }).messages) || undefined; });
-    pi.on("agent_settled", () => {
-      if (reply) telegramOut.reply(reply);
+    pi.on("message_start", (event) => origin.delivered((event as { message?: any }).message));
+    pi.on("agent_settled", (_event, ctx) => {
+      let queued = false;
+      try {
+        queued = ctx?.hasPendingMessages?.() === true;
+      } catch {
+        // Unknown: taken as nothing queued, so an undelivered mark is dropped (it never makes a turn asked).
+      }
+      const asked = origin.settled(queued);
+      if (reply) telegramOut.reply(reply, asked);
       // rv-60: a solo lead has no panel tick: its turn's cost is checked as it settles.
       if (live.ctx) void checkBudget(live.ctx).catch(() => {});
       reply = undefined;
@@ -696,6 +709,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // and the app's steers leave theirs in `steer`.
     pi.on("input", (event) => {
       if (event.source === "interactive" && event.text.trim()) pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(event.text, "tui"));
+      origin.input(event.text, event.source);
     });
   }
   registerGoal(pi, isOrchestrating);
@@ -827,7 +841,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       autoClose = false;
     }
     // TG-2: a lead session joins the shared Telegram poller when paired (or a pair is pending); nothing runs otherwise.
-    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui, event.reason).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
+    if (!process.env.PI_SUBAGENT_SESSION) void startTelegram(telegramDeps(ctx), ctx.ui).catch((error) => ctx.ui.notify(`Telegram poller not started: ${(error as Error).message}`, "warning"));
     const patternProblem = branchPatternProblem(statusConfig);
     if (patternProblem && !process.env.PI_SUBAGENT_SESSION) ctx.ui.notify(`pi-flock config: ${patternProblem}. Named-branch worktree launches are refused until then.`, "warning");
     if (!process.env.PI_SUBAGENT_SESSION) {
@@ -1925,6 +1939,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     steer: (text, via) => {
       // MA-1: where it came from, for the Mini App's Lead segment (a digest; the message itself is the user's).
       pi.appendEntry(MESSAGE_SOURCE_ENTRY, sourceMarker(text, via === "Mini App" ? "miniapp" : "telegram"));
+      askedRemotely(text);
       pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
     },
     order: (child, text, via) => {
@@ -2018,6 +2033,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       // rv-53: the app shows the request with the dir's label (its path stays here); the launch that answers it asks for approval.
       pi.appendEntry(MESSAGE_SOURCE_ENTRY, { ...sourceMarker(text, "miniapp"), display });
       pendingLaunches.add({ profile: resolved.profile, dir: resolved.dir.dir, ...(request.name ? { name: request.name } : {}) });
+      askedRemotely(text);
       pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
       ctx.ui.notify(`↪ from the Mini App → lead: launch request (${request.profile} in ${resolved.dir.path})`, "info");
       return { label: resolved.dir.path };
@@ -2130,7 +2146,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       const what = "quiet" in change ? "quiet hours" : change.type;
       if (notifySame(now, change)) return { status: "already", message: "quiet" in change ? `quiet hours are already ${change.quiet ? "so" : "off"}` : `${what} is already ${change.mode}` };
       const next = applyNotify(now, change);
-      pi.appendEntry(NOTIFY_ENTRY, { v: 1, session: ctx.sessionManager.getSessionId?.(), kinds: next.kinds, quiet: next.quiet });
+      pi.appendEntry(NOTIFY_ENTRY, { v: NOTIFY_VERSION, session: ctx.sessionManager.getSessionId?.(), kinds: next.kinds, quiet: next.quiet });
       notifyCache = { session: ctx.sessionManager.getSessionId?.() ?? "", settings: next };
       ctx.ui.notify(`↪ from the Mini App: ${notifyTarget(change)}`, "info");
       return { status: "done", message: "quiet" in change ? `✓ quiet hours ${change.quiet ? `${change.quiet.start}–${change.quiet.end} ${change.quiet.tz}` : "off"}` : `✓ ${change.type} ${change.mode}` };

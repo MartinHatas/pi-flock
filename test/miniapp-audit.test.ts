@@ -17,7 +17,7 @@ import { auditEntry, remoteLine, type AuditInput } from "../pi-extension/telegra
 import type { TopicHost, TopicSession, TopicState } from "../pi-extension/telegram/topic.ts";
 import { flockEvents } from "../pi-extension/subagents/events.ts";
 import { eventMessage } from "../pi-extension/subagents/telegram-bridge.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 import { FAKE } from "./fake-secrets.ts";
 
 const USER = 42;
@@ -119,7 +119,7 @@ describe("MA-6: Telegram input is audited, reads go to telegram.log", () => {
   };
   const host = (): TopicHost => {
     const saves: TopicState[] = [];
-    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+    return { sessionId: "lead-1", cwd: "/r/api", ticket: () => undefined, card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
   };
   const deps = (topic: TopicHost): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: async () => ({ source: "keychain" as const, token: FAKE_TOKEN }), sessionId: "lead-1", timing: FAST, topic, cardEveryMs: 60_000, publish: { gapMs: 10 }, remote: actions, inboxEveryMs: 30 });
   const outbox = (): Record<string, any> => {

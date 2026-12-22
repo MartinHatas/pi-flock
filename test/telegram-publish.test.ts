@@ -15,7 +15,7 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { Poller, readLock, stopPoller } from "../pi-extension/telegram/poller.ts";
 import type { TopicHost, TopicState } from "../pi-extension/telegram/topic.ts";
 import { DEFAULT_NOTIFY, type NotifySettings } from "../miniapp/shared/notify.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -28,7 +28,7 @@ describe("TG-4: what the topic gets", () => {
   const keychain = async () => ({ source: "keychain" as const, token: FAKE_TOKEN });
   function host(sessionId = "lead-1"): TopicHost {
     const saves: TopicState[] = [];
-    return { sessionId, cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "🏁 bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+    return { sessionId, cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "🏁 bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
   }
   let topicHost: TopicHost;
   const deps = (extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: topicHost, cardEveryMs: 60_000, publish: { gapMs: 20 }, ...extra });
@@ -148,7 +148,7 @@ describe("TG-4: what the topic gets", () => {
     // Quiet all day long in UTC (00:00–23:59): a ring is silent.
     settings = { kinds: { ...DEFAULT_NOTIFY.kinds }, quiet: { start: "00:00", end: "23:59", tz: "UTC" } };
     const quiet = new Date().getUTCHours() * 60 + new Date().getUTCMinutes() < 23 * 60 + 59;
-    telegramOut.reply("at night");
+    telegramOut.reply("at night", true);
     await until(() => sent().length === 2);
     assert.equal(sent()[1].params.disable_notification, quiet);
     assert.ok(!sent().some((req) => req.params.text === "never sent"));
@@ -353,7 +353,7 @@ describe("TG-4 rv-29: nothing is lost, the edit says what happened, the lead's o
   let topicHost: TopicHost;
   const host = (sessionId = "lead-1"): TopicHost => {
     const saves: TopicState[] = [];
-    return { sessionId, cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "🏁 bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+    return { sessionId, cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "🏁 bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
   };
   const deps = (extra: Partial<TelegramDeps> = {}): TelegramDeps => ({ baseUrl: api.baseUrl, dir, token: keychain, sessionId: "lead-1", timing: FAST, topic: topicHost, cardEveryMs: 60_000, publish: { gapMs: 20 }, ...extra });
   const sent = () => api.requests.filter((req) => req.method === "sendMessage" && !/^<pre>/.test(req.params.text ?? "") && req.params.reply_markup);

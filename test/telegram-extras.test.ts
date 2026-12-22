@@ -22,12 +22,12 @@ import { registerNameOrThrow, writeSubagentLoadout } from "../pi-extension/subag
 import { telegramFailing, telegramOk } from "../pi-extension/telegram/health.ts";
 import { telegramOut } from "../pi-extension/telegram/command.ts";
 import { createMockExtensionApi } from "./helpers.ts";
-import { FAKE_TOKEN, FAST, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, FAST, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const host = (): TopicHost => {
   const saves: TopicState[] = [];
-  return { sessionId: "lead-1", cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state) };
+  return { sessionId: "lead-1", cwd: "/r/api", ticket: () => "ABC-1", card: () => ["card"], summary: () => "bye", saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL /* TG-10: tests of the sending itself */ };
 };
 
 describe("TG-6: the topic's name shows the state", () => {

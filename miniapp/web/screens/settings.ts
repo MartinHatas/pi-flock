@@ -189,7 +189,7 @@ function notifyCards(): HTMLElement[] {
     const quietKey = notifyKey(id, "quiet");
     return h("section", { class: "card settings notify-settings", "aria-label": `Notifications · ${summary.title}`, "data-key": `notify-${id}` },
       h("h2", {}, `Notifications · ${summary.title}`),
-      h("p", { class: "hint", "data-key": "about" }, "What reaches Telegram: 🔔 ring, 🔕 silent, or off (not sent; this app still shows it)."),
+      h("p", { class: "hint", "data-key": "about" }, "What reaches Telegram: 🔔 ring, 🔕 silent, 💬 asked (the lead's reply only: to what you sent from Telegram or this app), or off (not sent; this app still shows it)."),
       view.rows.map((row) => {
         const key = notifyKey(id, row.type);
         const lockedOff = row.options.find((option) => option.disabled)?.disabled;

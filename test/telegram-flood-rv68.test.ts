@@ -13,7 +13,7 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { runTelegram, stopTelegram, telegramIndicator } from "../pi-extension/telegram/command.ts";
 import { telegramFailing, telegramOk } from "../pi-extension/telegram/health.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
-import { FAKE_TOKEN, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const tooMany = (seconds: number) => ({ ok: false, error_code: 429, description: `Too Many Requests: retry after ${seconds}`, parameters: { retry_after: seconds } });
@@ -43,7 +43,7 @@ describe("rv-68: TG-8 review fixes", () => {
     const saves: TopicState[] = [];
     const value: TopicHost = {
       sessionId, cwd: `/r/${sessionId}`, ticket: () => "ABC-1", card: () => card, summary: () => "ended",
-      saved: () => saves.at(-1), save: (state) => void saves.push(state),
+      saved: () => saves.at(-1), save: (state) => void saves.push(state), notify: () => SEND_ALL, /* TG-10: tests of the sending itself */
     };
     return { host: value, setCard: (text: string) => void (card = [text]) };
   }
@@ -177,8 +177,10 @@ describe("rv-68: TG-8 review fixes", () => {
   });
 
   describe("4 and invariant 3: the drop count", () => {
+    // TG-10: `⏸` is said only for drops that would have rung: these event lines ring.
+    const ringing = () => ({ ...host().host, notify: () => ({ ...SEND_ALL, kinds: { ...SEND_ALL.kinds, events: "ring" as const } }) });
     it("counts the failed send that opened the gate, not only the queued ones", async () => {
-      const { host: h } = host();
+      const h = ringing();
       const session = topic(h, { gapMs: 50 });
       await session.on();
       api.on("sendMessage", (params) => (/^e1/.test(params.text) ? tooMany(600) : { ok: true, result: { message_id: 7000 + requests("sendMessage").length } }));
@@ -194,7 +196,7 @@ describe("rv-68: TG-8 review fixes", () => {
     });
 
     it("is cleared only once Telegram took the summary, and survives a reload", async () => {
-      const { host: h } = host();
+      const h = ringing();
       const session = topic(h, { gapMs: 50 });
       await session.on();
       let summaries = 0;
@@ -212,7 +214,7 @@ describe("rv-68: TG-8 review fixes", () => {
       // The summary failed: its count stays, and a reload keeps it.
       session.stop();
       const again = topic(h, { gapMs: 50 });
-      await again.on(false);
+      await again.on();
       again.out!.event("e2");
       await until(() => requests("sendMessage").some((req) => req.params.text === "e2"), 5_000, "e2");
       const texts = requests("sendMessage").map((req) => req.params.text);

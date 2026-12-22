@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { focusAppUrl, FOCUS_URL_MAX, OPEN_IN_APP } from "../pi-extension/telegram/miniapp.ts";
 import { Publisher } from "../pi-extension/telegram/publisher.ts";
+import { SEND_ALL } from "./telegram-fake.ts";
 import { focusFrom, focusOutcome, startRoutes, type NeedsCard } from "../miniapp/web/model.ts";
 import { buildSnapshot } from "../pi-extension/subagents/miniapp-snapshot.ts";
 
@@ -31,6 +32,8 @@ function publisher(app?: string) {
   const bot = client();
   const pub = new Publisher({
     client: bot, dir: mkdtempSync(join(tmpdir(), "ma3-")), chatId: 42, thread: () => 7, sessionId: "lead-1", gapMs: 0, onError: (what, error) => { throw new Error(`${what}: ${error}`); }, onOk: () => {},
+    // TG-10: tests of what a sent message carries: every event line and reply goes.
+    mode: (kind) => SEND_ALL.kinds[kind],
     ...(app ? { appUrl: (focus: Parameters<typeof focusAppUrl>[2]) => focusAppUrl(app, "lead-1", focus) } : {}),
   });
   return { bot, pub, sends: () => bot.calls.filter((call: any) => call.method === "sendMessage"), edits: () => bot.calls.filter((call: any) => call.method === "editMessageText") };

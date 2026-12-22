@@ -13,7 +13,7 @@ import { savePairing } from "../pi-extension/telegram/pairing.ts";
 import { runTelegram, stopTelegram } from "../pi-extension/telegram/command.ts";
 import { checkSetup } from "../pi-extension/telegram/setup.ts";
 import { TopicSession, type TopicHost, type TopicState } from "../pi-extension/telegram/topic.ts";
-import { FAKE_TOKEN, fakeBotApi, until, type FakeBotApi } from "./telegram-fake.ts";
+import { FAKE_TOKEN, fakeBotApi, SEND_ALL, until, type FakeBotApi } from "./telegram-fake.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const tooMany = (seconds: number) => ({ ok: false, error_code: 429, description: `Too Many Requests: retry after ${seconds}`, parameters: { retry_after: seconds } });
@@ -45,6 +45,8 @@ describe("TG-8: the shared flood gate", () => {
     const value: TopicHost = {
       sessionId: "lead-1", cwd: "/r/api", ticket: () => "ABC-1", card: () => card, summary: () => "ended",
       saved: () => saves.at(-1), save: (state) => void saves.push(state),
+      // TG-10: these test the sending itself: every event line and reply goes (and the reply rings, so the drop is said).
+      notify: () => SEND_ALL,
     };
     return { host: value, setCard: (text: string) => void (card = [text]) };
   }

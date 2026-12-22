@@ -109,7 +109,7 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(calls("sendMessage").length, 1);
   });
 
-  it("resume (a supergroup forum): the saved topic is reused, reopened when closed, with a silent `↩ resumed`", async () => {
+  it("resume (a supergroup forum): the saved topic is reused, reopened when closed; TG-10: no `↩ resumed` message", async () => {
     const h = host();
     const first = session(h.host, EVERY, FORUM);
     await first.on();
@@ -122,8 +122,7 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(calls("reopenForumTopic").length, 1);
     assert.equal(api.topics.get(threadId)!.closed, false);
     assert.equal(readTopics(dir)[threadId].state, "open");
-    const note = calls("sendMessage").find((req) => req.params.text === "↩ resumed")!;
-    assert.deepEqual([note.params.message_thread_id, note.params.disable_notification], [threadId, true]);
+    assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
     // Open already (a /reload): no reopen.
     const again = session({ ...h.host, saved: () => h.saves.at(-1) }, EVERY, FORUM);
     await again.on();
@@ -254,15 +253,14 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(edits().length, count, "off twice: once");
   });
 
-  it("exit (a supergroup forum): a silent summary, the card's final state, then the topic is closed (Telegram and topics.json)", async () => {
+  it("exit (a supergroup forum): the card's final state carries the summary (TG-10: no summary message), then the topic is closed (Telegram and topics.json)", async () => {
     const h = host();
     const topic = session(h.host, EVERY, FORUM);
     await topic.on();
     const { threadId, cardId } = h.saves.at(-1)!;
     await topic.close();
-    const summary = calls("sendMessage").find((req) => /session ended/.test(req.params.text))!;
-    assert.deepEqual([summary.params.message_thread_id, summary.params.disable_notification], [threadId, true]);
-    assert.match(api.messages.get(cardId!)!.text, /■ session ended/);
+    assert.equal(calls("sendMessage").filter((req) => /session ended/.test(req.params.text)).length, 0);
+    assert.match(api.messages.get(cardId!)!.text, /■ session ended\n🏁 session ended · 1 child closed\n0 open · 0 unread · goal active<\/pre>$/);
     assert.equal(api.topics.get(threadId)!.closed, true);
     assert.equal(readTopics(dir)[threadId].state, "closed");
   });
@@ -324,7 +322,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     topic.stop();
     const resumed = session({ ...h.host, saved: () => h.saves.at(-1) });
     await Promise.all([resumed.on(), resumed.on()]);
-    assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 1);
+    assert.equal(calls("createForumTopic").length, 1, "one re-attach, the same topic");
+    assert.equal(calls("sendMessage").length, 1, "TG-10: no `↩ resumed`");
     resumed.stop();
     const before = edits().length;
     h.setCard(["after stop"]);
@@ -332,20 +331,20 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     assert.equal(edits().length, before, "no leaked timer edits after stop");
   });
 
-  it("rv-27: a quiet re-attach (reload) posts no `↩ resumed`; a deleted topic is still replaced", async () => {
+  it("rv-27 / TG-10: a re-attach posts no `↩ resumed`; a deleted topic is still replaced", async () => {
     const h = host();
     const first = session(h.host);
     await first.on();
     first.stop();
     const quiet = session({ ...h.host, saved: () => h.saves.at(-1) });
-    await quiet.on(false);
+    await quiet.on();
     assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
     assert.equal(calls("createForumTopic").length, 1);
     quiet.stop();
     api.topics.clear();
     api.messages.clear();
     const gone = session({ ...h.host, saved: () => h.saves.at(-1) });
-    await gone.on(false);
+    await gone.on();
     assert.equal(calls("createForumTopic").length, 2);
     const { threadId, cardId } = h.saves.at(-1)!;
     assert.equal(api.messages.get(cardId!)!.message_thread_id, threadId);
@@ -359,8 +358,9 @@ describe("Telegram topic and pinned card (TG-3)", () => {
     await topic.on();
     const { threadId } = h.saves.at(-1)!;
     let stateAtSend: string | undefined;
-    api.on("sendMessage", () => {
-      stateAtSend = readTopics(dir)[threadId].state;
+    // TG-10: the final card's edit is the quit's first Telegram call in a private chat (no summary message, no close).
+    api.on("editMessageText", () => {
+      stateAtSend ??= readTopics(dir)[threadId].state;
       return { ok: false, error_code: 502, description: "Bad Gateway" };
     });
     await topic.close();
@@ -413,7 +413,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
       const threadId = h.saves.at(-1)!.threadId;
       assert.equal(calls("closeForumTopic").length, 0, "reload keeps the topic open");
       await startTelegram(deps(h.host), ui);
-      await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
+      await until(() => readTopics(dir)[threadId]?.publishing === true);
+      assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0, "TG-10: quietly");
       assert.equal(calls("createForumTopic").length, 1);
       await stopTelegram("quit");
       // wo-3: a private chat's topic can't be closed in Telegram: closed here only.
@@ -431,14 +432,14 @@ describe("Telegram topic and pinned card (TG-3)", () => {
         like("reopenForumTopic", false);
       });
 
-      it("a quit sends the summary and final card, closes the topic locally, and calls no closeForumTopic (nothing logged)", async () => {
+      it("a quit edits the final card with the summary (TG-10: no summary message), closes the topic locally, and calls no closeForumTopic (nothing logged)", async () => {
         const h = host();
         const topic = session(h.host);
         await topic.on();
         const { threadId, cardId } = h.saves.at(-1)!;
         await topic.close();
-        assert.ok(calls("sendMessage").some((req) => /session ended/.test(req.params.text)), "the summary");
-        assert.match(api.messages.get(cardId!)!.text, /■ session ended/);
+        assert.ok(!calls("sendMessage").some((req) => /session ended/.test(req.params.text)), "no summary message");
+        assert.match(api.messages.get(cardId!)!.text, /■ session ended\n🏁 session ended/);
         assert.equal(calls("closeForumTopic").length, 0);
         assert.equal(readTopics(dir)[threadId].state, "closed");
         assert.ok(!existsSync(join(dir, "telegram.log")) || !/closeForumTopic|supergroup/.test(readFileSync(join(dir, "telegram.log"), "utf8")));
@@ -455,7 +456,8 @@ describe("Telegram topic and pinned card (TG-3)", () => {
         notes = [];
         await startTelegram(deps(h.host), ui);
         await until(() => readTopics(dir)[threadId]?.state === "open", 3_000, "re-attached");
-        await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
+        await until(() => readTopics(dir)[threadId]?.publishing === true);
+        assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0, "TG-10: quietly");
         assert.equal(calls("reopenForumTopic").length, 0);
         assert.equal(calls("createForumTopic").length, 1, "the same topic");
         assert.equal(h.saves.at(-1)!.enabled, true);
@@ -467,8 +469,10 @@ describe("Telegram topic and pinned card (TG-3)", () => {
         const h = host();
         await runTelegram("on", ui, deps(h.host));
         await stopTelegram("quit");
-        const threadId = h.saves.at(-1)!.threadId;
+        const { threadId, cardId } = h.saves.at(-1)!;
+        // Deleted in Telegram: its messages (the card) go with it, so the card's edit finds it gone (TG-10: no `↩ resumed` probe).
         api.topics.delete(threadId);
+        api.messages.delete(cardId!);
         await startTelegram(deps(h.host), ui);
         await until(() => calls("createForumTopic").length === 2, 3_000, "a new topic");
         assert.notEqual(h.saves.at(-1)!.threadId, threadId);
@@ -503,18 +507,21 @@ describe("Telegram topic and pinned card (TG-3)", () => {
       });
     });
 
-    it("rv-27: session start after a reload re-attaches quietly; a resume says `↩ resumed`", async () => {
+    it("rv-27 / TG-10: session start after a reload or a resume re-attaches quietly (no `↩ resumed`)", async () => {
       savePairing(dir, { userId: 42, chatId: 42, pairedAt: "2026-12-11T00:00:00.000Z" });
       const h = host();
       await runTelegram("on", ui, deps(h.host));
       await stopTelegram("reload");
-      await startTelegram(deps(h.host), ui, "reload");
+      await startTelegram(deps(h.host), ui);
       await until(() => readTopics(dir)[h.saves.at(-1)!.threadId]?.state === "open" && h.saves.length >= 2);
       await sleep(100);
       assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
       await stopTelegram("resume");
-      await startTelegram(deps(h.host), ui, "resume");
-      await until(() => calls("sendMessage").some((req) => req.params.text === "↩ resumed"));
+      const saves = h.saves.length;
+      await startTelegram(deps(h.host), ui);
+      await until(() => h.saves.length > saves && readTopics(dir)[h.saves.at(-1)!.threadId]?.publishing === true);
+      await sleep(100);
+      assert.equal(calls("sendMessage").filter((req) => req.params.text === "↩ resumed").length, 0);
     });
 
     it("a saved topic that is off stays off at session start", async () => {
