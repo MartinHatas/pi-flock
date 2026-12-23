@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-23
+
 - Changed: the bundled `repo` and `ops` profiles run `github-copilot/claude-opus-5.6` (was `claude-opus-5.5`), thinking level unchanged. A child launched before the update keeps the model saved at its launch when it reopens; a Pi that doesn't list 5.6 yet runs your default model and says so ([model fallback](docs/reference.md#model-fallback)).
 
 ## [0.28.0] - 2026-12-22
