@@ -360,7 +360,7 @@ Each child shows a card above its editor:
 ╭ ◆5 api · ⠋ WORKING · order 7 ───────────────────────────────────────── ~/workspace/api ╮
 │ ◎ Ship odds-api v2 contract                                                            │
 │ ↳ 4m ago · Routes done, wiring the v2 serializer                                       │
-╰ /flock → Tools list ─────────────────────── claude-opus-5.5 • high · $0.84 · 8.1%/1.0M ╯
+╰ /flock → Tools list ─────────────────────── claude-opus-5.6 • high · $0.84 · 8.1%/1.0M ╯
 ```
 
 The header holds the badge and name, the phase in its state colour, the current order and the checkout. Below: the scoped goal (the work order's `Goal:` line), the latest recap with its age (or `No recap yet · /flock recap`), and the next step when the child needs you. The bottom edge names that next step and `/flock → Tools list`, then the model, cost and context use.
@@ -388,7 +388,7 @@ The header holds the badge and name, the phase in its state colour, the current 
 pi-flock replaces Pi's two-line footer with an empty one in the lead and every child, so each pane gets 2 lines back. The useful parts move into flock's frames:
 
 - **Lead:** right end of the panel's bottom edge, or of its one-line form: `⎇ main · gpt-5 • medium · $3.21 · 12.4%/400k`.
-- **Child:** right end of the card's bottom edge, without the branch: `claude-opus-5.5 • high · $0.84 · 8.1%/1.0M`.
+- **Child:** right end of the card's bottom edge, without the branch: `claude-opus-5.6 • high · $0.84 · 8.1%/1.0M`.
 
 The numbers are Pi's own: cost sums every entry, sub-agent usage included; context use is amber over 70%, red over 90%, `?%` right after a compaction. A narrow edge drops the branch, then the model, then the cost. Pi's token counts, the cwd line, the `(auto)` compaction mark and other extensions' `setStatus` texts no longer show. A session without a UI keeps Pi's footer.
 

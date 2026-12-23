@@ -1137,7 +1137,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
     const { result, previews } = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: scaffold", repo: url, worktree: true });
     assert.equal(result.details.error, "approval required");
     const lines = previews[0].split("\n");
-    assert.deepEqual(lines.slice(0, 5), ["Profile: repo", "Model: github-copilot/claude-opus-5.5 · thinking high", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
+    assert.deepEqual(lines.slice(0, 5), ["Profile: repo", "Model: github-copilot/claude-opus-5.6 · thinking high", `Clone: ${url} → ${join(root, "workspace", "brand-new")}`, `Directory: ${join(root, "workspace", "brand-new")}`, EMPTY_REPO_PREVIEW]);
     assert.equal(existsSync(join(root, "workspace", "brand-new")), false, "nothing is cloned before approval");
   });
 
@@ -1383,7 +1383,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
   });
 
   describe("pinned model or the user's default (A2-22)", () => {
-    const pin = "github-copilot/claude-opus-5.5";
+    const pin = "github-copilot/claude-opus-5.6";
     const fallbackNote = `model ${pin} unavailable → using your default openai/gpt-default`;
 
     it("keeps an available pin, swaps an unknown or unauthed one for the default, never an explicit one, and keeps the pin when the registry errors", async () => {
@@ -1414,7 +1414,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       assert.deepEqual(resolveLaunchModel(ctx(unloaded), profile).notes, [`model ${pin} not checked (model registry error: models.json: bad JSON) → keeping it`]);
       // No default to fall back to; no pin, or a bare id Pi resolves itself: untouched.
       assert.match((resolveLaunchModel(ctx(fakeRegistry({}), null as any), profile) as any).error, /and you have no default model to use instead/);
-      for (const model of [null, "claude-opus-5.5"]) {
+      for (const model of [null, "claude-opus-5.6"]) {
         assert.deepEqual(resolveLaunchModel(ctx(throwing), { model, thinking: null, explicit: false }), { model, thinking: null, notes: [] });
       }
     });
@@ -1481,7 +1481,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       const unavailable = fakeRegistry({ [pin]: false });
       const spawn = await runTool("subagent", { agent: "repo", name: "svc", task: "Goal: x", cwd: root, model: pin }, { modelRegistry: unavailable });
       assert.equal(spawn.result.details.error, "model unavailable");
-      assert.match(spawn.result.content[0].text, /^Model github-copilot\/claude-opus-5\.5 is unavailable \(no auth configured for github-copilot\)\. It was requested explicitly/);
+      assert.match(spawn.result.content[0].text, /^Model github-copilot\/claude-opus-5\.6 is unavailable \(no auth configured for github-copilot\)\. It was requested explicitly/);
       assert.deepEqual(spawn.previews, []);
 
       const session = join(root, "svc.jsonl");
@@ -1489,7 +1489,7 @@ describe("lead spawn: clone on demand, empty repos, context files (LD-4, LD-5)",
       writeSubagentLoadout(session, { agent: "repo", toolAllowlist: null, model: pin, thinking: "high", explicitModel: true, systemPromptMode: null, identity: null, spawnable: null, autoExit: false, cwd: root, agentDir: null });
       registerName(join(root, "lead-sessions", "artifacts", "lead"), "svc", { sessionFile: session, sessionId: "svc-session", lastOrder: 1 });
       const reopen = await runTool("subagent_message", { name: "svc", message: "Goal: more" }, { modelRegistry: unavailable });
-      assert.match(reopen.result.content[0].text, /^Cannot reopen "svc": Model github-copilot\/claude-opus-5\.5 is unavailable/);
+      assert.match(reopen.result.content[0].text, /^Cannot reopen "svc": Model github-copilot\/claude-opus-5\.6 is unavailable/);
       assert.deepEqual(reopen.previews, []);
     });
   });

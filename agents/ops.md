@@ -1,7 +1,7 @@
 ---
 name: ops
 description: Persistent agent for infrastructure, deploy-repo and secrets work. Never prints secrets, asks the user before MFA/SSO prompts, changes only through Draft MRs and runs production-affecting commands only when the work order says so.
-model: github-copilot/claude-opus-5.5
+model: github-copilot/claude-opus-5.6
 thinking: high
 auto-exit: false
 system-prompt: append

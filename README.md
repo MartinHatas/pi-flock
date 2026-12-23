@@ -52,7 +52,7 @@ Ask the lead for a first child, on a model you already use in Pi (`/model` lists
 
 > Start a `repo` agent named `api` in `/absolute/path/to/api` with model `<provider>/<model>`. Ask it to read `AGENTS.md` and find the test command without editing files.
 
-Without `with model …`, the `repo` profile runs its own model, `github-copilot/claude-opus-5.5`. If your Pi lacks that model or its auth, the child runs your default model and the launch preview says so. A model you name is never swapped: if it's unavailable, the launch fails.
+Without `with model …`, the `repo` profile runs its own model, `github-copilot/claude-opus-5.6`. If your Pi lacks that model or its auth, the child runs your default model and the launch preview says so. A model you name is never swapped: if it's unavailable, the launch fails.
 
 You will see a launch preview (Enter approves), a new pane badged `◆2 api`, the child's report in the lead, and `✓ READY TO CLOSE` on the pane border. Close the child with `/quit` in its pane or `c` in the dashboard.
 
@@ -180,8 +180,8 @@ Change them in `/fl settings`, the dashboard's Settings tab (↑↓ choose, Spac
 
 | Profile | Use it for | Lifecycle | Model |
 | --- | --- | --- | --- |
-| `repo` | Changes in one repository, with your normal Pi setup | stays open | `github-copilot/claude-opus-5.5` |
-| `ops` | Infra, deploy repos, secrets; Draft MRs only, asks before MFA/SSO | stays open | `github-copilot/claude-opus-5.5` |
+| `repo` | Changes in one repository, with your normal Pi setup | stays open | `github-copilot/claude-opus-5.6` |
+| `ops` | Infra, deploy repos, secrets; Draft MRs only, asks before MFA/SSO | stays open | `github-copilot/claude-opus-5.6` |
 | `worker` | A narrow, verified change; may spawn `scout` and `researcher` | exits | `openai-codex/gpt-6.2-sol` |
 | `helper` | A small self-contained task (read, edit, bash) | exits | your default |
 | `scout` | Read-only code recon: files, line ranges, key code | exits | `github-copilot/claude-haiku-4.5` |
