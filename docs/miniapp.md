@@ -413,7 +413,7 @@ At a glance: is what you see current, and if not, why.
 
 - **Freshness** comes from the relay's own `receivedAt` (its last `PUT` from that Pi, keepalives included), never from a time in the snapshot: a keepalive stays the same body, so "same body = keepalive" holds. The relay sends `ageMs` with it and a light `keepalive` event on the stream, so the app knows without fetching anything. rv-51: a `PUT` is a keepalive only within 90 s of the last one (by its time, not the sweep's flag), and the app treats a keepalive for a session its list has offline as a change: Pi back after the mark refreshes the list and its actions come back. `updatedAt` keeps its 15 s steps (change detection).
 - **The chip** on each session (the list and its header), in words as well as colour: `live` under 45 s, then its age (`52 s`), then `stale 3 min` past 90 s (the relay's own offline mark). It ages on the app's 1 s clock between data.
-- **The session header** also shows the lead's model and context use, subtly (`claude-opus-5.5 · 42% context`): the snapshot's new `pi` block.
+- **The session header** also shows the lead's model and context use, subtly (`claude-opus-5.6 · 42% context`): the snapshot's new `pi` block.
 - **The banner** says why the data may be old, the likeliest cause first:
   - `📡 Relay unreachable: showing the last data. Check your connection.` (the app's own requests fail: no answer within 15 s, a `5xx` from a proxy in front of a relay that isn't up, or a body that isn't JSON; rv-51), with **Retry** (fetch again);
   - `💤 Pi offline or the lead quit: no update for 3 min. /fl telegram on in the lead brings it back.` (that session's last `PUT` is over 90 s old; on its screens);

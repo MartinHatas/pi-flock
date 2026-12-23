@@ -236,7 +236,7 @@ The bundled profiles are in [`agents/`](../agents/); the [README](../README.md#p
 
 At spawn and reopen, pi-flock looks the profile's model up in the lead's Pi model registry.
 
-- Unknown, or no auth for it: the child runs your default model (the lead's current one), with the profile's thinking level when that model supports it, else the preview adds `thinking high not supported by <provider>/<model> → dropped`. The preview, the tool result and the lead's `started` line show `model github-copilot/claude-opus-5.5 unavailable → using your default <provider>/<model>`.
+- Unknown, or no auth for it: the child runs your default model (the lead's current one), with the profile's thinking level when that model supports it, else the preview adds `thinking high not supported by <provider>/<model> → dropped`. The preview, the tool result and the lead's `started` line show `model github-copilot/claude-opus-5.6 unavailable → using your default <provider>/<model>`.
 - A model only a project's `.pi/agent/models.json` defines looks unknown to the lead, so that child gets your default too.
 - The registry lookup fails: the pin is kept, and the preview notes `model … not checked (model registry error: …) → keeping it`.
 - A model you pass as `model` is never swapped: unavailable, the launch fails with `Model … is unavailable (…). It was requested explicitly …`.

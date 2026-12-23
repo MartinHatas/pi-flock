@@ -136,8 +136,8 @@ describe("subagent discovery", () => {
       "read", "write", "edit", "bash", "grep", "find", "ls", "safe_bash", "web_search", "web_fetch",
     ]);
     const expected: Record<string, { model?: string; thinking?: string; tools?: string; autoExit: boolean }> = {
-      repo: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
-      ops: { model: "github-copilot/claude-opus-5.5", thinking: "high", autoExit: false },
+      repo: { model: "github-copilot/claude-opus-5.6", thinking: "high", autoExit: false },
+      ops: { model: "github-copilot/claude-opus-5.6", thinking: "high", autoExit: false },
       worker: { model: "openai-codex/gpt-6.2-sol", thinking: "high", tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       helper: { tools: "read, grep, find, ls, bash, edit, write", autoExit: true },
       scout: { model: "github-copilot/claude-haiku-4.5", thinking: "low", tools: "read, grep, find, ls, safe_bash", autoExit: true },

@@ -16,7 +16,7 @@ How the lead launches children and talks to them: launch approval, work orders a
 Before Pi opens or reopens a pane, it shows a scrollable preview in an amber frame (`╭ ◆ APPROVE · Launch api ╮`) with:
 
 - the directory and any worktree details, including `Branch: <name>`;
-- the model the child will run: `Model: github-copilot/claude-opus-5.5 · thinking high`, or `Model: <provider>/<model> (your default)` for a profile without one, plus any [fallback note](reference.md#model-fallback);
+- the model the child will run: `Model: github-copilot/claude-opus-5.6 · thinking high`, or `Model: <provider>/<model> (your default)` for a profile without one, plus any [fallback note](reference.md#model-fallback);
 - the work order.
 
 Keys: ↑/↓ or Page Up/Page Down scroll, `E` edits the work order, Enter approves, Esc cancels. Aborting the launch (Esc in the lead) also closes an open editor.
